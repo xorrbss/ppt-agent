@@ -26,33 +26,34 @@ function mountDashboard() {
 }
 
 /**
- * An "authored" deck — its first slide renders as a single cached <img>, the
- * cheapest stage the dashboard has. Anything the deferral leaves mounted here is
- * a floor, not a best case.
+ * An svg deck — its first slide is a minimal inline svg, about the cheapest
+ * stage the dashboard has. Anything the deferral leaves mounted here is a
+ * floor, not a best case.
  */
-const AUTHORED_DRIVER = PRESENTATION_DRIVER_REGISTRY.authored;
+const SVG_DRIVER = PRESENTATION_DRIVER_REGISTRY["svg-v1"];
 
 // The list endpoint issues each row's profile and capabilities. A row that does
 // not resolve to a driver is listed as unsupported (no thumbnail, no badge), so
 // a fixture without them never reaches the card behaviour under test.
-const authoredServerIdentity = {
+const svgServerIdentity = {
   profile: {
     schema_version: 1,
-    driver_id: AUTHORED_DRIVER.driver_id,
-    content_model: AUTHORED_DRIVER.content_model,
-    generation_strategy: AUTHORED_DRIVER.generation_strategy,
+    driver_id: SVG_DRIVER.driver_id,
+    content_model: SVG_DRIVER.content_model,
+    generation_strategy: SVG_DRIVER.generation_strategy,
     style_source: "authored",
     generation_mode: "standard",
   },
   capabilities: {
-    schema_version: 1,
-    driver_id: AUTHORED_DRIVER.driver_id,
-    renderer_adapter_id: AUTHORED_DRIVER.renderer_adapter_id,
-    editor_adapter_id: AUTHORED_DRIVER.editor_adapter_id,
-    editor: { ...AUTHORED_DRIVER.editor },
-    agent_tool_capability: AUTHORED_DRIVER.agent_tool_capability,
-    export_adapter_id: AUTHORED_DRIVER.export_adapter_id,
-    export_editable_pptx: AUTHORED_DRIVER.export_editable_pptx,
+    // The backend issues capability schema 2 for svg-v1 (profile stays at 1).
+    schema_version: 2,
+    driver_id: SVG_DRIVER.driver_id,
+    renderer_adapter_id: SVG_DRIVER.renderer_adapter_id,
+    editor_adapter_id: SVG_DRIVER.editor_adapter_id,
+    editor: { ...SVG_DRIVER.editor },
+    agent_tool_capability: SVG_DRIVER.agent_tool_capability,
+    export_adapter_id: SVG_DRIVER.export_adapter_id,
+    export_editable_pptx: SVG_DRIVER.export_editable_pptx,
   },
 };
 
@@ -60,7 +61,7 @@ function createDeck(index: number) {
   const updatedAt = new Date(Date.UTC(2026, 0, 1) - index * 1000).toISOString();
   return {
     id: `deck-${index}`,
-    ...authoredServerIdentity,
+    ...svgServerIdentity,
     title: `테스트 발표자료 ${index}`,
     created_at: updatedAt,
     updated_at: updatedAt,
@@ -69,9 +70,11 @@ function createDeck(index: number) {
       {
         id: `deck-${index}-slide-0`,
         index: 0,
-        layout: "authored",
-        layout_group: "authored",
-        content: { __authored__: true, image: "/card_bg.svg" },
+        layout: "svg",
+        layout_group: "svg",
+        content: {},
+        svg_content:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#f4f4f5"/></svg>',
         properties: {},
       },
     ],
