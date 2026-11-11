@@ -40,13 +40,25 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
     if (requested) cy.request({ method: "POST", url: `${backend}/__test__/release`, failOnStatusCode: false });
   });
 
-  it("creates the canonical conversation and persists a default presentation.edit turn", () => {
+  // The harness seeds an svg deck. svg decks are intentionally not chat-editable
+  // today (`can_edit` is false for driver `svg-v1`), so this spec asserts that
+  // contract. The presentation.edit success turn and the slide.delete approval
+  // flow (Approve button) need a chat-editable deck: no svg-supported operation
+  // path reaches the approval state machine, so those assertions return with svg
+  // chat editing (docs/authored-removal-design-20261105.md section 7, item 2).
+  it("creates the conversation for an svg deck, which is not chat-editable: messages are rejected with 409 presentation_deleted", () => {
     const root = `${backend}/api/v1/ppt/conversations`;
     let dispatcher: WorkspaceCommandDispatcher | null = null;
     let conversationId = "";
     cy.intercept("POST", root).as("createConversation");
     cy.intercept("POST", `${root}/*/messages`).as("sendMessage");
     cy.intercept("GET", `${root}/*/timeline*`).as("timeline");
+    // The panel rethrows the refused send as an unhandled rejection after it
+    // renders the error. Tolerate only that expected transport error.
+    cy.on("uncaught:exception", (error) =>
+      error.name !== "CanonicalConversationTransportError" &&
+      !/presentation was deleted/u.test(error.message),
+    );
     cy.mount(
       <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
         <div style={{ height: "720px", width: "460px" }}>
@@ -62,38 +74,60 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
       expect(response?.statusCode).to.equal(200);
       conversationId = String(response?.body.id ?? "");
       expect(conversationId).to.match(/^[0-9a-f-]{36}$/u);
+      expect(response?.body.capability.driver_id).to.equal("svg-v1");
+      expect(response?.body.capability.can_edit).to.equal(false);
     });
+
+    // The canonical composer does not read `capability.can_edit`: it stays
+    // enabled, and the server refusal is what the user sees. Send stays
+    // disabled only while the draft is empty.
+    cy.get('[data-testid="conversation-composer"]').should("be.enabled");
+    cy.get('button[type="submit"]').should("be.disabled");
     cy.get('[data-testid="conversation-composer"]').type(command);
     cy.contains("button", "Send").click();
-    cy.wait("@sendMessage").then(({ request, response }) => {
-      expect(request.body).to.include({ content: command });
-      expect(request.body).not.to.have.property("command_type");
-      expect(response?.statusCode).to.equal(200);
+    cy.wait("@sendMessage").then(({ response }) => {
+      expect(response?.statusCode).to.equal(409);
+      expect(response?.body.error.code).to.equal("presentation_deleted");
     });
-    cy.contains(command).should("be.visible");
-    cy.then(() => cy.request(`${root}/${conversationId}/timeline`)).then(({ body }) => {
+    cy.get('[role="alert"]').should("contain.text", "The presentation was deleted and cannot be changed.");
+
+    // The timeline loads for the conversation.
+    cy.wait("@timeline");
+    cy.then(() => cy.request(`${root}/${conversationId}/timeline`)).then(({ status, body }) => {
+      expect(status).to.equal(200);
       expect(body.conversation_id).to.equal(conversationId);
-      expect(
-        body.items.some(
-          (item: { item_type?: string; content?: string }) =>
-            item.item_type === "message" && item.content === command,
-        ),
-      ).to.equal(true);
+      expect(body.items).to.be.an("array");
     });
+
+    // A message sent through the API is refused with the error envelope.
+    cy.then(() =>
+      cy.request({
+        method: "POST",
+        url: `${root}/${conversationId}/messages`,
+        body: { content: command, idempotency_key: "canonical-live-api-refusal" },
+        failOnStatusCode: false,
+      }),
+    ).then(({ status, body }) => {
+      expect(status).to.equal(409);
+      expect(body.detail).to.equal("presentation_deleted");
+      expect(body.error.code).to.equal("presentation_deleted");
+    });
+
+    // The same refusal applies to a destructive command through the dispatcher.
     cy.then(() => {
       expect(dispatcher).to.be.a("function");
-      return dispatcher!("Delete this slide [canonical-approval]", {
+      void dispatcher!("Delete this slide [canonical-approval]", {
         commandType: "slide.delete",
         context: { slide_index: 0, source: "canonical-live" },
-      });
+      }).catch(() => undefined);
     });
-    cy.wait("@sendMessage").then(({ request }) => {
+    cy.wait("@sendMessage").then(({ request, response }) => {
       expect(request.body).to.deep.include({
         command_type: "slide.delete",
         operation_context: { slide_index: 0, source: "canonical-live" },
       });
+      expect(response?.statusCode).to.equal(409);
+      expect(response?.body.error.code).to.equal("presentation_deleted");
     });
-    cy.contains('[data-testid="agent-run"]', /approval/i, { timeout: 15_000 })
-      .within(() => cy.contains("button", "Approve").should("be.enabled"));
   });
 });
