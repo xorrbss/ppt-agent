@@ -46,19 +46,13 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
   // flow (Approve button) need a chat-editable deck: no svg-supported operation
   // path reaches the approval state machine, so those assertions return with svg
   // chat editing (docs/authored-removal-design-20261105.md section 7, item 2).
-  it("creates the conversation for an svg deck, which is not chat-editable: messages are rejected with 409 presentation_deleted", () => {
+  it("creates the conversation for an svg deck, which is not chat-editable: the composer is disabled and messages are rejected with 409 presentation_not_editable", () => {
     const root = `${backend}/api/v1/ppt/conversations`;
     let dispatcher: WorkspaceCommandDispatcher | null = null;
     let conversationId = "";
     cy.intercept("POST", root).as("createConversation");
     cy.intercept("POST", `${root}/*/messages`).as("sendMessage");
     cy.intercept("GET", `${root}/*/timeline*`).as("timeline");
-    // The panel rethrows the refused send as an unhandled rejection after it
-    // renders the error. Tolerate only that expected transport error.
-    cy.on("uncaught:exception", (error) =>
-      error.name !== "CanonicalConversationTransportError" &&
-      !/presentation was deleted/u.test(error.message),
-    );
     cy.mount(
       <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
         <div style={{ height: "720px", width: "460px" }}>
@@ -78,18 +72,13 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
       expect(response?.body.capability.can_edit).to.equal(false);
     });
 
-    // The canonical composer does not read `capability.can_edit`: it stays
-    // enabled, and the server refusal is what the user sees. Send stays
-    // disabled only while the draft is empty.
-    cy.get('[data-testid="conversation-composer"]').should("be.enabled");
+    // The server capability disables the composer and explains why.
+    cy.get('[data-testid="conversation-not-editable"]').should(
+      "contain.text",
+      "This presentation does not support chat editing yet.",
+    );
+    cy.get('[data-testid="conversation-composer"]').should("be.disabled");
     cy.get('button[type="submit"]').should("be.disabled");
-    cy.get('[data-testid="conversation-composer"]').type(command);
-    cy.contains("button", "Send").click();
-    cy.wait("@sendMessage").then(({ response }) => {
-      expect(response?.statusCode).to.equal(409);
-      expect(response?.body.error.code).to.equal("presentation_deleted");
-    });
-    cy.get('[role="alert"]').should("contain.text", "The presentation was deleted and cannot be changed.");
 
     // The timeline loads for the conversation.
     cy.wait("@timeline");
@@ -109,17 +98,23 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
       }),
     ).then(({ status, body }) => {
       expect(status).to.equal(409);
-      expect(body.detail).to.equal("presentation_deleted");
-      expect(body.error.code).to.equal("presentation_deleted");
+      expect(body.detail).to.equal("presentation_not_editable");
+      expect(body.error.code).to.equal("presentation_not_editable");
+      expect(body.error.safe_message).to.equal("This presentation does not support chat editing yet.");
     });
 
     // The same refusal applies to a destructive command through the dispatcher.
+    // The dispatcher keeps rejecting for its awaiting callers (the page remake
+    // flow reports failure from it), so this caller observes the rejection.
+    let dispatchRefusal: { code?: string } | null = null;
     cy.then(() => {
       expect(dispatcher).to.be.a("function");
       void dispatcher!("Delete this slide [canonical-approval]", {
         commandType: "slide.delete",
         context: { slide_index: 0, source: "canonical-live" },
-      }).catch(() => undefined);
+      }).catch((error: { code?: string }) => {
+        dispatchRefusal = error;
+      });
     });
     cy.wait("@sendMessage").then(({ request, response }) => {
       expect(request.body).to.deep.include({
@@ -127,7 +122,13 @@ describe("CanonicalWorkspaceChatPanel with live FastAPI", () => {
         operation_context: { slide_index: 0, source: "canonical-live" },
       });
       expect(response?.statusCode).to.equal(409);
-      expect(response?.body.error.code).to.equal("presentation_deleted");
+      expect(response?.body.error.code).to.equal("presentation_not_editable");
     });
+    // The rejection settles after the response; retry until the caller saw it.
+    cy.wrap(null).should(() => {
+      expect(dispatchRefusal?.code).to.equal("presentation_not_editable");
+    });
+    // The refusal is rendered once, in the alert, and nothing is rethrown.
+    cy.get('[role="alert"]').should("contain.text", "This presentation does not support chat editing yet.");
   });
 });

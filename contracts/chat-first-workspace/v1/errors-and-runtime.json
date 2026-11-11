@@ -145,6 +145,12 @@
       "retryable": false
     },
     {
+      "code": "presentation_not_editable",
+      "status_code": 409,
+      "safe_message": "This presentation does not support chat editing yet.",
+      "retryable": false
+    },
+    {
       "code": "account_deletion_in_progress",
       "status_code": 409,
       "safe_message": "This account is being deleted. Workspace changes are unavailable.",

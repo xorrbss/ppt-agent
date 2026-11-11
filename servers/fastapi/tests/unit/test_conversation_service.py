@@ -31,6 +31,7 @@ from models.sql.workspace import (
 )
 from services.conversations.service import (
     create_conversation,
+    send_message,
 )
 from services.workspace_service import WorkspaceServiceError
 
@@ -141,5 +142,68 @@ async def _pre_existing_authored_deck_has_no_conversation_surface(tmp_path: Path
         async with maker() as session:
             for model in (WorkspaceConversation, WorkspaceMessage, WorkspaceOperation):
                 assert await session.scalar(select(func.count()).select_from(model)) == 0
+    finally:
+        await engine.dispose()
+
+
+async def _svg_presentation(maker, *, lifecycle_status: str | None = None):
+    from services.compatibility_migration.admission import stamp_new_svg_presentation
+
+    async with maker() as session:
+        presentation = PresentationModel(
+            content="svg conversation test",
+            n_slides=1,
+            language="en",
+            layout=None,
+            revision=1,
+        )
+        stamp_new_svg_presentation(presentation)
+        if lifecycle_status is not None:
+            presentation.lifecycle_status = lifecycle_status
+        session.add(presentation)
+        await session.commit()
+        return presentation
+
+
+def test_svg_deck_refuses_messages_as_not_editable_not_deleted(tmp_path: Path):
+    """An svg deck is live but has no chat editing: the capability says so and a
+    message is refused as ``presentation_not_editable``; only a deck that is
+    really deleted answers ``presentation_deleted``."""
+    asyncio.run(_svg_deck_refuses_messages(tmp_path))
+
+
+async def _svg_deck_refuses_messages(tmp_path: Path):
+    from services.conversations.service import PRESENTATION_LIFECYCLE_DELETED
+
+    engine, maker = await _database(tmp_path / "svg-not-editable.db")
+    try:
+        live = await _svg_presentation(maker)
+        async with maker() as session:
+            conversation = await create_conversation(session, presentation_id=live.id)
+            assert conversation.capability.driver_id == "svg-v1"
+            assert conversation.capability.can_edit is False
+        async with maker() as session:
+            with pytest.raises(WorkspaceServiceError) as refused:
+                await send_message(
+                    session, conversation_id=conversation.id, request=_request()
+                )
+            assert refused.value.code == "presentation_not_editable"
+            assert refused.value.status_code == 409
+            await session.rollback()
+        async with maker() as session:
+            assert await session.scalar(select(func.count()).select_from(WorkspaceOperation)) == 0
+
+        async with maker() as session:
+            row = await session.get(PresentationModel, live.id)
+            row.lifecycle_status = PRESENTATION_LIFECYCLE_DELETED
+            await session.commit()
+        async with maker() as session:
+            with pytest.raises(WorkspaceServiceError) as deleted:
+                await send_message(
+                    session, conversation_id=conversation.id, request=_request("message-2")
+                )
+            assert deleted.value.code == "presentation_deleted"
+            assert deleted.value.status_code == 409
+            await session.rollback()
     finally:
         await engine.dispose()

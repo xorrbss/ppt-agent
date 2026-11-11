@@ -36,6 +36,24 @@ for (const field of ["failure_class", "failureClass"]) {
   });
 }
 
+test("conversation carries the server chat-edit capability and a refusal keeps its code", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    id: "c-1", presentation_id: "p-1", capability: { driver_id: "svg-v1", can_edit: false },
+  }));
+  assert.equal((await transport.getOrCreate("p-1")).canEdit, false);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ id: "c-1", presentation_id: "p-1" }));
+  assert.equal((await transport.getOrCreate("p-1")).canEdit, undefined);
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    detail: "presentation_not_editable",
+    error: { code: "presentation_not_editable", safe_message: "This presentation does not support chat editing yet.", retryable: false },
+  }, { status: 409 }));
+  await assert.rejects(
+    () => transport.sendMessage("c-1", { content: "x", idempotencyKey: "k" }),
+    (error) => error.status === 409 && error.code === "presentation_not_editable" &&
+      error.name === "CanonicalConversationTransportError",
+  );
+});
+
 test("timeline rejects unrecognized failure classes", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ items: [{
     kind: "run", position: 1, run: { id: "run-1", status: "failed", failure_class: "private_diagnostics" },

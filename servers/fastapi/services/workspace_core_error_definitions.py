@@ -81,6 +81,11 @@ CORE_ERROR_DEFINITIONS = (
             status_code=409,
         ),
         definition(
+            "presentation_not_editable",
+            "This presentation does not support chat editing yet.",
+            status_code=409,
+        ),
+        definition(
             "account_deletion_in_progress",
             "This account is being deleted. Workspace changes are unavailable.",
             status_code=409,

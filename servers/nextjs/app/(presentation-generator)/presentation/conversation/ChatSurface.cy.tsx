@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import enMessages from "@/i18n/messages/en.json";
 
 import { ChatSurface } from "./ChatSurface";
+import { ConversationRequestError } from "./errors";
 
 describe("ChatSurface", () => {
   it("keeps assistant activity and approval context in one timeline", () => {
@@ -160,5 +161,48 @@ describe("ChatSurface", () => {
       expect(uploaded[0].name).to.equal("image.png");
       expect(uploaded[0].type).to.equal("image/png");
     });
+  });
+
+  const mountSurface = (props: Partial<React.ComponentProps<typeof ChatSurface>>) =>
+    cy.mount(
+      <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
+        <ChatSurface
+          timeline={{ hasMore: false, items: [] }}
+          loading={false}
+          submitting={false}
+          connection="live"
+          pendingAssets={[]}
+          onRemoveAsset={cy.stub()}
+          onSend={cy.stub().resolves()}
+          onAction={cy.stub().resolves()}
+          {...props}
+        />
+      </NextIntlClientProvider>,
+    );
+
+  it("disables the composer with a notice when the server says the deck is not chat-editable", () => {
+    const onSend = cy.stub().resolves();
+    mountSurface({ canEdit: false, onSend });
+    cy.get('[data-testid="conversation-not-editable"]').should(
+      "contain.text",
+      "does not support chat editing yet",
+    );
+    cy.get('[data-testid="conversation-composer"]').should("be.disabled");
+    cy.get('button[type="submit"]').should("be.disabled");
+    cy.wrap(onSend).should("not.have.been.called");
+  });
+
+  it("handles a refused send once: the draft stays and nothing is rethrown", () => {
+    const refused = new ConversationRequestError("Refused by the server");
+    const onSend = cy.stub().rejects(refused);
+    cy.on("uncaught:exception", () => {
+      throw new Error("The refused send escaped as an unhandled rejection");
+    });
+    mountSurface({ onSend, error: "Refused by the server" });
+    cy.get('[data-testid="conversation-composer"]').type("Edit the title");
+    cy.contains("button", "Send").click();
+    cy.wrap(onSend).should("have.been.calledOnce");
+    cy.get('[role="alert"]').should("contain.text", "Refused by the server");
+    cy.get('[data-testid="conversation-composer"]').should("have.value", "Edit the title");
   });
 });

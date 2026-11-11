@@ -35,6 +35,8 @@ interface WorkspaceConversationComposerProps {
   onWillSend: () => void;
   onEditCurrentSlideReady?: (handler: (() => void) | null) => void;
   showSuggestions?: boolean;
+  /** False when the deck's driver has no chat editing; the composer is then disabled. */
+  canEdit?: boolean;
 }
 
 type VerifiedAssetStatus = "pending" | "ready" | "failed";
@@ -65,6 +67,7 @@ export function WorkspaceConversationComposer({
   onWillSend,
   onEditCurrentSlideReady,
   showSuggestions = false,
+  canEdit = true,
 }: WorkspaceConversationComposerProps) {
   const { composerRef, onFocus, onBlur } =
     useWorkspaceComposerContinuity(presentationId);
@@ -229,7 +232,9 @@ export function WorkspaceConversationComposer({
     [conversationId, presentationId, setPendingAssets],
   );
 
-  const blockedReason = generationPending
+  const blockedReason = !canEdit
+    ? "svg 덱은 아직 채팅 편집을 지원하지 않습니다."
+    : generationPending
     ? "PPT가 준비되어야 수정 요청을 보낼 수 있어요. 초안은 계속 작성할 수 있습니다."
     : mutationActive
       ? "현재 작업이 끝나면 전송할 수 있어요. 초안은 계속 작성할 수 있습니다."
@@ -265,7 +270,8 @@ export function WorkspaceConversationComposer({
     writesEnabled &&
     typeof revision === "number" && Number.isFinite(revision) &&
     !generationPending &&
-    !mutationActive;
+    !mutationActive &&
+    canEdit;
 
   return (
     <>
@@ -279,7 +285,7 @@ export function WorkspaceConversationComposer({
         />
       )}
       <WorkspaceComposer
-      canEdit
+      canEdit={canEdit}
       canSend={canMutate && scope.kind !== "unselected" && !composerError}
       canAttach={canMutate}
       blockedReason={blockedReason}
