@@ -24,6 +24,18 @@ const read = (filePath) =>
   );
 const readJson = (filePath) => JSON.parse(read(filePath));
 
+// Text of one Bitbucket step definition (`- step: &<anchor>` up to the next step).
+const stepBody = (pipeline, anchor) => {
+  const start = pipeline.indexOf(`- step: &${anchor}`);
+  assert.notEqual(start, -1, `step anchor ${anchor} exists`);
+  const next = pipeline.indexOf("\n    - step: &", start + 1);
+  const end = pipeline.indexOf("\npipelines:", start);
+  return pipeline.slice(
+    start,
+    next === -1 ? end : Math.min(next, end === -1 ? next : end),
+  );
+};
+
 test("importing the workspace runner does not install process signal handlers", () => {
   const runnerUrl = new URL(
     `../servers/nextjs/scripts/run-workspace-e2e.mjs?signal-probe=${randomUUID()}`,
@@ -88,6 +100,11 @@ test("workspace E2E is an always-captured PR gate on Bitbucket", () => {
     /WORKSPACE_E2E_ARTIFACT_DIR=.*test-artifacts\/workspace-e2e/u,
   );
   assert.match(pipeline, /xvfb-run -a npm run test:workspace-e2e/u);
+  // xvfb-run fails with "xauth command not found" unless xauth is installed.
+  assert.match(
+    stepBody(pipeline, "workspace-chat-first-e2e"),
+    /apt-get install -y --no-install-recommends python3 python3-venv xauth/u,
+  );
   assert.match(
     pipeline,
     /name: workspace-e2e-diagnostics\s*\n\s*type: scoped/u,
@@ -123,7 +140,14 @@ test("the svg unit subset is a deterministic, parallel PR and main gate on Bitbu
     pipeline,
     /uv run python scripts\/svg_unit_subset\.py --check\s*\n\s*-\s*\.\.\/\.\.\/\.bitbucket-uv\/bin\/uv run pytest \$\(cat tests\/svg_unit_subset\.txt\) -n 4 --dist loadfile/u,
   );
-  assert.match(pipeline, /name: FastAPI svg unit subset\s*\n\s*size: 2x\s*\n\s*max-time: 30/u);
+  assert.match(pipeline, /name: FastAPI svg unit subset\s*\n\s*size: 2x\s*\n\s*max-time: 45/u);
+  // The build container cannot start Chrome's sandbox and has a 64 MiB /dev/shm:
+  // the step points CHROME_PATH at a CI-only wrapper, never the product launch.
+  const svgStep = stepBody(pipeline, "fastapi-svg-unit-subset");
+  assert.match(
+    svgStep,
+    /exec \/usr\/bin\/google-chrome --no-sandbox --disable-dev-shm-usage "\$@"[\s\S]*export CHROME_PATH=\/usr\/local\/bin\/ci-chrome[\s\S]*svg_unit_subset\.py --check/u,
+  );
   // pytest-xdist is a locked dev dependency, not an ad-hoc install.
   assert.match(pyproject, /"pytest-xdist>=3\.8\.0"/u);
   assert.match(lockfile, /name = "pytest-xdist"\nversion = "3\.8\.0"/u);
@@ -966,6 +990,11 @@ test("Dashboard component coverage is required on Bitbucket", () => {
     /pull-requests:[\s\S]*\*dashboard-component-gate/u,
   );
   assert.match(pipeline, /branches:[\s\S]*\*dashboard-component-gate/u);
+  // xvfb-run fails with "xauth command not found" unless xauth is installed.
+  assert.match(
+    stepBody(pipeline, "dashboard-component-gate"),
+    /apt-get install -y --no-install-recommends xauth[\s\S]*xvfb-run -a/u,
+  );
 });
 
 test("the structural layering gate is wired into the shared Next.js CI Node suite", () => {
