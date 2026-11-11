@@ -8,6 +8,7 @@ import { makeStore } from "@/store/store";
 import { DashboardApi } from "@/app/(presentation-generator)/services/api/dashboard";
 import DashboardPage from "./DashboardPage";
 import koMessages from "@/i18n/messages/ko.json";
+import { PRESENTATION_DRIVER_REGISTRY } from "@/lib/presentation-profile";
 
 // The cards now mount for real, so the page needs its Redux store: the slide
 // stage dispatches through it. The router and viewport come from the shared
@@ -29,10 +30,37 @@ function mountDashboard() {
  * cheapest stage the dashboard has. Anything the deferral leaves mounted here is
  * a floor, not a best case.
  */
+const AUTHORED_DRIVER = PRESENTATION_DRIVER_REGISTRY.authored;
+
+// The list endpoint issues each row's profile and capabilities. A row that does
+// not resolve to a driver is listed as unsupported (no thumbnail, no badge), so
+// a fixture without them never reaches the card behaviour under test.
+const authoredServerIdentity = {
+  profile: {
+    schema_version: 1,
+    driver_id: AUTHORED_DRIVER.driver_id,
+    content_model: AUTHORED_DRIVER.content_model,
+    generation_strategy: AUTHORED_DRIVER.generation_strategy,
+    style_source: "authored",
+    generation_mode: "standard",
+  },
+  capabilities: {
+    schema_version: 1,
+    driver_id: AUTHORED_DRIVER.driver_id,
+    renderer_adapter_id: AUTHORED_DRIVER.renderer_adapter_id,
+    editor_adapter_id: AUTHORED_DRIVER.editor_adapter_id,
+    editor: { ...AUTHORED_DRIVER.editor },
+    agent_tool_capability: AUTHORED_DRIVER.agent_tool_capability,
+    export_adapter_id: AUTHORED_DRIVER.export_adapter_id,
+    export_editable_pptx: AUTHORED_DRIVER.export_editable_pptx,
+  },
+};
+
 function createDeck(index: number) {
   const updatedAt = new Date(Date.UTC(2026, 0, 1) - index * 1000).toISOString();
   return {
     id: `deck-${index}`,
+    ...authoredServerIdentity,
     title: `테스트 발표자료 ${index}`,
     created_at: updatedAt,
     updated_at: updatedAt,
