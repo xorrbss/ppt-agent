@@ -16,7 +16,7 @@
       "annotationDate": "1970-01-01T00:00:00Z",
       "annotationType": "OTHER",
       "annotator": "Tool: scripts/generate-release-sbom.mjs",
-      "comment": "{\"schema\":\"presenton.release-license-attestation/v1\",\"policySha256\":\"7241a43f8dd862ae4f5a5bef7af5d3176c9c8ab4fc4f5857736d58671199030e\",\"noticeSha256\":\"23296c5789277c6624304a7c054804de498f3835e0922b7bbbc29c04a7f2f3ae\",\"sourceOfferSha256\":\"aafa7aac5dd6a9b68a59d41ae4526e9c1ce36815b844ebe49f387ccdb45845a4\"}"
+      "comment": "{\"schema\":\"presenton.release-license-attestation/v1\",\"policySha256\":\"4560bf9fa1f5a7d1723d29d8c33cbe6244081f98d2518c2de044a21973e48344\",\"noticeSha256\":\"5adb1a55fff1fe559896a158e958c69241257f3a00df79e2e162998bbbfbf91c\",\"sourceOfferSha256\":\"2b1b29e49e15197bbf46918fa473727aac2f2907cfca9cb453f2e0d137f32a81\"}"
     }
   ],
   "documentDescribes": [
