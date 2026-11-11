@@ -47,6 +47,8 @@ REMOVED_DECK_KEYS = frozenset({"visionQa", "qualityProfile"})
 STALE_FENCE_CODES = frozenset(
     {"authored_attempt_lost", "authored_workspace_operation_fence_lost"}
 )
+# Error codes the lease reclaim writes on its ``operation.error`` event.
+RECLAIM_ERROR_CODES = frozenset({"operation_worker_crashed", "operation_recovery_required"})
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 def atomic_json(path: Path, value: dict[str, Any]) -> None:
@@ -302,6 +304,11 @@ def contains_token(path: Path, token: bytes) -> bool:
     overlap = len(token) - 1
     tail = b""
     try:
+        if path.stat().st_size < len(token):
+            # A file shorter than the token cannot hold it.  Live processes
+            # keep tiny lock sentinels (Qdrant ``.lock``, 13 bytes) open
+            # without share access, so opening them fails on Windows.
+            return False
         with path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
                 observed = tail + chunk
@@ -583,12 +590,19 @@ def audit_outbox(
     stale_operation: dict[str, Any],
 ) -> tuple[bool, int, int | None]:
     raw = raw_id(database_path, "workspace_operations", operation_id)
-    recovery = db_rows(
-        database_path,
-        "SELECT cursor, payload FROM workspace_operation_events WHERE operation_id = ? "
-        "AND event_type = 'operation.error' AND payload LIKE '%operation_recovery_required%'",
-        (raw,),
-    )
+    # The lease reclaim of a ``presentation.generate`` operation records
+    # ``operation_worker_crashed`` (an automatic retry); other kinds record
+    # ``operation_recovery_required``.  The attempt, fence and reclaimed
+    # attempt-token digest below bind the event to the injected crash.
+    recovery = [
+        row for row in db_rows(
+            database_path,
+            "SELECT cursor, payload FROM workspace_operation_events WHERE operation_id = ? "
+            "AND event_type = 'operation.error'",
+            (raw,),
+        )
+        if parse_payload(row["payload"]).get("error_code") in RECLAIM_ERROR_CODES
+    ]
     expected_attempt_hash = hashlib.sha256(
         str(stale_operation["attempt_token"]).encode("utf-8")
     ).hexdigest()
@@ -687,12 +701,17 @@ def main() -> int:
             job = generation_state(database_path, task_id)
             operation = operation_state(database_path, operation_id)
             now = datetime.now(timezone.utc)
+            # A workspace-linked job's own lease column is not the liveness
+            # authority (its heartbeat skips linked jobs, and a live run was
+            # observed with it NULL); the operation lease is.  The job lease
+            # must only not be a still-future lease.
+            job_lease = job["lease_expires_at"] if job else None
             return bool(
                 job and job["state"] in {"running", "awaiting_resume"}
                 and operation["state"] == "running"
-                and job["lease_expires_at"] and operation["lease_expires_at"]
-                and parse_time(job["lease_expires_at"]) <= now
+                and operation["lease_expires_at"]
                 and parse_time(operation["lease_expires_at"]) <= now
+                and (not job_lease or parse_time(job_lease) <= now)
             )
 
         wait_until(leases_expired, manifest["leaseSeconds"] + 30, "both durable leases to expire")
@@ -876,7 +895,7 @@ def main() -> int:
                     "transport": "signed-session-cookie",
                     "isolatedArtifactTokenByteScan": "failed",
                 }
-                evidence["failureDetail"] = str(scan_error)[:800]
+                evidence["scanFailureDetail"] = str(scan_error)[:800]
         atomic_json(evidence_path, evidence)
         raise
     finally:
