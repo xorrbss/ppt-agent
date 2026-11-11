@@ -14,6 +14,25 @@ from services.generation_core.drivers.svg.native_geometry import (
     NativeRejection, collect_primitives, find_group, inherit, normalize_text,
 )
 
+#: Style-snapshot key pinning the V5 chart paint probe revision at admission.
+#: A snapshot without it (every deck admitted before v2) keeps probe v1, whose
+#: witness manifests carry no probe field and keep their bytes and digests.
+PAINT_PROBE_SNAPSHOT_KEY = "native_chart_paint_probe"
+#: The probe revision fresh V5 admissions pin (``utils.slide_capture_chart_paint.PROBE_VERSION_V2``).
+PAINT_PROBE_CURRENT = "svg-chart-native-alpha-dual-paint/v2"
+
+
+def paint_probe(snapshot) -> str | None:
+    """The pinned probe revision of a style snapshot, ``None`` for v1 (never spelled out)."""
+    from collections.abc import Mapping
+    value = snapshot.get(PAINT_PROBE_SNAPSHOT_KEY) if isinstance(snapshot, Mapping) else None
+    if value is None:
+        return None
+    if value != PAINT_PROBE_CURRENT:
+        raise ValueError("svg_native_chart_paint_probe_invalid")
+    return value
+
+
 _VALUE = re.compile(r"([-+−]?)([₩$€£¥]?)\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([%％A-Za-z가-힣/²³]*)")
 
 
@@ -910,7 +929,7 @@ def _visible_group(root: ET.Element, group: ET.Element) -> bool:
 
 def chart_drawing_evidence(payload: dict, svg: str, *, revision: str, measurement: dict | None = None,
                            render_capture=None, post_render: bool = False,
-                           paint_deferred: bool = False) -> dict[str, dict]:
+                           paint_deferred: bool = False, paint_probe: str | None = None) -> dict[str, dict]:
     """Read only current bound chart groups; no drawing is inferred from JSON.
 
     ``paint_deferred`` marks a render pass that captured without a chart
@@ -984,7 +1003,8 @@ def chart_drawing_evidence(payload: dict, svg: str, *, revision: str, measuremen
             "measurement_complete", "browser_metrics", "source_digest", "wrapper_digest", "png_digest", "metrics_digest"))
         if rendered and not paint_deferred:
             from services.generation_core.drivers.svg.chart_content_paint import validate_chart_content_paint
-            manifest = chart_witness_render_kwargs(payload, svg, revision=revision).get("chart_witness_manifest")
+            manifest = chart_witness_render_kwargs(payload, svg, revision=revision,
+                                                   paint_probe=paint_probe).get("chart_witness_manifest")
             paint = validate_chart_content_paint(manifest, measurement, capture=render_capture)
             witnessed = {chart.get("id") for chart in (manifest or {}).get("charts", [])}
         else:
@@ -1050,10 +1070,10 @@ def chart_projection_diagnostics(summary: dict | None, evidence: dict[str, dict]
     return {**summary, "dropped": dropped}
 
 
-def chart_witness_render_kwargs(payload: dict, svg: str, *, revision: str) -> dict:
+def chart_witness_render_kwargs(payload: dict, svg: str, *, revision: str, paint_probe: str | None = None) -> dict:
     """Keep the optional renderer argument entirely absent on legacy paths."""
     try:
-        manifest = build_chart_witness_manifest(payload, svg, revision=revision)
+        manifest = build_chart_witness_manifest(payload, svg, revision=revision, paint_probe=paint_probe)
     except (NativeRejection, ET.ParseError, TypeError, ValueError, KeyError, AttributeError, IndexError,
             ZeroDivisionError):
         manifest = None
@@ -1067,12 +1087,15 @@ def _bar_cross_segment(box, position, horizontal_bar):
     return [[box.x0, position], [box.x1, position]]
 
 
-def build_chart_witness_manifest(payload: dict, svg: str, *, revision: str) -> dict | None:
+def build_chart_witness_manifest(payload: dict, svg: str, *, revision: str,
+                                 paint_probe: str | None = None) -> dict | None:
     """Server-derived chart semantics for the existing same-capture paint probe.
 
     No caller-supplied overlap permission is consumed. Invalid static geometry
     stays a quality failure; it cannot acquire authority from a paint receipt.
     This builder is absent for every earlier requirement revision.
+    ``paint_probe`` (``paint_probe(snapshot)``) adds the pinned probe revision;
+    ``None`` builds the v1 manifest byte-for-byte.
     """
     from services.generation_core.drivers.svg.native_requirements import REQUIREMENTS_VERSION_V5
     from utils.hashing import canonical_json_digest, sha256_prefixed
@@ -1528,5 +1551,9 @@ def build_chart_witness_manifest(payload: dict, svg: str, *, revision: str) -> d
                           "tag": node.tag.rsplit("}", 1)[-1], "attributesDigest": canonical_json_digest(dict(node.attrib)),
                           **({"ownedTextDigest": sha256_prefixed(owned_text(node).encode("utf-8"))} if owned_text(node) else {})}
                          for node in nodes if node in referenced]}
+    if paint_probe is not None:
+        if paint_probe != PAINT_PROBE_CURRENT:
+            raise ValueError("svg_native_chart_paint_probe_invalid")
+        manifest["paintProbe"] = paint_probe
     manifest["manifestDigest"] = canonical_json_digest(manifest)
     return manifest

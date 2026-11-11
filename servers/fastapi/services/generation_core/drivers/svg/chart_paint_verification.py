@@ -43,8 +43,12 @@ def _v5(revision) -> bool:
     return revision == REQUIREMENTS_VERSION_V5
 
 
-def witness_source(payload: dict, svg: str | None, *, revision) -> dict | None:
-    """The bound chart declaration record a published v5 page keeps, else ``None``."""
+def witness_source(payload: dict, svg: str | None, *, revision, paint_probe: str | None = None) -> dict | None:
+    """The bound chart declaration record a published v5 page keeps, else ``None``.
+
+    ``paint_probe`` is the deck's pinned probe revision (``native_chart_evidence.paint_probe``);
+    ``None`` (probe v1) keeps the record exactly as it was before probe revisions existed.
+    """
     if not _v5(revision) or not isinstance(payload, dict) or not svg:
         return None
     from services.generation_core.drivers.svg.native_declarations import bound_declarations
@@ -54,7 +58,7 @@ def witness_source(payload: dict, svg: str | None, *, revision) -> dict | None:
         return None
     from services.generation_core.drivers.svg.native_requirements import REQUIREMENTS_VERSION_V5
     return {"schema": WITNESS_SOURCE_SCHEMA, "requirementsRevision": REQUIREMENTS_VERSION_V5,
-            "declarations": deepcopy(record)}
+            "declarations": deepcopy(record), **({"paintProbe": paint_probe} if paint_probe is not None else {})}
 
 
 def verification_manifest(content, svg: str | None) -> dict | None:
@@ -62,20 +66,25 @@ def verification_manifest(content, svg: str | None) -> dict | None:
     from services.generation_core.drivers.svg.native_declarations import PAYLOAD_KEY
     from services.generation_core.drivers.svg.native_requirements import REQUIREMENTS_VERSION_V5
     source = (content or {}).get(WITNESS_SOURCE_KEY) if isinstance(content, dict) else None
-    if (not isinstance(source, dict) or set(source) != {"schema", "requirementsRevision", "declarations"}
+    if (not isinstance(source, dict)
+            or set(source) - {"paintProbe"} != {"schema", "requirementsRevision", "declarations"}
             or source["schema"] != WITNESS_SOURCE_SCHEMA
             or source["requirementsRevision"] != REQUIREMENTS_VERSION_V5
             or not isinstance(source["declarations"], dict) or not svg):
         return None
-    from services.generation_core.drivers.svg.native_chart_evidence import chart_witness_render_kwargs
+    from services.generation_core.drivers.svg.native_chart_evidence import (
+        PAINT_PROBE_CURRENT, chart_witness_render_kwargs)
+    if "paintProbe" in source and source["paintProbe"] != PAINT_PROBE_CURRENT:
+        return None
     declarations = source["declarations"]
     trusted = _trusted_ids(content, svg)
     if trusted:
         # Trusted server charts need no paint proof, so the capture never walks them.
         declarations = {**declarations, "objects": [item for item in declarations.get("objects") or []
                                                     if not (isinstance(item, dict) and item.get("id") in trusted)]}
-    return chart_witness_render_kwargs({PAYLOAD_KEY: declarations}, svg,
-                                       revision=REQUIREMENTS_VERSION_V5).get("chart_witness_manifest")
+    return chart_witness_render_kwargs({PAYLOAD_KEY: declarations}, svg, revision=REQUIREMENTS_VERSION_V5,
+                                       **({"paint_probe": source["paintProbe"]} if "paintProbe" in source else {})
+                                       ).get("chart_witness_manifest")
 
 
 def _trusted_ids(content, svg: str | None) -> frozenset:

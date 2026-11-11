@@ -34,7 +34,8 @@ from services.svg_page_publication import set_svg_page
 
 
 def svg_slide_content(payload: dict, *, role, source, pt_per_px: float,
-                      source_native_objects=None, source_native_summary=None, revision=None) -> dict:
+                      source_native_objects=None, source_native_summary=None, revision=None,
+                      paint_probe=None) -> dict:
     """``slide.content`` of one published page: receipt, asset manifest, native objects.
 
     The page's raw native declarations never reach the receipt; only the
@@ -86,7 +87,8 @@ def svg_slide_content(payload: dict, *, role, source, pt_per_px: float,
     # v5 only: the bound chart declarations the post-publication paint
     # verification rebuilds its witness manifest from.
     from services.generation_core.drivers.svg.chart_paint_verification import WITNESS_SOURCE_KEY, witness_source
-    witness = witness_source(payload, payload.get("svg_content"), revision=revision)
+    witness = witness_source(payload, payload.get("svg_content"), revision=revision,
+                             **({"paint_probe": paint_probe} if paint_probe is not None else {}))
     return {"__svg__": True, "role": role, "source": source,
             **({"svgAssetManifest": payload["svgAssetManifest"]} if payload.get("svgAssetManifest") else {}),
             **({NATIVE_OBJECTS_KEY: native_objects} if native_objects else {}),
@@ -237,6 +239,9 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
         )
         if requirements_revision(snapshot) in (REQUIREMENTS_VERSION_V4, REQUIREMENTS_VERSION_V5):
             native_kwargs["revision"] = requirements_revision(snapshot)
+        from services.generation_core.drivers.svg.native_chart_evidence import paint_probe
+        if requirements_revision(snapshot) == REQUIREMENTS_VERSION_V5 and paint_probe(snapshot) is not None:
+            native_kwargs["paint_probe"] = paint_probe(snapshot)
         if source_preservation and (payload.get("source_preservation") or {}).get("native_tables"):
             from services.svg_source_native_tables import source_table_native_objects
             native_objects, native_summary = source_table_native_objects(payload["svg_content"],

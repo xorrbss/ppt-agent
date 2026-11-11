@@ -31,7 +31,7 @@ def _native_source_content(request, index, count, content):
 
 
 def _apply_preserved_v5_chart_quality(quality, payload, svg, content, *, revision, render_capture,
-                                      pt_per_px=None, request=None, paint_deferred=False):
+                                      pt_per_px=None, request=None, paint_deferred=False, paint_probe=None):
     """Add final declared-chart evidence without replacing preservation gates.
 
     ``paint_deferred``: the render pass captured without a witness manifest,
@@ -53,7 +53,8 @@ def _apply_preserved_v5_chart_quality(quality, payload, svg, content, *, revisio
         pt_per_px = canvas_point_per_px(request_canvas_metadata(request))
     apply_requested_native_quality(quality, payload, svg, content, pt_per_px=pt_per_px,
         revision=revision, render_capture=render_capture, post_render=True, declared_chart_only=True,
-        **({"paint_deferred": True} if paint_deferred else {}))
+        **({"paint_deferred": True} if paint_deferred else {}),
+        **({"paint_probe": paint_probe} if paint_probe is not None else {}))
 
 
 def _required_source_native_charts(ctx, payload) -> bool:
@@ -851,9 +852,12 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 # (chart_paint_verification). A preserved source chart that the
                 # export must emit natively has no drawn fallback, so its proof
                 # stays in this render instead of being deferred.
-                from services.generation_core.drivers.svg.native_chart_evidence import chart_witness_render_kwargs
+                from services.generation_core.drivers.svg.native_chart_evidence import (
+                    chart_witness_render_kwargs, paint_probe)
                 from services.generation_core.drivers.svg.native_requirements import requirements_revision
-                chart_render_kwargs = (chart_witness_render_kwargs(payload, final, revision=requirements_revision(ctx.snapshot))
+                probe = paint_probe(ctx.snapshot)
+                chart_render_kwargs = (chart_witness_render_kwargs(payload, final, revision=requirements_revision(ctx.snapshot),
+                                                                   **({"paint_probe": probe} if probe is not None else {}))
                                        if _required_source_native_charts(ctx, payload) else {})
                 render_request = functools.partial(render_svg_with_metrics, final, width=ctx.canvas.width_px,
                                                      height=ctx.canvas.height_px,
@@ -983,11 +987,13 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
             rendered.quality.setdefault("failures", []).append({"kind": "source_native_chart_unprojectable",
                 "missing_count": len(required - actual), "native_summary": summary})
     if ctx.source_reflow or ctx.raster_reconstruction:
+        from services.generation_core.drivers.svg.native_chart_evidence import paint_probe
         from services.generation_core.drivers.svg.native_requirements import requirements_revision
         _apply_preserved_v5_chart_quality(rendered.quality, payload, final, content,
             revision=requirements_revision(ctx.snapshot),
             request=request, render_capture=rendered,
-            paint_deferred=not _required_source_native_charts(ctx, payload))
+            paint_deferred=not _required_source_native_charts(ctx, payload),
+            **({"paint_probe": paint_probe(ctx.snapshot)} if paint_probe(ctx.snapshot) is not None else {}))
     if timeline_source:
         apply_timeline_ink_quality(rendered.quality, final, timeline_source,
                                   **({"allow_unlabeled": True} if profile["version"] in (6, 7, 8) else {}))

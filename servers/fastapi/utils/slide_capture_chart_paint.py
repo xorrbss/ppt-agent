@@ -6,7 +6,7 @@ to a datum. Missing attribution remains unproven rather than geometric success.
 """
 from __future__ import annotations
 
-from utils.slide_capture_chart_support import mask_record as _mask_record
+from utils.slide_capture_chart_support import mask_record as _mask_record, rgb_contribution as _rgb_contribution
 
 import math
 
@@ -26,6 +26,18 @@ from utils.hashing import canonical_json_bytes, sha256_prefixed
 PROOF_KEY = "nativeChartPaintProof"
 PROOF_SCHEMA = "svg-native-chart-paint-proof/v1"
 PROBE_VERSION = "svg-chart-native-alpha-dual-paint/v1"
+#: Probe revision v2: identical to v1 except that every original-contribution
+#: measurement (the original capture against a counterfactual plane with the
+#: target absent) ignores per-channel differences of at most one LSB, which
+#: Chromium's compositing produces without any paint of the target (for example
+#: a same-colour glyph on its fill inside an opacity group on Linux).
+PROBE_VERSION_V2 = "svg-chart-native-alpha-dual-paint/v2"
+#: Per-channel difference each probe revision treats as compositing quantization
+#: when it measures original contribution. A published revision never changes.
+CONTRIBUTION_TOLERANCE = {PROBE_VERSION: 0, PROBE_VERSION_V2: 1}
+#: Manifest key selecting a probe revision; absent selects v1, so every manifest
+#: built before v2 keeps its bytes, digest and interpretation.
+MANIFEST_PROBE_KEY = "paintProbe"
 MANIFEST_SCHEMA = "svg-native-chart-witness/v1"
 
 
@@ -38,6 +50,15 @@ def _manifest_digest(manifest):
     if manifest.get("manifestDigest") != digest:
         raise ValueError("chart_witness_manifest_digest_mismatch")
     return digest
+
+
+def manifest_probe_version(manifest):
+    """The probe revision a witness manifest selects (absent: v1; v1 is never spelled out)."""
+    if MANIFEST_PROBE_KEY not in manifest:
+        return PROBE_VERSION
+    if manifest[MANIFEST_PROBE_KEY] != PROBE_VERSION_V2:
+        raise ValueError("chart_witness_manifest_probe_invalid")
+    return PROBE_VERSION_V2
 
 
 def _node_tree(source):
@@ -207,6 +228,7 @@ def validate_manifest(manifest, *, source_html=None, width_px=None, height_px=No
     _manifest_digest(manifest)
     if manifest.get("requirementsRevision") != "svg-native-requirements/v5":
         raise ValueError("chart_witness_manifest_revision_invalid")
+    manifest_probe_version(manifest)
     if not isinstance(manifest.get("charts"), list) or not manifest["charts"]:
         raise ValueError("chart_witness_manifest_charts_invalid")
     for chart in manifest["charts"]:
@@ -404,7 +426,7 @@ def _glyph_font_evidence(command, embedded, target):
 def finalize_chart_paint_proof(metrics, png, manifest, *, wrapper_html):
     result = dict(metrics or {})
     proof = dict(result.get(PROOF_KEY) or {})
-    immutable = {"schema": PROOF_SCHEMA, "probeVersion": PROBE_VERSION,
+    immutable = {"schema": PROOF_SCHEMA, "probeVersion": manifest_probe_version(manifest),
                  "paintDomain": "captured-viewport/v1",
                  "canonicalSvgDigest": manifest["canonicalSvgDigest"],
                  "treeDerivativeDigest": manifest["treeDerivativeDigest"],
@@ -420,7 +442,7 @@ def finalize_chart_paint_proof(metrics, png, manifest, *, wrapper_html):
 
 def validate_chart_paint_binding(metrics, png, manifest, *, wrapper_html, width_px, height_px, device_scale_factor=1):
     proof = metrics.get(PROOF_KEY) if isinstance(metrics, Mapping) else None
-    expected = {"schema": PROOF_SCHEMA, "probeVersion": PROBE_VERSION,
+    expected = {"schema": PROOF_SCHEMA, "probeVersion": manifest_probe_version(manifest),
                 "paintDomain": "captured-viewport/v1",
                 "canonicalSvgDigest": manifest["canonicalSvgDigest"],
                 "treeDerivativeDigest": manifest["treeDerivativeDigest"],
@@ -742,12 +764,14 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
         from utils.slide_capture_chart_text import TEXT_HELPERS
         from utils.svg_uniform_transform import parse_uniform_transform
         validate_manifest(manifest)
+        probe_version = manifest_probe_version(manifest)
+        tolerance = CONTRIBUTION_TOLERANCE[probe_version]
         # The service binds exact canonical source; this admitted derivative
         # changes fonts only. Reuse the same root parser as the V5 scene reader.
         root_transform = parse_uniform_transform(_svg_root(source_html).get("transform"))
         viewport = {"cssWidth": width_px, "cssHeight": height_px, "dpr": device_scale_factor,
                     "rasterWidth": width_px*device_scale_factor, "rasterHeight": height_px*device_scale_factor}
-        proof = {"schema": PROOF_SCHEMA, "probeVersion": PROBE_VERSION, "complete": False,
+        proof = {"schema": PROOF_SCHEMA, "probeVersion": probe_version, "complete": False,
                  "paintDomain": "captured-viewport/v1",
                  "canonicalSvgDigest": manifest["canonicalSvgDigest"], "treeDerivativeDigest": manifest["treeDerivativeDigest"],
                  "wrapperDigest": wrapper_digest or sha256_prefixed(source_html.encode("utf-8")),
@@ -837,6 +861,10 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
             channels=image.convert("RGB").split()
             return ImageChops.lighter(ImageChops.lighter(channels[0],channels[1]),channels[2]).point(lambda value:255 if value else 0)
 
+        def contribution_rgb(image):
+            # Original contribution only: v1 is exact nonzero, v2 ignores one LSB.
+            return _rgb_contribution(image,tolerance)
+
         try:
             for target in _targets(manifest):
                 record=dict(target,complete=False,paintRetained=False,unresolvedRanges=[])
@@ -871,7 +899,7 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
                 if target["kind"]=="primitive":
                     record["jointPrimitiveFootprint"]=_mask_record(full_alpha.point(lambda value:255 if value else 0),full_alpha)
                     record["regionRule"]="canonical-canvas-pixel-center-inclusive/v1"
-                original_contribution=ImageChops.multiply(nonzero_rgb(ImageChops.difference(original,planes["current-absent"].convert("RGB"))),footprint)
+                original_contribution=ImageChops.multiply(contribution_rgb(ImageChops.difference(original,planes["current-absent"].convert("RGB"))),footprint)
                 record["originalContribution"]=_mask_record(original_contribution,alpha)
                 glyphs_complete=True
                 if target["kind"]=="glyph-range":
@@ -892,7 +920,7 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
                         cluster_alpha=cluster_planes["alpha"].getchannel("A")
                         mask=cluster_alpha.point(lambda value:255 if value else 0)
                         response=ImageChops.multiply(nonzero_rgb(ImageChops.difference(cluster_planes["reference-white"],cluster_planes["reference-black"])),mask)
-                        contribution=ImageChops.multiply(nonzero_rgb(ImageChops.difference(original,cluster_planes["current-absent"].convert("RGB"))),mask)
+                        contribution=ImageChops.multiply(contribution_rgb(ImageChops.difference(original,cluster_planes["current-absent"].convert("RGB"))),mask)
                         demanded=bool(cluster["text"].strip())
                         complete=not demanded or bool(mask.getbbox()) and bool(response.getbbox()) and bool(contribution.getbbox())
                         glyphs_complete=glyphs_complete and complete
@@ -906,9 +934,13 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
                 appearance=ImageChops.multiply(nonzero_rgb(ImageChops.difference(original,planes["reference-original"].convert("RGB"))),footprint)
                 owner_alpha=planes["owned-alpha"].getchannel("A")
                 if target["kind"] == "primitive":
+                    # The exact source-over witness explains compositing rounding
+                    # itself, so it keeps the exact (v1) contribution in every revision.
+                    exact_contribution = original_contribution if not tolerance else ImageChops.multiply(
+                        nonzero_rgb(ImageChops.difference(original,planes["current-absent"].convert("RGB"))),footprint)
                     source_over = _source_over_original_color(
                         planes["alpha"], planes["current-absent"], original, appearance,
-                        expected, current, owner_alpha, original_contribution)
+                        expected, current, owner_alpha, exact_contribution)
                     if source_over.getbbox():
                         record["sourceOverOriginalColor"] = {
                             "rule": "native-rgba-exact-source-over/v1", **_mask_record(source_over, alpha)}
@@ -992,9 +1024,10 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
                     reference_original = images["reference-original"].convert("RGB")
                     altered = ImageChops.lighter(altered, ImageChops.multiply(nonzero_rgb(ImageChops.difference(original, reference_original)), footprint))
                     absent = images["current-absent"].convert("RGB")
-                    contribution = ImageChops.multiply(nonzero_rgb(ImageChops.difference(original, absent)), footprint)
+                    contribution = ImageChops.multiply(contribution_rgb(ImageChops.difference(original, absent)), footprint)
                     pair_evidence[request["id"]] = {
                         **request, "complete": True, "canvasMatrix": pair_matrix,
+                        **({"contributionTolerance": tolerance} if tolerance else {}),
                         "deviceScaleFactor": device_scale_factor, "nativeAlpha": native_alpha,
                         "footprint": footprint, "originalContribution": contribution, "altered": altered,
                         "expectedResponse": expected, "currentResponse": current,
@@ -1016,7 +1049,7 @@ def collect_chart_paint_proof(*, command, manifest, source_html, final_png, metr
                     current=ImageChops.subtract(images["current-white"].convert("RGB"),images["current-black"].convert("RGB"))
                     altered=ImageChops.multiply(nonzero_rgb(ImageChops.difference(expected,current)),native_footprint)
                     altered=ImageChops.lighter(altered,ImageChops.multiply(nonzero_rgb(ImageChops.difference(original,images["reference-original"].convert("RGB"))),native_footprint))
-                    contribution=ImageChops.multiply(nonzero_rgb(ImageChops.difference(original,images["current-absent"].convert("RGB"))),native_footprint)
+                    contribution=ImageChops.multiply(contribution_rgb(ImageChops.difference(original,images["current-absent"].convert("RGB"))),native_footprint)
                     joint_evidence[equivalent["id"]]={"complete":True,"memberTargetIds":[member["targetId"] for member in equivalent["members"]],"footprint":native_footprint,
                         "originalContribution":contribution,"retained":ImageChops.subtract(native_footprint,altered),"altered":altered}
                     member_boundaries=[]

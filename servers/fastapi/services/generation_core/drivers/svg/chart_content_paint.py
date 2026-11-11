@@ -28,6 +28,10 @@ from utils.hashing import canonical_json_bytes, sha256_prefixed
 _KEY = "nativeChartPaintProof"
 _SCHEMA = "svg-native-chart-paint-proof/v1"
 _PROBE = "svg-chart-native-alpha-dual-paint/v1"
+_PROBE_V2 = "svg-chart-native-alpha-dual-paint/v2"
+#: Per-channel original-contribution tolerance of each probe revision: v2 treats
+#: one LSB as compositing quantization; v1 stays exact.
+_CONTRIBUTION_TOLERANCE = {_PROBE: 0, _PROBE_V2: 1}
 _HASH = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _QID = re.compile(r"svg-\d+\Z")
 _PARTS = ("retained", "altered", "ownedOverlap", "quantizedAtCapture", "unproven")
@@ -187,8 +191,10 @@ def _native_projection(capture, metrics, viewport):
 
 def _native_composition(chart, graph, proof, records, projection):
     """Independently partition source-bound finite native composition witnesses."""
-    from utils.slide_capture_chart_support import boundary_mask, _strip
+    from utils.slide_capture_chart_support import boundary_mask, _strip, rgb_contribution
 
+    # validate_chart_content_paint admitted the proof revision before this point.
+    tolerance = _CONTRIBUTION_TOLERANCE[proof.get("probeVersion", _PROBE)]
     carrier = graph.get("nativeComposition")
     if carrier is None:
         return {}
@@ -387,8 +393,8 @@ def _native_composition(chart, graph, proof, records, projection):
             bands = rgb.split()
             return ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2]).point(lambda value: 255 if value else 0)
 
-        original = ImageChops.multiply(nonzero_rgb(ImageChops.difference(
-            decoded_planes["currentOriginal"], decoded_planes["currentAbsent"])), pair["footprint"])
+        original = ImageChops.multiply(rgb_contribution(ImageChops.difference(
+            decoded_planes["currentOriginal"], decoded_planes["currentAbsent"]), tolerance), pair["footprint"])
         altered = ImageChops.multiply(ImageChops.lighter(
             nonzero_rgb(ImageChops.difference(decoded_planes["expectedResponse"], decoded_planes["currentResponse"])),
             nonzero_rgb(ImageChops.difference(decoded_planes["currentOriginal"], decoded_planes["referenceOriginal"]))), pair["footprint"])
@@ -1403,8 +1409,12 @@ def validate_chart_content_paint(manifest, quality, *, capture=None) -> dict:
         _require(isinstance(metrics, dict), "metrics_missing")
         canonical_json_bytes(metrics)
         proof = metrics.get(_KEY)
+        # The manifest selects the probe revision (absent: v1); the proof must be that revision.
+        selected_probe = manifest.get("paintProbe", _PROBE)
+        _require(selected_probe in (_PROBE, _PROBE_V2) and ("paintProbe" not in manifest or selected_probe != _PROBE),
+                 "manifest_probe_invalid")
         _require(isinstance(proof, dict) and proof.get("schema") == _SCHEMA
-                 and proof.get("probeVersion") == _PROBE, "proof_schema_invalid")
+                 and proof.get("probeVersion") == selected_probe, "proof_schema_invalid")
         _require(proof.get("paintDomain") == "captured-viewport/v1", "paint_domain_unproven")
         _require(proof.get("complete") is True, "proof_incomplete")
         _require(proof.get("paintRetained") is True, "proof_paint_not_retained")
