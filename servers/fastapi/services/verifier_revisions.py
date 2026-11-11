@@ -888,6 +888,12 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # run probe v1 byte-for-byte and the validator binds each proof to its selected
         # revision. Stored evidence and every unpinned path are unchanged.
         "398c4065f4cc135417a49ff0e9d71f834820a850f4d0818e019d1ed4f20978dc": "svg-partial-recovery-code/1",
+        # 2026-11-12: integration of the master-pin option A cleanup with V5 chart paint
+        # probe v2. The cleanup removed the authored master-pin admission validator and its
+        # staging key from presentation_generation_pipeline/_staging; the validator returned
+        # immediately for svg and the key was never written for svg, so svg behaviour and
+        # output are unchanged.
+        "9bdc6aa2df622724cf6fd63aa939fe1f71eadff3dc38084802fc385b1d7997c2": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1099,6 +1105,12 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # run probe v1 byte-for-byte and the validator binds each proof to its selected
         # revision. Stored evidence and every unpinned path are unchanged.
         "cebc0c8d0f04d0b6b3fd8041550a10c4fc749e6d6fdd311b754ad23db71a598e": "svg-page-render-code/1",
+        # 2026-11-12: integration of the master-pin option A cleanup with V5 chart paint
+        # probe v2. The cleanup removed the authored master-pin admission validator and its
+        # staging key from presentation_generation_pipeline/_staging; the validator returned
+        # immediately for svg and the key was never written for svg, so svg behaviour and
+        # output are unchanged.
+        "efe622331af9620a7dbe349c8409ac3ce80aa56c2b2b5190f54262b6e189108f": "svg-page-render-code/1",
     }),
 )
 
