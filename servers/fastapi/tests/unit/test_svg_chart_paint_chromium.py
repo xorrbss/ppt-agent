@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from services.svg_contract import source_digest
+from tests.support.windows_symbol_font import requires_windows_symbol_font
 from services.svg_renderer import svg_preview_html
 from utils import slide_capture
 from utils.renderer_isolation import admit_static_output_html
@@ -391,6 +392,7 @@ def test_actual_builder_native_composition_examples(example, tmp_path):
     validate_chart_paint_binding(finalized, png, prepared, wrapper_html=wrapper, width_px=width, height_px=height)
 
 
+@requires_windows_symbol_font
 def test_authorized_font_fallback_preserves_canonical_owned_text_ranges():
     from services.svg_renderer import materialize_trusted_svg_fonts
     from utils.renderer_isolation import admit_authored_html
