@@ -200,7 +200,6 @@ class PresentationGenerationOperationHandler:
         from services.presentation_generation_pipeline import (
             _request_from_durable_payload,
             _validate_authored_exact_admission,
-            _validate_authored_master_pin_admission,
             generate_presentation_handler,
         )
 
@@ -311,7 +310,6 @@ class PresentationGenerationOperationHandler:
                     )
                     request._quality_receipt_v3_durability_profile = "public"
                     _validate_authored_exact_admission(request)
-                    await _validate_authored_master_pin_admission(request)
                     await generate_presentation_handler(
                         request,
                         job.presentation_id,

@@ -361,41 +361,6 @@ async def test_all_failed_slides_publish_nothing(tmp_path, monkeypatch):
 
 
 @async_test
-async def test_pinned_master_deck_is_rejected_before_any_publish(
-    tmp_path, monkeypatch
-):
-    engine = await _engine(tmp_path / "batch-pinned.sqlite")
-    async with AsyncSession(engine, expire_on_commit=False) as session:
-        presentation = await _seed_deck(
-            session,
-            2,
-            theme={
-                "style": "default",
-                "authored_vnext": {
-                    "schemaVersion": "legacy-authored-vnext-projection/v1",
-                    "masterPin": {"masterId": "master:company"},
-                },
-            },
-        )
-        revision_calls = _install_publishers(
-            monkeypatch, session, failing_indexes=frozenset()
-        )
-        monkeypatch.setattr(
-            handler_module, "async_session_maker", _SessionFactory(session)
-        )
-        claim = _claim(presentation.id, [{"slide_index": 0, "preview_task_id": "t0"}])
-
-        with pytest.raises(
-            NonRetryableWorkspaceOperationError,
-            match="authored_batch_remake_master_pinned_unsupported",
-        ):
-            await WorkspaceBatchRemakeOperationHandler().execute(_context(claim))
-
-        assert revision_calls == []
-    await engine.dispose()
-
-
-@async_test
 async def test_stale_expected_revision_is_reported_without_publishing(
     tmp_path, monkeypatch
 ):

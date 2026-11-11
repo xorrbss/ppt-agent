@@ -179,21 +179,12 @@ def request_canvas_contract(request: Any) -> CanvasContract:
         request._authored_canvas = metadata.canvas_contract()
         return request._authored_canvas
     generic_metadata = canvas_metadata_for_aspect_ratio(request.aspect_ratio)
-    master_contract = getattr(request, "_authored_master_contract", None)
-    master_canvas = getattr(master_contract, "canvas", None)
-    expected_metadata = (
-        _canvas_metadata_from_contract(request.aspect_ratio, master_canvas)
-        if master_canvas is not None
-        else generic_metadata
-    )
+    expected_metadata = generic_metadata
     pinned = getattr(request, "_authored_canvas", None)
     if pinned is not None:
         pinned_metadata = _canvas_metadata_from_contract(request.aspect_ratio, pinned)
-        master_identity = (
-            getattr(request, "master_pin", None) is not None
-            or getattr(request, "_authored_master_pin", None) is not None
-        )
-        if (master_canvas is not None or not master_identity) and (
+        master_identity = getattr(request, "master_pin", None) is not None
+        if not master_identity and (
             pinned_metadata.canvas_contract() != expected_metadata.canvas_contract()
         ):
             raise ValueError("authored_canvas_request_mismatch")
@@ -383,7 +374,6 @@ def validate_authored_canvas_admission(request: Any, *, style_id: str) -> None:
         request.source_mode == "source_content_restyle"
         and str(request.template or "").strip().lower() == "authored"
         and request.master_pin is None
-        and getattr(request, "_authored_master_pin", None) is None
         and request.generation_mode in {"auto", "free-design"}
         and request.generation_engine in {None, "authored"}
     )
@@ -402,7 +392,6 @@ def validate_authored_canvas_admission(request: Any, *, style_id: str) -> None:
         str(request.template or "").strip().lower() != "authored"
         or request.aspect_ratio not in supported_aspect_ratios_for_style(style_id)
         or request.master_pin is not None
-        or getattr(request, "_authored_master_pin", None) is not None
         or request.source_mode is not None
         or request.generation_mode not in {"auto", "free-design"}
         or request.generation_engine not in {None, "authored"}

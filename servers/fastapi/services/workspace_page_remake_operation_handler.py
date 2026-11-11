@@ -75,17 +75,6 @@ class WorkspacePageRemakeOperationHandler:
                     "stale_presentation_revision",
                     detail={"current_revision": int(revision)},
                 )
-            theme = presentation.theme if isinstance(presentation.theme, dict) else {}
-            projection = theme.get("authored_vnext")
-            pinned_body_only = isinstance(projection, Mapping) and isinstance(
-                projection.get("masterPin"), Mapping
-            )
-            if pinned_body_only:
-                # A master-pinned body regeneration was authored-only; the
-                # authored remake was removed with the authored pipeline.
-                raise NonRetryableWorkspaceOperationError(
-                    "authored_page_remake_unsupported_presentation"
-                )
             if master_pin is not None:
                 raise NonRetryableWorkspaceOperationError(
                     "authored_vnext_regenerate_body_contract_invalid"

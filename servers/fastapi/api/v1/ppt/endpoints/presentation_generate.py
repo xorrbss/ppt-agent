@@ -47,7 +47,6 @@ from services.presentation_generation_pipeline import (  # noqa: F401 - re-expor
     _publish_staged_presentation,
     _request_from_durable_payload,
     _validate_authored_exact_admission,
-    _validate_authored_master_pin_admission,
     check_if_api_request_is_valid,
     generate_presentation_handler,
     queue_presentation_generation,

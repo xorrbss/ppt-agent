@@ -15,7 +15,7 @@ from services.svg_authoring_profile import (
     INTERNAL_SVG_AUTHORING_PROFILE_KEY, request_authoring_profile,
     validate_authoring_profile, validate_profile_agreement,
 )
-from models.authored_vnext.deck import AuthoredCompositionPin, MasterDigestPin
+from models.authored_vnext.deck import AuthoredCompositionPin
 from models.sql.async_presentation_generation_status import AsyncPresentationGenerationTaskModel
 from models.sql.image_asset import ImageAsset
 from models.sql.presentation import PresentationModel
@@ -189,10 +189,6 @@ def _durable_request_payload(
             request._authored_composition_pin.model_dump(
                 mode="json", by_alias=True
             )
-        )
-    if request._authored_master_pin is not None:
-        payload[INTERNAL_RESOLVED_MASTER_PIN_KEY] = (
-            request._authored_master_pin.model_dump(mode="json", by_alias=True)
         )
     if request._authored_style_snapshot is not None:
         payload[INTERNAL_STYLE_SNAPSHOT_KEY] = _durable_style_snapshot(
@@ -368,7 +364,9 @@ def _request_from_durable_payload(payload: dict) -> GeneratePresentationRequest:
     authoring_profile = validate_authoring_profile(values.pop(INTERNAL_SVG_AUTHORING_PROFILE_KEY, None))
     snapshot_id = values.pop(INTERNAL_EXACT_SNAPSHOT_KEY, None)
     composition_payload = values.pop(INTERNAL_COMPOSITION_PIN_KEY, None)
-    resolved_master_payload = values.pop(INTERNAL_RESOLVED_MASTER_PIN_KEY, None)
+    # Payloads staged before the authored removal may still carry the resolved
+    # authored master pin; nothing reads it any more, so it is dropped.
+    values.pop(INTERNAL_RESOLVED_MASTER_PIN_KEY, None)
     style_snapshot_payload = values.pop(INTERNAL_STYLE_SNAPSHOT_KEY, None)
     svg_style_snapshot = values.pop("_internal_svg_style_snapshot", None)
     svg_source_binding = values.pop("_internal_svg_source_binding", None)
@@ -430,10 +428,6 @@ def _request_from_durable_payload(payload: dict) -> GeneratePresentationRequest:
     if composition_payload is not None:
         request._authored_composition_pin = AuthoredCompositionPin.model_validate(
             composition_payload
-        )
-    if resolved_master_payload is not None:
-        request._authored_master_pin = MasterDigestPin.model_validate(
-            resolved_master_payload
         )
     if style_snapshot_payload is not None:
         request._authored_style_snapshot = AuthoredStyle(**style_snapshot_payload)

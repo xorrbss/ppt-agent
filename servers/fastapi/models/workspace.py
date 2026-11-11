@@ -21,7 +21,6 @@ from pydantic import (
     model_validator,
 )
 
-from models.generate_presentation_request import AuthoredMasterPinInput
 from models.workspace_security_keys import (
     _SENSITIVE_WORKSPACE_KEYS as _SENSITIVE_WORKSPACE_KEYS,
     _reject_sensitive_workspace_keys as _reject_sensitive_workspace_keys,
@@ -277,23 +276,6 @@ class WorkspaceAuthoredStyleIntent(BaseModel):
         return self
 
 
-class WorkspaceMasterIntent(BaseModel):
-    """Explicit master selection; clear is distinct from keep-with-no-input."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    intent: Literal["keep", "set", "clear"]
-    pin: Optional[AuthoredMasterPinInput] = None
-
-    @model_validator(mode="after")
-    def validate_intent_payload(self) -> "WorkspaceMasterIntent":
-        if self.intent == "set" and self.pin is None:
-            raise ValueError("pin is required when master intent is set")
-        if self.intent != "set" and self.pin is not None:
-            raise ValueError("pin is only allowed when master intent is set")
-        return self
-
-
 class WorkspaceTemplateApplicationRequest(BaseModel):
     """Explicit confirmation contract for an AI-authored design change."""
 
@@ -302,19 +284,12 @@ class WorkspaceTemplateApplicationRequest(BaseModel):
     source_revision: int = Field(ge=0)
     prompt: str = Field(min_length=1, max_length=100_000)
     authored_style: WorkspaceAuthoredStyleIntent = Field(alias="authoredStyle")
-    master: WorkspaceMasterIntent = Field(
-        default_factory=lambda: WorkspaceMasterIntent(intent="keep")
-    )
     vision_qa: bool = Field(default=False, alias="visionQa")
 
     @model_validator(mode="before")
     @classmethod
     def normalize_legacy_authored_style(cls, value: Any) -> Any:
-        """Treat the shipped string field as an explicit style-set request.
-
-        Omitted master intentionally normalizes to ``keep`` so an older
-        template-only client can never clear an existing master implicitly.
-        """
+        """Treat the shipped string field as an explicit style-set request."""
 
         if not isinstance(value, dict):
             return value

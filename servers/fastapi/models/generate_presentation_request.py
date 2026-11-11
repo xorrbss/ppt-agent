@@ -157,9 +157,6 @@ class GeneratePresentationRequest(BaseModel):
     _common_header_reduced: bool = PrivateAttr(default=False)
     _common_header_cover_defaulted: bool = PrivateAttr(default=False)
     _authored_exact_snapshot_id: Optional[str] = PrivateAttr(default=None)
-    _authored_master_pin: Any = PrivateAttr(default=None)
-    _authored_master_contract: Any = PrivateAttr(default=None)
-    _authored_master_resolution: Any = PrivateAttr(default=None)
     _authored_composition_pin: Any = PrivateAttr(default=None)
     _authored_style_snapshot: Any = PrivateAttr(default=None)
     _authored_deck_metadata: Any = PrivateAttr(default=None)
@@ -416,8 +413,10 @@ class GeneratePresentationRequest(BaseModel):
         default=None,
         alias="masterPin",
         description=(
-            "Authored mode only: immutable published master identity. The server "
-            "resolves layout/font manifest digests after validating the published head."
+            "Company standard: immutable published master identity "
+            "({masterId, revision, digest}). The server validates the published head "
+            "and projects its palette, fonts and brand furniture into the svg style. "
+            "Mutually exclusive with svgTemplatePin and a design reference."
         ),
     )
 

@@ -759,12 +759,6 @@ class SqlPublicV2Orchestrator:
                 from services.svg_authoring_profile import seal_new_quality_recovery_plan
                 seal_new_quality_recovery_plan(internal_request, slide_count)
             try:
-                if internal_request.master_pin is not None:
-                    from services.presentation_generation_pipeline import (
-                        _validate_authored_master_pin_admission,
-                    )
-
-                    await _validate_authored_master_pin_admission(internal_request)
                 validate_authored_canvas_admission(
                     internal_request,
                     style_id=resolve_canvas_style_id(internal_request),

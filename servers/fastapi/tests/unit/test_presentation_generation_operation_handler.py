@@ -1041,24 +1041,6 @@ class _PipelineContext:
         return True
 
 
-def test_authored_master_admission_allows_unpinned_full_canvas():
-    from services import presentation_generation_pipeline as endpoint
-
-    request = GeneratePresentationRequest(
-        content="Masterless authored deck",
-        strategy="authored",
-        template="authored",
-        authored_style="default",
-    )
-
-    asyncio.run(endpoint._validate_authored_master_pin_admission(request))
-
-    assert request.master_pin is None
-    assert request._authored_master_pin is None
-    assert request._authored_master_resolution is None
-    assert request._authored_composition_pin is None
-
-
 @pytest.mark.parametrize("failure_mode", (None, "returned", "raised", "projection"))
 def test_default_pipeline_merges_published_artifact_metadata(
     tmp_path: Path, monkeypatch, failure_mode
@@ -1103,15 +1085,6 @@ async def _default_pipeline_merges_publication_result(
         )
         monkeypatch.setattr(
             endpoint, "_validate_authored_exact_admission", lambda _request: None
-        )
-
-        async def preserve_unpinned_request(_request):
-            return None
-
-        monkeypatch.setattr(
-            endpoint,
-            "_validate_authored_master_pin_admission",
-            preserve_unpinned_request,
         )
 
         async def fake_generation_handler(
@@ -1308,14 +1281,10 @@ async def _staged_authored_job_fails_on_dispatch(
         def observed_exact_validation(_request):
             calls.append("exact")
 
-        async def resolve_master_pin(_request):
-            calls.append("master")
-
         async def fake_generation_handler(*_args, **_kwargs):
             calls.append("generate")
 
         monkeypatch.setattr(endpoint, "_validate_authored_exact_admission", observed_exact_validation)
-        monkeypatch.setattr(endpoint, "_validate_authored_master_pin_admission", resolve_master_pin)
         monkeypatch.setattr(endpoint, "generate_presentation_handler", fake_generation_handler)
         claim = WorkspaceOperationClaim(
             operation_id=operation_id,
@@ -1343,7 +1312,7 @@ async def _staged_authored_job_fails_on_dispatch(
             reset_current_owner_id(owner_token)
 
         assert raised.value.code == "authored_strategy_removed"
-        # Nothing authored-specific ran: no style, master or generation work.
+        # Nothing authored-specific ran: no style or generation work.
         assert calls == []
         from services.workspace_error_registry import resolve_workspace_error
 

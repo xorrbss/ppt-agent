@@ -1205,7 +1205,6 @@ async def _submit_source_restyle(
     monkeypatch.setattr("services.public_v2_orchestrator.claim_reference_snapshots", nothing)
     monkeypatch.setattr("services.public_v2_orchestrator.append_operation_event", nothing)
     monkeypatch.setattr("services.public_v2_orchestrator.wake_workspace_operation_runner", lambda: None)
-    monkeypatch.setattr("services.presentation_generation_pipeline._validate_authored_master_pin_admission", nothing)
     monkeypatch.setattr(
         "services.public_generation_slide_count.admit_source_content_request",
         admit_with_owner,

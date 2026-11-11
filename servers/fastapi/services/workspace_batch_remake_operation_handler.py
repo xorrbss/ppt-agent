@@ -49,7 +49,6 @@ _LEASE_BASE_SECONDS = 300
 _LEASE_PER_PAGE_SECONDS = 240
 
 _REQUEST_INVALID = "authored_batch_remake_request_invalid"
-_MASTER_PINNED = "authored_batch_remake_master_pinned_unsupported"
 _ALL_FAILED = "authored_batch_remake_all_slides_failed"
 
 
@@ -154,17 +153,6 @@ class WorkspaceBatchRemakeOperationHandler:
                         "stale_presentation_revision",
                         detail={"current_revision": int(revision)},
                     )
-                theme = (
-                    presentation.theme if isinstance(presentation.theme, dict) else {}
-                )
-                authored_projection = theme.get("authored_vnext")
-                if isinstance(authored_projection, Mapping) and authored_projection.get(
-                    "masterPin"
-                ) is not None:
-                    # A pinned master advances the deck revision per page, so a
-                    # batch cannot share this operation's single revision bump.
-                    raise NonRetryableWorkspaceOperationError(_MASTER_PINNED)
-
                 safe_result, published_revision = await self._publish_batch(
                     context, session, previews, int(revision)
                 )

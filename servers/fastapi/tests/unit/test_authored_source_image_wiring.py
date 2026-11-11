@@ -82,7 +82,6 @@ def _style(illustration_prompt="flat vector"):
 def _request(**overrides):
     request = SimpleNamespace(files=None)
     request._reference_snapshots = ()
-    request._authored_master_resolution = None
     # Matches ``GeneratePresentationRequest``'s private-attribute default.
     request._source_content_authored_reflow = False
     for key, value in overrides.items():
@@ -242,7 +241,6 @@ def test_master_owned_decks_keep_body_source_images(monkeypatch, tmp_path):
         seam.collect_source_image_candidates(
             _request(
                 files=["/tmp/deck.pptx"],
-                _authored_master_resolution=SimpleNamespace(owner_id=7),
             ),
             _style(),
             uuid.uuid4(),

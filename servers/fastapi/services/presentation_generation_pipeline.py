@@ -79,23 +79,8 @@ from services.authored_checkpoint_errors import AuthoredStageError
 from services.authored_generation_observability import (
     log_authored_generation_observation,
 )
-from services.authored_vnext.generation.errors import (
-    GenerationNotFoundError as AuthoredVNextGenerationNotFoundError,
-    GenerationPipelineError as AuthoredVNextGenerationPipelineError,
-)
-from services.authored_vnext.generation.effective_style import (
-    materialize_authored_composition,
-    resolve_authored_composition,
-)
-from services.authored_vnext.generation.legacy_pin import (
-    ResolvedLegacyMasterPin,
-    generation_repository_for_owner,
-    resolve_legacy_master_pin,
-)
 from services.authored_vnext.generation.scene_compiler import SceneTextFitError
-from services.authored_vnext.master.digests import canonical_digest
 from services.authored_canvas import (
-    canvas_metadata_for_aspect_ratio,
     merge_presentation_canvas,
     presentation_canvas_metadata,
     request_canvas_contract, request_canvas_metadata,
@@ -193,7 +178,6 @@ from utils.authored_styles import (
     resolve_authored_style,
 )
 from utils.document_context import build_document_context
-from utils.env_settings.authored_vnext import is_authored_vnext_master_enabled
 from utils.get_env import get_authored_resume_max_attempts_env
 from utils.get_env_programme import is_authored_content_brief_enabled
 from services.public_operation_deadline_scope import remaining_public_operation_seconds
@@ -265,64 +249,6 @@ def _validate_authored_exact_admission(request: GeneratePresentationRequest) -> 
         resolve_authored_style(request.authored_style)
     except AuthoredExactReconstructionUnavailableError as error:
         raise _authored_exact_admission_exception(error) from error
-
-
-async def _validate_authored_master_pin_admission(request: GeneratePresentationRequest) -> None:
-    """Resolve a company-standard pin only when authored generation requests one."""
-    if resolve_generation_strategy(request) == "svg":
-        return
-    if request.template != AUTHORED_TEMPLATE:
-        if request.master_pin is not None:
-            raise HTTPException(status_code=400, detail="generation_strategy_conflict")
-        return
-    if request.master_pin is None and request._authored_master_pin is None and request._authored_composition_pin is None:
-        return
-    if not is_authored_vnext_master_enabled():
-        raise HTTPException(status_code=404, detail="authored_vnext_master_disabled")
-    owner_id = get_current_owner_id()
-    if owner_id is None:
-        raise HTTPException(status_code=401, detail="authored_vnext_owner_required")
-    if request._authored_master_pin is not None and request._authored_composition_pin is not None:
-        frozen_pin = request._authored_master_pin
-        composition_pin = request._authored_composition_pin
-        if frozen_pin is None or composition_pin is None:
-            raise HTTPException(status_code=409, detail="authored_vnext_composition_checkpoint_missing")
-        try:
-            repository = generation_repository_for_owner(owner_id)
-            master = await asyncio.to_thread(repository.get_master, frozen_pin.master_id, frozen_pin.master_revision)
-            font_digest = master.contract.font_manifest.digest
-            layout_digest = canonical_digest(master.contract.layouts.model_dump(mode="json", by_alias=True))
-            if (master.status != "published" or master.digest != frozen_pin.master_digest or layout_digest != frozen_pin.layout_registry_digest or font_digest != frozen_pin.font_manifest_digest or composition_pin.master_digest != frozen_pin.master_digest):
-                raise ValueError("frozen authored design checkpoint mismatch")
-            materialize_authored_composition(master.contract, composition_pin)
-        except AuthoredVNextGenerationNotFoundError as error:
-            exception = HTTPException(status_code=404, detail="authored_vnext_generation_not_found")
-            exception.code = "authored_vnext_generation_not_found"
-            exception.retryable = False
-            raise exception from error
-        except ValueError as error:
-            exception = HTTPException(status_code=409, detail="authored_vnext_stale_master")
-            exception.code = "authored_vnext_stale_master"
-            exception.retryable = False
-            raise exception from error
-        request._authored_master_contract = master.contract
-        request._authored_master_resolution = ResolvedLegacyMasterPin(owner_id=owner_id, pin=frozen_pin, contract=master.contract)
-        return
-    try:
-        resolved = await asyncio.to_thread(resolve_legacy_master_pin, owner_id=owner_id, requested=request.master_pin)
-    except AuthoredVNextGenerationPipelineError as error:
-        status_code = 404 if isinstance(error, AuthoredVNextGenerationNotFoundError) else 409
-        exception = HTTPException(status_code=status_code, detail=error.code)
-        exception.code = error.code
-        exception.retryable = False
-        raise exception from error
-    request._authored_master_pin = resolved.pin
-    request._authored_master_contract = resolved.contract
-    request._authored_master_resolution = resolved
-    style = resolve_authored_style(request.authored_style)
-    request._authored_style_snapshot = style
-    composition, _ = resolve_authored_composition(resolved.contract, style=style if request.authored_style is not None else None, visual_direction=getattr(resolved, "visual_direction", None), metadata=request._authored_deck_metadata)
-    request._authored_composition_pin = composition
 
 
 def template_outline_sections(request: object) -> bool:
@@ -589,7 +515,6 @@ async def check_if_api_request_is_valid(
             raise HTTPException(status_code=422, detail=str(error)) from error
         raise
     _validate_authored_exact_admission(request)
-    await _validate_authored_master_pin_admission(request)
     await _admit_source_content_generation(request, sql_session)
     if request.source_mode == SOURCE_CONTENT_RESTYLE_MODE:
         await _admit_source_content_reference_snapshot(request, sql_session)
@@ -940,8 +865,6 @@ async def generate_presentation_handler(
 
             restore_source_restyle_route(request, generation_job.request_payload)
         # A retry must never trust a manifest object cached by another process.
-        # Re-resolve owner scope and the immutable pin before any authoring work.
-        await _validate_authored_master_pin_admission(request)
         await _admit_source_content_generation(request, sql_session)
         if request.source_mode == SOURCE_CONTENT_RESTYLE_MODE:
             await _admit_source_content_reference_snapshot(request, sql_session)
@@ -1565,7 +1488,6 @@ async def run_generation_job(
             # exact preset may have changed after admission; it must become a
             # safe, explicit task error instead of falling back during authoring.
             _validate_authored_exact_admission(request)
-            await _validate_authored_master_pin_admission(request)
             await generate_presentation_handler(
                 request,
                 job.presentation_id,
@@ -2330,14 +2252,6 @@ async def queue_presentation_generation(
         planned_count = source_count if source_count is not None else (
             len(request.slides_markdown) if request.slides_markdown else request.n_slides)
         seal_new_quality_recovery_plan(request, planned_count)
-    # Freeze the effective company standard, hidden rule snapshot, authored
-    # template and style digest before the idempotency signature is computed.
-    # This is read-only admission and mints no deck/operation identity.
-    if request.template.lower() == AUTHORED_TEMPLATE and (
-        request.master_pin is not None
-        or request.source_mode == SOURCE_CONTENT_RESTYLE_MODE
-    ):
-        await _validate_authored_master_pin_admission(request)
     if request.source_mode in {SOURCE_CONTENT_RESTYLE_MODE, "raster_reconstruction"}:
         await _admit_source_content_generation(request, sql_session)
         if request.source_mode == SOURCE_CONTENT_RESTYLE_MODE:
@@ -2523,22 +2437,6 @@ async def queue_presentation_generation(
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
             resolved_canvas = request_canvas_metadata(request)
-            generic_landscape_canvas = canvas_metadata_for_aspect_ratio(
-                "16:9"
-            ).model_dump(mode="json", by_alias=True)
-            can_freeze_resolved_master_canvas = (
-                admitted_presentation.lifecycle_status
-                == PRESENTATION_LIFECYCLE_STAGING
-                and request.aspect_ratio == "16:9"
-                and getattr(request, "_authored_master_contract", None) is not None
-                and persisted_canvas == generic_landscape_canvas
-            )
-            if persisted_canvas != resolved_canvas and can_freeze_resolved_master_canvas:
-                admitted_presentation.theme = merge_presentation_canvas(
-                    admitted_presentation.theme,
-                    resolved_canvas,
-                )
-                persisted_canvas = resolved_canvas
             if persisted_canvas != resolved_canvas:
                 raise HTTPException(
                     status_code=409, detail="authored_canvas_request_mismatch"
