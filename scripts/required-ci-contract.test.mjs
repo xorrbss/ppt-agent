@@ -1406,3 +1406,32 @@ test("the workspace E2E runner prints every nested cleanup error and cause", asy
   assert.match(text, /\n {4}Error: Post-restore byte verification failed/u);
   assert.match(text, /\n {2}Error: child did not exit/u);
 });
+
+test("the workspace E2E runner treats a group of only zombies as stopped", async () => {
+  const { linuxProcessGroupHasLiveMember, parseLinuxProcessStatGroup } =
+    await import(
+      new URL("../servers/nextjs/scripts/run-workspace-e2e.mjs", import.meta.url)
+    );
+  assert.deepEqual(
+    parseLinuxProcessStatGroup("653 (Cypress: Config) Z 1 639 639 0 -1"),
+    { state: "Z", processGroupId: 639 },
+  );
+  const stats = {
+    1: "1 (sleep) S 0 1 1 0 -1",
+    653: "653 (Cypress) Z 1 639 639 0 -1",
+    1068: "1068 (cat) Z 1 639 639 0 -1",
+    1500: "1500 (next-server) S 1 1479 1479 0 -1",
+  };
+  const probe = {
+    listPids: () => ["self", "1", "653", "1068", "1500", "9999"],
+    readStat: (pid) => {
+      if (!(pid in stats)) {
+        throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      }
+      return stats[pid];
+    },
+  };
+  assert.equal(linuxProcessGroupHasLiveMember(639, probe), false);
+  assert.equal(linuxProcessGroupHasLiveMember(1479, probe), true);
+  assert.equal(linuxProcessGroupHasLiveMember(4242, probe), false);
+});

@@ -6,6 +6,8 @@ import {
   fstatSync,
   fsyncSync,
   openSync,
+  readFileSync,
+  readdirSync,
   writeFileSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -2397,12 +2399,62 @@ function isProcessGroupAlive(processGroupId) {
   }
   try {
     process.kill(-processGroupId, 0);
-    return true;
   } catch (error) {
     if (error?.code === "ESRCH") return false;
     if (error?.code === "EPERM") return true;
     throw error;
   }
+  if (process.platform !== "linux") return true;
+  return linuxProcessGroupHasLiveMember(processGroupId);
+}
+
+// kill(-pgid, 0) also succeeds while a group holds only zombies. Where PID 1
+// never reaps orphans (Bitbucket's build container runs no init), exited
+// grandchildren stay in the group as zombies for good, so a group whose only
+// members are zombies has stopped: they run nothing and hold no files.
+export function parseLinuxProcessStatGroup(rawStat) {
+  const commandEnd = rawStat.lastIndexOf(")");
+  if (commandEnd < 0) {
+    throw new Error(`Could not parse Linux process stat data.`);
+  }
+  // Fields after comm begin with field 3 (state); pgrp is field 5.
+  const fields = rawStat
+    .slice(commandEnd + 1)
+    .trim()
+    .split(/\s+/u);
+  const processGroupId = Number(fields[2]);
+  if (!fields[0] || !Number.isSafeInteger(processGroupId)) {
+    throw new Error(`Linux process stat data has no state or process group.`);
+  }
+  return { state: fields[0], processGroupId };
+}
+
+export function linuxProcessGroupHasLiveMember(
+  processGroupId,
+  {
+    listPids = () => readdirSync("/proc"),
+    readStat = (pid) => readFileSync(`/proc/${pid}/stat`, "utf8"),
+  } = {},
+) {
+  for (const entry of listPids()) {
+    if (!/^\d+$/u.test(entry)) continue;
+    let rawStat;
+    try {
+      rawStat = readStat(entry);
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ESRCH") continue;
+      throw error;
+    }
+    const member = parseLinuxProcessStatGroup(rawStat);
+    if (
+      member.processGroupId === processGroupId &&
+      member.state !== "Z" &&
+      member.state !== "X"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function trackedTreeHasPotentialMembers(record) {
