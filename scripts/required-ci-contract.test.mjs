@@ -140,7 +140,14 @@ test("the svg unit subset is a deterministic, parallel PR and main gate on Bitbu
     pipeline,
     /uv run python scripts\/svg_unit_subset\.py --check\s*\n\s*-\s*\.\.\/\.\.\/\.bitbucket-uv\/bin\/uv run pytest \$\(cat tests\/svg_unit_subset\.txt\) -n 4 --dist loadfile/u,
   );
-  assert.match(pipeline, /name: FastAPI svg unit subset\s*\n\s*size: 2x\s*\n\s*max-time: 30/u);
+  assert.match(pipeline, /name: FastAPI svg unit subset\s*\n\s*size: 2x\s*\n\s*max-time: 45/u);
+  // The build container cannot start Chrome's sandbox and has a 64 MiB /dev/shm:
+  // the step points CHROME_PATH at a CI-only wrapper, never the product launch.
+  const svgStep = stepBody(pipeline, "fastapi-svg-unit-subset");
+  assert.match(
+    svgStep,
+    /exec \/usr\/bin\/google-chrome --no-sandbox --disable-dev-shm-usage "\$@"[\s\S]*export CHROME_PATH=\/usr\/local\/bin\/ci-chrome[\s\S]*svg_unit_subset\.py --check/u,
+  );
   // pytest-xdist is a locked dev dependency, not an ad-hoc install.
   assert.match(pyproject, /"pytest-xdist>=3\.8\.0"/u);
   assert.match(lockfile, /name = "pytest-xdist"\nversion = "3\.8\.0"/u);
