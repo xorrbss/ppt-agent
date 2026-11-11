@@ -138,6 +138,7 @@
     "downloadAttachment": "Download {name}",
     "dropFiles": "Drop files to attach them",
     "pasteImages": "Paste images with Ctrl+V",
+    "notEditable": "This presentation does not support chat editing yet.",
     "uploadFailed": "The file could not be uploaded. Try again.",
     "runType": {
       "presentationGenerate": "Generate presentation",

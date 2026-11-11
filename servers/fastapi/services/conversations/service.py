@@ -224,8 +224,11 @@ async def send_message(
         session, conversation_id
     )
     capability = derive_presentation_capability(presentation)
-    if not capability.can_edit:
+    if presentation.lifecycle_status == PRESENTATION_LIFECYCLE_DELETED:
         raise WorkspaceServiceError("presentation_deleted", status_code=409)
+    if not capability.can_edit:
+        # A live deck whose driver has no chat editing (svg today) is not deleted.
+        raise WorkspaceServiceError("presentation_not_editable", status_code=409)
     operation, duplicate = await create_workspace_command(
         session,
         presentation_id=presentation.id,

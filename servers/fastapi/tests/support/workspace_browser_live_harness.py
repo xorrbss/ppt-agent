@@ -122,7 +122,7 @@ def create_app(database_path: Path | None = None):
         WorkspaceBootstrapRequest,
     )
     from services.database import async_session_maker
-    from services.compatibility_migration.admission import stamp_new_authored_presentation
+    from services.compatibility_migration.admission import stamp_new_svg_presentation
     from services.workspace_operation_handler_registry import (
         NonRetryableWorkspaceOperationError,
         WorkspaceOperationResult,
@@ -325,7 +325,7 @@ def create_app(database_path: Path | None = None):
                         layout={"name": "live-browser"},
                         revision=0,
                     )
-                    stamp_new_authored_presentation(presentation)
+                    stamp_new_svg_presentation(presentation)
                     session.add(presentation)
 
                 async with async_session_maker() as session:

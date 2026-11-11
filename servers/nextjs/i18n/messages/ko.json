@@ -138,6 +138,7 @@
     "downloadAttachment": "{name} 다운로드",
     "dropFiles": "파일을 놓아 첨부하세요",
     "pasteImages": "이미지는 Ctrl+V로 붙여넣을 수 있습니다",
+    "notEditable": "svg 덱은 아직 채팅 편집을 지원하지 않습니다.",
     "uploadFailed": "파일을 업로드하지 못했습니다. 다시 시도해 주세요.",
     "runType": {
       "presentationGenerate": "프레젠테이션 생성",

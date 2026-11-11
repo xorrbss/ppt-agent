@@ -14,12 +14,13 @@ import type {
 } from "../../presentation/conversation/types";
 import { isRecord } from "@/lib/guards";
 import { postWorkspaceOperationAction } from "../../services/api/workspace";
+import { ConversationRequestError } from "../../presentation/conversation/errors";
 import { parseGenerationFailureClass } from "../../presentation/workspace/generationFailure";
 
 const ROOT = "/api/v1/ppt/conversations";
 type RecordValue = Record<string, unknown>;
 
-export class CanonicalConversationTransportError extends Error {
+export class CanonicalConversationTransportError extends ConversationRequestError {
   constructor(
     message: string,
     readonly status: number,
@@ -100,7 +101,8 @@ function timeline(value: unknown): ConversationTimeline {
 }
 function conversation(value: unknown): Conversation {
   const raw = record(value);
-  return { id: text(raw.id, text(raw.conversation_id)), presentationId: text(raw.presentation_id), revision: number(raw.revision) };
+  const capability = record(raw.capability);
+  return { id: text(raw.id, text(raw.conversation_id)), presentationId: text(raw.presentation_id), revision: number(raw.revision), ...(typeof capability.can_edit === "boolean" ? { canEdit: capability.can_edit } : {}) };
 }
 function contextWire(value: SendConversationMessageRequest["context"]): RecordValue | undefined {
   if (!value) return undefined;

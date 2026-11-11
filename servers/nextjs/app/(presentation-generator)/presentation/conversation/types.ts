@@ -35,6 +35,8 @@ export interface Conversation {
   id: string;
   presentationId: string;
   revision?: number;
+  /** Server capability: false when the deck's driver has no chat editing (svg today). */
+  canEdit?: boolean;
 }
 
 export interface ConversationMessage {

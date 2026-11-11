@@ -8,6 +8,7 @@ import { WorkspacePartialRecovery } from "../workspace/WorkspacePartialRecovery"
 import { canResumeGenerationFailure } from "../workspace/generationFailure";
 import type { WorkspaceOperationActionOptions } from "../workspace/types";
 import { renderMarkdown } from "@/lib/safe-markdown";
+import { ConversationRequestError } from "./errors";
 import type {
   ConversationAsset,
   ConversationContext,
@@ -23,6 +24,8 @@ import {
 } from "./ConversationPrimitives";
 
 export function ChatSurface(props: {
+  /** False when the server says this deck has no chat editing: the composer is disabled with a notice. */
+  canEdit?: boolean;
   timeline: ConversationTimeline;
   loading: boolean;
   submitting: boolean;
@@ -38,6 +41,7 @@ export function ChatSurface(props: {
 }) {
   const t = useTranslations("conversation");
   const {
+    canEdit = true,
     timeline,
     loading,
     submitting,
@@ -114,8 +118,15 @@ export function ChatSurface(props: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const value = draft.trim();
-    if (!value || submitting) return;
-    await onSend(value);
+    if (!value || submitting || !canEdit) return;
+    try {
+      await onSend(value);
+    } catch (reason) {
+      // The conversation hook already rendered a server refusal in the alert
+      // below; keep the draft and do not rethrow it as an unhandled rejection.
+      if (reason instanceof ConversationRequestError) return;
+      throw reason;
+    }
     setDraft("");
   };
 
@@ -361,6 +372,16 @@ export function ChatSurface(props: {
         </p>
       )}
 
+      {!canEdit && (
+        <p
+          className="mx-3 mb-1 rounded-lg bg-slate-100 p-2.5 text-xs text-slate-700"
+          role="status"
+          data-testid="conversation-not-editable"
+        >
+          {t("notEditable")}
+        </p>
+      )}
+
       <form
         className="shrink-0 bg-white px-3 pb-3 pt-2"
         onSubmit={(event) => void submit(event)}
@@ -407,7 +428,7 @@ export function ChatSurface(props: {
           }}
           placeholder={t("placeholder")}
           rows={1}
-          disabled={submitting}
+          disabled={submitting || !canEdit}
           className="max-h-[180px] min-h-12 w-full resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 disabled:text-slate-400"
           data-testid="conversation-composer"
         />
@@ -417,7 +438,7 @@ export function ChatSurface(props: {
               className="sr-only"
               type="file"
               multiple
-              disabled={!onUpload || uploading || submitting}
+              disabled={!onUpload || uploading || submitting || !canEdit}
               onChange={(event) => {
                 const files = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = "";
@@ -436,7 +457,7 @@ export function ChatSurface(props: {
           </span>
           <button
             type="submit"
-            disabled={submitting || !draft.trim()}
+            disabled={submitting || !canEdit || !draft.trim()}
             aria-label={t("send")}
             className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
           >

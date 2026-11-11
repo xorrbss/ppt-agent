@@ -10,7 +10,20 @@ import type {
   WorkspacePageRemakeRequester,
   WorkspaceQualityReviewRequester,
 } from "./types";
+import { ConversationRequestError } from "../conversation/errors";
 import { declaredTargetSlides, type WorkspaceAgentSlideFocus } from "./useWorkspaceAgentFocus";
+
+/**
+ * Requests the panel starts itself have no caller to await them. A server
+ * refusal is already rendered in the conversation alert, so it is handled here
+ * once; any other failure still surfaces.
+ */
+function startRequest(request: Promise<void> | undefined): void {
+  void request?.catch((reason: unknown) => {
+    if (reason instanceof ConversationRequestError) return;
+    throw reason;
+  });
+}
 
 /** Workspace composition only; HTTP and legacy/upstream details stay outside the domain UI. */
 export function CanonicalWorkspaceChatPanel(props: {
@@ -98,7 +111,7 @@ export function CanonicalWorkspaceChatPanel(props: {
       onCommandDispatcherReady?.(dispatch);
       onQualityReviewRequesterReady?.(
         send
-          ? (slideIndex) => void dispatch?.(
+          ? (slideIndex) => startRequest(dispatch?.(
               slideIndex === undefined
                 ? t("reviewAll")
                 : t("reviewSlide", { slide: slideIndex + 1 }),
@@ -108,7 +121,7 @@ export function CanonicalWorkspaceChatPanel(props: {
                   ? { scope: "all" }
                   : { scope: "current", slide_indices: [slideIndex] },
               },
-            )
+            ))
           : null,
       );
       onPageRemakeRequesterReady?.(
@@ -118,10 +131,10 @@ export function CanonicalWorkspaceChatPanel(props: {
               // safe equivalent here: publishing one page of it would apply
               // work the user never saw.
               if (Array.isArray(requested)) return;
-              void dispatch?.(t("remakeSlide", { slide: requested + 1 }), {
+              startRequest(dispatch?.(t("remakeSlide", { slide: requested + 1 }), {
                 commandType: "slide.regenerate",
                 context: { slide_index: requested },
-              });
+              }));
             }
           : null,
       );
