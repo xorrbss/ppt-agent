@@ -26,9 +26,6 @@ export const AUTHORED_VNEXT_MASTER_ENDPOINTS = {
   head: (masterId: string) =>
     `${AUTHORED_VNEXT_MASTER_API_PREFIX}/masters/${encodeURIComponent(masterId)}/head`,
   preview: `${AUTHORED_VNEXT_MASTER_API_PREFIX}/preview`,
-  decks: `${AUTHORED_VNEXT_MASTER_API_PREFIX}/decks`,
-  regenerateBody: (deckId: string, slideId: string) =>
-    `${AUTHORED_VNEXT_MASTER_API_PREFIX}/decks/${encodeURIComponent(deckId)}/slides/${encodeURIComponent(slideId)}/regenerate-body`,
   aiImportAnalyses: `${AUTHORED_VNEXT_MASTER_API_PREFIX}/ai-import/analyses`,
   aiImportAnalysis: (analysisId: string) =>
     `${AUTHORED_VNEXT_MASTER_API_PREFIX}/ai-import/analyses/${encodeURIComponent(analysisId)}`,

@@ -1225,7 +1225,6 @@
     "allFailed": "None of the selected pages could be previewed, so there is nothing to apply.",
     "timeout": "Preview generation timed out. Please try again.",
     "startFailed": "The preview job could not be started. Please try again.",
-    "unsupportedMaster": "Several pages cannot be remade at once while a design master is pinned.",
     "approve": "Apply {count} selected pages",
     "cancel": "Cancel",
     "commandText": "Apply the previews for {count} pages",

@@ -5,7 +5,6 @@ import {
   assertDeckMasterContract,
   isMasterDigest,
   isRecord,
-  type CreateDeckRequest,
   type CreateDraftRequest,
   type AiMasterAnalysis,
   type AiMasterCandidateDecision,
@@ -16,7 +15,6 @@ import {
   type AiMasterPurpose,
   type BrandAsset,
   type CompanyStandardDefault,
-  type DeckSnapshot,
   type MasterDigest,
   type MasterCatalogPage,
   type MasterCatalogSummary,
@@ -25,8 +23,6 @@ import {
   type MasterStatus,
   type MasterValidation,
   type PreviewRequest,
-  type RegenerateBodyRequest,
-  type RegenerateBodyResponse,
   type RegisterMasterRequest,
   type RevisionCasRequest,
   type SaveAiMasterAnalysisRequest,
@@ -311,89 +307,6 @@ export function normalizeMasterPreview(payload: unknown): MasterPreviewEnvelope 
     ...(slide && isRecord(slide.titleFit)
       ? { titleFit: slide.titleFit as unknown as NonNullable<MasterPreviewEnvelope["titleFit"]> }
       : {}),
-  };
-}
-
-function normalizeSlideSpec(value: unknown): DeckSnapshot["slides"][number] {
-  if (!isRecord(value) || value.schemaVersion !== "slidespec/v2") {
-    throw new Error("Master API returned an invalid slide spec");
-  }
-  const slideId = stringValue(value, "slideId", "slide_id");
-  const layoutId = stringValue(value, "layoutId", "layout_id");
-  const revision = numberValue(value, "revision");
-  const body = stringValue(value, "body");
-  const masterDigest = value.masterDigest ?? value.master_digest;
-  const contentDigest = value.contentDigest ?? value.content_digest;
-  const specDigest = value.specDigest ?? value.spec_digest;
-  const titleFit = value.titleFit ?? value.title_fit;
-  if (
-    !slideId?.startsWith("slide:") ||
-    !layoutId ||
-    revision === undefined ||
-    revision < 1 ||
-    body === undefined ||
-    !isRecord(value.title) ||
-    !isRecord(value.ownership) ||
-    !isRecord(titleFit) ||
-    !isMasterDigest(masterDigest) ||
-    !isMasterDigest(contentDigest) ||
-    !isMasterDigest(specDigest)
-  ) {
-    throw new Error("Master API returned an invalid slide spec");
-  }
-  return value as unknown as DeckSnapshot["slides"][number];
-}
-
-export function normalizeDeckSnapshot(payload: unknown): DeckSnapshot {
-  const data = responseData(payload);
-  const deckId = stringValue(data, "deckId", "deck_id");
-  const masterId = stringValue(data, "masterId", "master_id");
-  const revision = numberValue(data, "revision");
-  const masterRevision = numberValue(data, "masterRevision", "master_revision");
-  const digest = data.digest;
-  const masterDigest = data.masterDigest ?? data.master_digest;
-  if (
-    data.schemaVersion !== "deck-document/v1" ||
-    !deckId?.startsWith("deck:") ||
-    !masterId ||
-    revision === undefined ||
-    revision < 1 ||
-    masterRevision === undefined ||
-    masterRevision < 1 ||
-    !isMasterDigest(digest) ||
-    !isMasterDigest(masterDigest) ||
-    !Array.isArray(data.slides) ||
-    data.slides.length === 0
-  ) {
-    throw new Error("Master API returned an invalid deck snapshot");
-  }
-  return {
-    schemaVersion: "deck-document/v1",
-    deckId: deckId as DeckSnapshot["deckId"],
-    revision,
-    digest,
-    masterId,
-    masterRevision,
-    masterDigest,
-    ...(isRecord(data.visualDirection)
-      ? { visualDirection: data.visualDirection as unknown as DeckSnapshot["visualDirection"] }
-      : isRecord(data.visual_direction)
-        ? { visualDirection: data.visual_direction as unknown as DeckSnapshot["visualDirection"] }
-        : {}),
-    slides: data.slides.map(normalizeSlideSpec),
-  };
-}
-
-export function normalizeRegenerateBodyResponse(payload: unknown): RegenerateBodyResponse {
-  const data = responseData(payload);
-  const candidateDigest = data.candidateDigest ?? data.candidate_digest;
-  if (!isMasterDigest(candidateDigest)) {
-    throw new Error("Master API returned an invalid regeneration candidate");
-  }
-  return {
-    candidateDigest,
-    validation: normalizeMasterValidation(data.validation),
-    deck: normalizeDeckSnapshot(data.deck),
   };
 }
 
@@ -997,28 +910,6 @@ export class AuthoredVnextMasterClient {
     return normalizeMasterPreview(await this.request(AUTHORED_VNEXT_MASTER_ENDPOINTS.preview, {
       method: "POST",
       body: JSON.stringify({ ...master, slide: slideSpec }),
-      signal,
-    }));
-  }
-
-  async createDeck(request: CreateDeckRequest, signal?: AbortSignal): Promise<DeckSnapshot> {
-    return normalizeDeckSnapshot(await this.request(AUTHORED_VNEXT_MASTER_ENDPOINTS.decks, {
-      method: "POST",
-      body: JSON.stringify(request),
-      signal,
-    }));
-  }
-
-  async regenerateBody(
-    deckId: string,
-    slideId: string,
-    request: RegenerateBodyRequest,
-    signal?: AbortSignal,
-  ): Promise<RegenerateBodyResponse> {
-    if (request.scope !== "bodyOnly") throw new Error("Only bodyOnly regeneration is allowed");
-    return normalizeRegenerateBodyResponse(await this.request(AUTHORED_VNEXT_MASTER_ENDPOINTS.regenerateBody(deckId, slideId), {
-      method: "POST",
-      body: JSON.stringify(request),
       signal,
     }));
   }

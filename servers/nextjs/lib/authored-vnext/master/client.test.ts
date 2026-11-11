@@ -24,42 +24,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function deckSnapshot(body = "후보 본문") {
-  return {
-    schemaVersion: "deck-document/v1",
-    deckId: "deck:test",
-    revision: 2,
-    digest: digestB,
-    masterId: "master:test",
-    masterRevision: 2,
-    masterDigest: digest,
-    visualDirection: DEFAULT_VISUAL_DIRECTION,
-    slides: [{
-      schemaVersion: "slidespec/v2",
-      slideId: "slide:test",
-      revision: 2,
-      layoutId: "layout:long-title",
-      title: createSlideSpec(DEFAULT_MASTER_CONTRACT, "longTitle", TITLE_STRESS_CORPUS[0]).title,
-      body,
-      ownership: { locked: false, modelWritable: true },
-      masterDigest: digest,
-      titleFit: {
-        engineVersion: "authored-vnext-title-fit/1",
-        layoutId: "layout:long-title",
-        explicitLines: TITLE_STRESS_CORPUS[0].expectedLines,
-        fontFamily: "Malgun Gothic",
-        fontManifestDigest: digest,
-        chosenFontPt: 35,
-        margins: { leftPt: 7.2, rightPt: 7.2, topPt: 3.6, bottomPt: 3.6 },
-        clipped: false,
-        violations: [],
-      },
-      contentDigest: digestB,
-      specDigest: digestB,
-    }],
-  };
-}
-
 test("typed client performs draft -> validate -> publish with exact CAS routes", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const responses = [
@@ -183,38 +147,6 @@ test("logo upload includes browser credentials and validates the receipt", async
   });
 });
 
-test("body-only regenerate preserves the pinned master digest and layout on the wire", async () => {
-  let url = "";
-  let body: Record<string, unknown> = {};
-  const fetchMock = (async (input: string | URL | Request, init?: RequestInit) => {
-    url = String(input);
-    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    return jsonResponse({ candidateDigest: digestB, validation: { valid: true, errors: [] }, deck: deckSnapshot() });
-  }) as typeof fetch;
-  const client = new AuthoredVnextMasterClient(fetchMock);
-  const result = await client.regenerateBody("deck:test", "slide:test", {
-    scope: "bodyOnly",
-    expectedDeckRevision: 3,
-    expectedDeckDigest: digestB,
-    expectedMasterDigest: digest,
-    expectedSlideRevision: 2,
-    layoutId: "layout:long-title",
-    body: "새 본문 후보",
-  });
-  assert.equal(url, AUTHORED_VNEXT_MASTER_ENDPOINTS.regenerateBody("deck:test", "slide:test"));
-  assert.deepEqual(body, {
-    scope: "bodyOnly",
-    expectedDeckRevision: 3,
-    expectedDeckDigest: digestB,
-    expectedMasterDigest: digest,
-    expectedSlideRevision: 2,
-    layoutId: "layout:long-title",
-    body: "새 본문 후보",
-  });
-  assert.equal(result.deck.slides[0].body, "후보 본문");
-  assert.equal(result.candidateDigest, digestB);
-});
-
 test("catalog entries keep the published pointer typed and reject a partial logo", () => {
   const entry = {
     masterId: "master:test",
@@ -260,25 +192,4 @@ test("catalog entries keep the published pointer typed and reject a partial logo
       /invalid catalog entry/,
     );
   }
-});
-
-test("create deck keeps Visual Direction separate and normalizes the immutable snapshot", async () => {
-  let body: Record<string, unknown> = {};
-  const fetchMock = (async (_input: string | URL | Request, init?: RequestInit) => {
-    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    return jsonResponse(deckSnapshot("생성된 본문"), 201);
-  }) as typeof fetch;
-  const client = new AuthoredVnextMasterClient(fetchMock);
-  const draft = createSlideSpec(DEFAULT_MASTER_CONTRACT, "standard", TITLE_STRESS_CORPUS[0]);
-  const result = await client.createDeck({
-    masterId: "master:test",
-    masterRevision: 2,
-    masterDigest: digest,
-    visualDirection: DEFAULT_VISUAL_DIRECTION,
-    slides: [draft],
-  });
-
-  assert.deepEqual(body.visualDirection, DEFAULT_VISUAL_DIRECTION);
-  assert.equal(result.schemaVersion, "deck-document/v1");
-  assert.equal(result.slides[0].body, "생성된 본문");
 });

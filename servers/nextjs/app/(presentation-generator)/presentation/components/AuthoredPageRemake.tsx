@@ -31,11 +31,6 @@ import {
   type PageRemakeFailure,
   type PageRemakePreview,
 } from "./authoredPageRemakePreview";
-import {
-  masterPinnedBodyOnlyContext,
-  presentationMasterPin,
-  presentationSlideLayoutId,
-} from "../utils/masterPresentation";
 import { POLL_INTERVAL_MS, PREVIEW_TIMEOUT_MS } from "@/lib/timeouts";
 import { pickBackendMessage } from "@/lib/backend-messages";
 import { translateBackendMessage } from "@/lib/backend-messages-intl";
@@ -178,29 +173,12 @@ function PageRemakeFlow({
     setStatusMessage(`${pageNumber}페이지의 새 버전을 적용하고 있습니다.`);
     try {
       if (onWorkspaceCommand) {
-        const presentationData = reduxContext
-          ? (reduxContext.store.getState() as RootState).presentationGeneration
-              .presentationData
-          : null;
-        const pin = presentationMasterPin(presentationData);
-        const layoutId = pin
-          ? presentationSlideLayoutId(presentationData, currentSlide)
-          : null;
-        const pinnedContext = pin
-          ? masterPinnedBodyOnlyContext(pin, layoutId)
-          : null;
-        if (pin && !pinnedContext) {
-          throw new Error(
-            "현재 페이지의 마스터 레이아웃을 확인할 수 없어 적용하지 않았습니다.",
-          );
-        }
         await onWorkspaceCommand(`${pageNumber}페이지 미리보기를 적용해 줘`, {
           commandType: "slide.regenerate",
           context: {
             slide_index: currentSlide,
             preview_task_id: previewTaskId,
             source: "page_remake_button",
-            ...(pinnedContext ?? {}),
           },
         });
         notify.success("페이지 적용 작업을 대화에 추가했습니다.");

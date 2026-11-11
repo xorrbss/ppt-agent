@@ -1,10 +1,7 @@
 import React from "react";
 import { NextIntlClientProvider } from "next-intl";
-import { Provider } from "react-redux";
 
 import koMessages from "@/i18n/messages/ko.json";
-import { store } from "@/store/store";
-import { setPresentationData } from "@/store/slices/presentationGeneration";
 
 import { WorkspaceBatchRemakeDialog } from "./WorkspaceBatchRemakeDialog";
 
@@ -57,7 +54,6 @@ function interceptStatus(data: Record<string, unknown>) {
 
 function mountDialog(
   props: Partial<React.ComponentProps<typeof WorkspaceBatchRemakeDialog>> = {},
-  withStore = false,
 ) {
   const dialog = (
     <WorkspaceBatchRemakeDialog
@@ -68,12 +64,11 @@ function mountDialog(
       {...props}
     />
   );
-  const intl = (
+  return cy.mount(
     <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul">
       {dialog}
-    </NextIntlClientProvider>
+    </NextIntlClientProvider>,
   );
-  return cy.mount(withStore ? <Provider store={store}>{intl}</Provider> : intl);
 }
 
 /** The panel unmounts the dialog on dismissal; the poll must stop with it. */
@@ -265,42 +260,5 @@ describe("WorkspaceBatchRemakeDialog", () => {
     cy.tick(2_000);
     cy.tick(2_000);
     cy.then(() => expect(statusCalls).to.equal(1));
-  });
-
-  it("refuses a batch on a deck with a pinned design master", () => {
-    const digest = `sha256:${"a".repeat(64)}`;
-    store.dispatch(
-      setPresentationData({
-        id: "deck-1",
-        theme: {
-          authored_vnext: {
-            masterPin: { masterId: "master:company", revision: 7, digest },
-          },
-        },
-        slides: [],
-      } as never),
-    );
-    interceptStart();
-    interceptStatus(envelope([slide(4, "previewed")]));
-    mountDialog({ slideIndexes: [4] }, true);
-
-    cy.wait("@startBatch");
-    // The polling loop schedules its first poll only after the start request
-    // settles. Ticking before that boundary fires nothing, and the loop then
-    // waits on a frozen clock that never advances again, so no status request
-    // is ever made. Wait for the started batch to reach the DOM first.
-    cy.get('[data-testid="batch-remake-dialog"]').should(
-      "have.attr",
-      "data-batch-task-id",
-      "batch-task-1",
-    );
-    cy.tick(2_000);
-    cy.wait("@batchStatus");
-
-    cy.get('[data-testid="batch-remake-unsupported-master"]').should(
-      "contain.text",
-      "마스터가 고정된 프레젠테이션에서는",
-    );
-    cy.get('[data-testid="batch-remake-approve"]').should("be.disabled");
   });
 });
