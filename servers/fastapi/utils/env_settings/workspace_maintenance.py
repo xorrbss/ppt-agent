@@ -31,7 +31,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from utils.get_env import env_bool, env_float, env_int, get_setting_env
+from utils.env_settings.authored_vnext import is_authored_vnext_master_enabled
+from utils.get_env import env_float, env_int, get_setting_env
 from utils.runtime_settings import RuntimeSettings
 
 ENV_NAMES: tuple[str, ...] = (
@@ -174,5 +175,9 @@ def get_account_deletion_interval_seconds(
 def is_authored_vnext_master_storage_required(
     settings: RuntimeSettings | None = None,
 ) -> bool:
-    """True when the authored-vNext master flag asks for master asset storage."""
-    return env_bool("AUTHORED_VNEXT_MASTER_ENABLED", False, settings=settings)
+    """True when the company-standard master feature needs master asset storage.
+
+    Shares the accessor, and therefore the default-on behaviour, of the
+    feature flag itself.
+    """
+    return is_authored_vnext_master_enabled(settings)

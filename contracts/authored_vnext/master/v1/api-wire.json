@@ -74,22 +74,6 @@
     },
     {
       "method": "POST",
-      "operation": "create_deck",
-      "path": "/authored-vnext/master/decks",
-      "requestModel": "CreateDeckRequest",
-      "responseModel": "DeckSnapshot",
-      "successStatus": 201
-    },
-    {
-      "method": "POST",
-      "operation": "regenerate_body",
-      "path": "/authored-vnext/master/decks/{deck_id}/slides/{slide_id}/regenerate-body",
-      "requestModel": "RegenerateBodyRequest",
-      "responseModel": "RegenerateResponse",
-      "successStatus": 200
-    },
-    {
-      "method": "POST",
       "operation": "create_draft",
       "path": "/authored-vnext/master/drafts",
       "requestModel": "CreateDraftRequest",

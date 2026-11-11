@@ -1,17 +1,14 @@
 "use client";
 
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, XCircle } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { ReactReduxContext } from "react-redux";
 
 import { Button } from "@/components/ui/button";
-import type { RootState } from "@/store/store";
 
 import { previewAuthoredPageRemakeBatch } from "../../services/api/authored-batch-remake";
 import { PresentationGenerationApi } from "../../services/api/presentation-generation";
 import { PageRemakePreviewImage } from "../components/PageRemakePreviewImage";
-import { presentationMasterPin } from "../utils/masterPresentation";
 import {
   batchRemakeIsComplete,
   batchRemakeIsStalled,
@@ -48,7 +45,6 @@ export function WorkspaceBatchRemakeDialog({
   onDismiss: () => void;
 }) {
   const t = useTranslations("batchRemake");
-  const reduxContext = useContext(ReactReduxContext);
   const [batchTaskId, setBatchTaskId] = useState<string | null>(null);
   const [payload, setPayload] = useState<BatchRemakePayload | null>(null);
   const [error, setError] = useState<BatchRemakeError | null>(null);
@@ -61,12 +57,6 @@ export function WorkspaceBatchRemakeDialog({
   // The array prop is rebuilt on every parent render; the join keeps the effect
   // from restarting the batch each time.
   const slideKey = slideIndexes.join(",");
-
-  const masterPin = useMemo(() => {
-    if (!reduxContext) return null;
-    const state = reduxContext.store.getState() as RootState;
-    return presentationMasterPin(state.presentationGeneration.presentationData);
-  }, [reduxContext]);
 
   useEffect(() => {
     const runId = ++runIdRef.current;
@@ -138,7 +128,7 @@ export function WorkspaceBatchRemakeDialog({
   const selected = ready.filter((entry) => !excluded.has(entry.slide_index));
   const allFailed = complete && ready.length === 0;
   const canApprove =
-    !disabled && !submitting && !masterPin && selected.length > 0;
+    !disabled && !submitting && selected.length > 0;
 
   const dismiss = () => {
     runIdRef.current += 1;
@@ -308,15 +298,6 @@ export function WorkspaceBatchRemakeDialog({
             </Button>
           )}
         </div>
-      )}
-      {masterPin && (
-        <p
-          className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
-          role="status"
-          data-testid="batch-remake-unsupported-master"
-        >
-          {t("unsupportedMaster")}
-        </p>
       )}
 
       <div className="mt-4 flex justify-end gap-2">

@@ -61,7 +61,6 @@ test("frontend wire contract consumes the generated Pydantic schemas and API man
   assert.ok(generatedPaths.has(AUTHORED_VNEXT_MASTER_ENDPOINTS.status));
   assert.ok(generatedPaths.has(AUTHORED_VNEXT_MASTER_ENDPOINTS.drafts));
   assert.ok(generatedPaths.has(AUTHORED_VNEXT_MASTER_ENDPOINTS.preview));
-  assert.ok(generatedPaths.has(AUTHORED_VNEXT_MASTER_ENDPOINTS.decks));
   assert.ok(
     generatedPaths.has(
       `${AUTHORED_VNEXT_MASTER_API_PREFIX}/drafts/{master_id}/validate`,
@@ -72,20 +71,8 @@ test("frontend wire contract consumes the generated Pydantic schemas and API man
       `${AUTHORED_VNEXT_MASTER_API_PREFIX}/drafts/{master_id}/publish`,
     ),
   );
-  assert.ok(
-    generatedPaths.has(
-      `${AUTHORED_VNEXT_MASTER_API_PREFIX}/decks/{deck_id}/slides/{slide_id}/regenerate-body`,
-    ),
-  );
   assert.equal(
     AUTHORED_VNEXT_MASTER_ENDPOINTS.validate("master:test"),
     `${AUTHORED_VNEXT_MASTER_API_PREFIX}/drafts/master%3Atest/validate`,
-  );
-  assert.equal(
-    AUTHORED_VNEXT_MASTER_ENDPOINTS.regenerateBody(
-      "deck:test",
-      "slide:test",
-    ),
-    `${AUTHORED_VNEXT_MASTER_API_PREFIX}/decks/deck%3Atest/slides/slide%3Atest/regenerate-body`,
   );
 });

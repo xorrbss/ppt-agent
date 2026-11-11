@@ -288,7 +288,6 @@ def test_a4_writer_stays_closed_until_release_verified(monkeypatch):
     [
         ({"generation_engine": "deck-ir"}, "document_canvas_generation_combination_not_supported"),
         ({"generation_mode": "fidelity-first"}, "document_canvas_generation_combination_not_supported"),
-        ({"_authored_master_pin": object()}, "document_canvas_product_readback_pending"),
         ({"_authored_exact_snapshot_id": "fixture"}, "document_canvas_fixed_source_not_supported"),
         (
             # An explicit svg strategy with a source restyle is refused by svg

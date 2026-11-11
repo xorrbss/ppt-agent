@@ -1,5 +1,4 @@
 import pytest
-from types import SimpleNamespace
 
 from services.presentation_generation_pipeline import (
     _durable_request_payload,
@@ -7,11 +6,9 @@ from services.presentation_generation_pipeline import (
 )
 from models.public_v2_contracts import PresentationGenerationRequestV2
 from models.generate_presentation_request import GeneratePresentationRequest
-from models.authored_vnext.master.contract import CanvasContract, Rect
 from services.authored_canvas import (
     merge_authored_vnext_projection,
     request_canvas_contract,
-    request_canvas_metadata,
     validate_authored_canvas_admission,
 )
 from services.authored_rollout_profile import RolloutProfile
@@ -104,26 +101,6 @@ def test_style_reference_durable_payload_adds_only_the_authored_pins():
     explicit_null["_internal_authored_canvas"] = None
     with pytest.raises(ValueError, match="authored_canvas_contract_invalid"):
         _request_from_durable_payload(explicit_null)
-
-    master_request = GeneratePresentationRequest(
-        content="Master deck", template="authored"
-    )
-    master_request._authored_master_contract = SimpleNamespace(
-        canvas=CanvasContract(
-            widthPx=1280,
-            heightPx=720,
-            locale="en-US",
-            safeArea=Rect(x=60, y=80, width=1160, height=560),
-        )
-    )
-    master_metadata = request_canvas_metadata(master_request)
-    assert master_metadata["locale"] == "en-US"
-    assert master_metadata["safeArea"] == {
-        "x": 60.0,
-        "y": 80.0,
-        "width": 1160.0,
-        "height": 560.0,
-    }
 
     omitted_landscape = PresentationGenerationRequestV2(content="Deck")
     explicit_landscape = PresentationGenerationRequestV2(

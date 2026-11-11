@@ -199,10 +199,7 @@ def evaluate_a4_request(
     selection = select_a4_route(
         strategy=resolve_generation_strategy(request),
         source_content=getattr(request, "source_mode", None) == "source_content_restyle",
-        has_fixed_master=(
-            getattr(request, "master_pin", None) is not None
-            or getattr(request, "_authored_master_pin", None) is not None
-        ),
+        has_fixed_master=getattr(request, "master_pin", None) is not None,
         exact_source=(
             reference_mode == "exact_reconstruction"
             or getattr(request, "_authored_exact_snapshot_id", None) is not None

@@ -106,6 +106,8 @@ def test_account_deletion_interval_and_flags(monkeypatch):
     assert wm.get_account_deletion_interval_seconds(5) == 12
 
     monkeypatch.delenv("AUTHORED_VNEXT_MASTER_ENABLED", raising=False)
+    assert wm.is_authored_vnext_master_storage_required() is True
+    monkeypatch.setenv("AUTHORED_VNEXT_MASTER_ENABLED", "false")
     assert wm.is_authored_vnext_master_storage_required() is False
     monkeypatch.setenv("AUTHORED_VNEXT_MASTER_ENABLED", "TRUE")
     assert wm.is_authored_vnext_master_storage_required() is True

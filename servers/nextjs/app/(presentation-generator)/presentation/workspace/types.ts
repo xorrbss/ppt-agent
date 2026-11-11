@@ -216,22 +216,10 @@ export type WorkspaceAuthoredStyleIntent =
   | { intent: "keep" }
   | { intent: "set"; styleId: string };
 
-export interface WorkspaceDesignMasterPin {
-  masterId: string;
-  revision: number;
-  digest: string;
-}
-
-export type WorkspaceMasterIntent =
-  | { intent: "keep" }
-  | { intent: "set"; pin: WorkspaceDesignMasterPin }
-  | { intent: "clear" };
-
 export interface WorkspaceTemplateApplicationRequest {
   sourceRevision: number;
   prompt: string;
   authoredStyle: WorkspaceAuthoredStyleIntent;
-  master: WorkspaceMasterIntent;
   visionQa: boolean;
   idempotencyKey: string;
 }

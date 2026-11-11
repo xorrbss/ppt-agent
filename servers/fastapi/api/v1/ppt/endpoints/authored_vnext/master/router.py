@@ -27,7 +27,6 @@ from models.authored_vnext.master.ai_import import (
     UpdateAiMasterAnalysisRequest,
 )
 from models.authored_vnext.master.operations import (
-    CreateDeckRequest,
     CreateDraftRequest,
     CompanyStandardDefaultResponse,
     LegacyMasterApplyPin,
@@ -36,13 +35,10 @@ from models.authored_vnext.master.operations import (
     MasterRevisionResponse,
     PreviewRequest,
     PreviewResponse,
-    RegenerateBodyRequest,
-    RegenerateResponse,
     RegisterMasterRequest,
     StatusResponse,
     ValidationSummary,
 )
-from models.authored_vnext.master.slide import DeckSnapshot
 from services.authored_vnext.master.errors import (
     DeckAlreadyExistsError,
     DeckDigestConflictError,
@@ -725,39 +721,3 @@ def preview(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"code": "authored_vnext_master_preview_invalid"},
         ) from error
-
-
-@AUTHORED_VNEXT_MASTER_ROUTER.post(
-    "/decks",
-    response_model=DeckSnapshot,
-    status_code=status.HTTP_201_CREATED,
-)
-def create_deck(
-    request: CreateDeckRequest,
-    service: ServiceDependency,
-) -> DeckSnapshot:
-    try:
-        return service.create_deck(request)
-    except (MasterServiceError, ValueError) as error:
-        if isinstance(error, MasterServiceError):
-            raise _http_error(error) from error
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"code": "authored_vnext_deck_invalid"},
-        ) from error
-
-
-@AUTHORED_VNEXT_MASTER_ROUTER.post(
-    "/decks/{deck_id}/slides/{slide_id}/regenerate-body",
-    response_model=RegenerateResponse,
-)
-def regenerate_body(
-    request: RegenerateBodyRequest,
-    service: ServiceDependency,
-    deck_id: str = ApiPath(pattern=r"^deck:[a-z0-9][a-z0-9._-]*$"),
-    slide_id: str = ApiPath(pattern=r"^slide:[a-z0-9][a-z0-9._-]*$"),
-) -> RegenerateResponse:
-    try:
-        return service.regenerate_body(deck_id, slide_id, request)
-    except MasterServiceError as error:
-        raise _http_error(error) from error

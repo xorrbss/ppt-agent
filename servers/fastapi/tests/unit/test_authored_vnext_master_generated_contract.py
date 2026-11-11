@@ -124,11 +124,6 @@ def test_api_wire_manifest_is_camel_case_feature_gated_and_complete() -> None:
         ("POST", "/authored-vnext/master/drafts/{master_id}/publish"),
         ("POST", "/authored-vnext/master/assets/logo"),
         ("POST", "/authored-vnext/master/preview"),
-        ("POST", "/authored-vnext/master/decks"),
-        (
-            "POST",
-            "/authored-vnext/master/decks/{deck_id}/slides/{slide_id}/regenerate-body",
-        ),
     }
     assert endpoints[("POST", "/authored-vnext/master/drafts")][
         "requestModel"
