@@ -42,8 +42,14 @@ def test_fresh_admission_selects_only_the_opted_in_chart_revision(monkeypatch, e
     assert baseline[key] == native_requirements.REQUIREMENTS_VERSION_V4
     assert snapshot[key] == (native_requirements.REQUIREMENTS_VERSION_V5 if enabled
                              else native_requirements.REQUIREMENTS_VERSION_V4)
-    assert {key: value for key, value in snapshot.items() if key not in {native_requirements.SNAPSHOT_REVISION_KEY, "digest"}} == {
-        key: value for key, value in baseline.items() if key not in {native_requirements.SNAPSHOT_REVISION_KEY, "digest"}
+    # V5 also pins its chart paint probe revision (probe v2); nothing else changes.
+    from services.generation_core.drivers.svg.native_chart_evidence import (
+        PAINT_PROBE_CURRENT, PAINT_PROBE_SNAPSHOT_KEY)
+    assert PAINT_PROBE_SNAPSHOT_KEY not in baseline
+    assert snapshot.get(PAINT_PROBE_SNAPSHOT_KEY) == (PAINT_PROBE_CURRENT if enabled else None)
+    pinned = {native_requirements.SNAPSHOT_REVISION_KEY, PAINT_PROBE_SNAPSHOT_KEY, "digest"}
+    assert {key: value for key, value in snapshot.items() if key not in pinned} == {
+        key: value for key, value in baseline.items() if key not in pinned
     }
     assert (snapshot["digest"] != baseline["digest"]) is enabled
     expected = deepcopy(snapshot)

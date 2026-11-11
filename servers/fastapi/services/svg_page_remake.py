@@ -614,7 +614,10 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         receipt["nativeObjects"] = native_summary
     if not local_measurement:
         from services.generation_core.drivers.svg.chart_paint_verification import WITNESS_SOURCE_KEY, witness_source
-        witness = witness_source(native or {}, svg, revision=_deck_requirements_revision(presentation))
+        from services.generation_core.drivers.svg.native_chart_evidence import paint_probe
+        probe = paint_probe((presentation.theme.get("svg", {}) or {}).get("styleSnapshot"))
+        witness = witness_source(native or {}, svg, revision=_deck_requirements_revision(presentation),
+                                 **({"paint_probe": probe} if probe is not None else {}))
         if witness is not None:
             content[WITNESS_SOURCE_KEY] = witness
         else:

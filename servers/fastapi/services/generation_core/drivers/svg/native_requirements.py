@@ -515,7 +515,8 @@ def required_numeric_claims_with_native_charts(content: str, payload: dict, svg:
 
 def apply_requested_native_quality(quality: dict, payload: dict, svg: str, content: str, *, pt_per_px: float,
                                    revision: str | None = None, render_capture=None, post_render: bool = False,
-                                   declared_chart_only: bool = False, paint_deferred: bool = False) -> None:
+                                   declared_chart_only: bool = False, paint_deferred: bool = False,
+                                   paint_probe: str | None = None) -> None:
     requirements = requested_native_data(content, revision)
     declared_charts = []
     from services.generation_core.drivers.svg.native_declarations import PAYLOAD_KEY, bound_declarations
@@ -547,7 +548,8 @@ def apply_requested_native_quality(quality: dict, payload: dict, svg: str, conte
         )
         evidence = chart_drawing_evidence(proof_payload, svg, revision=revision,
             **({"measurement": quality, "render_capture": render_capture, "post_render": post_render,
-                **({"paint_deferred": True} if paint_deferred else {})}
+                **({"paint_deferred": True} if paint_deferred else {}),
+                **({"paint_probe": paint_probe} if paint_probe is not None else {})}
                if revision == REQUIREMENTS_VERSION_V5 else {}))
         summary = chart_projection_diagnostics(summary, evidence)
         dropped_ids = {item.get("id") for item in (summary or {}).get("dropped", [])

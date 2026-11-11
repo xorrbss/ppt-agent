@@ -598,6 +598,22 @@ def _rgb_nonzero(image):
     return ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2]).point(lambda value: 255 if value else 0)
 
 
+def rgb_contribution(difference, tolerance):
+    """Pixels of an RGB difference image whose largest channel exceeds ``tolerance``.
+
+    Tolerance 0 is the exact nonzero rule of probe revision v1. A positive
+    tolerance treats per-channel differences up to it as compositing
+    quantization rather than paint (probe revision v2 uses 1 LSB).
+    """
+    if tolerance == 0:
+        return _rgb_nonzero(difference)
+    if type(tolerance) is not int or tolerance < 0:
+        raise ValueError("chart_contribution_tolerance_invalid")
+    channels = difference.convert("RGB").split()
+    peak = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
+    return peak.point(lambda value: 255 if value > tolerance else 0)
+
+
 def _resolve_native_pairs(chart, records, masks, joint_evidence):
     by_id = {row["id"]: row for row in records}
     evidence = joint_evidence.get("nativeCompositionPairs", {})
@@ -633,7 +649,8 @@ def _resolve_native_pairs(chart, records, masks, joint_evidence):
                       ("expectedResponse", "currentResponse", "referenceOriginal", "currentOriginal", "currentAbsent")}
             if any(image.size != size for image in planes.values()):
                 raise ValueError("native_composition_pair_plane_size_invalid")
-            original = _intersection(_rgb_nonzero(ImageChops.difference(planes["currentOriginal"], planes["currentAbsent"])), footprint)
+            original = _intersection(rgb_contribution(ImageChops.difference(planes["currentOriginal"], planes["currentAbsent"]),
+                                                      pair.get("contributionTolerance", 0)), footprint)
             altered = _intersection(_union([
                 _rgb_nonzero(ImageChops.difference(planes["expectedResponse"], planes["currentResponse"])),
                 _rgb_nonzero(ImageChops.difference(planes["currentOriginal"], planes["referenceOriginal"]))], size), footprint)

@@ -353,6 +353,13 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # renderer called, and reworded the module docstring and two comments that
         # pointed at it. svg capture code is unchanged; no behaviour or output changed.
         "sha256:25dca28c41cf01f7d8180697ccf7e4b89c2e912ee1721a08221357816b466462": "svg-common-header-verifier/1",
+        # 2026-11-12: V5 chart paint probe revision v2 (owner decision): original-contribution
+        # masks ignore one LSB of per-channel compositing noise. Selected only through the new
+        # snapshot pin native_chart_paint_probe (fresh V5 admissions) carried by the witness
+        # source into a manifest "paintProbe" field; manifests without it (every stored deck)
+        # run probe v1 byte-for-byte and the validator binds each proof to its selected
+        # revision. Stored evidence and every unpinned path are unchanged.
+        "sha256:8e0a125d712b5cb3c193c51a0483500eacc1e878047bab269779f92cf1fd22fe": "svg-common-header-verifier/1",
     }),
 )
 
@@ -556,6 +563,13 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # generation_core.authoring.reference_images, which defined them all along
         # (author_slide_images only re-exported them). No behaviour or output changed.
         "9287348cabaeb53ac4922ed29a4f7c7b8b603ac95c87d73ecfed8a373d637f37": "svg-whole-page-verifier/1",
+        # 2026-11-12: V5 chart paint probe revision v2 (owner decision): original-contribution
+        # masks ignore one LSB of per-channel compositing noise. Selected only through the new
+        # snapshot pin native_chart_paint_probe (fresh V5 admissions) carried by the witness
+        # source into a manifest "paintProbe" field; manifests without it (every stored deck)
+        # run probe v1 byte-for-byte and the validator binds each proof to its selected
+        # revision. Stored evidence and every unpinned path are unchanged.
+        "f88fcce0ecd6228e6120775c69c0ff14a3a27222ca0a3718f4f94ca7839c2944": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -867,6 +881,13 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # more). The svg recovery paths are unchanged; no behaviour or output
         # changed.
         "d2377e5b2f16d165638e53656da0b31daea0852e33194e4b7e5d5f6fda743b4a": "svg-partial-recovery-code/1",
+        # 2026-11-12: V5 chart paint probe revision v2 (owner decision): original-contribution
+        # masks ignore one LSB of per-channel compositing noise. Selected only through the new
+        # snapshot pin native_chart_paint_probe (fresh V5 admissions) carried by the witness
+        # source into a manifest "paintProbe" field; manifests without it (every stored deck)
+        # run probe v1 byte-for-byte and the validator binds each proof to its selected
+        # revision. Stored evidence and every unpinned path are unchanged.
+        "398c4065f4cc135417a49ff0e9d71f834820a850f4d0818e019d1ed4f20978dc": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1071,6 +1092,13 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # from the strategy module. The svg dispatch is unchanged; no behaviour or
         # output changed.
         "0a02e9150024780fc033caadd54308f7969a2fdb6379038581ae61979c1de1ec": "svg-page-render-code/1",
+        # 2026-11-12: V5 chart paint probe revision v2 (owner decision): original-contribution
+        # masks ignore one LSB of per-channel compositing noise. Selected only through the new
+        # snapshot pin native_chart_paint_probe (fresh V5 admissions) carried by the witness
+        # source into a manifest "paintProbe" field; manifests without it (every stored deck)
+        # run probe v1 byte-for-byte and the validator binds each proof to its selected
+        # revision. Stored evidence and every unpinned path are unchanged.
+        "cebc0c8d0f04d0b6b3fd8041550a10c4fc749e6d6fdd311b754ad23db71a598e": "svg-page-render-code/1",
     }),
 )
 

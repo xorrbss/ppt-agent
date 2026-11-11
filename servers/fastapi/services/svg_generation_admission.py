@@ -339,6 +339,13 @@ def pin_svg_style(request: object) -> dict:
                 frozen[SNAPSHOT_REVISION_KEY] = (
                     REQUIREMENTS_VERSION_V5 if get_svg_native_chart_integrity_v5_env()
                     else ADMITTED_REQUIREMENTS_REVISION)
+                if frozen[SNAPSHOT_REVISION_KEY] == REQUIREMENTS_VERSION_V5:
+                    # The V5 chart paint probe revision, pinned the same way: a fresh deck
+                    # measures original contribution with the current probe (v2: one LSB of
+                    # compositing quantization is not paint); a deck without the pin keeps v1.
+                    from services.generation_core.drivers.svg.native_chart_evidence import (
+                        PAINT_PROBE_CURRENT, PAINT_PROBE_SNAPSHOT_KEY)
+                    frozen[PAINT_PROBE_SNAPSHOT_KEY] = PAINT_PROBE_CURRENT
                 from utils.get_env_concurrency import get_svg_server_charts_env
                 if get_svg_server_charts_env():
                     # Charts drawn by the server from the declaration (server_chart.py),

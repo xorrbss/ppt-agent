@@ -19,7 +19,7 @@ from services.svg_renderer import svg_preview_html
 from utils import slide_capture
 from utils.renderer_isolation import admit_static_output_html
 from utils.slide_capture_chart_paint import (
-    MANIFEST_SCHEMA, PROOF_KEY, collect_chart_paint_proof,
+    MANIFEST_SCHEMA, PROBE_VERSION, PROBE_VERSION_V2, PROOF_KEY, collect_chart_paint_proof,
     finalize_chart_paint_proof, validate_chart_paint_binding, _tree_digest, _digest,
 )
 
@@ -222,19 +222,51 @@ def test_original_white_glyph_on_white_has_no_semantic_contribution():
     assert glyph["originalContribution"]["pixelCount"] == 0
 
 
-def test_same_color_glyph_on_its_native_opaque_fill_has_no_semantic_contribution():
+def _glyph_on_fill(ink, *, probe=None):
+    """The value glyph over its own bar inside the fixture's opacity group."""
     svg, _wrapper, manifest = _fixture(
         '<rect id="mark" x="100" y="35" width="110" height="95" fill="#3b82f6"/>',
         label="10", glyph_range=(0, 2))
-    svg = svg.replace('id="label" x="55"', 'id="label" x="125"').replace('fill="#111111"', 'fill="#3b82f6"')
+    svg = svg.replace('id="label" x="55"', 'id="label" x="125"').replace('fill="#111111"', f'fill="{ink}"')
     wrapper = svg_preview_html(svg, width=WIDTH, height=HEIGHT)
     manifest["canonicalSvgDigest"] = source_digest(svg)
     manifest["treeDerivativeDigest"] = _tree_digest(svg)
+    if probe is not None:
+        manifest["paintProbe"] = probe
     manifest["manifestDigest"] = _digest({key: value for key, value in manifest.items() if key != "manifestDigest"})
     _png, metrics = _render(wrapper, manifest)
-    glyph = next(row for row in metrics[PROOF_KEY]["targets"] if row["kind"] == "glyph-range")
-    assert glyph["paintRetained"] is False, _diagnostic(metrics[PROOF_KEY])
-    assert glyph["originalContribution"]["pixelCount"] == 0, _diagnostic(metrics[PROOF_KEY])
+    return metrics[PROOF_KEY], next(row for row in metrics[PROOF_KEY]["targets"] if row["kind"] == "glyph-range")
+
+
+def test_same_color_glyph_on_its_native_opaque_fill_has_no_semantic_contribution():
+    # Probe v2 (what fresh admissions pin): Chromium's compositing may move the
+    # anti-aliased edge of a same-colour glyph by one LSB (measured on Linux);
+    # that is quantization, not paint.
+    proof, glyph = _glyph_on_fill("#3b82f6", probe=PROBE_VERSION_V2)
+    assert proof["probeVersion"] == PROBE_VERSION_V2
+    assert glyph["paintRetained"] is False, _diagnostic(proof)
+    assert glyph["originalContribution"]["pixelCount"] == 0, _diagnostic(proof)
+    assert all(row["originalContribution"]["pixelCount"] == 0 for row in glyph.get("glyphs", [])), _diagnostic(proof)
+
+
+@pytest.mark.parametrize("ink", ["#3d84f8", "#3e85f9"])
+def test_probe_v2_still_detects_a_glyph_two_or_more_lsb_off_its_fill(ink):
+    """The one-LSB tolerance never hides a glyph whose colour differs from its fill by 2+ LSB."""
+    proof, glyph = _glyph_on_fill(ink, probe=PROBE_VERSION_V2)
+    assert glyph["originalContribution"]["pixelCount"] > 0, _diagnostic(proof)
+    assert glyph["glyphs"] and all(row["complete"] is True and row["originalContribution"]["pixelCount"] > 0
+                                   for row in glyph["glyphs"]), _diagnostic(proof)
+
+
+def test_manifest_without_probe_field_keeps_probe_v1_and_v2_only_narrows_contribution():
+    """A manifest built before v2 (no field) still runs and records the exact v1 probe."""
+    v1_proof, v1_glyph = _glyph_on_fill("#3d84f8")
+    v2_proof, v2_glyph = _glyph_on_fill("#3d84f8", probe=PROBE_VERSION_V2)
+    assert v1_proof["probeVersion"] == PROBE_VERSION and v2_proof["probeVersion"] == PROBE_VERSION_V2
+    # Only original contribution changes between revisions; every other mask is identical.
+    for key in ("footprint", "altered", "retained", "ownedOverlap"):
+        assert v1_glyph[key] == v2_glyph[key], key
+    assert v2_glyph["originalContribution"]["pixelCount"] <= v1_glyph["originalContribution"]["pixelCount"]
 
 
 @pytest.mark.parametrize("ink", ["#111111", "#000000"])
