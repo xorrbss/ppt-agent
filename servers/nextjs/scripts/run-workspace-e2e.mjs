@@ -3301,6 +3301,19 @@ async function main() {
   }
 }
 
+// An AggregateError's stack names only its summary, and CI logs are the only
+// evidence of a failed cleanup, so print every nested error and cause.
+export function describeErrorTree(error, depth = 0) {
+  const indent = "  ".repeat(depth);
+  const own = `${indent}${error?.stack || error?.message || String(error)}`;
+  if (depth >= 8 || error === null || typeof error !== "object") return own;
+  const nested = [
+    ...(Array.isArray(error.errors) ? error.errors : []),
+    ...(error.cause === undefined ? [] : [error.cause]),
+  ];
+  return [own, ...nested.map((inner) => describeErrorTree(inner, depth + 1))].join("\n");
+}
+
 const isDirectRun =
   process.argv[1] &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -3308,7 +3321,7 @@ const isDirectRun =
 if (isDirectRun) {
   installSignalHandlers();
   void main().catch((error) => {
-    console.error(`[workspace-e2e] ${error.stack || error.message || error}`);
+    console.error(`[workspace-e2e] ${describeErrorTree(error)}`);
     if (!receivedSignal) {
       process.exitCode = Number.isInteger(error.exitCode) ? error.exitCode : 1;
     }

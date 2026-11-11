@@ -1390,3 +1390,19 @@ test("every Cypress spec named by the Bitbucket component gate exists and is rea
     ?.split(",");
   assertNamedSpecsResolve(specList, "bitbucket-pipelines.yml");
 });
+
+test("the workspace E2E runner prints every nested cleanup error and cause", async () => {
+  const { describeErrorTree } = await import(
+    new URL("../servers/nextjs/scripts/run-workspace-e2e.mjs", import.meta.url)
+  );
+  const restore = new Error("Could not restore and verify tsconfig.json", {
+    cause: new Error("Post-restore byte verification failed"),
+  });
+  const text = describeErrorTree(
+    new AggregateError([restore, new Error("child did not exit")], "cleanup failed"),
+  );
+  assert.match(text, /cleanup failed/u);
+  assert.match(text, /\n {2}Error: Could not restore and verify tsconfig\.json/u);
+  assert.match(text, /\n {4}Error: Post-restore byte verification failed/u);
+  assert.match(text, /\n {2}Error: child did not exit/u);
+});
