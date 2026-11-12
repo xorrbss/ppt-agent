@@ -1,10 +1,22 @@
 import React from "react";
+import { NextIntlClientProvider } from "next-intl";
 
 import AuthoredPageRemake, {
   WorkspacePageRemakePrompt,
 } from "./AuthoredPageRemake";
 import { PresentationGenerationApi } from "../../services/api/presentation-generation";
 import { notify } from "@/components/ui/sonner";
+import koMessages from "@/i18n/messages/ko.json";
+
+// SvgTemplateEditScopeNotice calls useTranslations, so every mount needs the
+// provider the app shell supplies.
+function mountWithIntl(ui: React.ReactElement) {
+  cy.mount(
+    <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="UTC">
+      {ui}
+    </NextIntlClientProvider>,
+  );
+}
 
 const previewData = {
   kind: "authored_page_remake_preview" as const,
@@ -98,7 +110,7 @@ function mountFlow(
     overrides.onWorkspaceCommand ??
     (cy.stub().as("workspaceCommand").resolves() as never);
   const onDismiss = overrides.onDismiss ?? (cy.stub().as("dismiss") as never);
-  cy.mount(
+  mountWithIntl(
     <WorkspacePageRemakePrompt
       presentationId="deck-1"
       currentSlide={4}
@@ -119,7 +131,7 @@ function mountLegacyFlow(
 ) {
   const onReload = overrides.onReload ?? (cy.stub().as("reload") as never);
   const onDismiss = overrides.onDismiss ?? (cy.stub().as("dismiss") as never);
-  cy.mount(
+  mountWithIntl(
     <WorkspacePageRemakePrompt
       presentationId="deck-1"
       currentSlide={4}
@@ -340,7 +352,7 @@ describe("AuthoredPageRemake", () => {
     // or `chatFirstEnabled` — it only ever asks the host to open the workspace
     // prompt via `onWorkspacePageRemakeRequest`; it renders no dialog itself.
     const requestWorkspacePrompt = cy.stub().as("workspacePrompt");
-    cy.mount(
+    mountWithIntl(
       <AuthoredPageRemake
         currentSlide={4}
         workspaceCommandsEnabled
@@ -361,7 +373,7 @@ describe("AuthoredPageRemake", () => {
       .stub(PresentationGenerationApi, "publishAuthoredPageRemake")
       .as("directPublish")
       .resolves({ status: "published" });
-    cy.mount(
+    mountWithIntl(
       <WorkspacePageRemakePrompt
         presentationId="deck-1"
         currentSlide={4}
@@ -550,7 +562,7 @@ describe("AuthoredPageRemake", () => {
 
   it("stops polling and stays silent when the flow is dismissed mid-generation", () => {
     preparePreview();
-    cy.mount(
+    mountWithIntl(
       <DismissableWorkspacePrompt
         presentationId="deck-1"
         currentSlide={4}
