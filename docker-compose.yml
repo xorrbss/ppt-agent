@@ -127,6 +127,11 @@ x-presenton-env: &presenton-env
 
 services:
   production:
+    # Chromium renders and exports slides inside this container and keeps its
+    # shared memory in /dev/shm. Docker's 64 MiB default makes renderer tabs
+    # crash under load (seen in CI on 2026-11-12), so give it room; the
+    # per-job export sandboxes set their own size (PUBLIC_TRUSTED_WORKER_CONTAINER_SHM_BYTES).
+    shm_size: 1gb
     # image: ghcr.io/presenton/presenton:latest
     build:
       context: .
@@ -163,6 +168,8 @@ services:
       MEM0_ENABLED: "false"
 
   production-gpu:
+    # See the production shm_size comment.
+    shm_size: 1gb
     # image: ghcr.io/presenton/presenton:latest
     build:
       context: .
@@ -200,6 +207,8 @@ services:
       MEM0_ENABLED: "false"
 
   development:
+    # See the production shm_size comment.
+    shm_size: 1gb
     build:
       context: .
       dockerfile: Dockerfile.dev
@@ -225,6 +234,8 @@ services:
       TEMPLATE_V2_DEPLOYMENT_TIER: development
 
   development-gpu:
+    # See the production shm_size comment.
+    shm_size: 1gb
     build:
       context: .
       dockerfile: Dockerfile.dev
@@ -367,6 +378,8 @@ services:
       PROVIDER_DURABLE_RUNTIME_REQUIRED: "true"
 
   worker:
+    # See the production shm_size comment.
+    shm_size: 1gb
     profiles: ["multi"]
     image: ${PRESENTON_MULTI_IMAGE:-presenton-multi:local}
     depends_on:
