@@ -34,7 +34,7 @@ definitions:
           - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xauth
           - npm ci --prefix servers/nextjs
           - cd servers/nextjs
-          - xvfb-run -a npx --no-install cypress run --component --spec "**/DashboardPage.cy.tsx"
+          - xvfb-run -a npx --no-install cypress run --component --spec "**/DashboardPage.cy.tsx,**/AuthoredPageRemake.cy.tsx"
     - step: &fastapi-svg-unit-subset
         name: FastAPI svg unit subset
         size: 2x

@@ -990,6 +990,10 @@ test("Dashboard component coverage is required on Bitbucket", () => {
     /pull-requests:[\s\S]*\*dashboard-component-gate/u,
   );
   assert.match(pipeline, /branches:[\s\S]*\*dashboard-component-gate/u);
+  assert.match(
+    stepBody(pipeline, "dashboard-component-gate"),
+    /--spec "[^"]*AuthoredPageRemake\.cy\.tsx[^"]*"/u,
+  );
   // xvfb-run fails with "xauth command not found" unless xauth is installed.
   assert.match(
     stepBody(pipeline, "dashboard-component-gate"),
