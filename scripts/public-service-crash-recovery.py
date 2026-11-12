@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +41,8 @@ import zipfile
 MANIFEST_SCHEMA = "public-service-crash-recovery-manifest/v1"
 EVIDENCE_SCHEMA = "public-service-crash-recovery-evidence/v1"
 TERMINAL = {"completed", "error", "failed", "cancelled", "canceled"}
+# Generation job states that can never produce a checkpoint again.
+JOB_FAILED_STATES = frozenset({"failed", "error", "cancelled", "canceled"})
 RC_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 # Deck options that only steered the removed authored strategy.
 REMOVED_DECK_KEYS = frozenset({"visionQa", "qualityProfile"})
@@ -184,6 +187,10 @@ def load_manifest(
             "the authored strategy; svg is the only generation strategy"
         )
     timeout = value.get("timeoutSeconds", 1800)
+    admission_timeout = value.get("admissionTimeoutSeconds", 60)
+    if not isinstance(admission_timeout, int) or admission_timeout < 10 or admission_timeout > 900:
+        raise ValueError("admissionTimeoutSeconds must be 10..900")
+    value["admissionTimeoutSeconds"] = admission_timeout
     lease = value.get("leaseSeconds", 8)
     if not isinstance(timeout, int) or timeout < 60 or timeout > 3600:
         raise ValueError("timeoutSeconds must be 60..3600")
@@ -229,19 +236,22 @@ def issue_session_token(repo: Path) -> str:
             return token
 
     return asyncio.run(issue())
-def headers(session_token: str, json_body: bool = False) -> dict[str, str]:
-    result = {"Accept": "application/json"}
+def headers(
+    session_token: str, json_body: bool = False, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    result = {"Accept": "application/json", **(extra or {})}
     if json_body:
         result["Content-Type"] = "application/json"
     result["Cookie"] = f"presenton_session={session_token}"
     return result
 def http_json(
-    method: str, url: str, body: dict[str, Any] | None, timeout: float, session_token: str
+    method: str, url: str, body: dict[str, Any] | None, timeout: float, session_token: str,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = json.dumps(body).encode() if body is not None else None
     request = Request(
         url, data=payload, method=method,
-        headers=headers(session_token, body is not None),
+        headers=headers(session_token, body is not None, extra_headers),
     )
     try:
         with urlopen(request, timeout=timeout) as response:
@@ -252,6 +262,53 @@ def http_json(
     if not isinstance(value, dict):
         raise RuntimeError(f"non-object JSON from {url}")
     return value
+def is_timeout(error: BaseException) -> bool:
+    return isinstance(error, (TimeoutError, socket.timeout)) or (
+        isinstance(error, URLError) and isinstance(error.reason, (TimeoutError, socket.timeout))
+    )
+
+
+def admit_generation(manifest: dict[str, Any], session_token: str) -> dict[str, Any]:
+    """Admit the generation under an idempotency key; never leave a hidden orphan.
+
+    The server may commit an admission after this client gave up waiting.  On a
+    timeout the same key is replayed (the server returns the job it already
+    created for that key), the job is cancelled, and the run fails naming it.
+    """
+    base = f"{manifest['baseUrl']}/api/v1/ppt/presentation"
+    key = f"crash-recovery-{uuid.uuid4()}"
+    timeout = manifest["admissionTimeoutSeconds"]
+    try:
+        return http_json(
+            "POST", f"{base}/generate/async", request_body(manifest["deck"]), timeout,
+            session_token, {"Idempotency-Key": key},
+        )
+    except (OSError, URLError) as error:
+        if not is_timeout(error):
+            raise
+        try:
+            replay = http_json(
+                "POST", f"{base}/generate/async", request_body(manifest["deck"]), timeout,
+                session_token, {"Idempotency-Key": key},
+            )
+        except (OSError, URLError, RuntimeError) as replay_error:
+            raise RuntimeError(
+                f"generation admission timed out after {timeout}s and the idempotency-key "
+                f"replay could not locate the job ({replay_error!r}); a committed job may be "
+                f"orphaned under Idempotency-Key {key}"
+            ) from error
+        orphan = str(replay.get("id", ""))
+        try:
+            http_json("POST", f"{base}/status/{quote(orphan)}/cancel", None, 60, session_token)
+            outcome = "cancelled"
+        except (OSError, URLError, RuntimeError) as cancel_error:
+            outcome = f"cancel failed ({cancel_error!r})"
+        raise RuntimeError(
+            f"generation admission timed out after {timeout}s; the server had committed job "
+            f"{orphan} (Idempotency-Key {key}), orphan {outcome}; raise admissionTimeoutSeconds"
+        ) from error
+
+
 def http_bytes(url: str, timeout: float, session_token: str) -> bytes:
     request = Request(url, headers=headers(session_token))
     with urlopen(request, timeout=timeout) as response:
@@ -370,11 +427,20 @@ def generation_state(path: Path, task_id: str) -> dict[str, Any] | None:
     rows = db_rows(
         path,
         "SELECT id, workspace_operation_id, state, attempt_number, attempt_token, "
-        "lease_expires_at, completed_slides, total_slides, current_stage "
+        "lease_expires_at, completed_slides, total_slides, current_stage, last_error "
         "FROM presentation_generation_jobs WHERE task_id = ?",
         (task_id,),
     )
     return rows[0] if rows else None
+def describe_failed_job(job: dict[str, Any]) -> str:
+    """Name a terminal failed job and its recorded reason for a prompt failure."""
+    return (
+        f"generation job {job['id']} reached terminal state {job['state']!r} at stage "
+        f"{job.get('current_stage')!r} before any page checkpoint; "
+        f"last_error={str(job.get('last_error'))[:500]}"
+    )
+
+
 def raw_id(path: Path, table: str, target: str) -> str:
     for row in db_rows(path, f"SELECT id FROM {table}"):
         if str(row["id"]).replace("-", "").lower() == target.replace("-", "").lower():
@@ -452,16 +518,37 @@ def start_worker(manifest: dict[str, Any], output: Path, sequence: int) -> tuple
     return process, log_path
 
 
+def decode_console_output(data: bytes | None) -> str:
+    """Decode console tool output, which uses the OEM code page, not UTF-8.
+
+    ``taskkill`` writes in the console's OEM code page (cp949 on Korean
+    Windows) whatever Python's text mode or ``PYTHONUTF8`` is set to; replacing
+    undecodable bytes keeps a diagnostic readable and can never raise.
+    """
+    if not data:
+        return ""
+    encoding = "utf-8"
+    if os.name == "nt":
+        import ctypes
+
+        oem = ctypes.windll.kernel32.GetOEMCP()
+        encoding = f"cp{oem}" if oem else encoding
+    try:
+        return data.decode(encoding, errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
+
+
 def kill_owned_worker(process: subprocess.Popen[Any]) -> None:
     if process.poll() is not None:
         raise RuntimeError("owned worker exited before crash injection")
     if os.name == "nt":
         result = subprocess.run(
             ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
-            text=True, timeout=30, check=False,
+            timeout=30, check=False,
         )
         if result.returncode not in {0, 128}:
-            raise RuntimeError(f"taskkill failed for owned pid {process.pid}: {result.stderr[-500:]}")
+            raise RuntimeError(f"taskkill failed for owned pid {process.pid}: {decode_console_output(result.stderr)[-500:]}")
     else:
         os.killpg(process.pid, 9)
     process.wait(timeout=30)
@@ -663,10 +750,7 @@ def main() -> int:
             raise ValueError("Basic-auth benchmark credentials are forbidden for crash validation")
         session_token = issue_session_token(repo)
         first, _ = start_worker(manifest, output, 1)
-        admitted = http_json(
-            "POST", f"{manifest['baseUrl']}/api/v1/ppt/presentation/generate/async",
-            request_body(manifest["deck"]), 60, session_token,
-        )
+        admitted = admit_generation(manifest, session_token)
         task_id = str(admitted.get("id", ""))
         operation_id = str(admitted.get("operation_id") or admitted.get("operationId") or "")
         if not task_id or not operation_id:
@@ -674,6 +758,8 @@ def main() -> int:
 
         def persisted_checkpoint() -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]] | None:
             job = generation_state(database_path, task_id)
+            if job and str(job["state"]).lower() in JOB_FAILED_STATES:
+                raise RuntimeError(describe_failed_job(job))
             if not job or job["state"] != "running" or not job["attempt_token"]:
                 return None
             checkpoints = checkpoint_snapshot(database_path, str(job["id"]))

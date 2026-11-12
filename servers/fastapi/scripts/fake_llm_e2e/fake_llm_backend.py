@@ -179,6 +179,14 @@ def _chart_svg(example: dict, number: int, width: int, height: int) -> str:
     return svg.replace("</svg>", extra + "</svg>", 1)
 
 
+# Slide fields the pipeline itself fills after the outline call (the uniform
+# common header binds titles to their source digest; chapters come from a
+# template; page ids from planning). A model never returns them, and the
+# pipeline rejects an outline that does, so the fake must not fill them with
+# schema placeholders either.
+_PIPELINE_OWNED_SLIDE_FIELDS = ("title_source_digest", "common_header", "page_id", "chapter")
+
+
 def _outline(schema, prompt: str) -> dict:
     slides_schema = schema["properties"]["slides"]
     match = re.search(r"(\d+)\s*(?:slides|장)", prompt)
@@ -190,6 +198,8 @@ def _outline(schema, prompt: str) -> dict:
     _CHART_SLIDES.clear()
     for number in range(1, count + 1):
         item = _instance(item_schema, defs) or {}
+        for owned in _PIPELINE_OWNED_SLIDE_FIELDS:
+            item.pop(owned, None)
         filler = LONG_FILLER if os.environ.get("FAKE_OUTLINE_LONG") == "1" else ""
         item["content"] = f"# 검증 슬라이드 {number}\n- 첫째 요점 {number}\n- 둘째 요점 {number}" + filler
         example = _chart_fixture_for(number, count)
@@ -348,7 +358,12 @@ class SubprocessDispatcher:
         return TrustedWorkerWireResult(stdout=stdout, exit_code=process.returncode or 0)
 
 
-def main() -> None:
+def install_fakes() -> None:
+    """Install the fake LLM clients and the harness worker dispatcher in this process.
+
+    The API process and any external workspace worker (which runs the real
+    generation calls) both need it, so both launchers call this.
+    """
     import llmai
     from services.isolated_worker_process import install_trusted_worker_dispatcher
 
@@ -376,6 +391,10 @@ def main() -> None:
             return original(exc, *args, **kwargs)
 
         anthropic_client.raise_llm_error = logged
+
+
+def main() -> None:
+    install_fakes()
     import uvicorn
 
     uvicorn.run("api.main:app", host="127.0.0.1", port=int(os.environ.get("PORT", "8000")), log_level="warning")
