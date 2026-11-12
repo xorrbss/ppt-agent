@@ -352,6 +352,17 @@ class LinuxSessionProcessSupervisor:
         del exit_code  # Signals carry no caller-chosen exit code on Linux.
         self._terminate_and_verify(reason="cancelled", zero_timeout=zero_timeout, raise_on_failure=True)
 
+    def expire_deadline(self, *, zero_timeout: float = 5.0) -> None:
+        """Kill the tree because the caller observed the immutable deadline first."""
+
+        with self._lock:
+            self._require_open()
+            if not self._terminated:
+                self._deadline_exceeded.set()
+        self._terminate_and_verify(
+            reason="deadline_exceeded", zero_timeout=zero_timeout, raise_on_failure=True,
+        )
+
     def wait_for_termination(self, *, timeout: float) -> ProcessTerminationReason | None:
         if timeout < 0:
             raise ValueError("timeout must be non-negative")

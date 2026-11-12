@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
@@ -74,6 +75,34 @@ class _PendingDispatch:
     enqueued_monotonic: float
     runner: asyncio.Task[object] | None = None
     submitted: bool = False
+    deadline_expired: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+# Bound by the dispatcher for the duration of one transport call.  When the
+# dispatcher's clock observes the job's immutable deadline first, it sets the
+# event before cancelling the transport, so the transport terminates the process
+# tree as a deadline and reports its resource evidence instead of treating the
+# cancellation as an arbitrary one (shutdown, caller cancel).
+_DISPATCH_DEADLINE: ContextVar[asyncio.Event | None] = ContextVar(
+    "trusted_worker_dispatch_deadline", default=None
+)
+
+
+def _transport_outcome(dispatch: _PendingDispatch) -> TrustedWorkerWireError | None:
+    """The wire error a dispatched transport ended with, if it ended with one."""
+
+    result = dispatch.result
+    if not result.done() or result.cancelled():
+        return None
+    error = result.exception()
+    return error if isinstance(error, TrustedWorkerWireError) else None
+
+
+def dispatch_deadline_expired() -> bool:
+    """True when the current transport call is being cancelled by the job deadline."""
+
+    deadline = _DISPATCH_DEADLINE.get()
+    return deadline is not None and deadline.is_set()
 
 
 # The export role is the only place a browser and an OOXML assembler may run
@@ -209,7 +238,20 @@ class TrustedWorkerDispatcher:
                 await asyncio.shield(self._pump())
                 return await asyncio.shield(dispatch.result)
         except TimeoutError as error:
-            await self._cancel(scheduling_key, dispatch)
+            # Tell a running transport that this cancellation is the deadline,
+            # so it ends with the supervisor's termination evidence.
+            dispatch.deadline_expired.set()
+            try:
+                await self._cancel(scheduling_key, dispatch)
+            except TrustedWorkerWireError:
+                if _transport_outcome(dispatch) is None:
+                    raise
+            terminated = _transport_outcome(dispatch)
+            if terminated is not None:
+                # Keep the transport's own cause (the supervisor's verdict).
+                raise terminated from terminated.__cause__
+            # Still queued, or cancelled before supervision began: nothing ran,
+            # so there is no process evidence to report.
             raise TrustedWorkerWireError("deadline_exceeded") from error
         except asyncio.CancelledError:
             await self._cancel(scheduling_key, dispatch)
@@ -243,6 +285,7 @@ class TrustedWorkerDispatcher:
                 raise TrustedWorkerWireError("trusted worker dispatch identity mismatch")
             selected.set_result(selected_dispatch)
             await transport_gate.wait()
+            deadline_binding = _DISPATCH_DEADLINE.set(selected_dispatch.deadline_expired)
             try:
                 # Stop this clock before staging, execution, teardown and upload.
                 # Measuring after transport mislabeled all worker time as queueing.
@@ -271,6 +314,7 @@ class TrustedWorkerDispatcher:
                     exit_code=selected_wire_result.exit_code,
                 )
             finally:
+                _DISPATCH_DEADLINE.reset(deadline_binding)
                 # The adapter releases its generation-fenced reservation immediately
                 # after this callback returns.  Reacquire the bookkeeping lock so the
                 # release and the next fair selection cannot interleave.
@@ -379,4 +423,5 @@ __all__ = [
     "TrustedWorkerWireError",
     "TrustedWorkerWireResult",
     "TrustedWorkerWireTransport",
+    "dispatch_deadline_expired",
 ]
