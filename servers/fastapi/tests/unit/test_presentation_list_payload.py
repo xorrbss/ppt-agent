@@ -239,6 +239,12 @@ def test_presentation_list_withholds_slide_html_and_never_selects_it(tmp_path: P
             for sql in list_selects:
                 bare = re.sub(r"json_\w+\(presentations\.theme", "", sql)
                 assert "presentations.theme" not in bare, sql
+            # The ordered page query takes the keys from the dashboard metadata
+            # cache; reading the theme there makes PostgreSQL parse every
+            # deck's ``json`` theme before it sorts and limits.
+            page_selects = [sql for sql in list_selects if "ORDER BY" in sql]
+            assert page_selects
+            assert not any("presentations.theme" in sql for sql in page_selects)
             assert any("json_remove(slides.content" in sql for sql in statements)
 
             svg_slide = by_id[svg_id].slides[0]

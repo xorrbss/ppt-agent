@@ -99,7 +99,7 @@ from api.v1.ppt.endpoints.presentation_list_projection import (
 )
 from api.v1.ppt.endpoints.presentation_dashboard_projection import (
     dashboard_presentation_page, dashboard_presentation_cover,
-    _compact_theme, _theme_columns,
+    _card_themes,
 )
 
 PRESENTATION_CRUD_ROUTER = APIRouter(prefix="/presentation", tags=["Presentation"])
@@ -170,9 +170,11 @@ async def get_all_presentations(
     # The list carries only the theme keys that resolve the deck's profile and
     # canvas, the same allow-list the dashboard cards use. Removing named heavy
     # paths instead let every new svg detail (review advisories reach ~1 MB per
-    # deck) ride along until someone added it to the list.
+    # deck) ride along until someone added it to the list. Those keys come from
+    # the dashboard metadata cache: extracting them from the ``json`` theme in
+    # the page query made PostgreSQL parse every deck's theme before the sort.
     presentation_query = (
-        select(PresentationModel, *_theme_columns(dialect))
+        select(PresentationModel)
         .where(*filters)
         .order_by(*order_columns)
         .options(defer(PresentationModel.theme, raiseload=True))
@@ -182,10 +184,9 @@ async def get_all_presentations(
             (resolved_page - 1) * resolved_page_size
         ).limit(resolved_page_size)
 
-    presentations = [
-        (row[0], _compact_theme(row[1:]))
-        for row in (await sql_session.execute(presentation_query)).all()
-    ]
+    rows = list((await sql_session.execute(presentation_query)).scalars().all())
+    themes = await _card_themes(sql_session, rows, dialect)
+    presentations = [(row, themes[row.id]) for row in rows]
     cover_by_presentation: dict[uuid.UUID, SlideModel] = {}
     if presentations:
         cover_query = (
