@@ -69,22 +69,6 @@ def _list_json_projection(column, paths: tuple[tuple[str, ...], ...], dialect: s
     raise ValueError(f"Unsupported dashboard projection dialect: {dialect}")
 
 
-def _list_theme_projection(dialect: str):
-    from models.sql.presentation import PresentationModel
-
-    return _list_json_projection(
-        PresentationModel.theme,
-        (
-            ("svg", "quality"),
-            ("svg", "initialQuality"),
-            ("svg", "styleSnapshot"),
-            ("authoredQualityGate",),
-            ("authored_vnext", "scene"),
-        ),
-        dialect,
-    ).label("list_theme")
-
-
 def _list_content_projection(dialect: str):
     return _list_json_projection(
         SlideModel.content, (("svgReceipt",),), dialect,

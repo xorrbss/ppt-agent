@@ -95,10 +95,11 @@ from api.v1.ppt.endpoints.presentation_list_projection import (
     PresentationListItem, PresentationListPage, UnsupportedPresentationListItem,
     DashboardPresentationListPage, DashboardPresentationCover,
     _escaped_like_fragment, _list_slide_without_html,
-    _list_theme_projection, _list_content_projection,
+    _list_content_projection,
 )
 from api.v1.ppt.endpoints.presentation_dashboard_projection import (
     dashboard_presentation_page, dashboard_presentation_cover,
+    _compact_theme, _theme_columns,
 )
 
 PRESENTATION_CRUD_ROUTER = APIRouter(prefix="/presentation", tags=["Presentation"])
@@ -166,8 +167,12 @@ async def get_all_presentations(
             sql_session, filters=filters, order_columns=order_columns,
             page=resolved_page, page_size=resolved_page_size,
         )
+    # The list carries only the theme keys that resolve the deck's profile and
+    # canvas, the same allow-list the dashboard cards use. Removing named heavy
+    # paths instead let every new svg detail (review advisories reach ~1 MB per
+    # deck) ride along until someone added it to the list.
     presentation_query = (
-        select(PresentationModel, _list_theme_projection(dialect))
+        select(PresentationModel, *_theme_columns(dialect))
         .where(*filters)
         .order_by(*order_columns)
         .options(defer(PresentationModel.theme, raiseload=True))
@@ -177,7 +182,10 @@ async def get_all_presentations(
             (resolved_page - 1) * resolved_page_size
         ).limit(resolved_page_size)
 
-    presentations = list((await sql_session.execute(presentation_query)).all())
+    presentations = [
+        (row[0], _compact_theme(row[1:]))
+        for row in (await sql_session.execute(presentation_query)).all()
+    ]
     cover_by_presentation: dict[uuid.UUID, SlideModel] = {}
     if presentations:
         cover_query = (

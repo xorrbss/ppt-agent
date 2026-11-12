@@ -13,6 +13,7 @@ from tests.support.existing_authored_rows import add_existing_authored_presentat
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import uuid
 
 from fastapi import HTTPException
@@ -127,7 +128,13 @@ async def _seed(maker) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
                     # driver; template-v2 was removed from the registry, so a
                     # row with that identity no longer resolves a profile.
                     mode="svg",
-                    theme={"mode": "svg"},
+                    # Detail keys the list must not carry: the review advisory
+                    # is what made the list ~5 MB on a real database.
+                    theme={
+                        "mode": "svg",
+                        "style": "corporate",
+                        "svg": {"advisory": SVG_DETAIL, "pageAdvisories": [SVG_DETAIL]},
+                    },
                     lifecycle_status=PRESENTATION_LIFECYCLE_PUBLISHED,
                 ),
                 SlideModel(
@@ -222,10 +229,16 @@ def test_presentation_list_withholds_slide_html_and_never_selects_it(tmp_path: P
                 for statement in statements
             )
 
-            # Everything the cards actually render survives untouched.
+            # The theme carries only the allow-listed keys that resolve the
+            # profile and canvas; every svg detail stays in the database.
             assert by_id[svg_id].theme == {"mode": "svg"}
-            # Both large JSON columns are reduced inside SQL, not after fetch.
-            assert any("json_remove(presentations.theme" in sql for sql in statements)
+            # Both large JSON columns are reduced inside SQL, not after fetch:
+            # the theme is only ever read through JSON path extraction.
+            list_selects = [sql for sql in statements if "FROM presentations" in sql]
+            assert list_selects
+            for sql in list_selects:
+                bare = re.sub(r"json_\w+\(presentations\.theme", "", sql)
+                assert "presentations.theme" not in bare, sql
             assert any("json_remove(slides.content" in sql for sql in statements)
 
             svg_slide = by_id[svg_id].slides[0]

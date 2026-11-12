@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { getPresentationDisplayTitle, getPresentationDisplayStatus } from "@/lib/presentation-display";
 import { tryResolveServerIssuedPresentationProfile } from "@/lib/presentation-profile";
 import type { RootState } from "@/store/store";
-import { DashboardApi, type PresentationResponse } from "../services/api/dashboard";
+import { DashboardApi, type DashboardPresentation } from "../services/api/dashboard";
 import { useGenerationActivity } from "../hooks/useGenerationActivity";
 import { activeGenerationItems } from "../services/api/generation-activity-model";
 import { useGenerationWorkspace } from "../generation-workspace/GenerationWorkspaceProvider";
@@ -50,7 +50,7 @@ function DevaxSidebar() {
   useEffect(() => {
     if (workspace?.preparationVisible) setCollapsed(true);
   }, [workspace?.preparationVisible]);
-  const [presentations, setPresentations] = useState<PresentationResponse[]>([]);
+  const [presentations, setPresentations] = useState<DashboardPresentation[]>([]);
   const [listStatus, setListStatus] = useState<"loading" | "ready" | "error">("loading");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const activeId = useSelector((state: RootState) => state.presentationGeneration.presentationData?.id);
@@ -60,7 +60,12 @@ function DevaxSidebar() {
   useEffect(() => {
     const controller = new AbortController();
     setListStatus("loading");
-    DashboardApi.getPresentations({ page: 1, pageSize: 20, sort: "desc" }, controller.signal)
+    // The dashboard view carries only card fields; the full list form ships
+    // each deck's theme and cover slide, which is megabytes for 20 svg decks.
+    DashboardApi.getPresentations(
+      { page: 1, pageSize: 20, sort: "desc", view: "dashboard" },
+      controller.signal,
+    )
       .then((result) => {
         if (controller.signal.aborted) return;
         setPresentations(result.items);
@@ -197,7 +202,7 @@ function DevaxSidebar() {
                   const displayStatus = getPresentationDisplayStatus(presentation);
                 const slideCount = Number.isInteger(presentation.n_slides) && presentation.n_slides >= 0
                   ? presentation.n_slides
-                  : presentation.slides?.length;
+                  : "slides" in presentation ? presentation.slides?.length : undefined;
                 const updatedAt = new Date(presentation.updated_at || presentation.created_at);
                 const dateLabel = Number.isNaN(updatedAt.getTime()) ? null : dateFormatter.format(updatedAt);
                 const active = pathname === "/presentation" && activeId === presentation.id;
