@@ -111,6 +111,7 @@ tests/unit/test_authored_slide_checkpoint_migration.py
 tests/unit/test_authored_slidespec_characterization.py
 tests/unit/test_authored_source_image_free_deck.py
 tests/unit/test_authored_source_image_wiring.py
+tests/unit/test_authored_style_catalogue_cache.py
 tests/unit/test_authored_style_comparison_vqa.py
 tests/unit/test_authored_style_converter.py
 tests/unit/test_authored_style_samples.py

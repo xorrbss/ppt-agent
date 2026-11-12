@@ -7,8 +7,14 @@ brief as an editable prompt contract.
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import io
 import logging
+import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -417,7 +423,13 @@ def reference_images_for_role(style: Optional[AuthoredStyle], role: str) -> tupl
 
 
 def _read_style_mapping(source: Path) -> Mapping[str, Any]:
-    with source.open("r", encoding="utf-8") as handle:
+    return _style_mapping_from_bytes(source.read_bytes(), source)
+
+
+def _style_mapping_from_bytes(raw: bytes, source: Path) -> Mapping[str, Any]:
+    # Decoded exactly as ``source.open("r", encoding="utf-8")`` would decode the
+    # file (strict UTF-8, universal newlines), so cached bytes parse the same.
+    with io.TextIOWrapper(BytesIO(raw), encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
     if not isinstance(data, Mapping):
         raise ValueError(f"{source.name}: style must be a mapping")
@@ -576,6 +588,166 @@ def validate_exact_reconstruction_style(
         seen_by_role[normalized_role].add(identity)
 
 
+#: A catalogue snapshot is stored only when every file it read is at least this
+#: much older than the moment it was read.  A file written inside the window
+#: could be rewritten within the same filesystem timestamp tick, so such a
+#: snapshot is used once and not stored (git's "racily clean" rule).
+_CATALOGUE_SETTLE_NS = 2_000_000_000
+_CATALOGUE_CACHE_LIMIT = 8
+
+
+class _SourceOutcome:
+    """One style file's read and parse result, computed at most once per snapshot."""
+
+    __slots__ = ("raw", "read_error", "_data", "_data_error", "_data_done",
+                 "_style", "_style_error", "_style_done", "_lock")
+
+    def __init__(self, raw: Optional[bytes], read_error: Optional[OSError]) -> None:
+        self.raw = raw
+        self.read_error = read_error
+        self._data: Optional[Mapping[str, Any]] = None
+        self._data_error: Optional[BaseException] = None
+        self._data_done = False
+        self._style: Optional[AuthoredStyle] = None
+        self._style_error: Optional[BaseException] = None
+        self._style_done = False
+        self._lock = threading.Lock()
+
+    def mapping(self, source: Path) -> Mapping[str, Any]:
+        """Same result or exception as ``_read_style_mapping(source)``.
+
+        The mapping is shared by the snapshot and must be treated as read-only.
+        """
+        if self.read_error is not None:
+            raise self.read_error.with_traceback(None)
+        with self._lock:
+            if not self._data_done:
+                try:
+                    self._data = _style_mapping_from_bytes(self.raw or b"", source)
+                except (ValueError, yaml.YAMLError) as exc:
+                    self._data_error = exc
+                self._data_done = True
+        if self._data_error is not None:
+            raise self._data_error.with_traceback(None)
+        assert self._data is not None
+        return self._data
+
+    def style(self, source: Path, assets_directory: Path, data: Mapping[str, Any]) -> AuthoredStyle:
+        """Same result or exception as ``_parse_style(source, assets_directory, data)``.
+
+        The parsed instance stays private to the snapshot; callers get a deep copy,
+        exactly as independent as the object an uncached parse returned.
+        """
+        with self._lock:
+            if not self._style_done:
+                try:
+                    self._style = _parse_style(source, assets_directory, data)
+                except (ValueError, OSError, yaml.YAMLError) as exc:
+                    self._style_error = exc
+                self._style_done = True
+        if self._style_error is not None:
+            raise self._style_error.with_traceback(None)
+        assert self._style is not None
+        return copy.deepcopy(self._style)
+
+
+@dataclass(frozen=True)
+class _CatalogueSnapshot:
+    fingerprint: Optional[tuple]
+    sources: tuple[Path, ...]
+    outcomes: Mapping[Path, _SourceOutcome]
+
+
+_CATALOGUE_CACHE: dict[tuple[str, str], _CatalogueSnapshot] = {}
+_CATALOGUE_CACHE_LOCK = threading.Lock()
+
+
+def _assets_fingerprint(assets_directory: Path, newest: list[int]) -> Optional[tuple]:
+    """Stat every file under the assets root; ``None`` when it cannot be listed.
+
+    Style parsing reads, or checks the existence of, files under this root only
+    (references and recovery material must resolve inside it), so an added,
+    removed, resized or rewritten asset changes the fingerprint.
+    """
+    entries: list[tuple[str, int, int]] = []
+    pending = [assets_directory]
+    try:
+        if not assets_directory.exists():
+            return ("missing",)
+        while pending:
+            current = pending.pop()
+            with os.scandir(current) as iterator:
+                for entry in iterator:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                        continue
+                    stat = entry.stat()
+                    newest[0] = max(newest[0], stat.st_mtime_ns)
+                    entries.append((entry.path, stat.st_mtime_ns, stat.st_size))
+    except OSError:
+        return None
+    return tuple(sorted(entries))
+
+
+def _catalogue_snapshot(directory: Path, assets_directory: Path, sources: Sequence[Path]) -> _CatalogueSnapshot:
+    """Reuse the parsed catalogue while its YAML bytes and asset files are unchanged.
+
+    Every call reads the YAML files in full (they are small) and keys them by
+    SHA-256, so an added, removed or edited preset is always seen; only the YAML
+    parse and the asset validation of an unchanged catalogue are reused.
+    """
+    started_ns = time.time_ns()
+    newest = [0]
+    raw_by_source: dict[Path, tuple[Optional[bytes], Optional[OSError]]] = {}
+    yaml_key: list[tuple[str, str]] = []
+    cacheable = True
+    for source in sources:
+        try:
+            with source.open("rb") as handle:
+                newest[0] = max(newest[0], os.fstat(handle.fileno()).st_mtime_ns)
+                raw = handle.read()
+        except OSError as exc:
+            # A transient read failure must not be remembered.
+            raw_by_source[source] = (None, exc)
+            cacheable = False
+            continue
+        raw_by_source[source] = (raw, None)
+        yaml_key.append((source.name, hashlib.sha256(raw).hexdigest()))
+    assets_key = _assets_fingerprint(assets_directory, newest)
+    if assets_key is None or newest[0] > started_ns - _CATALOGUE_SETTLE_NS:
+        cacheable = False
+    fingerprint = (tuple(sources), tuple(yaml_key), assets_key) if cacheable else None
+    cache_key = (str(directory), str(assets_directory))
+    if fingerprint is not None:
+        with _CATALOGUE_CACHE_LOCK:
+            cached = _CATALOGUE_CACHE.get(cache_key)
+        if cached is not None and cached.fingerprint == fingerprint:
+            return cached
+    snapshot = _CatalogueSnapshot(
+        fingerprint=fingerprint,
+        sources=tuple(sources),
+        outcomes={source: _SourceOutcome(*raw_by_source[source]) for source in sources},
+    )
+    if fingerprint is not None:
+        with _CATALOGUE_CACHE_LOCK:
+            _CATALOGUE_CACHE.pop(cache_key, None)
+            while len(_CATALOGUE_CACHE) >= _CATALOGUE_CACHE_LIMIT:
+                _CATALOGUE_CACHE.pop(next(iter(_CATALOGUE_CACHE)))
+            _CATALOGUE_CACHE[cache_key] = snapshot
+    return snapshot
+
+
+def clear_authored_style_cache() -> None:
+    """Forget every parsed catalogue snapshot."""
+    with _CATALOGUE_CACHE_LOCK:
+        _CATALOGUE_CACHE.clear()
+
+
+def _assets_directory_for(styles_directory: Optional[Path]) -> Path:
+    directory = styles_directory or AUTHORED_STYLES_DIRECTORY
+    return AUTHORED_STYLE_ASSETS_DIRECTORY if styles_directory is None else directory.parent / "authored_style_assets"
+
+
 def load_authored_styles(
     styles_directory: Optional[Path] = None,
 ) -> list[AuthoredStyle]:
@@ -583,11 +755,14 @@ def load_authored_styles(
 
     A hand-edited preset must never make the authored API unavailable: unreadable,
     malformed, and duplicate-id files are warned about and skipped.
+
+    The parse is reused across calls while the catalogue's YAML bytes and asset
+    files are unchanged (``_catalogue_snapshot``). The exact-reconstruction
+    rollout settings are still applied on every call, and every call returns
+    fresh style objects and logs the same warnings an uncached load would.
     """
     directory = styles_directory or AUTHORED_STYLES_DIRECTORY
-    assets_directory = (
-        AUTHORED_STYLE_ASSETS_DIRECTORY if styles_directory is None else directory.parent / "authored_style_assets"
-    )
+    assets_directory = _assets_directory_for(styles_directory)
     styles: list[AuthoredStyle] = []
     known_ids: set[str] = set()
 
@@ -600,15 +775,17 @@ def load_authored_styles(
         )
         return styles
 
+    snapshot = _catalogue_snapshot(directory, assets_directory, sources)
     for source in sources:
+        outcome = snapshot.outcomes[source]
         try:
-            data = _read_style_mapping(source)
+            data = outcome.mapping(source)
             declared_exact_id = _declared_exact_style_id(data)
             if declared_exact_id is not None and not exact_reconstruction_is_allowed(declared_exact_id):
                 # Exact presets are private rollout artefacts.  Gate-disabled or
                 # non-allow-listed entries must not enter the public catalogue.
                 continue
-            style = _parse_style(source, assets_directory, data)
+            style = outcome.style(source, assets_directory, data)
             if style.reference_mode == _EXACT_RECONSTRUCTION and not exact_reconstruction_is_allowed(style.id):
                 continue
             if style.id in known_ids:
@@ -636,15 +813,16 @@ def load_authored_styles(
     return sorted(styles, key=lambda style: style.id)
 
 
-def _declared_exact_style_ids(directory: Path) -> frozenset[str]:
+def _declared_exact_style_ids(directory: Path, assets_directory: Path) -> frozenset[str]:
     result: set[str] = set()
     try:
         sources = sorted(directory.glob("*.yaml"), key=lambda path: path.name)
     except OSError:
         return frozenset()
+    snapshot = _catalogue_snapshot(directory, assets_directory, sources)
     for source in sources:
         try:
-            style_id = _declared_exact_style_id(_read_style_mapping(source))
+            style_id = _declared_exact_style_id(snapshot.outcomes[source].mapping(source))
         except (OSError, ValueError, yaml.YAMLError):
             continue
         if style_id is not None:
@@ -666,7 +844,10 @@ def resolve_authored_style(
         return resolved
     if requested_id != DEFAULT_AUTHORED_STYLE_ID:
         directory = styles_directory or AUTHORED_STYLES_DIRECTORY
-        known_exact_ids = _declared_exact_style_ids(directory) | _configured_exact_style_ids()
+        known_exact_ids = (
+            _declared_exact_style_ids(directory, _assets_directory_for(styles_directory))
+            | _configured_exact_style_ids()
+        )
         if requested_id in known_exact_ids:
             if not exact_reconstruction_is_allowed(requested_id):
                 raise AuthoredExactReconstructionUnavailableError(
