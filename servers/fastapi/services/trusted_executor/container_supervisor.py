@@ -200,6 +200,17 @@ class ContainerProcessSupervisor:
             raise ValueError("exit code must fit an unsigned 32-bit integer")
         self._terminate_and_verify(reason="cancelled", zero_timeout=zero_timeout, raise_on_failure=True)
 
+    def expire_deadline(self, *, zero_timeout: float = 5.0) -> None:
+        """Stop the container because the caller observed the immutable deadline first."""
+
+        with self._lock:
+            self._require_open()
+            if not self._terminated:
+                self._deadline_exceeded.set()
+        self._terminate_and_verify(
+            reason="deadline_exceeded", zero_timeout=zero_timeout, raise_on_failure=True,
+        )
+
     def wait_for_termination(self, *, timeout: float) -> ProcessTerminationReason | None:
         if timeout < 0:
             raise ValueError("timeout must be non-negative")

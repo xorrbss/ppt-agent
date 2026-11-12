@@ -50,6 +50,7 @@ from services.trusted_executor.wire_bundle_references import (
 from services.trusted_executor.worker_dispatcher import (
     TrustedWorkerWireError,
     TrustedWorkerWireResult,
+    dispatch_deadline_expired,
 )
 from constants.timeouts import SUBPROCESS_DRAIN_JOIN_SECONDS
 
@@ -417,11 +418,19 @@ class SupervisedStdioWireTransport:
             try:
                 captured = await asyncio.shield(communication)
             except asyncio.CancelledError:
-                await asyncio.to_thread(supervisor.cancel, zero_timeout=self._zero_timeout_seconds)
+                deadline = _accept_dispatch_deadline_cancellation()
+                await asyncio.to_thread(
+                    supervisor.expire_deadline if deadline else supervisor.cancel,
+                    zero_timeout=self._zero_timeout_seconds,
+                )
                 try:
                     await communication
                 except BaseException:
                     pass
+                if deadline:
+                    # Mapped below with the supervisor's evidence, exactly like a
+                    # deadline the supervisor's own watchdog enforced.
+                    raise ProcessDeadlineExceeded("operation dispatch deadline elapsed") from None
                 raise
             if self._closed:
                 raise TrustedWorkerTransportClosedError()
@@ -441,8 +450,20 @@ class SupervisedStdioWireTransport:
                 "isolationAttestation": self._isolation_report.to_attestation(),
             }
         except asyncio.CancelledError:
-            await asyncio.to_thread(supervisor.cancel, zero_timeout=self._zero_timeout_seconds)
-            raise
+            if not _accept_dispatch_deadline_cancellation():
+                await asyncio.to_thread(supervisor.cancel, zero_timeout=self._zero_timeout_seconds)
+                raise
+            try:
+                await asyncio.to_thread(
+                    supervisor.expire_deadline, zero_timeout=self._zero_timeout_seconds,
+                )
+            except ProcessSupervisorError as error:
+                metrics = await asyncio.to_thread(_supervisor_metrics_or_empty, supervisor)
+                raise TrustedWorkerWireError(
+                    "trusted_worker_supervision_failed", resource_metrics=metrics,
+                ) from error
+            metrics = await asyncio.to_thread(_supervisor_metrics_or_empty, supervisor)
+            raise TrustedWorkerWireError("deadline_exceeded", resource_metrics=metrics) from None
         except ProcessDeadlineExceeded as error:
             metrics = await asyncio.to_thread(_supervisor_metrics_or_empty, supervisor)
             raise TrustedWorkerWireError("deadline_exceeded", resource_metrics=metrics) from error
@@ -560,6 +581,22 @@ def _communicate(process: object, payload: bytes) -> _CapturedProcess:
         exit_code=exit_code,
         stdout_overflow=stdout_overflow,
     )
+
+
+def _accept_dispatch_deadline_cancellation() -> bool:
+    """Take over a cancellation the dispatcher issued because the job deadline elapsed.
+
+    The cancellation is then answered with a deadline outcome instead of being
+    propagated, so the request is withdrawn from the task's cancel count.  Any
+    other cancellation stays a cancellation.
+    """
+
+    if not dispatch_deadline_expired():
+        return False
+    task = asyncio.current_task()
+    if task is not None:
+        task.uncancel()
+    return True
 
 
 def _supervisor_metrics_or_empty(

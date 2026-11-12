@@ -763,6 +763,25 @@ class OperationProcessSupervisor:
             raise_on_failure=True,
         )
 
+    def expire_deadline(self, *, zero_timeout: float = 5.0) -> None:
+        """Terminate because the operation's immutable deadline elapsed.
+
+        The caller observed that same deadline on its own clock before this
+        Job's watchdog did. The tree is terminated exactly as the watchdog
+        would terminate it, and the active process count must reach zero.
+        """
+
+        with self._lock:
+            self._require_open()
+            if not self._terminated:
+                self._deadline_exceeded.set()
+        self._terminate_and_verify(
+            reason="deadline_exceeded",
+            exit_code=0xC000013A,
+            zero_timeout=zero_timeout,
+            raise_on_failure=True,
+        )
+
     def wait_for_termination(self, *, timeout: float) -> ProcessTerminationReason | None:
         """Wait for supervisor-owned termination and return its verified reason."""
 

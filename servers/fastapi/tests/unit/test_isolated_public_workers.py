@@ -647,6 +647,185 @@ def test_export_subprocess_limit_kills_descendants_and_reports_recycle(
     # was removed with authored generation (P3 B4c).
 
 
+def _never_exiting_export_case(
+    tmp_path: Path, *, deadline_seconds: int,
+) -> tuple[IsolatedWorkerJob, dict[str, str], list[str], Path]:
+    """A sealed export job whose child (and its descendant) never exit by themselves."""
+
+    operation_id = uuid.uuid4()
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"/>'
+    slide = _artifact(
+        operation_id=operation_id,
+        payload=svg,
+        storage_key="tenant/owner/never-exiting-slide.svg",
+        kind="slide-svg",
+        media_type="image/svg+xml",
+    )
+    _store_payload(tmp_path, slide, svg)
+    bundle_payload = json.dumps(
+        {"schemaVersion": SVG_EXPORT_SCHEMA, "exportFormat": "pptx", "slides": [slide.to_wire()]},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    bundle = _artifact(
+        operation_id=operation_id,
+        payload=bundle_payload,
+        storage_key="tenant/owner/never-exiting-bundle.json",
+        kind="export-bundle",
+        media_type="application/vnd.presenton.export-bundle+json",
+    )
+    _store_payload(tmp_path, bundle, bundle_payload)
+    key_path = tmp_path / "capability.key"
+    key_path.write_bytes(b"r" * 32)
+    now = int(time.time())
+    job = IsolatedWorkerJob(
+        role="export",
+        operation_id=operation_id,
+        attempt_token="never-exiting-attempt-1234567890",
+        fencing_token=1,
+        input_digest=bundle.sha256,
+        input_artifact=bundle,
+        capability="pending",
+        deadline_epoch_seconds=now + deadline_seconds,
+    )
+    job = replace(
+        job,
+        capability=issue_worker_capability(
+            job,
+            signing_key=key_path.read_bytes(),
+            ttl_seconds=deadline_seconds,
+            now=now,
+            nonce="c" * 32,
+        ),
+    )
+    environment = {
+        **os.environ,
+        "PUBLIC_WORKER_OS_ISOLATION": NETWORK_NONE_ATTESTATION,
+        "PUBLIC_WORKER_CAPABILITY_KEY_FILE": str(key_path),
+        "PUBLIC_WORKER_OBJECT_STORE_ROOT": str(tmp_path),
+    }
+    heartbeat = tmp_path / "descendant-heartbeat"
+    descendant_script = tmp_path / "descendant.py"
+    descendant_script.write_text(
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "marker = Path(sys.argv[1])\n"
+        "for _ in range(100000):\n"
+        "    with marker.open('ab') as stream:\n"
+        "        stream.write(b'.')\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "sys.stdin.buffer.read()\n"
+        "time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, str(child_script), str(descendant_script), str(heartbeat)]
+    return job, environment, command, heartbeat
+
+
+def _assert_descendant_stopped(heartbeat: Path) -> None:
+    assert heartbeat.exists(), "the child never started its descendant"
+    beats = heartbeat.stat().st_size
+    assert beats > 0
+    time.sleep(0.5)
+    assert heartbeat.stat().st_size == beats, "the descendant outlived its Job"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="the windows-local trusted backend supervises with a Job Object",
+)
+def test_dispatch_deadline_before_job_watchdog_still_reports_job_evidence(
+    tmp_path: Path,
+    trusted_worker_runtime: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dispatcher's clock and the Job watchdog enforce the same deadline.
+
+    When the dispatcher observes it first (its timer, the job's absolute
+    deadline, can precede the Job's, which starts later), the cancelled
+    transport must still terminate the Job as a deadline and report the Job
+    accounting, not a bare `deadline_exceeded` without resource metrics.
+    Disabling the watchdog forces that order deterministically.
+    """
+
+    from services.trusted_executor import process_supervisor
+
+    def watchdog_never_fires(self: process_supervisor.OperationProcessSupervisor) -> None:
+        self._watchdog_stop.wait()
+
+    monkeypatch.setattr(
+        process_supervisor.OperationProcessSupervisor,
+        "_enforce_deadline",
+        watchdog_never_fires,
+    )
+    job, environment, command, heartbeat = _never_exiting_export_case(
+        tmp_path, deadline_seconds=10,
+    )
+
+    with pytest.raises(IsolatedWorkerProcessError) as raised:
+        asyncio.run(
+            execute_isolated_worker_job(
+                job,
+                presentation_id=uuid.uuid4(),
+                source_environment=environment,
+                command=command,
+            )
+        )
+
+    assert raised.value.code == "deadline_exceeded"
+    metrics = raised.value.resource_metrics
+    assert metrics["resourceLimitsEnforced"] is True
+    assert metrics["enforcementLayer"] == "windows-job-object"
+    assert metrics["deadlineExceeded"] is True
+    assert metrics["terminationReason"] == "deadline_exceeded"
+    assert metrics["peakProcessCount"] >= 2
+    assert metrics["finalProcessCount"] == 0
+    assert metrics["recycledWithinBaseline"] is True
+    _assert_descendant_stopped(heartbeat)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="the windows-local trusted backend supervises with a Job Object",
+)
+def test_plain_cancellation_of_running_export_stays_a_cancellation(
+    tmp_path: Path,
+    trusted_worker_runtime: object,
+) -> None:
+    """Only the dispatcher's deadline turns a cancellation into a deadline outcome."""
+
+    job, environment, command, heartbeat = _never_exiting_export_case(
+        tmp_path, deadline_seconds=120,
+    )
+
+    async def cancel_once_descendant_runs() -> None:
+        running = asyncio.create_task(
+            execute_isolated_worker_job(
+                job,
+                presentation_id=uuid.uuid4(),
+                source_environment=environment,
+                command=command,
+            )
+        )
+        started = time.monotonic()
+        while not heartbeat.exists() or heartbeat.stat().st_size == 0:
+            assert not running.done(), "the export ended before it was cancelled"
+            assert time.monotonic() - started < 60, "the descendant never started"
+            await asyncio.sleep(0.05)
+        running.cancel()
+        await running
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cancel_once_descendant_runs())
+    _assert_descendant_stopped(heartbeat)
+
+
 def test_artifact_ref_rejects_paths_and_session_fields() -> None:
     operation_id = uuid.uuid4()
     payload = b"x"
