@@ -189,6 +189,12 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                 manifest=ctx.source_manifest, page_index=index)
     offer = getattr(ctx, "asset_offer", None)
     vector_icons = offer.vector[index] if offer is not None else {}
+    from services.generation_core.drivers.svg.icon_use_policy import (
+        PAYLOAD_KEY as ICON_USE_PAYLOAD_KEY, required_icon_use)
+    # A step or diagram page of a deck admitted with the icon-use policy must place one of
+    # its offered icons; ``None`` everywhere else, which keeps every other prompt's bytes.
+    icon_requirement = required_icon_use(ctx.snapshot, offer, index,
+                                         icons_optional="icon" in optional_vector_kinds(request, ctx))
     local_authored = None
     hint = payload.get("repair_hint")
     from services.svg_authoring_profile import read_quality_recovery_policy
@@ -506,6 +512,7 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                     template_chapter=page_chapter(ctx, index),
                     receipt_attempt_ordinal=receipt_attempt_ordinal,
                     source_images={**offered_images, **vector_icons},
+                    **({"required_icon_use": icon_requirement} if icon_requirement else {}),
                     before_dispatch=before_dispatch,
                     canonical_source_images=ctx.canonical_assets,
                     **ctx.physical_kwargs,
@@ -638,7 +645,8 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                           if slot in vector_icons and meta.get("kind") in optional_kinds)
         payload["assetOffer"] = {"slots": offer.slots[index], "vectorIcons": {
             "offered": sorted(vector_icons), "used": authored.receipt.get("vector_icons_used", []),
-            **({"optional": drawings} if drawings else {})}}
+            **({"optional": drawings} if drawings else {}),
+            **({ICON_USE_PAYLOAD_KEY: icon_requirement} if icon_requirement else {})}}
     if ctx.source_reflow:
         payload["source_preservation"] = authored.receipt.get("source_preservation")
         if payload["source_preservation"] is not None:

@@ -309,6 +309,10 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
     if seed.get("source_manifest_ref"):
         # An attempt sealed before offers existed must resume with its plan.
         return AssetOffer(receipt={"status": "sealed_without_offer"})
+    from services.generation_core.drivers.svg.icon_use_policy import icon_use_policy
+    # The figure archetypes decide which pages must place an icon; only a deck admitted
+    # with the icon-use policy records them, so every other build keeps its arguments.
+    figure_kwargs = {"record_figure_archetypes": True} if icon_use_policy(style_snapshot) else {}
     from services.svg_templates.picture_policy import template_picture_policy
     picture_policy = template_picture_policy(request, style_snapshot)
     if picture_policy is not None:
@@ -318,7 +322,7 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
             request, outline, roles, job, profile, None, icons_only=True,
             illustration_mode="vector", illustration_parts=picture_policy["parts"],
             projection_revision=revision, template_picture_policy=picture_policy,
-            style_snapshot=style_snapshot)
+            style_snapshot=style_snapshot, **figure_kwargs)
     else:
         from services.image_generation_service import ImageGenerationService
         from utils.asset_directory_utils import get_images_directory
@@ -339,7 +343,7 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
             provider = not (image_service.is_image_generation_disabled or image_service.image_gen_func is None)
             offer = await _build(request, outline, roles, job, profile, image_service if provider else None,
                                  icons_only=not provider, illustration_mode=mode, illustration_parts=parts,
-                                 projection_revision=revision)
+                                 projection_revision=revision, **figure_kwargs)
             if step_pictures:
                 # Names the route in the receipt; every other receipt keeps its bytes.
                 offer = replace(offer, receipt={**offer.receipt, "templateStepPictures": True})
@@ -348,9 +352,11 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
             # provider: the plan still places icons, with no illustration or sprite
             # sheet. Persisted like any offer, so a resume after the setting
             # changes still matches the sealed source manifest.
-            offer = await _build(request, outline, roles, job, profile, None, icons_only=True, projection_revision=revision)
+            offer = await _build(request, outline, roles, job, profile, None, icons_only=True, projection_revision=revision,
+                                 **figure_kwargs)
         else:
-            offer = await _build(request, outline, roles, job, profile, image_service, projection_revision=revision)
+            offer = await _build(request, outline, roles, job, profile, image_service, projection_revision=revision,
+                                 **figure_kwargs)
     if revision == ASSET_PROJECTION_CURRENT:
         offer = replace(offer, receipt={**offer.receipt, ASSET_PROJECTION_KEY: revision})
     if job is not None:
@@ -363,7 +369,8 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
 async def _build(request, outline, roles, job, profile, image_service, *, icons_only: bool = False,
                  illustration_mode: str = "off", illustration_parts=None,
                  projection_revision: str = "svg-asset-projection/v1",
-                 template_picture_policy: dict | None = None, style_snapshot: dict | None = None) -> AssetOffer:
+                 template_picture_policy: dict | None = None, style_snapshot: dict | None = None,
+                 record_figure_archetypes: bool = False) -> AssetOffer:
     from services.generation_core.assets.offer import build_asset_offer
     from services.generation_core.style.build import resolve_brand
     from services.provider_usage_instrumentation import provider_usage_scope
@@ -383,6 +390,8 @@ async def _build(request, outline, roles, job, profile, image_service, *, icons_
                                        "templatePictures": template_picture_policy["revision"]})
         brand = replace(brand, primary=style.primary_color, primary_is_explicit=False)
         picture_kwargs["template_picture_policy"] = template_picture_policy
+    if record_figure_archetypes:
+        picture_kwargs["record_figure_archetypes"] = True
     with provider_usage_scope(job_id=job.id if job else None, operation="authored_generation",
                               stage="illustrate", attempt_number=job.attempt_number if job else 0):
         offer = await build_asset_offer(

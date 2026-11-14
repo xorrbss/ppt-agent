@@ -1038,6 +1038,9 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
             }, ensure_ascii=False, separators=(",", ":"))
     from services.generation_core.drivers.svg.embed_assets import apply_vector_icon_quality
     apply_vector_icon_quality(rendered.quality, payload)
+    from services.generation_core.drivers.svg.icon_use_policy import apply_icon_use_quality
+    # Reads the page's requirement, which only a deck admitted with the icon-use policy records.
+    apply_icon_use_quality(rendered.quality, payload)
     from services.generation_core.drivers.svg.bar_proportion import apply_bar_proportion_advisory
     # Advisory only until its precision is labelled: it never fails the page.
     apply_bar_proportion_advisory(rendered.quality, final, width=ctx.canvas.width_px, height=ctx.canvas.height_px)
@@ -1125,6 +1128,8 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         undeclared_hint = undeclared_chart_repair_hint(rendered.quality)
         from services.generation_core.drivers.svg.text_layout_integrity import text_layout_repair_hint
         text_layout_hint = text_layout_repair_hint(rendered.quality)
+        from services.generation_core.drivers.svg.icon_use_policy import icon_use_repair_hint
+        icon_use_hint = icon_use_repair_hint(rendered.quality)
         if paint_occlusion.get("status") in {"occluded", "unproven"}:
             from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
 
@@ -1164,6 +1169,8 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 ensure_ascii=False, separators=(",", ":"))[:3000]
         elif text_layout_hint:
             hint = text_layout_hint
+        elif icon_use_hint:
+            hint = icon_use_hint
         elif readability_policy is not None:
             hint = json.dumps({"kind": "svg_readability_repair", "failures": rendered.quality.get("failures", []),
                 "physical_page": {key: readability_policy[key] for key in ("purpose", "width_emu", "height_emu", "minimum_font_pt")},
@@ -1173,9 +1180,13 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 "instruction": "Repair only the smallest failing region, preserving every word, number, unit, relation and page count. Enlarge space or reflow related objects together. Never shrink fonts, hide or delete content. If local repair cannot fit, freely recompose this same page on the exact canvas; if still impossible, fail with physical_space_insufficient."}, ensure_ascii=False)[:3000]
         else:
             hint = json.dumps(measured(), ensure_ascii=False)[:3000]
+        icon_use_selected = icon_use_hint is not None and hint == icon_use_hint
         hint = with_text_overlap_witnesses(hint, text_overlap_witnesses(measured()))
         if writing_hint:
             hint = (writing_hint + "\n" + hint)[:3000]
+        if icon_use_hint and not icon_use_selected:
+            # Another defect chose the hint; the required icon stays named in the same repair.
+            hint = (icon_use_hint + "\n" + hint)[:3000]
         payload["repair_hint"] = hint
         payload["svg_content"] = None
         payload["next_attempt_cause"] = repair_cause

@@ -279,7 +279,8 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
                             illustration_mode: str = "off",
                             illustration_parts: Optional[Sequence[str]] = None,
                             template_picture_policy: Optional[dict] = None,
-                            projection_revision: str = "svg-asset-projection/v2") -> AssetOffer:
+                            projection_revision: str = "svg-asset-projection/v2",
+                            record_figure_archetypes: bool = False) -> AssetOffer:
     """Plan and produce one deck's illustrations and icons; never raises for a provider.
 
     ``icons_only`` is the no-image-provider mode: the same deck plan decides
@@ -299,6 +300,11 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
     (default: cover and scene only). In ``hybrid`` a scene marked as a photograph still
     takes the image-provider path when a provider is configured. A node that
     got a step picture gets no icon.
+
+    ``record_figure_archetypes`` (a deck admitted with the icon-use policy,
+    ``drivers/svg/icon_use_policy.py``) records each figure page's planned
+    archetype in the receipt, which decides whether that page must place one of
+    its icons; every other offer keeps its receipt bytes.
     """
     from services.generation_core.drivers.svg.icon_flatten import validate_asset_projection_revision
     validate_asset_projection_revision(projection_revision)
@@ -450,6 +456,11 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
                    providerCalls=scene_calls.entered + icon_calls.entered,
                    budgetAllocatedCalls=spend.calls, timeouts=spend.timeouts, failures=failures,
                    transparentProvider=context is not None)
+    if record_figure_archetypes:
+        from services.generation_core.drivers.svg.icon_use_policy import RECEIPT_KEY as FIGURE_ARCHETYPES_KEY
+
+        receipt[FIGURE_ARCHETYPES_KEY] = {str(slide.index): slide.archetype for slide in plan.slides
+                                          if slide.has_figure and slide.archetype != "scene" and slide.nodes}
     if icons_only:
         receipt.update(planLlmCalls=1, reason="image_generation_unavailable")
     return AssetOffer(slots=slots, receipt=receipt)

@@ -378,6 +378,14 @@ def pin_svg_style(request: object) -> dict:
                     SNAPSHOT_KEY as TEXT_LAYOUT_KEY,
                 )
                 frozen[TEXT_LAYOUT_KEY] = TEXT_LAYOUT_REVISION
+                # Icon use (owner decision 2026-11-15): a step or diagram page must place one
+                # of its offered icons. Pinned the same way: a stored deck without the pin
+                # keeps its optional-icon prompts and verdicts.
+                from services.generation_core.drivers.svg.icon_use_policy import (
+                    REVISION as ICON_USE_REVISION,
+                    SNAPSHOT_KEY as ICON_USE_KEY,
+                )
+                frozen[ICON_USE_KEY] = ICON_USE_REVISION
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract

@@ -366,6 +366,13 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # pinned to text_layout_integrity (fresh admissions). Header measurement and
         # verification are unchanged; stored decks without the pin render as before.
         "sha256:4617fee819f39b310eb4bef190206b521e7d982bb7ae6d60fcd82fbe8f659568": "svg-common-header-verifier/1",
+        # 2026-11-15 icon use (owner decision, policy b): render records
+        # asset_icon_required_unused from drivers/svg/icon_use_policy (a step or diagram
+        # page that placed none of its offered icons) and its repair hint, only for pages
+        # whose payload carries the requirement, which only snapshots pinned to
+        # icon_use_policy (fresh admissions) record. Header measurement and verification
+        # are unchanged; stored decks without the pin render as before.
+        "sha256:7fa04414be781be502740b22282db1c422dbc8df004cb1555514c641a5659834": "svg-common-header-verifier/1",
     }),
 )
 
@@ -587,6 +594,12 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # rejected as native_table_text_unaccounted (and exported as drawn shapes) now project
         # as native tables; every other rejection is unchanged.
         "5a2e6ae09155619833d6cdcfb2c20bedabc7d147ade972c57544e44bfaae1e0b": "svg-whole-page-verifier/1",
+        # 2026-11-15 icon use (owner decision, policy b): author_slide_svg takes an optional
+        # required_icon_use and appends its prompt block (drivers/svg/icon_use_policy) only
+        # when the caller passes one, which only a step or diagram page of a deck pinned to
+        # icon_use_policy (fresh admissions) does. Every other prompt, the SVG transform,
+        # validation and receipts are byte-identical; whole-page verification is unchanged.
+        "6c1eaa02fb332340e944ca98065e75a673e4c0d031050dd13039f85afe7f9585": "svg-whole-page-verifier/1",
     }),
 )
 

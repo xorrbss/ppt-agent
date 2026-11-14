@@ -19,6 +19,7 @@ from utils.provider_idempotency import supports_provider_idempotency
 from utils.hashing import canonical_json_digest
 from services.svg_common_header_transport import TRANSPORT_RULES, pack_header_transport
 from services.generation_core.drivers.svg.text_layout_integrity import SNAPSHOT_KEY as TEXT_LAYOUT_SNAPSHOT_KEY
+from services.generation_core.drivers.svg.icon_use_policy import SNAPSHOT_KEY as ICON_USE_SNAPSHOT_KEY
 
 PROMPT_VERSION = "svg-common-header-screen-choice/v2.2"
 DESIGN_INPUT_PROJECTION_VERSION = "svg-common-header-design-input/v1"
@@ -52,9 +53,11 @@ def _design_prompt_payload(payload):
     """
     projected = deepcopy(payload)
     projected["capability"]["svg_rules"] = HEADER_SVG_RULES
-    # The body text-layout check pin (2026-11-14) only selects a body measurement;
-    # it tells a header designer nothing and would spend its bounded context.
-    for key in ("common_header_design_plan", "quality_recovery_plan", TEXT_LAYOUT_SNAPSHOT_KEY):
+    # The body text-layout check pin (2026-11-14) and the body icon-use pin (2026-11-15)
+    # only select body checks; they tell a header designer nothing and would spend its
+    # bounded context.
+    for key in ("common_header_design_plan", "quality_recovery_plan", TEXT_LAYOUT_SNAPSHOT_KEY,
+                ICON_USE_SNAPSHOT_KEY):
         projected["style"].pop(key, None)
     projected["input_projection"] = {
         "version": DESIGN_INPUT_PROJECTION_VERSION,

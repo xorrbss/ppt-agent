@@ -1024,8 +1024,15 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            output_view: dict | None = None,
                            source_facts: list | None = None,
                            template_chapter: dict | None = None,
-                           previous_native_declarations: dict | None = None) -> SvgAuthorResult:
+                           previous_native_declarations: dict | None = None,
+                           required_icon_use: dict | None = None) -> SvgAuthorResult:
     manifest = preflight_svg_source_images(source_images)
+    # Offered icons a step or diagram page must place (``drivers/svg/icon_use_policy``); a
+    # page without the requirement sends the same prompt bytes as before it existed.
+    icon_use_block = ""
+    if required_icon_use is not None:
+        from services.generation_core.drivers.svg.icon_use_policy import icon_use_prompt
+        icon_use_block = icon_use_prompt(required_icon_use, manifest)
     # The job's pinned source output view (whole-page source authoring only): the model
     # reads and writes the compact form, and its response is restored to the canonical
     # tree right after parsing. ``None`` keeps every prompt and receipt byte as before.
@@ -1118,6 +1125,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         # Charts the server may draw by reference: ids of the literals shown above.
         from services.generation_core.drivers.svg.server_chart_data_ref import data_ref_prompt
         prompt += data_ref_prompt(style_snapshot, content)
+    prompt += icon_use_block
     # Revision nine shares revision eight's rules; only its request layout differs.
     cacheable_layout = uses_cacheable_author_layout(read_authoring_profile(style_snapshot))
     profile = behaviour_profile(read_authoring_profile(style_snapshot))

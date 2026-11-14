@@ -287,6 +287,7 @@ tests/unit/test_svg_header_flow_body_defects.py
 tests/unit/test_svg_header_optional_stage_fallback.py
 tests/unit/test_svg_header_scoped_eligibility.py
 tests/unit/test_svg_icon_ink_binding.py
+tests/unit/test_svg_icon_use_policy.py
 tests/unit/test_svg_image_pipeline.py
 tests/unit/test_svg_live4_subset_review_replay.py
 tests/unit/test_svg_native_chart_guidance_v4.py

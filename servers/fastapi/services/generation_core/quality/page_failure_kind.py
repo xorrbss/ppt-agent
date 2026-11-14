@@ -15,7 +15,8 @@ Every ``quality.failures[*].kind`` the producers emit is listed below:
 ``.../svg/embed_assets.py``, ``.../svg/native_requirements.py``,
 ``.../svg/source_classification_association.py``,
 ``.../svg/source_paint_occlusion.py``, ``.../svg/timeline_ink_guard.py``,
-``.../svg/connector_direction.py``, ``.../svg/text_layout_integrity.py`` and
+``.../svg/connector_direction.py``, ``.../svg/text_layout_integrity.py``,
+``.../svg/icon_use_policy.py`` and
 ``services/svg_common_header_export_evidence.py``. A kind this module does not
 know is **content**: the conservative side, because the fallback page drops
 nothing while a kept page might have.
@@ -92,6 +93,9 @@ LAYOUT_FAILURE_KINDS = frozenset({
     "text_below_presentation_floor",
     "text_unfinished_fragment",
     "asset_icon_omitted",
+    # A step or diagram page that placed none of its offered icons
+    # (``drivers/svg/icon_use_policy.py``): every word is on the page.
+    "asset_icon_required_unused",
     "provider_repair_unavailable",
     "svg_common_header_measurement_unavailable",
     "svg_common_header_title_overflow",

@@ -1011,7 +1011,7 @@ def test_header_v2_metadata_preserves_exact_values_provenance_and_admitted_input
             assert projected[key] == raw[key]
         assert projected["style"] == {key: value for key, value in raw["style"].items()
                                       if key not in {"common_header_design_plan", "quality_recovery_plan",
-                                                     "text_layout_integrity"}}
+                                                     "text_layout_integrity", "icon_use_policy"}}
         assert projected["capability"] == {**raw["capability"], "svg_rules": HEADER_SVG_RULES}
         assert projected["input_projection"] == {"version": DESIGN_INPUT_PROJECTION_VERSION,
                                                 "source_context_digest": canonical_json_digest(raw)}
@@ -2181,7 +2181,8 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
     assert snapshot["authoring_profile"] == expected
     new_contract_keys = ({"readability_policy", "common_header_design_plan", "native_requirements_revision",
                           "page_number_ink", "asset_projection_revision",
-                          "server_chart_render", "server_chart_data_ref", "text_layout_integrity"}
+                          "server_chart_render", "server_chart_data_ref", "text_layout_integrity",
+                          "icon_use_policy"}
                          if profile_id is None else set())
     if profile_id is None:
         # Server charts are on by default for fresh admissions (2026-11-09).
@@ -2193,6 +2194,7 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
         assert snapshot["native_requirements_revision"] == "svg-native-requirements/v4"
         assert snapshot["page_number_ink"] == "svg-page-number-ink/v1"
         assert snapshot["text_layout_integrity"] == "svg-text-layout-integrity/v1"
+        assert snapshot["icon_use_policy"] == "svg-icon-use/v1"
 
         assert validate_svg_readability_policy(snapshot["readability_policy"])["minimum_font_pt"] == 9
         assert validate_header_design_plan(snapshot["common_header_design_plan"])["schema"] == "svg-common-header-design-plan/v3"
@@ -2201,6 +2203,7 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
         assert "native_requirements_revision" not in snapshot
         assert "page_number_ink" not in snapshot
         assert "text_layout_integrity" not in snapshot
+        assert "icon_use_policy" not in snapshot
     assert {key: value for key, value in snapshot.items() if key not in {"authoring_profile", "digest"} | new_contract_keys} == {
         key: value for key, value in baseline["_internal_svg_style_snapshot"].items() if key != "digest"
     }
