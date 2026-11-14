@@ -71,8 +71,10 @@ svg_overrides:
       Keep body text at 18px or larger and secondary labels and table cells at
       16px or larger on a 1280x720 canvas, scaled with the actual canvas. Keep at
       least 48px of outer margin and at least 12px of padding inside every box
-      and cell. When content does not fit, remove or merge the lowest-value text
-      and widen or rebalance the area; do not shrink type or margins to keep it.
+      and cell. When content does not fit, never drop a supplied fact, number,
+      identifier or scope qualifier: shorten the wording, regroup it, or change the
+      structure (columns, a table, a boundary diagram with connectors) and
+      rebalance the area; do not shrink type or margins to keep it.
       No text may overflow or touch its container edge.
 brief: |-
   MOOD

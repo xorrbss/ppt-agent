@@ -230,6 +230,7 @@ tests/unit/test_slide_capture_worker_lease.py
 tests/unit/test_slide_quality_acceptance.py
 tests/unit/test_source_id_alias.py
 tests/unit/test_source_image_registry.py
+tests/unit/test_stream_receipt_retry_class.py
 tests/unit/test_svg_attempt_cause.py
 tests/unit/test_svg_attempt_observability.py
 tests/unit/test_svg_author_layered_rules.py
@@ -407,6 +408,7 @@ tests/unit/test_svg_vector_paint.py
 tests/unit/test_svg_vector_pdf_export.py
 tests/unit/test_svg_verifier_revisions.py
 tests/unit/test_svg_writing_substitution.py
+tests/unit/test_trusted_executor_wire_transport.py
 tests/unit/test_vector_illustrations.py
 tests/unit/test_workspace_authored_template_operation_handler.py
 tests/unit/test_workspace_export_artifact_authority.py

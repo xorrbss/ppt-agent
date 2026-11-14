@@ -31,6 +31,9 @@ LIST_PATH = FASTAPI_ROOT / "tests" / "svg_unit_subset.txt"
 NAME_PATTERN = re.compile(
     r"svg|canvas|author|quality|fallback|icon|native|header|export_scene|renderer"
     r"|slide_capture|terminal|raster|provider_overload|anthropic_structured"
+    # The svg export bundle wire validator and the streamed provider receipt both gate svg
+    # decks without importing a services.svg_ module, so their names are listed explicitly.
+    r"|trusted_executor_wire_transport|stream_receipt_retry_class"
 )
 IMPORT_PATTERN = re.compile(
     r"generation_core\.drivers\.svg|services\.svg_|generation_core\.drivers import svg"
