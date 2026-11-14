@@ -5,6 +5,7 @@ import uuid
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from migration_revision_contract import HEAD_REVISION
@@ -84,8 +85,10 @@ def _shape(engine, tables) -> dict:
     return shape
 
 
-def test_the_drop_is_the_head_revision():
-    assert HEAD_REVISION == CURRENT_REVISION
+def test_the_drop_is_in_the_head_revision_history():
+    script = ScriptDirectory.from_config(_config("sqlite://"))
+    history = {entry.revision for entry in script.iterate_revisions(HEAD_REVISION, "base")}
+    assert CURRENT_REVISION in history
 
 
 def test_unused_authored_tables_are_dropped_and_recreated_exactly(tmp_path):

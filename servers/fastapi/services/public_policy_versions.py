@@ -27,17 +27,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.sql.public_admission import PublicPolicyProfile
 
 
-# The policy row admission pins by default.  ``public-default/v6`` is a clone
-# of v5 that only raises ``max_slides`` from 100 to 200; see Alembic revision
-# ``c3f5a7b9d1e2``.  (v5 raised ``export_deadline_seconds`` to the export
+# The policy row admission pins by default.  ``public-default/v7`` is a clone
+# of v6 that only raises ``owner_active_generation`` from 1 to 2; see Alembic
+# revision ``a9d1f3b5c7e0``.  (v6 raised ``max_slides`` from 100 to 200,
+# revision ``c3f5a7b9d1e2``; v5 raised ``export_deadline_seconds`` to the export
 # ceiling, revision ``b4e6f8a0c2d5``; v4 raised ``generation_deadline_seconds``
 # to the generation ceiling, revision ``a2c4e6f8b1d3``.)
-PUBLIC_DEFAULT_POLICY_VERSION = "public-default/v6"
+PUBLIC_DEFAULT_POLICY_VERSION = "public-default/v7"
 
 # The version the default used to fall back to.  Kept because the refusal
 # below names it, and because operations admitted under it are still pinned to
 # it in ``public_operation_admissions`` and ``public_quota_counters``.
-PUBLIC_PREVIOUS_DEFAULT_POLICY_VERSION = "public-default/v5"
+PUBLIC_PREVIOUS_DEFAULT_POLICY_VERSION = "public-default/v6"
 
 
 async def resolve_public_policy_row(

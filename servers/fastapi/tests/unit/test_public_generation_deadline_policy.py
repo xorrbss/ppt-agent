@@ -131,8 +131,8 @@ def _three_slide_calls(monkeypatch):
 
 
 def test_public_default_policy_version_is_v4() -> None:
-    assert PUBLIC_DEFAULT_POLICY_VERSION == "public-default/v6"
-    assert PUBLIC_PHASE2_DEFAULT_POLICY_VERSION == "public-default/v6"
+    assert PUBLIC_DEFAULT_POLICY_VERSION == "public-default/v7"
+    assert PUBLIC_PHASE2_DEFAULT_POLICY_VERSION == "public-default/v7"
 
 
 def test_wave_budget_scales_with_the_slides_one_call_returns(monkeypatch) -> None:
@@ -725,6 +725,7 @@ def test_policy_migrations_add_rows_without_touching_older_ones(tmp_path: Path) 
             "public-default/v4",
             "public-default/v5",
             "public-default/v6",
+            "public-default/v7",
         }
         for legacy in ("public-default/v1", "public-default/v2"):
             assert rows[legacy]["generation_deadline_seconds"] == (
