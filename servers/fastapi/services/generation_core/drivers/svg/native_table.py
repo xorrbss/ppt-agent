@@ -127,11 +127,55 @@ def _check_text_multiset(cells: list[list[str]], texts: tuple[DrawnText, ...]) -
     declared = Counter(cell for row in cells for cell in row if cell)
     drawn = Counter(text.text for text in texts)
     extra, missing = drawn - declared, declared - drawn
+    if extra and missing:
+        extra, missing = _pair_wrapped_cells(extra, missing)
     if extra:
         raise NativeRejection("native_table_cell_drawn_twice" if any(key in declared for key in extra)
                               else "native_table_text_unaccounted")
     if missing:
         raise NativeRejection("native_table_cell_not_drawn")
+
+
+def _pair_wrapped_cells(extra: Counter, missing: Counter) -> tuple[Counter, Counter]:
+    """``(extra, missing)`` without the drawn texts that are a declared cell wrapped over lines.
+
+    A cell drawn as one ``<text>`` with tspan lines reads as its lines joined by ``"\\n"``,
+    while the declaration may hold the cell as one paragraph: the source text the native
+    data block asks to be kept exactly. ``_place`` already accepts that drawing
+    (``_wrapped_cell_matches``: the lines spell the cell, a wrap drops at most one space,
+    and every explicit paragraph break of the cell falls on a drawn line break); this check
+    ran before it and rejected the table as ``native_table_text_unaccounted``. Measured
+    2026-11-15: 5 of 6 pages that ended on the fallback page in a 24-deck matrix dropped
+    their table this way on both attempts, every unaccounted text being one wrapped cell.
+
+    Each such text is paired with a distinct declared cell (a bipartite matching, so a
+    text that could spell two cells never takes the one another text needs). Nothing
+    drawn may still be left over and every declared cell must still be drawn; position,
+    grid and the rest of the table checks run unchanged.
+    """
+    texts = [text for text, count in extra.items() for _ in range(count) if "\n" in text]
+    cells = [cell for cell, count in missing.items() for _ in range(count)]
+    options = [[index for index, cell in enumerate(cells) if _wrapped_cell_matches(cell, text.split("\n"))]
+               for text in texts]
+    owner: dict[int, int] = {}
+
+    def assign(text_index: int, seen: set[int]) -> bool:
+        for cell_index in options[text_index]:
+            if cell_index in seen:
+                continue
+            seen.add(cell_index)
+            if cell_index not in owner or assign(owner[cell_index], seen):
+                owner[cell_index] = text_index
+                return True
+        return False
+
+    for text_index in range(len(texts)):
+        assign(text_index, set())
+    extra, missing = Counter(extra), Counter(missing)
+    for cell_index, text_index in owner.items():
+        extra[texts[text_index]] -= 1
+        missing[cells[cell_index]] -= 1
+    return +extra, +missing
 
 
 def _boundaries(values: list[float]) -> list[float]:

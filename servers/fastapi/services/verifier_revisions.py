@@ -581,6 +581,12 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # stage reads tables with the same code; it joins the inventories that hold
         # native_requirements. Same tables for every input; no behaviour or output changed.
         "bc5031eaa8a3f1c4fdfeb1c3c53e98df1f8576996dd9d389525778dc9196334e": "svg-whole-page-verifier/1",
+        # 2026-11-15 native table projection: a cell the author drew wrapped over several lines
+        # is now paired with its one declared cell before the text-multiset check, using the
+        # same wrapped-cell rule the placement check already applied. Tables that used to be
+        # rejected as native_table_text_unaccounted (and exported as drawn shapes) now project
+        # as native tables; every other rejection is unchanged.
+        "5a2e6ae09155619833d6cdcfb2c20bedabc7d147ade972c57544e44bfaae1e0b": "svg-whole-page-verifier/1",
     }),
 )
 

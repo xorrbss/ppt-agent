@@ -131,6 +131,53 @@ def test_cells_of_different_rows_are_not_joined():
     assert raw["rows"][1] == ["범위 기간", "주문, 재고,\n출하 모듈"]
 
 
+def _tspan_cell(*lines: str) -> str:
+    """The long cell as one text with one tspan line per drawn line, 22 px apart."""
+    spans = "".join(f'<tspan x="312" y="{284 + 22 * index}">{line}</tspan>' for index, line in enumerate(lines))
+    return f'<text x="312" y="284" {FONT}>{spans}</text>'
+
+
+def _with_long_cell(cell: str) -> str:
+    return WRAPPED.replace(_text(312, 284, "주문, 재고,") + _text(312, 306, "출하 모듈"), cell)
+
+
+@pytest.mark.parametrize("lines", [("주문, 재고,", "출하 모듈"), ("주문, 재고, 출", "하 모듈")])
+def test_a_tspan_wrapped_cell_declared_as_its_source_text_is_accepted(lines):
+    # Measured 2026-11-15: the author kept the outline cell exactly in the JSON (as the
+    # native data block asks) and wrapped it with tspan lines; the text check rejected it.
+    payload, drawn, declarations = _authored(_group(_with_long_cell(_tspan_cell(*lines))))
+    [declared] = declarations["objects"]
+    assert declared["raw"]["rows"] == ROWS  # the declaration is not rewritten
+    wire, summary = page_native_objects(payload, pt_per_px=0.75)
+    assert summary == {"declared": 1, "accepted": 1, "dropped": []}
+    [entry] = wire["objects"]
+    assert [[cell["text"] for cell in row] for row in entry["payload"]["rows"]] == ROWS
+    quality = {"passed": True}
+    apply_requested_native_quality(quality, payload, drawn, SOURCE, pt_per_px=0.75)
+    assert quality["passed"] is True and quality["requestedNativeObjects"]["passed"] is True
+
+
+@pytest.mark.parametrize(("lines", "reason"), [
+    (("주문, 재고,", "출고 모듈"), "native_table_text_unaccounted"),  # respelled
+    (("주문, 재고,", "출하 모듈", "추가"), "native_table_text_unaccounted"),  # invented line
+    (("주문, 재고,",), "native_table_text_unaccounted"),  # part of the cell left out
+])
+def test_tspan_lines_that_do_not_spell_the_cell_are_still_rejected(lines, reason):
+    payload, _drawn, _declarations = _authored(_group(_with_long_cell(_tspan_cell(*lines))))
+    wire, summary = page_native_objects(payload, pt_per_px=0.75)
+    assert wire is None and summary["dropped"][0]["reason"] == reason
+
+
+def test_a_wrapped_text_pairs_with_one_cell_only():
+    # Two declared cells the same lines could spell ("주문, 재고," + "출하 모듈" with and
+    # without the dropped space): one wrapped text is drawn, so one cell stays undrawn.
+    rows = [["구분", "내용"], ["범위", "주문, 재고, 출하 모듈"], ["기간", "주문, 재고,출하 모듈"]]
+    cells = _with_long_cell(_tspan_cell("주문, 재고,", "출하 모듈")).replace(_text(312, 358, "6개월"), "")
+    payload, _drawn, _declarations = _authored(_group(cells, rows=rows))
+    wire, summary = page_native_objects(payload, pt_per_px=0.75)
+    assert wire is None and summary["dropped"][0]["reason"] == "native_table_cell_not_drawn"
+
+
 def test_lines_with_a_different_style_or_spelling_are_not_joined():
     other = 'font-family="Noto Sans KR" font-size="18" fill="#C00000"'
     restyled = WRAPPED.replace(_text(312, 306, "출하 모듈"), _text(312, 306, "출하 모듈", font=other))
