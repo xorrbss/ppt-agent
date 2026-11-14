@@ -68,12 +68,11 @@ MIN_CONTAINER_SIDE_PX = 16.0
 #: A painted rect covering this share of the canvas is the page background.
 BACKGROUND_AREA_RATIO = 0.9
 
-#: The smallest type a presentation page prints, in physical points: 16px on the
-#: 1280x720 canvas (0.75pt per px), the lower bound the bundled SVG styles'
-#: typography guidance gives even dense table text, and the conventional floor
-#: for projected body text. The physical readability policy keeps its separate
-#: 9.5pt legibility floor; this one applies to ``purpose == "presentation"``.
-MIN_PRESENTATION_FONT_PT = 12.0
+#: The smallest type a presentation page prints, in physical points (owner decision
+#: 2026-11-15): 8pt, about 10.7px on the 1280x720 canvas at 0.75pt per px. The physical
+#: readability policy keeps its separate 9.5pt legibility floor; this one applies to
+#: ``purpose == "presentation"``.
+MIN_PRESENTATION_FONT_PT = 8.0
 
 #: Lines join one visual line when their ink centres differ by at most this
 #: share of the type size (a baseline shift between tspans of one line).

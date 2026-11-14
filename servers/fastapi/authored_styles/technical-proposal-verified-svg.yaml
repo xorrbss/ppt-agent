@@ -68,8 +68,8 @@ svg_overrides:
       (for example with the word "예시" or "가정") where it appears, and never
       present it as a confirmed fact, measurement or commitment.
     - >-
-      Keep body text at 18px or larger and secondary labels and table cells at
-      16px or larger on a 1280x720 canvas, scaled with the actual canvas. Keep at
+      Keep every text at 8pt (about 10.7px on a 1280x720 canvas) or larger, scaled
+      with the actual canvas, and keep body text clearly larger than labels. Keep at
       least 48px of outer margin and at least 12px of padding inside every box
       and cell. When content does not fit, never drop a supplied fact, number,
       identifier or scope qualifier: shorten the wording, regroup it, or change the
@@ -84,7 +84,7 @@ brief: |-
   Use white #FFFFFF as the main canvas, navy #073C83 for headings, cobalt #006BE6 for the primary relationship or emphasis, body ink #24496F, pale blue #EDF5FF for supporting groups and #CDDEF3 for quiet separators. Preserve supplied brand identity and explicit user constraints. Use wording as well as color for meaningful states. Keep contrast high for small Korean text.
 
   TYPOGRAPHY
-  Use the resolved heading and body font tokens consistently. At 1280x720, a useful starting range is title 32-40px, section heading 21-25px and body 18-22px; table cells and secondary labels stay at 16px or larger, and nothing goes below 16px except where the active runtime minimum is higher. These are starting ranges, not fixed coordinates or a replacement for runtime typography requirements. Scale with the actual canvas and follow the greater applicable minimum. Keep multiple-line body baselines about 1.35-1.5 times the font size where the content permits it. One-line table rows need visible top and bottom padding, not an artificial paragraph line height. Keep numbers with units, preserve identifiers, and avoid isolated Korean syllables caused by narrow labels. Font size, line spacing, row height and padding are independent.
+  Use the resolved heading and body font tokens consistently. At 1280x720, a useful starting range is title 32-40px, section heading 21-25px and body 18-22px; table cells and secondary labels may be smaller, and nothing goes below 8pt (about 10.7px) except where the active runtime minimum is higher. These are starting ranges, not fixed coordinates or a replacement for runtime typography requirements. Scale with the actual canvas and follow the greater applicable minimum. Keep multiple-line body baselines about 1.35-1.5 times the font size where the content permits it. One-line table rows need visible top and bottom padding, not an artificial paragraph line height. Keep numbers with units, preserve identifiers, and avoid isolated Korean syllables caused by narrow labels. Font size, line spacing, row height and padding are independent.
 
   LAYOUT SYSTEM
   Start with the reader's task and the content's relationships. A table compares items against shared criteria; a process shows a stated sequence; an architecture explains containment and interactions; a chart compares supported quantities. Select and compose the appropriate visual directly in SVG. Do not reuse a source page as a body skeleton, fill fixed slots, force a card count, or inflate the page count to satisfy a visual pattern. Preserve the requested number of pages and all required content. Allocate space to the most demanding actual text and diagrams, reduce redundant summary bands, and keep the main evidence visually dominant. Keep outer margins of at least 48px and inner box padding of at least 12px; drop low-value text before reducing type size or margins. Header, title and footer reservations are owned by the runtime when supplied.

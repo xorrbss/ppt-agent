@@ -154,40 +154,40 @@ def test_template_body_wrapper_is_not_furniture():
     svg = _svg('<g id="svg-system-template-body"><rect x="956" y="394" width="234" height="101" fill="#EEF2FF"/>'
                '<text x="960" y="420" font-size="14">x</text></g>')
     quality = _quality(_rect("svg-2", 956, 394, 234, 101),
-                       _text("svg-3", 970, 420, 224.3, "원본 이미지는 직접 조회하지 않음", font=14))
+                       _text("svg-3", 970, 420, 224.3, "원본 이미지는 직접 조회하지 않음", font=10))
     layout.apply_text_layout_quality(quality, svg, width=W, height=H, readability_policy=POLICY_16_9)
     assert sorted(_kinds(quality)) == sorted([layout.CONTAINER_OVERFLOW_KIND, layout.PRESENTATION_FONT_KIND])
 
 
 def test_native_table_cells_keep_their_own_geometry_check_but_not_their_type_size():
     svg = _svg('<g id="native-table-1"><rect x="100" y="100" width="200" height="40" fill="#EEE"/>'
-               '<text x="101" y="120" font-size="14">셀</text></g>')
-    quality = _quality(_rect("svg-2", 100, 100, 200, 40), _text("svg-3", 101, 112, 260, "넘치는 셀 글자", font=14))
+               '<text x="101" y="120" font-size="10">셀</text></g>')
+    quality = _quality(_rect("svg-2", 100, 100, 200, 40), _text("svg-3", 101, 112, 260, "넘치는 셀 글자", font=10))
     layout.apply_text_layout_quality(quality, svg, width=W, height=H, readability_policy=POLICY_16_9)
     assert _kinds(quality) == [layout.PRESENTATION_FONT_KIND]
 
 
-def test_presentation_floor_is_twelve_points():
-    assert layout.presentation_font_floor_px(POLICY_16_9) == pytest.approx(16.0)
+def test_presentation_floor_is_eight_points():
+    assert layout.presentation_font_floor_px(POLICY_16_9) == pytest.approx(8 / 0.75)
     a4 = svg_readability_policy(document_canvas_for_orientation("landscape"))
-    # A4 landscape: 9000 EMU per px, so 12pt is 12 * 12700 / 9000 px.
-    assert layout.presentation_font_floor_px(a4) == pytest.approx(12 * 12700 / 9000)
+    # A4 landscape: 9000 EMU per px, so 8pt is 8 * 12700 / 9000 px.
+    assert layout.presentation_font_floor_px(a4) == pytest.approx(8 * 12700 / 9000)
     source = svg_readability_policy(document_canvas_for_orientation("landscape"), source_restyle=True)
     assert layout.presentation_font_floor_px(source) is None
     assert layout.presentation_font_floor_px(None) is None
 
 
-def test_fifteen_pixel_text_fails_the_floor_and_sixteen_passes():
+def test_text_below_eight_points_fails_the_floor_and_eleven_pixels_passes():
     svg = _svg('<text x="100" y="100">a</text><text x="100" y="200">b</text><text x="100" y="300">c</text>')
-    quality = _quality(_text("svg-1", 100, 100, 100, "작은 본문", font=15),
-                       _text("svg-2", 100, 200, 100, "더 작은 본문", font=14),
-                       _text("svg-3", 100, 300, 100, "충분한 본문", font=16))
+    quality = _quality(_text("svg-1", 100, 100, 100, "작은 본문", font=10),
+                       _text("svg-2", 100, 200, 100, "더 작은 본문", font=9),
+                       _text("svg-3", 100, 300, 100, "충분한 본문", font=11))
     layout.apply_text_layout_quality(quality, svg, width=W, height=H, readability_policy=POLICY_16_9)
     [failure] = quality["failures"]
     assert failure["kind"] == layout.PRESENTATION_FONT_KIND
-    assert (failure["count"], failure["smallest_px"], failure["minimum_px"]) == (2, 14, 16.0)
+    assert (failure["count"], failure["smallest_px"], failure["minimum_px"]) == (2, 9, pytest.approx(8 / 0.75, abs=0.05))
     assert [sample["qid"] for sample in failure["samples"]] == ["svg-1", "svg-2"]
-    unpinned = _quality(_text("svg-1", 100, 100, 100, "작은 본문", font=15))
+    unpinned = _quality(_text("svg-1", 100, 100, 100, "작은 본문", font=10))
     layout.apply_text_layout_quality(unpinned, svg, width=W, height=H)
     assert unpinned["failures"] == []
 
