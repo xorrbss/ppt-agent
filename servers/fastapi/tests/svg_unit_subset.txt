@@ -168,6 +168,7 @@ tests/unit/test_osb_retained_native_scene.py
 tests/unit/test_outline_canvas_budget.py
 tests/unit/test_outline_canvas_budget_wiring.py
 tests/unit/test_outline_count_retry_call_identity.py
+tests/unit/test_outline_requested_table.py
 tests/unit/test_presentation_generation_operation_handler.py
 tests/unit/test_presentation_profile_write_boundary.py
 tests/unit/test_provider_runtime_job_registration.py
@@ -394,6 +395,7 @@ tests/unit/test_svg_terminal_rescue.py
 tests/unit/test_svg_terminal_rescue_stages.py
 tests/unit/test_svg_text_advance.py
 tests/unit/test_svg_text_defaults.py
+tests/unit/test_svg_text_layout_integrity.py
 tests/unit/test_svg_text_overlap.py
 tests/unit/test_svg_text_overlap_browser.py
 tests/unit/test_svg_timeout_repurchase_incident.py

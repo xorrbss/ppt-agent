@@ -15,7 +15,7 @@ Every ``quality.failures[*].kind`` the producers emit is listed below:
 ``.../svg/embed_assets.py``, ``.../svg/native_requirements.py``,
 ``.../svg/source_classification_association.py``,
 ``.../svg/source_paint_occlusion.py``, ``.../svg/timeline_ink_guard.py``,
-``.../svg/connector_direction.py`` and
+``.../svg/connector_direction.py``, ``.../svg/text_layout_integrity.py`` and
 ``services/svg_common_header_export_evidence.py``. A kind this module does not
 know is **content**: the conservative side, because the fallback page drops
 nothing while a kept page might have.
@@ -83,6 +83,14 @@ LAYOUT_FAILURE_KINDS = frozenset({
     "timeline_caption_bar_ink_overlap",
     # An arrowhead drawn backwards: every element is there, its direction is wrong.
     "connector_arrowheads_reversed",
+    # Measured text that runs past or crowds the edge of its box, prints below the
+    # presentation type floor, or ends a paragraph on a connective
+    # (``drivers/svg/text_layout_integrity.py``): every glyph is still on the
+    # canvas and visible (leaving it is ``text_off_canvas``/``text_clipped``).
+    "text_container_overflow",
+    "text_container_inset_tight",
+    "text_below_presentation_floor",
+    "text_unfinished_fragment",
     "asset_icon_omitted",
     "provider_repair_unavailable",
     "svg_common_header_measurement_unavailable",

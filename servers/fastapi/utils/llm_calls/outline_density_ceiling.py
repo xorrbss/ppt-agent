@@ -26,6 +26,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from models.presentation_outline_model import PresentationOutlineModel
+from utils.content_structure_policy import TABLE_REWRITE_RULE
+from utils.markdown_tables import tables_kept
 from utils.llm_calls.outline_density import (
     _log_receipt,
     _parse_outline_text,
@@ -59,7 +61,8 @@ _SYSTEM = (
     "unchanged. A slide that stays over budget is safer than one gutted into "
     "a heading.\n"
     "5. Write in the same language and Markdown shape you were given: a "
-    "'## ' title line, then bullet lines. No bold, no italics."
+    "'## ' title line, then bullet lines. No bold, no italics. "
+    f"{TABLE_REWRITE_RULE}"
 )
 
 
@@ -125,8 +128,10 @@ def merge_condense(
 
     Only the slides that were asked for may change, and only downward: a
     rewrite that grew, or matched, the slide it replaced kept nothing that the
-    ceiling asked cut, so it is dropped and the original kept. The floor (if
-    any is in force) is enforced separately, by ``enforce_floor_after_condense``.
+    ceiling asked cut, so it is dropped and the original kept. A rewrite that
+    does not keep every table of its slide (``tables_kept``) is dropped too:
+    condensing may cut prose, never a table row or cell. The floor (if any is
+    in force) is enforced separately, by ``enforce_floor_after_condense``.
     """
 
     if not isinstance(payload, dict):
@@ -147,6 +152,8 @@ def merge_condense(
         if not isinstance(content, str) or not content.strip():
             continue
         if usable_chars(content) >= usable_chars(contents[index]):
+            continue
+        if not tables_kept(contents[index], content):
             continue
         contents[index] = content
         changed += 1

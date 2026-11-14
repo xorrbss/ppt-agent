@@ -154,6 +154,7 @@ _POST_ANCHOR_CODE_FILES = (
     "services/generation_core/drivers/svg/native_chart_evidence.py",
     "services/generation_core/drivers/svg/native_chart.py",
     "services/generation_core/drivers/svg/native_requirements.py",
+    "utils/markdown_tables.py",
     "services/generation_core/drivers/svg/prose_chart_literal.py",
     "services/generation_core/drivers/svg/native_geometry.py",
     "utils/svg_uniform_transform.py",

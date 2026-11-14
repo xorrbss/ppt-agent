@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Mapping
 
 from services.generation_core.drivers.svg.native_publish import page_native_objects
+from utils.markdown_tables import markdown_table_cells, markdown_tables
 
 #: Requirement revisions. A deck reads its revision from its frozen style snapshot
 #: (:data:`SNAPSHOT_REVISION_KEY`); a snapshot without the key, and every caller that passes
@@ -47,8 +48,6 @@ _NON_DATA_CHART = re.compile(
 
 _SERIES_NAME = r"(?:[^,;:：()]|\([^()]*\))+"
 _NAMED_SERIES = re.compile(rf"\s*({_SERIES_NAME}?)\s*[:：]\s*(.+)")
-_TABLE_PREFIX = re.compile(r"^[^|]*?(?:\btable\b|(?<![가-힣])표)\s*[:：]\s*", re.I)
-_CELL_BREAK = re.compile(r"<br[ \t]*/?>", re.I)
 
 
 def requirements_revision(snapshot: object) -> str:
@@ -68,51 +67,10 @@ def _compact(value: str) -> str:
     return "".join(value.split())
 
 
-def _table_cells(line: str) -> list[str] | None:
-    line = _TABLE_PREFIX.sub("", line.strip(), count=1)
-    if "|" not in line:
-        return None
-    enclosed = line.startswith("|") and line.endswith("|") and not line.endswith("\\|")
-    if line.startswith("|"):
-        line = line[1:]
-        if line.endswith("|") and not line.endswith("\\|"):
-            line = line[:-1]
-    cells = [_CELL_BREAK.sub("\n", cell.strip().replace(r"\|", "|"))
-             for cell in re.split(r"(?<!\\)\|", line)]
-    return cells if len(cells) >= 2 or enclosed else None
-
-
-def _tables(content: str) -> list[dict]:
-    tables, rows = [], []
-    single_column_header = False
-
-    def flush():
-        nonlocal single_column_header
-        if (len(rows) >= 2 and len({len(row) for row in rows}) == 1
-                and (len(rows[0]) > 1 or single_column_header)):
-            tables.append({"id": f"table-{len(tables) + 1}", "rows": list(rows), "headerRows": 1})
-        rows.clear()
-        single_column_header = False
-
-    for line in content.splitlines():
-        cells = _table_cells(line)
-        if cells is None:
-            flush()
-        elif all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
-            if len(rows) > 1:
-                header = rows.pop()
-                flush()
-                rows.append(header)
-            if rows and len(cells) != len(rows[0]):
-                flush()
-            elif len(rows) == 1 and len(cells) == 1:
-                single_column_header = True
-        else:
-            if rows and _TABLE_PREFIX.match(line.strip()):
-                flush()
-            rows.append(cells)
-    flush()
-    return tables
+#: The table reading is shared with the outline stage (``utils/markdown_tables.py``), which
+#: must recognise exactly the tables this module later requires to be drawn natively.
+_table_cells = markdown_table_cells
+_tables = markdown_tables
 
 
 _PAIR_SEPARATOR = r"[,;]\s*(?!\d{3}(?:\D|$))"

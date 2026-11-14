@@ -360,6 +360,12 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # run probe v1 byte-for-byte and the validator binds each proof to its selected
         # revision. Stored evidence and every unpinned path are unchanged.
         "sha256:8e0a125d712b5cb3c193c51a0483500eacc1e878047bab269779f92cf1fd22fe": "svg-common-header-verifier/1",
+        # 2026-11-14: render records the text-layout failures of
+        # drivers/svg/text_layout_integrity (container overflow and inset, presentation
+        # type floor, cut-off paragraphs) and their repair hint, only for snapshots
+        # pinned to text_layout_integrity (fresh admissions). Header measurement and
+        # verification are unchanged; stored decks without the pin render as before.
+        "sha256:4617fee819f39b310eb4bef190206b521e7d982bb7ae6d60fcd82fbe8f659568": "svg-common-header-verifier/1",
     }),
 )
 
@@ -570,6 +576,11 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # run probe v1 byte-for-byte and the validator binds each proof to its selected
         # revision. Stored evidence and every unpinned path are unchanged.
         "f88fcce0ecd6228e6120775c69c0ff14a3a27222ca0a3718f4f94ca7839c2944": "svg-whole-page-verifier/1",
+        # 2026-11-14 requested tables: native_requirements' Markdown table parser
+        # (_table_cells/_tables) moved verbatim to utils/markdown_tables.py so the outline
+        # stage reads tables with the same code; it joins the inventories that hold
+        # native_requirements. Same tables for every input; no behaviour or output changed.
+        "bc5031eaa8a3f1c4fdfeb1c3c53e98df1f8576996dd9d389525778dc9196334e": "svg-whole-page-verifier/1",
     }),
 )
 

@@ -53,6 +53,16 @@ def available_families() -> tuple[str, ...]:
     return tuple(sorted(path.parent.name for path in FAMILIES_DIRECTORY.glob("*/manifest.json")))
 
 
+def _canonical_bytes(raw: bytes) -> bytes:
+    """The file's bytes with LF line endings, which the manifest digest is taken over.
+
+    ``nodes.json`` is JSON text: a checkout that converted it to CRLF (a Windows
+    ``core.autocrlf`` checkout that predates the ``-text`` attribute) carries
+    the same content, so the digest must not depend on the checkout's line endings.
+    """
+    return raw.replace(b"\r\n", b"\n")
+
+
 @lru_cache(maxsize=8)
 def load_family(family_id: str = DEFAULT_FAMILY) -> IconFamily:
     """The vendored family, digest-checked; raises for an unknown or altered family."""
@@ -60,7 +70,7 @@ def load_family(family_id: str = DEFAULT_FAMILY) -> IconFamily:
         raise ValueError("icon_family_unknown")
     directory = FAMILIES_DIRECTORY / family_id
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    payload = (directory / manifest["file"]).read_bytes()
+    payload = _canonical_bytes((directory / manifest["file"]).read_bytes())
     if manifest.get("id") != family_id or sha256_hex(payload) != manifest["sha256"]:
         raise ValueError("icon_family_digest_mismatch")
     nodes = {}

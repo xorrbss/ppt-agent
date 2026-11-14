@@ -57,6 +57,23 @@ svg_overrides:
       preserving the successful composition and all required associations. A token
       presence check cannot certify semantic fidelity; re-read the visible subject,
       role, scope and condition. Only use assets offered by the current SVG contract.
+    - >-
+      Audience-facing slides carry only content for the audience. Never write
+      process or meta statements on a slide: no remarks about what was or was not
+      set, assumed, verified or generated, no production notes and no instructions
+      to the reader about the deck itself. If a fact is missing, leave it out or
+      state it as a neutral open item in the audience's own terms; do not narrate
+      the gap. When the input is only a topic and a figure, name or count is
+      illustrative rather than supplied, label it as an example or assumption
+      (for example with the word "예시" or "가정") where it appears, and never
+      present it as a confirmed fact, measurement or commitment.
+    - >-
+      Keep body text at 18px or larger and secondary labels and table cells at
+      16px or larger on a 1280x720 canvas, scaled with the actual canvas. Keep at
+      least 48px of outer margin and at least 12px of padding inside every box
+      and cell. When content does not fit, remove or merge the lowest-value text
+      and widen or rebalance the area; do not shrink type or margins to keep it.
+      No text may overflow or touch its container edge.
 brief: |-
   MOOD
   Compose an information-rich Korean technical proposal whose structure explains the subject. Use restrained navy and cobalt hierarchy with readable white and pale-blue fields. The style is a candidate for evaluation, not a claim of certified design quality. Keep production or evaluation instructions out of audience-facing slides.
@@ -65,10 +82,10 @@ brief: |-
   Use white #FFFFFF as the main canvas, navy #073C83 for headings, cobalt #006BE6 for the primary relationship or emphasis, body ink #24496F, pale blue #EDF5FF for supporting groups and #CDDEF3 for quiet separators. Preserve supplied brand identity and explicit user constraints. Use wording as well as color for meaningful states. Keep contrast high for small Korean text.
 
   TYPOGRAPHY
-  Use the resolved heading and body font tokens consistently. At 1280x720, a useful starting range is title 32-40px, section heading 21-25px and body 18-22px; dense table text may be 16-18px only when permitted by the active runtime minimum. These are starting ranges, not fixed coordinates or a replacement for runtime typography requirements. Scale with the actual canvas and follow the greater applicable minimum. Keep multiple-line body baselines about 1.35-1.5 times the font size where the content permits it. One-line table rows need visible top and bottom padding, not an artificial paragraph line height. Keep numbers with units, preserve identifiers, and avoid isolated Korean syllables caused by narrow labels. Font size, line spacing, row height and padding are independent.
+  Use the resolved heading and body font tokens consistently. At 1280x720, a useful starting range is title 32-40px, section heading 21-25px and body 18-22px; table cells and secondary labels stay at 16px or larger, and nothing goes below 16px except where the active runtime minimum is higher. These are starting ranges, not fixed coordinates or a replacement for runtime typography requirements. Scale with the actual canvas and follow the greater applicable minimum. Keep multiple-line body baselines about 1.35-1.5 times the font size where the content permits it. One-line table rows need visible top and bottom padding, not an artificial paragraph line height. Keep numbers with units, preserve identifiers, and avoid isolated Korean syllables caused by narrow labels. Font size, line spacing, row height and padding are independent.
 
   LAYOUT SYSTEM
-  Start with the reader's task and the content's relationships. A table compares items against shared criteria; a process shows a stated sequence; an architecture explains containment and interactions; a chart compares supported quantities. Select and compose the appropriate visual directly in SVG. Do not reuse a source page as a body skeleton, fill fixed slots, force a card count, or inflate the page count to satisfy a visual pattern. Preserve the requested number of pages and all required content. Allocate space to the most demanding actual text and diagrams, reduce redundant summary bands, and keep the main evidence visually dominant. Header, title and footer reservations are owned by the runtime when supplied.
+  Start with the reader's task and the content's relationships. A table compares items against shared criteria; a process shows a stated sequence; an architecture explains containment and interactions; a chart compares supported quantities. Select and compose the appropriate visual directly in SVG. Do not reuse a source page as a body skeleton, fill fixed slots, force a card count, or inflate the page count to satisfy a visual pattern. Preserve the requested number of pages and all required content. Allocate space to the most demanding actual text and diagrams, reduce redundant summary bands, and keep the main evidence visually dominant. Keep outer margins of at least 48px and inner box padding of at least 12px; drop low-value text before reducing type size or margins. Header, title and footer reservations are owned by the runtime when supplied.
 
   SIGNATURE ELEMENTS
   Use a short cobalt rule, concise navy headings and fine pale-blue grouping where they clarify reading order. Number only a real ordered sequence. Group related detail under one shared domain instead of drawing a separate decorative card for every sentence. Vary composition according to the material while maintaining a consistent type and color hierarchy. Do not require every page to have an icon, conclusion strip or identical header height.

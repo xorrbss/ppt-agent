@@ -18,6 +18,7 @@ from utils.llm_utils import (
 from utils.provider_idempotency import supports_provider_idempotency
 from utils.hashing import canonical_json_digest
 from services.svg_common_header_transport import TRANSPORT_RULES, pack_header_transport
+from services.generation_core.drivers.svg.text_layout_integrity import SNAPSHOT_KEY as TEXT_LAYOUT_SNAPSHOT_KEY
 
 PROMPT_VERSION = "svg-common-header-screen-choice/v2.2"
 DESIGN_INPUT_PROJECTION_VERSION = "svg-common-header-design-input/v1"
@@ -51,7 +52,9 @@ def _design_prompt_payload(payload):
     """
     projected = deepcopy(payload)
     projected["capability"]["svg_rules"] = HEADER_SVG_RULES
-    for key in ("common_header_design_plan", "quality_recovery_plan"):
+    # The body text-layout check pin (2026-11-14) only selects a body measurement;
+    # it tells a header designer nothing and would spend its bounded context.
+    for key in ("common_header_design_plan", "quality_recovery_plan", TEXT_LAYOUT_SNAPSHOT_KEY):
         projected["style"].pop(key, None)
     projected["input_projection"] = {
         "version": DESIGN_INPUT_PROJECTION_VERSION,

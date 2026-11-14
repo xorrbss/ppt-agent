@@ -46,6 +46,7 @@ EXPECTED_AUTHORED_STYLE_IDS = {
     "liquid-executive",
     "luxury-editorial",
     "minimal-vellum",
+    "national-ai-msp-proposal",
     "neo-grid-bold",
     "neon-venture",
     "osb-smart-banking",
@@ -66,6 +67,7 @@ EXPECTED_AUTHORED_STYLE_IDS = {
     "strategic-navy",
     "structured-mint",
     "tech-blueprint",
+    "technical-proposal-verified-svg",
     "visual-discovery",
 }
 TECHNOLOGY_STYLE_IDS = {
@@ -530,7 +532,7 @@ def test_authored_catalogue_has_complete_contracts(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="utils.authored_styles"):
         styles = load_authored_styles(tracked_catalogue)
 
-    assert len(sources) == len(styles) == len(EXPECTED_AUTHORED_STYLE_IDS) == 44
+    assert len(sources) == len(styles) == len(EXPECTED_AUTHORED_STYLE_IDS) == 46
     assert {source.stem for source in sources} == EXPECTED_AUTHORED_STYLE_IDS
     assert {style.id for style in styles} == EXPECTED_AUTHORED_STYLE_IDS
     assert not [
@@ -559,7 +561,8 @@ def test_authored_catalogue_has_complete_contracts(tmp_path, caplog):
 
         preview = data["preview"]
         expected_preview_fields = {"bg", "accent", "palette", "variant"}
-        if style_id not in AUTHORED_STYLE_ALIASES:
+        # The evaluation candidate ships without a catalogue preview image.
+        if style_id not in AUTHORED_STYLE_ALIASES and style_id != "technical-proposal-verified-svg":
             expected_preview_fields.add("image")
         assert set(preview) == expected_preview_fields
         assert len(preview["palette"]) >= 3
@@ -569,6 +572,11 @@ def test_authored_catalogue_has_complete_contracts(tmp_path, caplog):
         assert not PLACEHOLDER_PATTERN.search(source.read_text(encoding="utf-8"))
         if style_id == "kbs-company-proposal":
             assert set(REQUIRED_SLIDE_ARCHETYPES) <= data["reference_images"].keys()
+            continue
+        if style_id == "national-ai-msp-proposal":
+            # Source-faithful style: no section-structured brief and no timeline reference page.
+            assert data["reference_images"].keys() <= set(REQUIRED_SLIDE_ARCHETYPES)
+            assert {"cover", "content", "architecture"} <= data["reference_images"].keys()
             continue
         assert tuple(BRIEF_SECTION_PATTERN.findall(brief)) == REQUIRED_BRIEF_SECTIONS
         for section in REQUIRED_BRIEF_SECTIONS:
@@ -618,7 +626,7 @@ def test_authored_styles_api_hides_briefs_and_returns_exact_catalogue():
 
     assert response.status_code == 200
     body = response.json()
-    assert len(body) == 39
+    assert len(body) == 41
     assert [style["id"] for style in body] == sorted(style["id"] for style in body)
     assert {style["id"] for style in body} == (
         EXPECTED_AUTHORED_STYLE_IDS - set(AUTHORED_STYLE_ALIASES)

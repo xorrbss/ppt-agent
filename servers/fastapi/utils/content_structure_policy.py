@@ -16,8 +16,9 @@ Three separate instructions used to decide this, and they disagreed:
 
 A :class:`StructurePolicy` states both once. ``active_policy`` returns ``None``
 unless the deck's mode is in scope (the default scope is ``off``), and every caller
-treats ``None`` as "keep today's text exactly", so a deck outside the scope is
-byte-identical to before.
+treats ``None`` as "no proactive tables and no connector rule". One part is not
+scoped: a table the user asks for (``REQUESTED_TABLE_LINE``, 2026-11-14) is
+expressible on every deck.
 """
 from __future__ import annotations
 
@@ -46,10 +47,39 @@ ARROW_RULE = ("Do not add arrows or connecting lines between independent items. 
 #: The outline instruction commented out upstream, restored for decks in scope.
 OUTLINE_TABLE_LINE = "   - Must have content either in multiple bullet points or table or both.\n"
 
+#: A table the user asks for, or hands over as rows of fields, is written as a Markdown table on every
+#: deck, in scope or not. The scope above governs *proactive* tables (turning source data into tables
+#: unasked); it never made a requested table impossible on purpose, yet out of scope the outline's body
+#: contract was "bullets and nothing else" and the writing policy forbade the pipes a table is written
+#: with, so a request such as "put these 15 rows in one table" came back as prose bullets (live
+#: 2026-11-14, deck 4ae7aa39: the outline itself had no table, so the svg author was never asked for
+#: one). The Markdown table is what the svg author is then required to draw as a native table
+#: (``native_requirements.requested_native_data``), and the outline rewrites keep it
+#: (``utils/markdown_tables.tables_kept``).
+REQUESTED_TABLE_LINE = (
+    "   - When the user's content or instructions ask for a table, or give items as rows of the same"
+    " fields, write that material as one Markdown table, not as bullets: a header row naming the fields,"
+    " the separator row, then one row per item in the given order with each field in its own cell. Keep"
+    " every row and every field; never merge rows or fold a field into prose. This takes precedence over"
+    " the bullet-list body described above.\n"
+)
+
+#: What every outline rewrite (budget retry, condensation, expansion) is told about a slide's table;
+#: ``utils/markdown_tables.tables_kept`` refuses a rewrite that breaks it anyway.
+TABLE_REWRITE_RULE = (
+    "Keep every Markdown table exactly as given, with its header, every row and every cell"
+    " unchanged; shorten or add only the other lines."
+)
+
 #: Markdown table syntax is not a decorative pipe separator. The exception is confirmed policy (2026-11-04): see docs/content-structure-policy-20261104.md, "파이프 예외 확정 (2026-11-04)".
-TABLE_SYNTAX_CLAUSE = (
+#: It is stated on every deck the writing policy applies to, since a requested table needs it too.
+TABLE_PIPE_CLAUSE = (
     " Markdown table pipes (|) that structure a table, and the table's separator row, are required syntax,"
-    " not decorative pipe separators. Keep source tabular data (the source's own tables, key-value lists,"
+    " not decorative pipe separators."
+)
+TABLE_SYNTAX_CLAUSE = (
+    TABLE_PIPE_CLAUSE
+    + " Keep source tabular data (the source's own tables, key-value lists,"
     " comparisons, schedules) as Markdown tables. Keep a sequence of steps, a flow or a stack of layers as"
     " its list, so that it can be drawn as a diagram, unless the source itself gives it as a table."
     " When the source states one numeric series of at least three labelled values in one shared unit"
@@ -124,13 +154,13 @@ def active_policy(*, svg: bool, template_redesign: bool, scope: str | None = Non
 
 
 def outline_table_line(policy: StructurePolicy | None) -> str:
-    """The outline instruction asking for tables, or ``""``."""
-    return OUTLINE_TABLE_LINE if policy is not None and policy.tables else ""
+    """The outline's table instructions: a requested table always, proactive tables in scope."""
+    return REQUESTED_TABLE_LINE + (OUTLINE_TABLE_LINE if policy is not None and policy.tables else "")
 
 
 def outline_table_clause(policy: StructurePolicy | None) -> str:
     """What to append after the writing policy so its pipe rule does not forbid tables."""
-    return TABLE_SYNTAX_CLAUSE if policy is not None and policy.tables else ""
+    return TABLE_SYNTAX_CLAUSE if policy is not None and policy.tables else TABLE_PIPE_CLAUSE
 
 
 def author_rules(rules: str, policy: StructurePolicy | None, *, template_ids: bool = False) -> str:

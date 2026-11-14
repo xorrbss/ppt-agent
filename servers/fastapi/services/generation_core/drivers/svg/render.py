@@ -1004,6 +1004,12 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         apply_source_classification_association(rendered.quality, final, content)
         from services.generation_core.drivers.svg.source_paint_occlusion import apply_source_paint_occlusion
         apply_source_paint_occlusion(rendered.quality, final)
+    from services.generation_core.drivers.svg.text_layout_integrity import (
+        apply_text_layout_quality, text_layout_policy)
+    if not (ctx.source_reflow or ctx.raster_reconstruction) and text_layout_policy(ctx.snapshot):
+        # Composed pages only: verbatim and reconstructed pages keep their source geometry.
+        apply_text_layout_quality(rendered.quality, final, width=ctx.canvas.width_px,
+                                  height=ctx.canvas.height_px, readability_policy=readability_policy)
     writing_hint = None
     if getattr(request, "writing_policy", None) is not None:
         from services.ppt_writing_visible import (
@@ -1117,6 +1123,8 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         chart_hint = native_chart_repair_hint(measured(), revision=requirements_revision(ctx.snapshot))
         from services.generation_core.drivers.svg.undeclared_chart import undeclared_chart_repair_hint
         undeclared_hint = undeclared_chart_repair_hint(rendered.quality)
+        from services.generation_core.drivers.svg.text_layout_integrity import text_layout_repair_hint
+        text_layout_hint = text_layout_repair_hint(rendered.quality)
         if paint_occlusion.get("status") in {"occluded", "unproven"}:
             from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
 
@@ -1154,6 +1162,8 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         elif table_pitch:
             hint = json.dumps({"kind": "svg_readability_repair", "native_table_line_pitch": table_pitch},
                 ensure_ascii=False, separators=(",", ":"))[:3000]
+        elif text_layout_hint:
+            hint = text_layout_hint
         elif readability_policy is not None:
             hint = json.dumps({"kind": "svg_readability_repair", "failures": rendered.quality.get("failures", []),
                 "physical_page": {key: readability_policy[key] for key in ("purpose", "width_emu", "height_emu", "minimum_font_pt")},

@@ -4,8 +4,8 @@ from services.generation_core.authoring import author_slide_svg
 from services.generation_core.authoring.author_slide_svg import SVG_AUTHOR_RULES
 from utils import content_structure_policy as policy_module
 from utils.content_structure_policy import (
-    ARROW_RULE, CONNECTOR_RULE, OUTLINE_TABLE_LINE, TABLE_SYNTAX_CLAUSE, TABLE_TEXT_CLAUSE,
-    TEMPLATE_TABLE_ID_CLAUSE, StructurePolicy,
+    ARROW_RULE, CONNECTOR_RULE, OUTLINE_TABLE_LINE, REQUESTED_TABLE_LINE, TABLE_PIPE_CLAUSE,
+    TABLE_SYNTAX_CLAUSE, TABLE_TEXT_CLAUSE, TEMPLATE_TABLE_ID_CLAUSE, StructurePolicy,
     PARTS, active_policy, author_rules, normalize_parts, normalize_scope, outline_table_clause,
     outline_table_line,
 )
@@ -65,14 +65,39 @@ def test_the_outline_asks_for_tables_and_the_pipe_rule_stops_forbidding_them():
     plain = get_system_prompt("text-heavy", True, False, writing_policy=WRITING_POLICY_ID, language="Korean")
     prompt = get_system_prompt("text-heavy", True, False, writing_policy=WRITING_POLICY_ID, language="Korean",
                                structure_policy=policy)
-    assert OUTLINE_TABLE_LINE + "   - Must be in Markdown format.\n" in prompt
+    assert REQUESTED_TABLE_LINE + OUTLINE_TABLE_LINE + "   - Must be in Markdown format.\n" in prompt
     # The clause follows the writing policy, which is what forbids pipe separators.
     assert prompt.endswith(writing_policy_prompt(language="Korean") + TABLE_SYNTAX_CLAUSE)
-    assert prompt.replace(OUTLINE_TABLE_LINE, "").replace(TABLE_SYNTAX_CLAUSE, "") == plain
+    # In scope, the proactive clause extends the pipe exception every deck already gets.
+    assert TABLE_SYNTAX_CLAUSE.startswith(TABLE_PIPE_CLAUSE)
+    assert prompt.replace(OUTLINE_TABLE_LINE, "").replace(TABLE_SYNTAX_CLAUSE, TABLE_PIPE_CLAUSE) == plain
     # Without the writing policy there is no pipe rule to qualify.
     assert TABLE_SYNTAX_CLAUSE not in get_system_prompt("text-heavy", True, False, structure_policy=policy)
-    assert outline_table_line(None) == "" and outline_table_clause(None) == ""
-    assert outline_table_line(StructurePolicy(tables=False)) == ""
+    assert outline_table_line(None) == REQUESTED_TABLE_LINE and outline_table_clause(None) == TABLE_PIPE_CLAUSE
+    assert outline_table_line(StructurePolicy(tables=False)) == REQUESTED_TABLE_LINE
+
+
+def test_a_requested_table_is_expressible_on_every_deck_in_scope_or_not():
+    """Live 2026-11-14 (deck 4ae7aa39): "put these 15 rows in one table" came back as prose bullets.
+
+    Out of scope the outline said "the body is those bullets and nothing else" and the writing
+    policy forbade pipe separators with no table exception, so no Markdown table could be written
+    and the svg author was never asked for a native table."""
+    for structure_policy in (None, StructurePolicy(tables=False, connectors=True), StructurePolicy()):
+        prompt = get_system_prompt("standard", False, False, writing_policy=WRITING_POLICY_ID, language="Korean",
+                                   structure_policy=structure_policy)
+        # The table line overrides the bullet-only body, inside the slide structure rules.
+        assert "The body is those bullets and nothing else" in prompt
+        assert prompt.index("The body is those bullets") < prompt.index(REQUESTED_TABLE_LINE)
+        assert "   - Must have a ## title.\n" + REQUESTED_TABLE_LINE in prompt
+        # The writing policy's pipe ban is qualified for table syntax, after the policy itself.
+        policy_text = writing_policy_prompt(language="Korean")
+        assert "pipe separators" in policy_text
+        assert prompt.index(TABLE_PIPE_CLAUSE) > prompt.index(policy_text)
+    # Out of scope there is still no proactive table conversion.
+    assert OUTLINE_TABLE_LINE not in get_system_prompt("standard", False, False)
+    assert "Keep source tabular data" not in get_system_prompt(
+        "standard", False, False, writing_policy=WRITING_POLICY_ID, language="Korean")
 
 
 def test_the_connector_rule_refines_the_author_rules_and_keeps_the_guard_against_invention():

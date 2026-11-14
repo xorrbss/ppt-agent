@@ -187,3 +187,34 @@ def test_a_style_yaml_can_name_its_icon_family(tmp_path):
     assert named.icon_family == "tabler-outline"
     with pytest.raises(ValueError, match="icon_family"):
         _parse_style(tmp_path / "x.yaml", tmp_path, data={**base, "icon_family": "../lucide"})
+
+
+def _copy_family(tmp_path, monkeypatch, *, crlf):
+    source = families.FAMILIES_DIRECTORY / "lucide"
+    target = tmp_path / "lucide"
+    target.mkdir()
+    for name in ("manifest.json", "nodes.json"):
+        data = (source / name).read_bytes().replace(b"\r\n", b"\n")
+        (target / name).write_bytes(data.replace(b"\n", b"\r\n") if crlf and name == "nodes.json" else data)
+    monkeypatch.setattr(families, "FAMILIES_DIRECTORY", tmp_path)
+    families.load_family.cache_clear()
+    return target
+
+
+def test_a_crlf_checkout_of_a_family_still_matches_its_digest(tmp_path, monkeypatch):
+    _copy_family(tmp_path, monkeypatch, crlf=True)
+    try:
+        assert len(families.load_family("lucide").names) == 2019
+    finally:
+        families.load_family.cache_clear()
+
+
+def test_an_altered_family_still_fails_its_digest(tmp_path, monkeypatch):
+    target = _copy_family(tmp_path, monkeypatch, crlf=True)
+    nodes = target / "nodes.json"
+    nodes.write_bytes(nodes.read_bytes().replace(b"shield-check", b"shield-chexk", 1))
+    try:
+        with pytest.raises(ValueError, match="icon_family_digest_mismatch"):
+            families.load_family("lucide")
+    finally:
+        families.load_family.cache_clear()

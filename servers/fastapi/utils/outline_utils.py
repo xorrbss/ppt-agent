@@ -4,6 +4,7 @@ import re
 import dirtyjson
 
 from models.presentation_outline_model import PresentationOutlineModel
+from utils.content_structure_policy import TABLE_REWRITE_RULE
 
 
 HEADING_PATTERN = re.compile(r"^\s{0,3}#+\s*(.+)$", re.MULTILINE)
@@ -134,7 +135,7 @@ def outline_budget_correction(
     note = (f"The previous outline went over the limit of {budget} characters per slide: {listed}."
             f" Return the whole outline again with every slide at most {budget} characters: shorten"
             " those slides by dropping their least load-bearing bullets, keep the facts of every"
-            " other slide, and never stop a bullet mid-sentence.")
+            f" other slide, and never stop a bullet mid-sentence. {TABLE_REWRITE_RULE}")
     return f"{instructions}\n\n{note}" if instructions else note
 
 

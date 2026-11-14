@@ -117,6 +117,8 @@ _CHART_POST_ANCHOR = frozenset({
     "services/generation_core/drivers/svg/native_chart_evidence.py",
     "services/generation_core/drivers/svg/native_chart.py",
     "services/generation_core/drivers/svg/native_requirements.py",
+    # The Markdown table parser native_requirements reads tables with (moved out 2026-11-14).
+    "utils/markdown_tables.py",
     "services/generation_core/drivers/svg/prose_chart_literal.py",
     "services/generation_core/drivers/svg/native_geometry.py",
     "services/generation_core/drivers/svg/chart_content_cartesian.py",
@@ -206,11 +208,11 @@ _EXPECTED_POST_ANCHOR = {
 def test_reviewed_post_anchor_dependency_groups_are_exact_and_disjoint():
     groups = [_PICTURE_POST_ANCHOR, _CHART_POST_ANCHOR,
               _RENDERER_POST_ANCHOR, _PRESET_POST_ANCHOR]
-    assert [len(group) for group in groups] == [8, 20, 18, 12]
-    assert sum(map(len, groups)) == len(_RECOVERY_POST_ANCHOR) == 58
+    assert [len(group) for group in groups] == [8, 21, 18, 12]
+    assert sum(map(len, groups)) == len(_RECOVERY_POST_ANCHOR) == 59
     assert {name: len(paths) for name, paths in _EXPECTED_POST_ANCHOR.items()} == {
-        "converter": 1, "common-header": 19, "whole-page": 33,
-        "partial-recovery-code": 58, "page-render-code": 58,
+        "converter": 1, "common-header": 19, "whole-page": 34,
+        "partial-recovery-code": 59, "page-render-code": 59,
     }
     assert len(recovery._POST_ANCHOR_CODE_FILES) == len(set(recovery._POST_ANCHOR_CODE_FILES))
     assert set(recovery._POST_ANCHOR_CODE_FILES) == _RECOVERY_POST_ANCHOR

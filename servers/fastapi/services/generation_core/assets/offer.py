@@ -202,7 +202,8 @@ async def _family_icons(labels, *, color, receipt, family_id=None) -> dict[str, 
     try:
         family = families.load_family(family_id)
     except (OSError, ValueError, KeyError) as error:
-        receipt.update(status="unavailable", family=family_id, reason=type(error).__name__)
+        receipt.update(status="unavailable", family=family_id, reason=type(error).__name__, detail=str(error)[:120])
+        LOGGER.warning("[svg] icon family %s unavailable: %s: %s", family_id, type(error).__name__, error)
         return {}
     receipt.update(family=family.id, version=family.version, requested=len(labels))
     picks = await icon_selection.select_deck_icons(labels, family.names)

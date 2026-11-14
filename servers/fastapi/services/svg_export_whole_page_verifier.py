@@ -49,6 +49,7 @@ _FILES = (
     "workers/public_svg_pptx_render.py",
     "services/generation_core/drivers/svg/native_chart_evidence.py",
     "services/generation_core/drivers/svg/native_requirements.py",
+    "utils/markdown_tables.py",
     "services/generation_core/drivers/svg/prose_chart_literal.py",
     "services/generation_core/drivers/svg/chart_content_cartesian.py",
     "services/generation_core/drivers/svg/chart_content_polar.py",

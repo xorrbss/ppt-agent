@@ -31,6 +31,7 @@ from utils.llm_calls.outline_density import (
     ceiling_for_verbosity,
     content_budget_overages,
     log_outline_density,
+    outline_tables_kept,
 )
 from utils.llm_calls.outline_density_ceiling import apply_density_ceiling_to_text
 from utils.llm_client_error_handler import handle_llm_client_exceptions
@@ -542,8 +543,11 @@ async def generate_ppt_outline(
                     ):
                         retried += piece
                     # An unusable retry keeps the first outline, which parsed;
-                    # the condensation below still holds it to the budget.
-                    if content_budget_overages(retried, budget=content_budget) is not None:
+                    # the condensation below still holds it to the budget. So
+                    # does a retry that lost or changed a table the first
+                    # outline held: a table is content, not budget slack.
+                    if (content_budget_overages(retried, budget=content_budget) is not None
+                            and outline_tables_kept(text, retried)):
                         text = retried
             if density_expands:
                 text = await apply_density_floor_to_text(

@@ -668,3 +668,16 @@ def test_asset_projection_snapshot_binds_preview_final_vector_and_recovery(tmp_p
     with pytest.raises(ValueError, match="receipt_conflict"):
         asyncio.run(asset_slots.project_offer(_Session(), offer, presentation_id=presentation_id,
             count=1, style_snapshot=changed))
+
+
+def test_an_unavailable_family_receipt_names_the_failure_not_only_its_class(fakes, monkeypatch):
+    from services.generation_core.assets.icon_pack import families
+
+    def broken(_family_id):
+        raise ValueError("icon_family_digest_mismatch")
+
+    monkeypatch.setattr(families, "load_family", broken)
+    offer = _build()
+    selection = offer.receipt["iconSelection"]
+    assert (selection["status"], selection["reason"], selection["detail"]) ==         ("unavailable", "ValueError", "icon_family_digest_mismatch")
+    assert fakes["generate"][0] == (["수집", "분석", "대응"], False)

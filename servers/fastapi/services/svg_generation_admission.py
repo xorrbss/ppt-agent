@@ -370,6 +370,14 @@ def pin_svg_style(request: object) -> dict:
                 # reads on its page; a stored deck without the pin keeps the style primary.
                 from services.svg_contract import PAGE_NUMBER_INK_KEY, PAGE_NUMBER_INK_READABLE
                 frozen[PAGE_NUMBER_INK_KEY] = PAGE_NUMBER_INK_READABLE
+                # Text-layout checks (container overflow and inset, presentation
+                # type floor, cut-off paragraphs), pinned the same way: a stored
+                # deck without the pin keeps the verdicts it was measured with.
+                from services.generation_core.drivers.svg.text_layout_integrity import (
+                    REVISION as TEXT_LAYOUT_REVISION,
+                    SNAPSHOT_KEY as TEXT_LAYOUT_KEY,
+                )
+                frozen[TEXT_LAYOUT_KEY] = TEXT_LAYOUT_REVISION
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract
