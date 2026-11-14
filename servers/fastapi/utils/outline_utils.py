@@ -118,6 +118,26 @@ def outline_count_correction(instructions: str | None, n_slides: int | None, pre
     return f"{instructions}\n\n{note}" if instructions else note
 
 
+def outline_budget_correction(
+    instructions: str | None, overages: list[dict[str, int]], budget: int
+) -> str:
+    """Instructions for the one retry of an outline with a slide over its content budget.
+
+    ``overages`` is ``outline_density.content_budget_overages``: each slide
+    that went over, with its usable characters and the excess, so the model is
+    told exactly which slides to shorten and by how much.
+    """
+    listed = "; ".join(
+        f"slide {entry['index'] + 1} has {entry['chars']} characters ({entry['over']} over)"
+        for entry in overages
+    )
+    note = (f"The previous outline went over the limit of {budget} characters per slide: {listed}."
+            f" Return the whole outline again with every slide at most {budget} characters: shorten"
+            " those slides by dropping their least load-bearing bullets, keep the facts of every"
+            " other slide, and never stop a bullet mid-sentence.")
+    return f"{instructions}\n\n{note}" if instructions else note
+
+
 def parse_outline_response(
     text: str, n_slides_to_generate: int | None
 ) -> PresentationOutlineModel:

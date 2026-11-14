@@ -1,9 +1,9 @@
 """Canvas-scaled outline content budgets.
 
-Scales the outline stage's prompt targets, floor, ceiling, and schema
-``max_length`` by a canvas's usable-area factor relative to the 16:9
+Scales the outline stage's prompt targets, floor, ceiling, and per-slide
+content budget by a canvas's usable-area factor relative to the 16:9
 baseline. See ``docs/canvas-expansion-content-budget-spec-20260929.md``
-(rev 2) for the derivation; the numbers here are that spec's contract.
+(rev 3) for the derivation; the numbers here are that spec's contract.
 
 Wired into ``utils/llm_calls/generate_presentation_outlines.py`` via
 ``generate_ppt_outline(..., canvas_budget=...)``.
@@ -15,7 +15,6 @@ from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from types import MappingProxyType
 from typing import Any
 
-from utils.get_dynamic_models import _OUTLINE_CONTENT_BOUNDS
 from utils.llm_calls.outline_density import DENSITY_CEILINGS_BY_VERBOSITY
 
 LOGGER = logging.getLogger(__name__)
@@ -23,6 +22,22 @@ LOGGER = logging.getLogger(__name__)
 BASELINE_SAFE_AREA = 1152 * 592
 
 VERBOSITIES = ("concise", "standard", "text-heavy")
+
+#: The per-slide content budget (usable characters, ``outline_density.
+#: usable_chars``) at the 16:9 baseline. These were the decoding schema's
+#: ``maxLength`` until 2026-11-14: a constrained decoder that reaches a
+#: ``maxLength`` closes the string wherever it is, so slides were published
+#: cut mid-sentence at exactly this many characters with no error. The same
+#: numbers are now stated in the outline prompt and checked after the outline
+#: is collected (``generate_ppt_outline``: one retry, then condensation); the
+#: schema the provider sees carries no upper bound.
+CONTENT_BUDGETS_BY_VERBOSITY = MappingProxyType(
+    {
+        "concise": 400,
+        "standard": 1000,
+        "text-heavy": 2500,
+    }
+)
 
 #: (target_chars, target_words, (bullets_lo, bullets_hi)) per verbosity, as
 #: stated in the outline system prompt (no importable constant exists for
@@ -56,7 +71,29 @@ class CanvasBudget:
     target_words: MappingProxyType
     bullets: MappingProxyType
     ceiling: MappingProxyType
-    schema_max_length: MappingProxyType
+    content_budget: MappingProxyType
+
+
+def outline_content_budget(
+    n_slides: int | None,
+    verbosity: str | None,
+    canvas_budget: CanvasBudget | None,
+) -> int | None:
+    """The per-slide content budget an outline is held to, or ``None``.
+
+    The single source of the number: the outline prompt states it and
+    ``generate_ppt_outline`` validates against it. It applies exactly where
+    the schema cap it replaced applied -- whenever the slide count is given,
+    and for an unconstrained slide count only on a canvas scaled below the
+    16:9 baseline. An unknown or missing verbosity counts as ``standard``.
+    """
+    scales = canvas_budget is not None and canvas_budget.factor < 1
+    if n_slides is None and not scales:
+        return None
+    key = verbosity if verbosity in VERBOSITIES else "standard"
+    if canvas_budget is not None:
+        return int(canvas_budget.content_budget[key])
+    return int(CONTENT_BUDGETS_BY_VERBOSITY[key])
 
 
 def budget_for_canvas(
@@ -75,7 +112,7 @@ def budget_for_canvas(
     target_words: dict[str, int] = {}
     bullets: dict[str, tuple[int, int]] = {}
     ceiling: dict[str, int] = {}
-    schema_max_length: dict[str, int] = {}
+    content_budget: dict[str, int] = {}
 
     for verbosity in VERBOSITIES:
         chars, words, (lo, hi) = PROMPT_TARGETS[verbosity]
@@ -83,8 +120,7 @@ def budget_for_canvas(
         target_words[verbosity] = scaled(words, f)
         bullets[verbosity] = (max(2, scaled(lo, f)), max(3, scaled(hi, f)))
         ceiling[verbosity] = scaled(DENSITY_CEILINGS_BY_VERBOSITY[verbosity], f)
-        _, max_length = _OUTLINE_CONTENT_BOUNDS[verbosity]
-        schema_max_length[verbosity] = scaled(max_length, f)
+        content_budget[verbosity] = scaled(CONTENT_BUDGETS_BY_VERBOSITY[verbosity], f)
 
     return CanvasBudget(
         canvas_id=canvas_id,
@@ -94,7 +130,7 @@ def budget_for_canvas(
         target_words=MappingProxyType(target_words),
         bullets=MappingProxyType(bullets),
         ceiling=MappingProxyType(ceiling),
-        schema_max_length=MappingProxyType(schema_max_length),
+        content_budget=MappingProxyType(content_budget),
     )
 
 

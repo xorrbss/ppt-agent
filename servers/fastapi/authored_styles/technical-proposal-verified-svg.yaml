@@ -1,0 +1,93 @@
+id: technical-proposal-verified-svg
+name: 기술 제안서 SVG 시험 후보
+description: 내용의 조건과 관계를 유지하면서 표의 여백과 아키텍처를 구성하는 시험용 SVG 스타일입니다. 생성 결과의 검토가 필요합니다.
+category: business
+tags:
+  - 기술 제안서
+  - 자유 구성
+  - 검증 후보
+use_cases:
+  - 제공된 내용을 이용한 기술 제안서 작성
+  - 시스템 아키텍처와 도입 계획 설명
+  - 요구사항과 시험 기준의 대응표 작성
+preview:
+  bg: "#FFFFFF"
+  accent: "#006BE6"
+  palette: ["#FFFFFF", "#073C83", "#006BE6", "#24496F", "#EDF5FF", "#CDDEF3"]
+  variant: technical-proposal-candidate
+design_tokens:
+  primary: "#006BE6"
+  background: "#FFFFFF"
+  heading_font: Noto Sans KR
+  body_font: Noto Sans KR
+  mono_font: IBM Plex Mono
+icon_family: tabler-outline
+svg_overrides:
+  resolved_sections: [TYPOGRAPHY, LAYOUT SYSTEM, DATA VISUALIZATION, IMAGE DIRECTION]
+  common_guidance:
+    - >-
+      Preserve explicit roles, scope qualifiers, conditions, alternatives, exceptions,
+      negation, uncertainty and commitments with their subjects. A technology name
+      alone does not preserve the role it performs. A service name alone does not
+      preserve whether it is internal, external, existing or proposed. Keep these
+      distinctions visible in the page, not only in a plan or metadata. Do not add
+      missing facts or mark an unknown fact as confirmed. Keep source-bound wording
+      and row associations under the active source contract.
+    - >-
+      Let the page's actual content determine the composition. Plan the longest
+      real labels before choosing column widths. Treat font size, line spacing,
+      cell height and internal padding as separate variables. A smaller font must
+      not automatically shrink its row or box. Rebalance the content area and wrap
+      at Korean phrase boundaries before making modest, consistent type reductions
+      that respect the runtime floor. Keep required content and requested page count.
+    - >-
+      An architecture must distinguish containment, execution isolation, system
+      boundaries and interactions. Draw the outer deployment boundary and the
+      inner domains the content actually specifies. Use short labelled connectors
+      between the correct components with clear termination at their boundaries.
+      Route lines through reserved corridors outside text and label boxes.
+      Keep the complete intended path legible.
+      Shared security and operation belong to their actual scope; do not depict
+      them as a final serial step. Do not invent arrows, hubs, duplicate nodes or
+      a fixed number of layers to fill space.
+    - >-
+      Use actual runtime text measurements and render feedback when supplied.
+      Without measurement evidence, do not claim that spacing or fit was verified.
+      On correction, repair the reported wording, wrapping, box or connector while
+      preserving the successful composition and all required associations. A token
+      presence check cannot certify semantic fidelity; re-read the visible subject,
+      role, scope and condition. Only use assets offered by the current SVG contract.
+brief: |-
+  MOOD
+  Compose an information-rich Korean technical proposal whose structure explains the subject. Use restrained navy and cobalt hierarchy with readable white and pale-blue fields. The style is a candidate for evaluation, not a claim of certified design quality. Keep production or evaluation instructions out of audience-facing slides.
+
+  PALETTE
+  Use white #FFFFFF as the main canvas, navy #073C83 for headings, cobalt #006BE6 for the primary relationship or emphasis, body ink #24496F, pale blue #EDF5FF for supporting groups and #CDDEF3 for quiet separators. Preserve supplied brand identity and explicit user constraints. Use wording as well as color for meaningful states. Keep contrast high for small Korean text.
+
+  TYPOGRAPHY
+  Use the resolved heading and body font tokens consistently. At 1280x720, a useful starting range is title 32-40px, section heading 21-25px and body 18-22px; dense table text may be 16-18px only when permitted by the active runtime minimum. These are starting ranges, not fixed coordinates or a replacement for runtime typography requirements. Scale with the actual canvas and follow the greater applicable minimum. Keep multiple-line body baselines about 1.35-1.5 times the font size where the content permits it. One-line table rows need visible top and bottom padding, not an artificial paragraph line height. Keep numbers with units, preserve identifiers, and avoid isolated Korean syllables caused by narrow labels. Font size, line spacing, row height and padding are independent.
+
+  LAYOUT SYSTEM
+  Start with the reader's task and the content's relationships. A table compares items against shared criteria; a process shows a stated sequence; an architecture explains containment and interactions; a chart compares supported quantities. Select and compose the appropriate visual directly in SVG. Do not reuse a source page as a body skeleton, fill fixed slots, force a card count, or inflate the page count to satisfy a visual pattern. Preserve the requested number of pages and all required content. Allocate space to the most demanding actual text and diagrams, reduce redundant summary bands, and keep the main evidence visually dominant. Header, title and footer reservations are owned by the runtime when supplied.
+
+  SIGNATURE ELEMENTS
+  Use a short cobalt rule, concise navy headings and fine pale-blue grouping where they clarify reading order. Number only a real ordered sequence. Group related detail under one shared domain instead of drawing a separate decorative card for every sentence. Vary composition according to the material while maintaining a consistent type and color hierarchy. Do not require every page to have an icon, conclusion strip or identical header height.
+
+  DATA VISUALIZATION
+  Preserve each row's subject, criterion, requirement identifier, unit, comparison sign, time bound and exception. Keep every supplied data item and label visibly associated. For installation plans, retain each step's actual week or milestone; repeated weeks may share a cell only if the span is unambiguous. For test tables, distinguish planned criteria from observed results and never turn a target into an achieved value. For charts, show the supported denominator and period, preserve precision, use proportional geometry and common scales, and retain assumptions and interpretation limits. Do not invent a score, source, owner, date, SLA or causal claim.
+
+  IMAGE DIRECTION
+  Reuse relevant source images and offered assets with their original meaning and provenance when the active content contract allows them. Keep technical diagrams, numeric charts and essential Korean labels as explicit SVG elements under the output contract. Use one coherent icon family and reserve image area before placing text. An image supports the argument; it does not replace omitted content. Do not fetch, synthesize or substitute an asset unless the existing generation path offers it.
+
+  SLIDE ARCHETYPES
+  architecture: Identify actual deployment units, logical services, isolated execution spaces and external systems. Show containment using bounded domains and interactions using labelled connectors. Put shared concerns across the area they govern. Prefer short paths and aligned interfaces, but choose placement from the actual topology. When the source states alternatives or an optional connection, retain those conditions beside the corresponding component or edge. A component's role must remain explicit even if its product name is familiar.
+  data: Give the main table or chart sufficient space for the longest labels. Use restrained row grouping, direct labels and clear units. Add a second view only if it reveals a relationship absent from the first. Leave readable padding without deleting evidence.
+  timeline: Distinguish order from elapsed time. Use proportional durations only when the input supplies them. Associate every milestone with its stated work, owner or output, leaving unspecified details unspecified.
+  content: Arrange the supported claim with its explanation and evidence. Use hierarchy, a comparison or a process only when the content supports that relation. Avoid uniformly repeated detached cards.
+  cover: Present only the supplied title and metadata with a restrained visual hierarchy. Add a cover only when requested or allowed by the deck plan.
+  section: Show the actual section name and a simple visual continuation. Do not manufacture additional section pages.
+  agenda: Present the actual supplied or approved structure without invented page numbers.
+  closing: Restate a supported decision or action without introducing new evidence or claims.
+
+  AVOID
+  Avoid dense text pressed against borders, arbitrary page splitting, repeated summary bands, unlabelled or decorative arrows, ambiguous containment, misleading architecture scale, familiar technology names without their specified role, omitted scope qualifiers, and unsupported performance claims. Use natural Korean sentences. Avoid noun strings joined by repeated middle dots, slashes, plus signs or arrow characters when ordinary Korean wording is clearer. Preserve symbols that are part of formulas, units, identifiers or technical notation.

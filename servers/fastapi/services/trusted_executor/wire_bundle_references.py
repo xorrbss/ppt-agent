@@ -15,11 +15,43 @@ from utils.hashing import sha256_hex
 MAX_EXPORT_BUNDLE_BYTES = 32 * 1024 * 1024
 
 
+# The receipt keys every producer emits.
+_FURNITURE_CORE_KEYS = frozenset({"version", "svg_digest", "canvas", "digest", "element_ids", "images"})
+# ``services/svg_master_furniture.py`` (generated common header) and
+# ``services/svg_templates/frame_attestation.py`` (template frame) add ``master_digest``
+# and exactly one attestation mapping. The export worker re-verifies both byte for byte.
+_FURNITURE_ATTESTATION_KEYS = frozenset({"generated_common_header", "generated_template_frame"})
+_FURNITURE_OPTIONAL_KEYS = _FURNITURE_ATTESTATION_KEYS | {"master_digest"}
+_FURNITURE_ATTESTATION_MAX_BYTES = 1024 * 1024
+
+
+def _furniture_attestation_valid(value: Mapping) -> bool:
+    present = _FURNITURE_ATTESTATION_KEYS & set(value)
+    master_digest = value.get("master_digest")
+    if len(present) > 1 or not (
+        master_digest is None or (isinstance(master_digest, str) and 1 <= len(master_digest) <= 128)
+    ):
+        return False
+    for key in present:
+        attestation = value[key]
+        if not isinstance(attestation, Mapping):
+            return False
+        try:
+            if len(json.dumps(attestation, ensure_ascii=False, separators=(",", ":")).encode()) > _FURNITURE_ATTESTATION_MAX_BYTES:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 def _furniture_metadata_valid(value: object) -> bool:
     """Admit bounded proof metadata; the SVG worker verifies its exact bytes."""
-    if not isinstance(value, Mapping) or set(value) != {
-        "version", "svg_digest", "canvas", "digest", "element_ids", "images",
-    }:
+    if not isinstance(value, Mapping):
+        return False
+    keys = set(value)
+    if not _FURNITURE_CORE_KEYS <= keys or keys - _FURNITURE_CORE_KEYS - _FURNITURE_OPTIONAL_KEYS:
+        return False
+    if not _furniture_attestation_valid(value):
         return False
     canvas, ids, images = value["canvas"], value["element_ids"], value["images"]
     return (

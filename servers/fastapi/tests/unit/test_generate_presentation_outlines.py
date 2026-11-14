@@ -123,7 +123,16 @@ def test_generate_ppt_outline_buffers_and_condenses_when_the_ceiling_is_on(monke
     assert len(calls) == 1
     text, kwargs = calls[0]
     assert json.loads(text) == {"slides": [{"content": "## Intro\nBullet"}]}
-    assert kwargs == {"verbosity": "standard", "ceiling": 700, "floor": 350}
+    assert kwargs == {
+        "verbosity": "standard",
+        "ceiling": 700,
+        "floor": 350,
+        "content_budget": 1000,
+        "budget_retry_slides": [],
+        "semantic_slot_suffix": "",
+        "canvas": None,
+        "factor": None,
+    }
 
 
 def test_generate_ppt_outline_returns_http_exception_chunk_on_failure():
@@ -337,3 +346,194 @@ def test_outline_response_schema_omits_server_chapter_and_stays_strict(n_slides)
     schema = captured_kwargs["response_format"].json_schema
     assert "chapter" not in json.dumps(schema)
     assert list(_open_objects(schema)) == []
+    # 2026-11-14: no content cap reaches the provider (it cut slides mid-sentence).
+    assert "maxLength" not in json.dumps(schema)
+
+
+# ---------------------------------------------------------------------------
+# The per-slide content budget (2026-11-14): stated in the prompt, checked after
+# the outline, one retry naming the overage, then condensation -- never a cut.
+# ---------------------------------------------------------------------------
+
+
+def _slide(chars: int, title: str = "Slide") -> str:
+    """Slide content of exactly ``chars`` usable characters."""
+    from utils.llm_calls.outline_density import usable_chars
+
+    content = f"## {title}\n- " + "a" * (chars - len(f"## {title} - "))
+    assert usable_chars(content) == chars
+    return content
+
+
+_SENTENCE = "- Revenue grew 12% in the third quarter as enterprise renewals closed.\n"
+
+
+def _run_budgeted_outline(monkeypatch, stream_texts, *, condense_response=None, **kwargs):
+    """Drive ``generate_ppt_outline`` with fake streams and a fake condense provider.
+
+    Returns (chunks, outline stream kwargs, condense provider kwargs, receipts).
+    """
+    import llmai
+
+    from utils import llm_config, llm_provider, llm_utils
+    from utils.llm_calls import outline_density_ceiling as ceiling_mod
+
+    streams = iter(stream_texts)
+    stream_calls: list[dict] = []
+    condense_calls: list[dict] = []
+    receipts: list[dict] = []
+
+    async def fake_stream_generate_events(_client, **stream_kwargs):
+        stream_calls.append(stream_kwargs)
+        yield content_event(next(streams))
+
+    async def fake_generate(_client, _model, **condense_kwargs):
+        condense_calls.append(condense_kwargs)
+        return condense_response or {"slides": []}
+
+    monkeypatch.setattr(llmai, "get_client", lambda *a, **k: object())
+    monkeypatch.setattr(llm_config, "get_llm_config", lambda *a, **k: None)
+    monkeypatch.setattr(llm_config, "enforce_llm_egress_policy", lambda *a, **k: None)
+    monkeypatch.setattr(llm_provider, "get_model", lambda *a, **k: "fake-model")
+    monkeypatch.setattr(llm_utils, "generate_structured_with_schema_retries", fake_generate)
+    monkeypatch.setattr(ceiling_mod, "_log_receipt", lambda receipt: receipts.append(dict(receipt)))
+
+    with patch.object(outline_module, "get_model", return_value="fake-model"), patch.object(
+        outline_module, "get_client", return_value=object()
+    ), patch.object(outline_module, "get_llm_config", return_value={}), patch.object(
+        outline_module, "get_generate_kwargs", side_effect=lambda **kw: kw
+    ), patch.object(
+        outline_module, "stream_generate_events", side_effect=fake_stream_generate_events
+    ):
+        chunks = _collect_async_chunks(
+            outline_module.generate_ppt_outline(
+                content="topic", language="English", verbosity="standard", **kwargs
+            )
+        )
+    return chunks, stream_calls, condense_calls, receipts
+
+
+def test_the_prompt_states_the_content_budget_and_nothing_else_moves():
+    """The budget sentence is inserted after the body budget; every other byte stays."""
+    system = outline_module.get_messages("topic", 5, "English", verbosity="standard")[0].content
+    statement = (
+        "Hard limit: each slide's content is at most 1000 characters, its ## title "
+        "line included. An outline with a slide over that limit is sent back to be "
+        "rewritten, so make the material fit by dropping its least load-bearing "
+        "bullets, never by stopping a bullet mid-sentence.\n"
+    )
+    assert statement in system
+    assert system.replace(statement, "", 1) == outline_module.get_system_prompt("standard")
+    anchor = "honestly has less to say, say less.\n"
+    assert system.index(anchor) + len(anchor) == system.index(statement)
+
+
+def test_a_within_budget_outline_is_untouched_with_no_extra_provider_call(monkeypatch):
+    text = json.dumps({"slides": [{"content": _slide(400)}, {"content": _slide(1000)}]})
+
+    chunks, stream_calls, condense_calls, receipts = _run_budgeted_outline(
+        monkeypatch, [text], n_slides=2
+    )
+
+    assert chunks == [text]
+    assert len(stream_calls) == 1
+    assert condense_calls == []
+    assert receipts[-1]["contentBudget"] == 1000
+    assert receipts[-1]["overBudget"] == []
+    assert receipts[-1]["budgetRetried"] is False
+    assert receipts[-1]["contentDropped"] is False
+
+
+def test_an_over_budget_slide_is_retried_once_naming_the_overage(monkeypatch):
+    first = json.dumps({"slides": [{"content": _slide(400)}, {"content": _slide(1240)}]})
+    second = json.dumps({"slides": [{"content": _slide(400)}, {"content": _slide(900)}]})
+
+    chunks, stream_calls, condense_calls, receipts = _run_budgeted_outline(
+        monkeypatch, [first, second], n_slides=2, instructions="Use formal tone."
+    )
+
+    assert chunks == [second]
+    assert len(stream_calls) == 2
+    assert [call["is_retry"] for call in stream_calls] == [False, True]
+    assert [call["semantic_slot_suffix"] for call in stream_calls] == ["", ".outline-budget-retry"]
+    first_system = stream_calls[0]["messages"][0].content
+    assert "Hard limit: each slide's content is at most 1000 characters" in first_system
+    retry_user = stream_calls[1]["messages"][1].content
+    assert (
+        "Instructions: Use formal tone.\n\nThe previous outline went over the limit of "
+        "1000 characters per slide: slide 2 has 1240 characters (240 over). Return the "
+        "whole outline again with every slide at most 1000 characters"
+    ) in retry_user
+    assert condense_calls == []
+    receipt = receipts[-1]
+    assert receipt["budgetRetried"] is True
+    assert receipt["budgetRetrySlides"] == [{"index": 1, "chars": 1240, "over": 240}]
+    assert receipt["overBudget"] == []
+    assert receipt["condensedSlides"] == []
+    assert receipt["contentDropped"] is False
+
+
+def test_a_slide_still_over_budget_after_the_retry_is_condensed_and_recorded(monkeypatch):
+    first = json.dumps({"slides": [{"content": _slide(400)}, {"content": _slide(1240)}]})
+    second = json.dumps({"title": "Deck", "slides": [
+        {"content": _slide(400)}, {"content": _slide(1100)}]})
+    condensed = ("## Slide\n" + _SENTENCE * 6).rstrip()
+
+    chunks, stream_calls, condense_calls, receipts = _run_budgeted_outline(
+        monkeypatch,
+        [first, second],
+        condense_response={"slides": [{"index": 1, "content": condensed}]},
+        n_slides=2,
+    )
+
+    from utils.llm_calls.outline_density import usable_chars
+
+    assert len(stream_calls) == 2
+    assert len(condense_calls) == 1
+    assert condense_calls[0]["semantic_slot_prefix"] == "outline-condensation"
+    assert condense_calls[0]["semantic_slot_suffix"] == ""
+    # The condense prompt names the budget it holds the slide to.
+    assert "exceed the 1000-character ceiling" in condense_calls[0]["messages"][1].content
+    assert len(chunks) == 1
+    emitted = json.loads(chunks[0])
+    assert emitted["title"] == "Deck"
+    assert emitted["slides"][0]["content"] == _slide(400)
+    # Whole sentences from the condensation, never a cut at the budget.
+    assert emitted["slides"][1]["content"] == condensed
+    assert emitted["slides"][1]["content"].endswith("renewals closed.")
+    receipt = receipts[-1]
+    assert receipt["condensed"] is True
+    assert receipt["budgetRetrySlides"] == [{"index": 1, "chars": 1240, "over": 240}]
+    assert receipt["condensedSlides"] == [
+        {"index": 1, "originalChars": 1100, "finalChars": usable_chars(condensed)}
+    ]
+    assert receipt["contentDropped"] is True
+    assert receipt["overBudget"] == []
+
+
+def test_a_slide_the_condensation_cannot_shorten_stays_whole_and_is_listed(monkeypatch):
+    over = json.dumps({"slides": [{"content": _slide(1100)}]})
+
+    chunks, stream_calls, condense_calls, receipts = _run_budgeted_outline(
+        monkeypatch, [over, over], n_slides=1
+    )
+
+    assert chunks == [over]
+    assert len(stream_calls) == 2 and len(condense_calls) == 1
+    assert receipts[-1]["overBudget"] == [0]
+    assert receipts[-1]["condensedSlides"] == []
+    assert receipts[-1]["contentDropped"] is False
+
+
+def test_the_budget_retry_of_a_page_count_retry_keeps_both_suffixes(monkeypatch):
+    first = json.dumps({"slides": [{"content": _slide(1240)}]})
+    second = json.dumps({"slides": [{"content": _slide(900)}]})
+
+    _, stream_calls, _, _ = _run_budgeted_outline(
+        monkeypatch, [first, second], n_slides=1, is_retry=True
+    )
+
+    assert [call["semantic_slot_suffix"] for call in stream_calls] == [
+        ".outline-retry", ".outline-retry.outline-budget-retry",
+    ]
+    assert [call["is_retry"] for call in stream_calls] == [True, True]

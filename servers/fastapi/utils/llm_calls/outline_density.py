@@ -32,7 +32,10 @@ from models.presentation_outline_model import (
 
 LOGGER = logging.getLogger(__name__)
 
-RECEIPT_SCHEMA_VERSION = "outline-density/v2"
+#: v3 (2026-11-14) adds the per-slide content budget keys (``contentBudget``,
+#: ``overBudget``, ``budgetRetried``, ``budgetRetrySlides``,
+#: ``condensedSlides``, ``contentDropped``); every v2 key is unchanged.
+RECEIPT_SCHEMA_VERSION = "outline-density/v3"
 #: How much of the source document one expansion call may carry. A 10-20 page
 #: Korean proposal fits well inside this; a book does not, and truncating is
 #: better than a request the provider refuses outright.
@@ -103,6 +106,7 @@ def outline_density_receipt(
     ceiling: int = 0,
     canvas: str | None = None,
     factor: float | None = None,
+    content_budget: int = 0,
 ) -> dict[str, Any]:
     """Per-slide usable characters, the deck median, and the floor/ceiling in force.
 
@@ -110,11 +114,18 @@ def outline_density_receipt(
     outline was generated against; ``None`` for a deck with no canvas budget
     (today's only case, and every case before rev 2 of the canvas expansion
     content budget spec).
+
+    ``content_budget`` is the per-slide budget the outline was held to
+    (``outline_canvas_budget.outline_content_budget``; 0 when none applied),
+    and ``overBudget`` the slides of THIS outline above it. The retry and
+    condensation keys start empty; ``outline_density_ceiling.
+    apply_density_ceiling_to_text`` fills them for the outline it emits.
     """
 
     slides = list(getattr(outline, "slides", None) or ())
     counts = [usable_chars(getattr(slide, "content", "")) for slide in slides]
     median = int(statistics.median(counts)) if counts else 0
+    budget = int(content_budget or 0)
     return {
         "schemaVersion": RECEIPT_SCHEMA_VERSION,
         "slideCount": len(counts),
@@ -132,6 +143,14 @@ def outline_density_receipt(
         "condensed": False,
         "canvas": canvas,
         "factor": float(factor) if factor is not None else None,
+        "contentBudget": budget,
+        "overBudget": [
+            index for index, count in enumerate(counts) if budget > 0 and count > budget
+        ],
+        "budgetRetried": False,
+        "budgetRetrySlides": [],
+        "condensedSlides": [],
+        "contentDropped": False,
     }
 
 
@@ -333,7 +352,9 @@ def _log_receipt(receipt: Mapping[str, Any]) -> None:
 
     LOGGER.info(
         "outline_density median=%s floor=%s slides=%s below_floor=%s expanded=%s "
-        "ceiling=%s above_ceiling=%s condensed=%s canvas=%s factor=%s",
+        "ceiling=%s above_ceiling=%s condensed=%s canvas=%s factor=%s "
+        "content_budget=%s over_budget=%s budget_retried=%s budget_retry_slides=%s "
+        "condensed_slides=%s content_dropped=%s",
         receipt["median"],
         receipt["floor"],
         receipt["slideCount"],
@@ -344,6 +365,12 @@ def _log_receipt(receipt: Mapping[str, Any]) -> None:
         receipt["condensed"],
         receipt.get("canvas"),
         receipt.get("factor"),
+        receipt.get("contentBudget"),
+        receipt.get("overBudget"),
+        receipt.get("budgetRetried"),
+        receipt.get("budgetRetrySlides"),
+        receipt.get("condensedSlides"),
+        receipt.get("contentDropped"),
     )
 
 
@@ -369,6 +396,31 @@ def log_outline_density(
     except Exception:
         LOGGER.warning("[outline] density measurement failed", exc_info=True)
         return None
+
+
+def content_budget_overages(
+    outline_text: str, *, budget: int
+) -> list[dict[str, int]] | None:
+    """The slides of one streamed outline above the per-slide content budget.
+
+    Each entry is ``{"index", "chars", "over"}`` in usable characters (the
+    measure the condensation step and the receipt use); empty when every
+    slide fits or the budget is off. ``None`` when the outline is unparseable
+    -- a malformed outline is the caller's error to report, not an
+    over-budget one.
+    """
+
+    parsed = _parse_outline_text(outline_text)
+    if parsed is None:
+        return None
+    if budget <= 0:
+        return []
+    overages = []
+    for index, slide in enumerate(parsed[1].slides):
+        chars = usable_chars(slide.content)
+        if chars > budget:
+            overages.append({"index": index, "chars": chars, "over": chars - budget})
+    return overages
 
 
 async def apply_density_floor_to_text(
@@ -415,6 +467,7 @@ __all__ = [
     "RECEIPT_SCHEMA_VERSION",
     "apply_density_floor_to_text",
     "ceiling_for_verbosity",
+    "content_budget_overages",
     "log_outline_density",
     "expand_thin_outline",
     "merge_expansion",

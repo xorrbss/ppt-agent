@@ -858,6 +858,10 @@ async def stream_generate_events(
                 model=model,
                 response=completion,
                 latency_ms=timer.elapsed_ms,
+                # The usage receipt must carry the class the durable ledger call was
+                # admitted under (``provider_call_admission(is_retry=...)`` above), as the
+                # structured path does; the setup accounting reconciles the two.
+                retry_class="retry" if is_retry else "initial",
                 outcome=outcome,
             )
     if completion is not None:

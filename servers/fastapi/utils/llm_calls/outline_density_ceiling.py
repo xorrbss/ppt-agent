@@ -9,14 +9,20 @@ to say than the deck's box can hold overflows no matter how the author
 compresses it.
 
 It is a soft, per-slide ceiling: nothing here fails a deck,
-``OUTLINE_DENSITY_CEILING_ENABLED=false`` (the default) removes the whole
-step including the prompt-side budget sentence, and a condense call that
-cannot honestly shorten a slide returns it unchanged.
+``OUTLINE_DENSITY_CEILING_ENABLED=false`` (the default) removes the ceiling
+including its prompt-side sentence, and a condense call that cannot honestly
+shorten a slide returns it unchanged.
+
+The same step is also the last resort of the per-slide content budget
+(``outline_canvas_budget.outline_content_budget``, 2026-11-14): a slide still
+over the budget after the outline's one budget retry is condensed here, flag
+or no flag, and the receipt records what was dropped.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from models.presentation_outline_model import PresentationOutlineModel
@@ -181,14 +187,21 @@ def enforce_floor_after_condense(original: Any, candidate: Any, *, floor: int) -
 
 
 async def condense_dense_outline(
-    outline: Any, *, verbosity: str | None, ceiling: int
+    outline: Any,
+    *,
+    verbosity: str | None,
+    ceiling: int,
+    semantic_slot_suffix: str = "",
 ) -> Any:
     """One bounded call that rewrites only the slides over the ceiling.
 
     Returns the condensed outline, or the original on any error, any unusable
     response, and whenever no slide is over the ceiling -- cutting content the
     ceiling does not flag is not this call's job. Does not itself enforce the
-    floor; see ``enforce_floor_after_condense``.
+    floor; see ``enforce_floor_after_condense``. ``semantic_slot_suffix``
+    separates the condensation of a retried outline (the pipeline's page-count
+    retry) from the first outline's, which already holds this call site's slot
+    in the same ``outline`` usage scope.
     """
 
     try:
@@ -226,6 +239,7 @@ async def condense_dense_outline(
             validate_schema=False,
             validate_schema_max_loop_count=1,
             semantic_slot_prefix=CONDENSE_SEMANTIC_SLOT_PREFIX,
+            semantic_slot_suffix=semantic_slot_suffix,
         )
         merged = merge_condense(outline, payload, indices=indices)
         if merged is None:
@@ -238,25 +252,61 @@ async def condense_dense_outline(
 
 
 async def apply_density_ceiling_to_text(
-    outline_text: str, *, verbosity: str | None, ceiling: int, floor: int = 0
+    outline_text: str,
+    *,
+    verbosity: str | None,
+    ceiling: int,
+    floor: int = 0,
+    content_budget: int = 0,
+    budget_retry_slides: Sequence[Mapping[str, int]] = (),
+    semantic_slot_suffix: str = "",
+    canvas: str | None = None,
+    factor: float | None = None,
 ) -> str:
-    """Measure one streamed outline and, when a slide is over ceiling, condense it once.
+    """Measure one streamed outline and, when a slide is over its limit, condense it once.
 
-    Mirrors ``outline_density.apply_density_floor_to_text``: returns the
-    original bytes whenever the outline is unparseable, no slide exceeds the
-    ceiling, or the condensation (once the floor is enforced) changed nothing.
-    The receipt is logged either way.
+    The limit is the knob ceiling (``ceiling``, 0 when
+    ``OUTLINE_DENSITY_CEILING_ENABLED`` is off) or the per-slide content budget
+    (``content_budget``, 0 when none applies), whichever is tighter; the
+    ceiling never exceeds the budget, so with both in force one condensation
+    covers both. Mirrors ``outline_density.apply_density_floor_to_text``:
+    returns the original bytes whenever the outline is unparseable, no slide
+    exceeds the limit, or the condensation (once the floor is enforced)
+    changed nothing. The receipt is logged either way and records the retry
+    that preceded this step (``budget_retry_slides``), every slide this step
+    shortened with its original and final length, and that content was
+    dropped. A slide the condensation could not shorten stays whole and is
+    listed in ``overBudget``: nothing here truncates text.
     """
 
     parsed = _parse_outline_text(outline_text)
     if parsed is None:
         return outline_text
     raw, outline = parsed
-    receipt = outline_density_receipt(outline, floor=floor, ceiling=ceiling)
+
+    def receipt_for(candidate: Any) -> dict[str, Any]:
+        receipt = outline_density_receipt(
+            candidate,
+            floor=floor,
+            ceiling=ceiling,
+            canvas=canvas,
+            factor=factor,
+            content_budget=content_budget,
+        )
+        receipt["budgetRetried"] = bool(budget_retry_slides)
+        receipt["budgetRetrySlides"] = [dict(entry) for entry in budget_retry_slides]
+        return receipt
+
+    receipt = receipt_for(outline)
+    limits = [value for value in (ceiling, content_budget) if value > 0]
+    limit = min(limits) if limits else 0
     condensed_text = outline_text
-    if receipt["aboveCeiling"]:
+    if above_ceiling_indices(outline, ceiling=limit):
         condensed = await condense_dense_outline(
-            outline, verbosity=verbosity, ceiling=ceiling
+            outline,
+            verbosity=verbosity,
+            ceiling=limit,
+            semantic_slot_suffix=semantic_slot_suffix,
         )
         condensed = enforce_floor_after_condense(outline, condensed, floor=floor)
         if condensed is not outline:
@@ -267,8 +317,20 @@ async def apply_density_ceiling_to_text(
                 condensed_text = _json.dumps(
                     _replace_slide_contents(raw, contents), ensure_ascii=False
                 )
-                receipt = outline_density_receipt(condensed, floor=floor, ceiling=ceiling)
+                receipt = receipt_for(condensed)
                 receipt["condensed"] = True
+                receipt["condensedSlides"] = [
+                    {
+                        "index": index,
+                        "originalChars": usable_chars(before.content),
+                        "finalChars": usable_chars(after),
+                    }
+                    for index, (before, after) in enumerate(
+                        zip(outline.slides, contents, strict=True)
+                    )
+                    if after != before.content
+                ]
+                receipt["contentDropped"] = bool(receipt["condensedSlides"])
             except Exception:
                 LOGGER.warning(
                     "[outline] density re-serialization failed", exc_info=True

@@ -1,7 +1,7 @@
-"""Pins docs/canvas-expansion-content-budget-spec-20260929.md (rev 2) §3-4.
+"""Pins docs/canvas-expansion-content-budget-spec-20260929.md (rev 3) §3-4.
 
-Standalone: `outline_canvas_budget` is not wired into the outline generator
-yet, so these tests exercise the module directly against the spec's tables.
+These tests exercise the module directly against the spec's tables; the
+generator wiring is pinned in ``test_outline_canvas_budget_wiring.py``.
 """
 
 from __future__ import annotations
@@ -12,10 +12,12 @@ import pytest
 
 from utils.llm_calls import generate_presentation_outlines
 from utils.llm_calls.outline_canvas_budget import (
+    CONTENT_BUDGETS_BY_VERBOSITY,
     PROMPT_TARGETS,
     VERBOSITIES,
     budget_for_canvas,
     canvas_factor,
+    outline_content_budget,
 )
 
 FLOOR_CHARS = 350
@@ -34,7 +36,7 @@ BASE_TARGET_CHARS = {"concise": 250, "standard": 500, "text-heavy": 800}
 BASE_TARGET_WORDS = {"concise": 80, "standard": 150, "text-heavy": 250}
 BASE_BULLETS = {"concise": (3, 4), "standard": (4, 6), "text-heavy": (5, 7)}
 BASE_CEILING = {"concise": 400, "standard": 700, "text-heavy": 1100}
-BASE_SCHEMA_MAX_LENGTH = {"concise": 400, "standard": 1000, "text-heavy": 2500}
+BASE_CONTENT_BUDGET = {"concise": 400, "standard": 1000, "text-heavy": 2500}
 
 EXPECTED_1X1 = {
     "target_chars": {"concise": 128, "standard": 255, "text-heavy": 408},
@@ -42,7 +44,7 @@ EXPECTED_1X1 = {
     "bullets": {"concise": (2, 3), "standard": (2, 3), "text-heavy": (3, 4)},
     "floor": 179,
     "ceiling": {"concise": 204, "standard": 357, "text-heavy": 561},
-    "schema_max_length": {"concise": 204, "standard": 510, "text-heavy": 1275},
+    "content_budget": {"concise": 204, "standard": 510, "text-heavy": 1275},
 }
 
 EXPECTED_9X13 = {
@@ -51,7 +53,7 @@ EXPECTED_9X13 = {
     "bullets": {"concise": (2, 3), "standard": (3, 5), "text-heavy": (4, 6)},
     "floor": 277,
     "ceiling": {"concise": 316, "standard": 553, "text-heavy": 869},
-    "schema_max_length": {"concise": 316, "standard": 790, "text-heavy": 1975},
+    "content_budget": {"concise": 316, "standard": 790, "text-heavy": 1975},
 }
 
 
@@ -74,7 +76,7 @@ def test_scaled_values_match_the_spec_table(canvas_id, width, height, margin, ex
     assert dict(budget.bullets) == expected["bullets"]
     assert budget.floor == expected["floor"]
     assert dict(budget.ceiling) == expected["ceiling"]
-    assert dict(budget.schema_max_length) == expected["schema_max_length"]
+    assert dict(budget.content_budget) == expected["content_budget"]
 
 
 @pytest.mark.parametrize(
@@ -95,7 +97,7 @@ def test_f_equal_one_canvases_return_todays_constants_exactly(canvas_id, width, 
     assert dict(budget.bullets) == BASE_BULLETS
     assert budget.floor == FLOOR_CHARS
     assert dict(budget.ceiling) == BASE_CEILING
-    assert dict(budget.schema_max_length) == BASE_SCHEMA_MAX_LENGTH
+    assert dict(budget.content_budget) == BASE_CONTENT_BUDGET
 
 
 def test_invariants_hold_over_every_canvas_and_verbosity():
@@ -106,7 +108,7 @@ def test_invariants_hold_over_every_canvas_and_verbosity():
             assert (
                 budget.target_chars[verbosity]
                 <= budget.ceiling[verbosity]
-                <= budget.schema_max_length[verbosity]
+                <= budget.content_budget[verbosity]
             ), (canvas_id, verbosity)
             lo, hi = budget.bullets[verbosity]
             assert lo <= hi, (canvas_id, verbosity)
@@ -130,3 +132,23 @@ def test_prompt_targets_match_the_outline_system_prompt(monkeypatch):
         assert f"about {words} words" in prompt
         assert f"about {chars} characters" in prompt
         assert f"{lo} to {hi} bullets" in prompt
+
+
+def test_the_content_budget_applies_exactly_where_the_schema_cap_did():
+    """Rev 3: the budget replaced the schema ``maxLength`` on the same domain.
+
+    A given slide count always has a budget (the canvas's, or the 16:9
+    numbers without a canvas); an unconstrained count has one only on a canvas
+    scaled below 16:9. Unknown verbosity counts as ``standard``.
+    """
+    square = budget_for_canvas("square-1x1", 720, 720, 64, floor_chars=FLOOR_CHARS)
+    wide = budget_for_canvas("wide-16x9", 1280, 720, 64, floor_chars=FLOOR_CHARS)
+    for verbosity in VERBOSITIES:
+        assert outline_content_budget(8, verbosity, None) == CONTENT_BUDGETS_BY_VERBOSITY[verbosity]
+        assert outline_content_budget(8, verbosity, wide) == CONTENT_BUDGETS_BY_VERBOSITY[verbosity]
+        assert outline_content_budget(8, verbosity, square) == EXPECTED_1X1["content_budget"][verbosity]
+        assert outline_content_budget(None, verbosity, square) == EXPECTED_1X1["content_budget"][verbosity]
+        assert outline_content_budget(None, verbosity, wide) is None
+        assert outline_content_budget(None, verbosity, None) is None
+    assert outline_content_budget(8, None, None) == 1000
+    assert outline_content_budget(8, "unknown", square) == 510

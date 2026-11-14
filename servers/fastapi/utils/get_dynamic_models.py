@@ -7,43 +7,29 @@ from models.presentation_outline_model import (
 )
 
 
-#: Schema-enforced slide-text bounds per verbosity, as (min_length, max_length).
-#: These are the decoder's hard limits, so the floor must sit BELOW the length
-#: the outline prompt asks for. A fixed 300-character floor under a prompt that
-#: asked for ~140 left the model unable to close the string on its own text, so
-#: it padded with whitespace until it hit the ceiling — every slide arriving as
-#: ~100 characters of content and 2,400 blanks. The lowered floors were still
-#: floors: on 2026-09-05 a 150-character minimum under a prompt whose honest
-#: agenda and section pages run 70–90 characters made the model append a
-#: "페이지: N" line and 600–700 zero-width spaces to reach it. A schema minimum
-#: cannot make a page say more, only pad, so the floor is now nominal (one
-#: character: the slide must exist) and the ceiling stays the real bound. The
-#: ceilings sit above the prompt's restored content floors (about 250 / 500 /
-#: 800 Korean characters) with room for a long bullet.
-_OUTLINE_CONTENT_BOUNDS = {
-    "concise": (1, 400),
-    "standard": (1, 1000),
-    "text-heavy": (1, 2500),
-}
+#: Schema-enforced minimum slide-text length. A schema bound is a decoder's
+#: hard limit, and neither end of it can be honest:
+#:
+#: - A floor above what a page honestly says leaves the model unable to close
+#:   the string on its own text, so it pads -- with whitespace at a 300 floor
+#:   (2026-08-19), with a "페이지: N" line and 600-700 zero-width spaces at a 150
+#:   floor (2026-09-05). The floor is therefore nominal: one character, the
+#:   slide must exist.
+#: - A ceiling makes the decoder close the string wherever it reaches it. Six
+#:   of six live decks (2026-11) had slide text cut mid-sentence at exactly the
+#:   1000-character cap, once inside a token. The schema carries no upper bound;
+#:   the per-slide budget is stated in the prompt and checked after the outline
+#:   is collected (``outline_canvas_budget.outline_content_budget``).
+OUTLINE_CONTENT_MIN_LENGTH = 1
 
 
-def outline_model(
-    n_slides: Optional[int],
-    verbosity: Optional[str] = None,
-    max_length: Optional[int] = None,
-):
-    """The outline response schema: content length capped, slide count optional.
+def outline_model(n_slides: Optional[int]):
+    """The outline response schema: a nominal content floor, slide count optional.
 
-    ``n_slides`` given caps the slide list to exactly that count (today's
-    behaviour). ``None`` leaves the slide count unconstrained -- the model
-    picks it -- while the per-slide content cap still applies. ``max_length``
-    overrides the per-verbosity default cap (a canvas content budget); ``None``
-    keeps today's default (``_OUTLINE_CONTENT_BOUNDS``).
+    ``n_slides`` given fixes the slide list to exactly that count. ``None``
+    leaves the slide count unconstrained -- the model picks it. Slide content
+    has no schema upper bound (see ``OUTLINE_CONTENT_MIN_LENGTH``).
     """
-    min_length, default_max_length = _OUTLINE_CONTENT_BOUNDS.get(
-        verbosity or "standard", _OUTLINE_CONTENT_BOUNDS["standard"]
-    )
-    content_max_length = default_max_length if max_length is None else max_length
 
     # Class names match the pre-canvas-budget names (SlideOutlineModelWithNSlides /
     # PresentationOutlineModelWithNSlides) so ``$defs`` keys in the generated
@@ -52,8 +38,7 @@ def outline_model(
     class SlideOutlineModelWithNSlides(SlideOutlineModel):
         content: str = Field(
             description="Markdown content for each slide",
-            min_length=min_length,
-            max_length=content_max_length,
+            min_length=OUTLINE_CONTENT_MIN_LENGTH,
         )
 
     if n_slides is None:
@@ -72,10 +57,8 @@ def outline_model(
     return PresentationOutlineModelWithNSlides
 
 
-def get_presentation_outline_model_with_n_slides(
-    n_slides: int, verbosity: Optional[str] = None
-):
-    return outline_model(n_slides, verbosity)
+def get_presentation_outline_model_with_n_slides(n_slides: int):
+    return outline_model(n_slides)
 
 
 def get_content_brief_model(verbosity: Optional[str] = None):

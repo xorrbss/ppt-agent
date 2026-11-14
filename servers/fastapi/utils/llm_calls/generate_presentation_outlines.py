@@ -21,14 +21,20 @@ from utils.get_env_programme import (
     get_outline_density_floor_chars,
     is_outline_density_ceiling_enabled,
 )
-from utils.llm_calls.outline_canvas_budget import VERBOSITIES, CanvasBudget
+from utils.llm_calls.outline_canvas_budget import (
+    VERBOSITIES,
+    CanvasBudget,
+    outline_content_budget,
+)
 from utils.llm_calls.outline_density import (
     apply_density_floor_to_text,
     ceiling_for_verbosity,
+    content_budget_overages,
     log_outline_density,
 )
 from utils.llm_calls.outline_density_ceiling import apply_density_ceiling_to_text
 from utils.llm_client_error_handler import handle_llm_client_exceptions
+from utils.outline_utils import outline_budget_correction
 from utils.llm_config import enable_web_grounding, get_llm_config
 from utils.llm_provider import get_model
 from utils.llm_utils import (
@@ -39,6 +45,11 @@ from utils.llm_utils import (
 )
 from utils.prompt_safety import format_untrusted_source_documents
 from utils.schema_utils import prepare_schema_for_validation
+
+#: Semantic-slot suffix of the outline call that rewrites an over-budget outline. The svg
+#: checkpoint bootstrap lists every provider slot the outline stage may spend and imports this
+#: name, so the two cannot drift apart.
+OUTLINE_BUDGET_RETRY_SLOT_SUFFIX = ".outline-budget-retry"
 
 
 def _canvas_verbosity_key(verbosity: Optional[str]) -> str:
@@ -56,6 +67,7 @@ def get_system_prompt(
     common_header_mode: str = "free",
     structure_policy: StructurePolicy | None = None,
     template_sections: bool = False,
+    content_budget: int | None = None,
 ):
     # Slide text has a FLOOR again (2026-09-05). The 08-19 rewrite turned the
     # "at least ~N words" floor into a per-bullet ceiling because dense outlines
@@ -65,7 +77,8 @@ def get_system_prompt(
     # characters per slide against ~600 on the same prompt on 08-18. A page that
     # says a fifth as much cannot be laid out into a richer slide by any later
     # stage, so the floor is stated as content — statements with a concrete fact
-    # each — and the schema ceiling stays the only hard upper bound.
+    # each — and the per-slide content budget (``content_budget``, below) stays
+    # the only hard upper bound.
     #
     # Characters are quoted beside words because one CJK "word" is an eojeol of
     # three to four characters, so a word-only figure reads as several times
@@ -104,8 +117,7 @@ def get_system_prompt(
     # cut the least load-bearing material, don't compress every bullet into a
     # heading. Off, this text must stay byte-identical to before the knob
     # existed -- tests pin it. A canvas budget below f=1 states the ceiling
-    # regardless of the flag: the schema cap is the real enforcement there,
-    # and the model should know the number it is being held to.
+    # regardless of the flag, as the scaled target the page is sized for.
     ceiling_enabled = is_outline_density_ceiling_enabled()
     canvas_scales = canvas_budget is not None and canvas_budget.factor < 1
     if ceiling_enabled or canvas_scales:
@@ -126,6 +138,22 @@ def get_system_prompt(
             "budget fits, keep the load-bearing facts and drop the rest rather "
             "than compressing every bullet into a heading."
         )
+    # The per-slide content budget (``outline_content_budget``, 2026-11-14).
+    # It used to be the decoding schema's ``maxLength``, which the model was
+    # never told and which the decoder enforced by closing the string wherever
+    # it reached the cap -- slides were published cut mid-sentence. The number
+    # is now stated here whenever a budget applies (no knob), and
+    # ``generate_ppt_outline`` checks it after the outline is collected. No
+    # budget (an unconstrained slide count on a 16:9-sized canvas) leaves the
+    # prompt byte-identical to before.
+    budget_block = (
+        f"Hard limit: each slide's content is at most {content_budget} characters, "
+        "its ## title line included. An outline with a slide over that limit is "
+        "sent back to be rewritten, so make the material fit by dropping its least "
+        "load-bearing bullets, never by stopping a bullet mid-sentence.\n"
+        if content_budget
+        else ""
+    )
 
     title_slide_instruction = (
         "The first slide is the title slide. Put a presenter name, organisation or "
@@ -162,6 +190,7 @@ def get_system_prompt(
         "Presentation title should be plain text, not markdown. It should be a concise title for the presentation.\n"
         "Each slide content should contain the content for that slide.\n"
         f"{verbosity_instruction}\n"
+        f"{budget_block}"
         "Follow user instructions strictly and literally without reinterpretation or generalization.\n"
         "Apply slide-specific instructions only to the exact slide mentioned and only once. "
         "Do not apply patterns across multiple slides unless explicitly requested. "
@@ -297,6 +326,9 @@ def get_messages(
                 common_header_mode=common_header_mode,
                 structure_policy=structure_policy,
                 template_sections=template_sections,
+                content_budget=outline_content_budget(
+                    n_slides, verbosity, canvas_budget
+                ),
             ),
         ),
         UserMessage(
@@ -335,26 +367,16 @@ async def generate_ppt_outline(
     template_sections: bool = False,
 ):
     model = get_model()
-    canvas_scales = canvas_budget is not None and canvas_budget.factor < 1
     verbosity_key = _canvas_verbosity_key(verbosity)
-    if n_slides is not None:
-        # f=1 (or no budget) scales to the same default cap outline_model
-        # already applied, so the schema stays byte-identical.
-        schema_max_length = (
-            canvas_budget.schema_max_length[verbosity_key]
-            if canvas_budget is not None
-            else None
-        )
-        response_model = outline_model(n_slides, verbosity, schema_max_length)
-    elif canvas_scales:
-        # Rev 2 §4: the schema cap is the deterministic enforcement for a
-        # scaled-down canvas, applied here too so an unconstrained slide count
-        # cannot carry 16:9 density onto a smaller page.
-        response_model = outline_model(
-            None, verbosity, canvas_budget.schema_max_length[verbosity_key]
-        )
-    else:
-        response_model = PresentationOutlineModel
+    # The per-slide content budget (outline_canvas_budget.outline_content_budget)
+    # is the single number the prompt states and this function enforces. It no
+    # longer reaches the decoding schema: a schema maxLength made the provider
+    # close the string wherever it hit the cap, publishing slides cut
+    # mid-sentence. The schema keeps its slide-count bounds and nominal floor.
+    content_budget = outline_content_budget(n_slides, verbosity, canvas_budget)
+    response_model = (
+        outline_model(n_slides) if content_budget is not None else PresentationOutlineModel
+    )
 
     client = get_client(config=get_llm_config())
     # Per-request web_search, OR the instance-wide WEB_GROUNDING knob (previously
@@ -365,17 +387,21 @@ async def generate_ppt_outline(
     # is MEASURED: the density receipt is logged for each deck, floor/ceiling
     # on or off, because the number is what the workstream exists to watch.
     # Only a document-backed deck whose floor is on can also be EXPANDED, and
-    # only when OUTLINE_DENSITY_CEILING_ENABLED is on can an over-budget slide
-    # be CONDENSED (mechanical, no source needed). Either rewrite has to
-    # replace text this generator has already yielded — so either case, and
-    # only those cases, buffers the stream and emits the final outline in one
-    # chunk. A prompt-only deck with the ceiling off and
-    # OUTLINE_DENSITY_FLOOR_CHARS=0 streams exactly as before.
+    # only when OUTLINE_DENSITY_CEILING_ENABLED is on can an over-ceiling slide
+    # be CONDENSED (mechanical, no source needed).
     # A canvas budget scales the floor/ceiling numbers themselves (rev 2 §4),
     # but not the mechanisms that use them: expansion still needs a source and
-    # the floor knob, condensation still needs OUTLINE_DENSITY_CEILING_ENABLED.
-    # Streaming/buffering therefore stays a function of the flags alone, never
-    # of the canvas (invariant 5).
+    # the floor knob, knob condensation still needs OUTLINE_DENSITY_CEILING_ENABLED.
+    #
+    # The content budget (rev 3) is enforced whenever it applies: a slide over
+    # it gets the outline retried once with the overage named, and a slide
+    # still over it after that is condensed. Any of these rewrites has to
+    # replace text this generator would already have yielded, so a deck with a
+    # budget, an expandable floor or the ceiling knob buffers the stream and
+    # emits the final outline in one chunk; the client and the pipeline only
+    # ever receive the outline that passed the check. A prompt-only deck with
+    # no budget (unconstrained slide count, 16:9-sized canvas), the ceiling off
+    # and OUTLINE_DENSITY_FLOOR_CHARS=0 streams exactly as before.
     density_floor = (
         canvas_budget.floor if canvas_budget is not None else get_outline_density_floor_chars()
     )
@@ -390,9 +416,14 @@ async def generate_ppt_outline(
         density_ceiling = 0
     density_source = str(additional_context or "").strip()
     density_expands = density_floor > 0 and bool(density_source)
-    density_condenses = density_ceiling_enabled
+    density_condenses = density_ceiling_enabled or content_budget is not None
     density_buffers = density_expands or density_condenses
-    collected = ""
+    # The pipeline's page-count retry is its own logical call; every call this
+    # outline makes inside it carries the same suffix so none reopens the slot
+    # the first outline's call already settled in the same usage scope.
+    retry_suffix = ".outline-retry" if is_retry else ""
+    canvas_id = canvas_budget.canvas_id if canvas_budget is not None else None
+    canvas_factor = float(canvas_budget.factor) if canvas_budget is not None else None
 
     try:
         schema = response_model.model_json_schema()
@@ -428,62 +459,92 @@ async def generate_ppt_outline(
             json_schema=outline_schema,
             strict=True,
         )
-        emitted_content = False
-        generate_kwargs = get_generate_kwargs(
-            model=model,
-            messages=get_messages(
-                content,
-                n_slides,
-                language,
-                additional_context,
-                tone,
-                verbosity,
-                instructions,
-                include_title_slide,
-                include_table_of_contents,
-                canvas_budget,
-                writing_policy=writing_policy,
-                common_header_mode=common_header_mode,
-                structure_policy=structure_policy,
-                template_sections=template_sections,
-            ),
-            response_format=response_format,
-            tools=([WebSearchTool()] if use_search_tool else None),
-            stream=True,
-        )
-        # A configured CODEX_REASONING_EFFORT remains authoritative (applied by
-        # get_generate_kwargs). When it is absent the provider's default effort
-        # applies: the outline is the deck's only content-writing step, and
-        # forcing it low (08-28) was one half of the 600 -> 128 characters per
-        # slide collapse measured on 2026-09-05.
-        async for event in stream_generate_events(
-            client,
-            disconnect_checker=disconnect_checker,
-            inactivity_timeout_seconds=120,
-            # The page-count retry runs inside the caller's outline usage
-            # scope, so it needs its own semantic slot or it would reopen the
-            # terminal provider row the short first outline left behind.
-            is_retry=is_retry,
-            semantic_slot_suffix=".outline-retry" if is_retry else "",
-            **generate_kwargs,
+
+        def outline_kwargs(call_instructions: Optional[str]) -> dict:
+            return get_generate_kwargs(
+                model=model,
+                messages=get_messages(
+                    content,
+                    n_slides,
+                    language,
+                    additional_context,
+                    tone,
+                    verbosity,
+                    call_instructions,
+                    include_title_slide,
+                    include_table_of_contents,
+                    canvas_budget,
+                    writing_policy=writing_policy,
+                    common_header_mode=common_header_mode,
+                    structure_policy=structure_policy,
+                    template_sections=template_sections,
+                ),
+                response_format=response_format,
+                tools=([WebSearchTool()] if use_search_tool else None),
+                stream=True,
+            )
+
+        async def outline_stream(
+            call_instructions: Optional[str], *, call_is_retry: bool, slot_suffix: str
         ):
-            if getattr(event, "type", None) == "content":
-                chunk = getattr(event, "chunk", None)
-                if chunk:
-                    emitted_content = True
-                    collected += chunk
-                    if not density_buffers:
-                        yield chunk
-            elif (
-                isinstance(event, ResponseStreamCompletionChunk) and not emitted_content
+            # A configured CODEX_REASONING_EFFORT remains authoritative (applied
+            # by get_generate_kwargs). When it is absent the provider's default
+            # effort applies: the outline is the deck's only content-writing
+            # step, and forcing it low (08-28) was one half of the 600 -> 128
+            # characters per slide collapse measured on 2026-09-05.
+            emitted_content = False
+            async for event in stream_generate_events(
+                client,
+                disconnect_checker=disconnect_checker,
+                inactivity_timeout_seconds=120,
+                # A retry runs inside the caller's outline usage scope, so it
+                # needs its own semantic slot or it would reopen the terminal
+                # provider row the previous outline call left behind.
+                is_retry=call_is_retry,
+                semantic_slot_suffix=slot_suffix,
+                **outline_kwargs(call_instructions),
             ):
-                final_content = serialize_structured_content(event.content)
-                if final_content:
-                    collected += final_content
-                    if not density_buffers:
+                if getattr(event, "type", None) == "content":
+                    chunk = getattr(event, "chunk", None)
+                    if chunk:
+                        emitted_content = True
+                        yield chunk
+                elif (
+                    isinstance(event, ResponseStreamCompletionChunk) and not emitted_content
+                ):
+                    final_content = serialize_structured_content(event.content)
+                    if final_content:
                         yield final_content
+
+        collected = ""
+        async for piece in outline_stream(
+            instructions, call_is_retry=is_retry, slot_suffix=retry_suffix
+        ):
+            collected += piece
+            if not density_buffers:
+                yield piece
+
         if collected and density_buffers:
             text = collected
+            budget_retry_slides: list[dict[str, int]] = []
+            if content_budget is not None:
+                overages = content_budget_overages(text, budget=content_budget)
+                if overages:
+                    # One retry, naming each slide that went over and by how
+                    # much (the page-count retry's pattern: corrected
+                    # instructions, its own call identity).
+                    budget_retry_slides = overages
+                    retried = ""
+                    async for piece in outline_stream(
+                        outline_budget_correction(instructions, overages, content_budget),
+                        call_is_retry=True,
+                        slot_suffix=f"{retry_suffix}{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}",
+                    ):
+                        retried += piece
+                    # An unusable retry keeps the first outline, which parsed;
+                    # the condensation below still holds it to the budget.
+                    if content_budget_overages(retried, budget=content_budget) is not None:
+                        text = retried
             if density_expands:
                 text = await apply_density_floor_to_text(
                     text, source_text=density_source, floor=density_floor
@@ -494,6 +555,11 @@ async def generate_ppt_outline(
                     verbosity=verbosity,
                     ceiling=density_ceiling,
                     floor=density_floor,
+                    content_budget=content_budget or 0,
+                    budget_retry_slides=budget_retry_slides,
+                    semantic_slot_suffix=retry_suffix,
+                    canvas=canvas_id,
+                    factor=canvas_factor,
                 )
             yield text
         elif collected:
@@ -501,10 +567,8 @@ async def generate_ppt_outline(
                 collected,
                 floor=density_floor,
                 ceiling=density_ceiling,
-                canvas=canvas_budget.canvas_id if canvas_budget is not None else None,
-                factor=(
-                    float(canvas_budget.factor) if canvas_budget is not None else None
-                ),
+                canvas=canvas_id,
+                factor=canvas_factor,
             )
     except Exception as e:
         handled = handle_llm_client_exceptions(e)

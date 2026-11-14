@@ -46,3 +46,27 @@ def test_a_short_outline_retry_names_the_exact_count():
     assert note.startswith("Use formal tone.\n\n")
     assert "returned 9 slides" in note and "exactly 10 slides" in note
     assert "returned 0 slides" in outline_count_correction(None, 10, "not json")
+
+
+def test_an_over_budget_retry_names_each_slide_and_its_overage():
+    from utils.llm_calls.outline_density import content_budget_overages
+    from utils.outline_utils import outline_budget_correction
+
+    previous = json.dumps({"slides": [
+        {"content": "a" * 300}, {"content": "b" * 1240}, {"content": "c" * 1001}]})
+    overages = content_budget_overages(previous, budget=1000)
+    assert overages == [
+        {"index": 1, "chars": 1240, "over": 240},
+        {"index": 2, "chars": 1001, "over": 1},
+    ]
+    note = outline_budget_correction("Use formal tone.", overages, 1000)
+    assert note.startswith("Use formal tone.\n\n")
+    assert (
+        "over the limit of 1000 characters per slide: slide 2 has 1240 characters "
+        "(240 over); slide 3 has 1001 characters (1 over)." in note
+    )
+    assert "every slide at most 1000 characters" in note
+    assert outline_budget_correction(None, overages, 1000).startswith("The previous outline")
+    # An unparseable outline is not an over-budget one; a fitting one has no overages.
+    assert content_budget_overages("{not json", budget=1000) is None
+    assert content_budget_overages(_answer(3), budget=1000) == []

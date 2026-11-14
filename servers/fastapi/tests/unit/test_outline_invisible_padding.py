@@ -14,9 +14,10 @@ from models.presentation_outline_model import (
     strip_invisible_format_chars,
 )
 from utils.get_dynamic_models import (
-    _OUTLINE_CONTENT_BOUNDS,
+    OUTLINE_CONTENT_MIN_LENGTH,
     get_presentation_outline_model_with_n_slides,
 )
+from utils.llm_calls.outline_canvas_budget import CONTENT_BUDGETS_BY_VERBOSITY
 
 _PADDED = "## 목차\n- Ⅰ. 제안사 소개\n- 페이지: 목차-1" + "​" * 700
 
@@ -39,13 +40,20 @@ def test_ordinary_text_is_untouched() -> None:
 def test_the_schema_floor_cannot_ask_for_padding() -> None:
     # A minimum length is the only reason a decoder pads; one character means
     # "the slide exists" and nothing more.
-    for verbosity, (floor, ceiling) in _OUTLINE_CONTENT_BOUNDS.items():
-        assert floor == 1, verbosity
-        assert ceiling >= 400, verbosity
+    assert OUTLINE_CONTENT_MIN_LENGTH == 1
+    content = get_presentation_outline_model_with_n_slides(2).model_json_schema()[
+        "$defs"
+    ]["SlideOutlineModelWithNSlides"]["properties"]["content"]
+    assert content["minLength"] == 1
+    # Nor can a schema ceiling cut a slide mid-sentence (2026-11-14): the
+    # per-slide budget lives in the prompt and the post-outline check.
+    assert "maxLength" not in content
+    for verbosity, budget in CONTENT_BUDGETS_BY_VERBOSITY.items():
+        assert budget >= 400, verbosity
 
 
 def test_the_dynamic_model_accepts_an_honest_short_page() -> None:
-    model = get_presentation_outline_model_with_n_slides(2, "standard")
+    model = get_presentation_outline_model_with_n_slides(2)
     parsed = model.model_validate(
         {"slides": [{"content": "## 목차\n- Ⅰ. 제안사 소개\n- Ⅱ. 제안개요"}, {"content": _PADDED}]}
     )

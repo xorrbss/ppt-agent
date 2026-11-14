@@ -285,7 +285,8 @@ def test_get_selected_image_provider_invalid_env_raises(monkeypatch):
 
 
 def test_dynamic_outline_factory_validates():
-    long_text = "x" * 400  # within the default (standard) 150-800 character bounds
+    # Longer than any per-slide budget: the schema no longer bounds content.
+    long_text = "x" * 3000
     OutlineCls = get_presentation_outline_model_with_n_slides(1)
     outline = OutlineCls(slides=[{"content": long_text}])
 
@@ -293,29 +294,38 @@ def test_dynamic_outline_factory_validates():
 
 
 @pytest.mark.parametrize(
-    ("verbosity", "min_length", "max_length"),
+    ("verbosity", "budget"),
     [
-        ("concise", 1, 400),
-        ("standard", 1, 1000),
-        (None, 1, 1000),
-        ("text-heavy", 1, 2500),
+        ("concise", 400),
+        ("standard", 1000),
+        (None, 1000),
+        ("unknown", 1000),
+        ("text-heavy", 2500),
     ],
 )
-def test_outline_content_bounds_follow_verbosity(verbosity, min_length, max_length):
-    """Only the ceiling follows verbosity; the floor is nominal.
+def test_outline_content_bounds_follow_verbosity(verbosity, budget):
+    """Only the budget follows verbosity, and it is no longer a schema bound.
 
-    A floor above what a page honestly says leaves the model unable to close
-    the string on its own text, and it pads to the floor — with whitespace at
-    a 300 floor (2026-08-19), with zero-width spaces at a 150 floor
-    (2026-09-05). One character means the slide exists, nothing more.
+    The floor is nominal: a floor above what a page honestly says leaves the
+    model unable to close the string on its own text, and it pads to the floor
+    — with whitespace at a 300 floor (2026-08-19), with zero-width spaces at a
+    150 floor (2026-09-05). The ceiling left the schema on 2026-11-14: a
+    decoder that reaches a ``maxLength`` closes the string wherever it is,
+    and six of six live decks had a slide cut mid-sentence at exactly 1000
+    characters. The same per-verbosity numbers are now the content budget the
+    outline prompt states and ``generate_ppt_outline`` checks.
     """
-    schema = get_presentation_outline_model_with_n_slides(
-        2, verbosity
-    ).model_json_schema()
+    from utils.llm_calls import generate_presentation_outlines as outline_module
+    from utils.llm_calls.outline_canvas_budget import outline_content_budget
+
+    schema = get_presentation_outline_model_with_n_slides(2).model_json_schema()
     content = schema["$defs"]["SlideOutlineModelWithNSlides"]["properties"]["content"]
 
-    assert content["minLength"] == min_length
-    assert content["maxLength"] == max_length
+    assert content["minLength"] == 1
+    assert "maxLength" not in content
+    assert outline_content_budget(2, verbosity, None) == budget
+    system = outline_module.get_messages("topic", 2, "English", verbosity=verbosity)[0].content
+    assert f"Hard limit: each slide's content is at most {budget} characters" in system
 
 
 @pytest.mark.parametrize(

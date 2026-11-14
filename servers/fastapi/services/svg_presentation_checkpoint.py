@@ -332,6 +332,7 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
     # These are the existing producer slots, independent of prompt/file/UI input.
     # The outline stage may also spend its density expansion (thin slides with
     # a source or brief) and condensation calls, each under its own slot prefix.
+    from utils.llm_calls.generate_presentation_outlines import OUTLINE_BUDGET_RETRY_SLOT_SUFFIX
     from utils.llm_calls.outline_density import EXPANSION_SEMANTIC_SLOT_PREFIX
     from utils.llm_calls.outline_density_ceiling import CONDENSE_SEMANTIC_SLOT_PREFIX
 
@@ -345,6 +346,8 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
 
     slots = {
         "outline": [("stream.primary", False),
+                    # The one rewrite of an outline that went over its per-slide budget.
+                    (f"stream.primary{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
                     *structured_slots(EXPANSION_SEMANTIC_SLOT_PREFIX),
                     *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX)],
         "content_brief": structured_slots(),

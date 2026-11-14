@@ -63,11 +63,15 @@ class _Ledger:
         lease.state = outcome
 
 
-def _outline(count: int) -> str:
-    return json.dumps({"slides": [
+def _outline(count: int, *, over_budget: bool = False) -> str:
+    """``count`` short pages; ``over_budget`` makes the last one exceed the 1000-character budget."""
+    slides = [
         {"content": f"# Page {index + 1}\n\n- point {index + 1}"}
         for index in range(count)
-    ]})
+    ]
+    if over_budget:
+        slides[-1]["content"] += "\n- " + "x" * 1200
+    return json.dumps({"slides": slides})
 
 
 @pytest.fixture
@@ -125,7 +129,9 @@ def _run_generation(monkeypatch, fake_async_session, ledger, page_counts):
     streams = iter(page_counts)
 
     async def fake_stream(_client, **_kwargs):
-        yield SimpleNamespace(type="content", chunk=_outline(next(streams)))
+        page_count = next(streams)
+        text = page_count if isinstance(page_count, str) else _outline(page_count)
+        yield SimpleNamespace(type="content", chunk=text)
 
     monkeypatch.setattr(llm_utils, "_stream_generate_events_unadmitted", fake_stream)
     request = GeneratePresentationRequest(
@@ -187,6 +193,47 @@ def test_a_full_outline_makes_exactly_one_provider_call(
     assert seen["pages"] == 10
     assert [row["logical_call_key"] for row in ledger.reservations
             if row["stage"] == "outline"] == ["stream.primary"]
+
+
+def test_an_over_budget_outline_is_retried_under_its_own_call_identity(
+    monkeypatch, fake_async_session, ledger,
+):
+    """The content-budget retry is a third logical call, distinct from the count retry's."""
+    seen, operation_id = _run_generation(
+        monkeypatch, fake_async_session, ledger, [_outline(10, over_budget=True), 10],
+    )
+
+    assert seen["pages"] == 10
+    outline_calls = [row for row in ledger.reservations if row["stage"] == "outline"]
+    assert [row["logical_call_key"] for row in outline_calls] == [
+        "stream.primary", "stream.primary.outline-budget-retry",
+    ]
+    assert [row["retry_class"] for row in outline_calls] == ["initial", "retry"]
+    assert {row["operation_id"] for row in outline_calls} == {operation_id}
+    assert all(row.state == "succeeded" for row in ledger.rows.values())
+
+
+@pytest.mark.parametrize(
+    ("streams", "keys"),
+    [
+        # The budget retry comes back short: the page-count retry follows it.
+        ([_outline(10, over_budget=True), 9, 10],
+         ["stream.primary", "stream.primary.outline-budget-retry", "stream.primary.outline-retry"]),
+        # The page-count retry goes over budget: its own budget retry follows it.
+        ([9, _outline(10, over_budget=True), 10],
+         ["stream.primary", "stream.primary.outline-retry",
+          "stream.primary.outline-retry.outline-budget-retry"]),
+    ],
+)
+def test_the_budget_and_count_retries_never_share_a_slot(
+    monkeypatch, fake_async_session, ledger, streams, keys,
+):
+    seen, _ = _run_generation(monkeypatch, fake_async_session, ledger, streams)
+
+    assert seen["pages"] == 10
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == keys
+    assert all(row.state == "succeeded" for row in ledger.rows.values())
 
 
 def test_replaying_the_retry_slot_is_still_refused(monkeypatch, ledger):

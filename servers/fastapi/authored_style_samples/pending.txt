@@ -1,1 +1,2 @@
 national-ai-msp-proposal
+technical-proposal-verified-svg

@@ -85,16 +85,60 @@ def _artifact_reference(
     )
 
 
+def _furniture_receipt(shape: str) -> dict:
+    """Receipt shapes as the producers emit them (svg_master_furniture, frame_attestation)."""
+    receipt = {
+        "version": "svg-system-furniture/v1", "svg_digest": "sha256:" + "a" * 64,
+        "digest": "sha256:" + "b" * 64, "canvas": {"width": 1280, "height": 720},
+        "element_ids": ["svg-system-master-furniture"], "images": {},
+    }
+    if shape == "common_header":
+        receipt.update(
+            master_digest="sha256:" + "c" * 64,
+            generated_common_header={
+                "origin": "generated-common-header", "contract": {"version": "svg-common-header/v2"},
+                "page": 1, "index": 0, "count": 2, "selection": {"mode": "uniform"},
+            },
+        )
+    elif shape == "template_frame":
+        receipt.update(
+            master_digest=None,
+            generated_template_frame={
+                "schema_version": "svg-template-furniture/v3", "frame_digest": "sha256:" + "b" * 64,
+                "page_context": {"index": 0}, "groups": ["<g/>", "<g/>"], "binding_digest": "sha256:" + "d" * 64,
+            },
+        )
+    return receipt
+
+
+def test_furniture_metadata_accepts_producer_shapes_and_rejects_malformed() -> None:
+    from services.trusted_executor.wire_bundle_references import _furniture_metadata_valid as valid
+
+    for shape in ("core", "common_header", "template_frame"):
+        assert valid(_furniture_receipt(shape)), shape
+    both = _furniture_receipt("common_header") | {"generated_template_frame": {"schema_version": "x"}}
+    assert not valid(both)
+    assert not valid(_furniture_receipt("core") | {"unexpected": 1})
+    assert not valid(_furniture_receipt("common_header") | {"generated_common_header": "text"})
+    assert not valid(_furniture_receipt("common_header") | {"master_digest": ""})
+    huge = _furniture_receipt("template_frame")
+    huge["generated_template_frame"]["groups"] = ["x" * (1024 * 1024)]
+    assert not valid(huge)
+    missing = _furniture_receipt("core")
+    del missing["digest"]
+    assert not valid(missing)
+
+
 @pytest.mark.parametrize("schema_version", [
     "public-svg-export-bundle/v2",
     "public-svg-export-bundle/v3",
 ])
-@pytest.mark.parametrize("system_furniture", [False, True])
+@pytest.mark.parametrize("system_furniture", [None, "core", "common_header", "template_frame"])
 @pytest.mark.parametrize("source_lineage", [False, True])
 def test_svg_bundle_shared_assets_have_one_physical_staging_entry(
     tmp_path: Path,
     schema_version: str,
-    system_furniture: bool,
+    system_furniture: str | None,
     source_lineage: bool,
 ) -> None:
     owner_id = uuid.uuid4()
@@ -164,11 +208,7 @@ def test_svg_bundle_shared_assets_have_one_physical_staging_entry(
     }
     if system_furniture:
         for entry in bundle["slides"]:
-            entry["assets"]["systemFurniture"] = {
-                "version": "svg-system-furniture/v1", "svg_digest": "sha256:" + "a" * 64,
-                "digest": "sha256:" + "b" * 64, "canvas": {"width": 1280, "height": 720},
-                "element_ids": ["svg-system-master-furniture"], "images": {},
-            }
+            entry["assets"]["systemFurniture"] = _furniture_receipt(system_furniture)
     if source_lineage:
         for entry in bundle["slides"]:
             entry["assets"].update(sourceLineageRef=lineage.to_wire(), sourceLineageDigest=lineage.sha256)
