@@ -1,0 +1,1423 @@
+{
+  "schema": "svg-native-chart-witness/v1",
+  "requirementsRevision": "svg-native-requirements/v5",
+  "canonicalSvgDigest": "sha256:8823a445a4fc98cdb18a6c5bf15f73ab174ad56253aad6294f6e0850dc9b7d36",
+  "treeDerivativeDigest": "sha256:d5e4814adb45b789c75437c7abb135040e793ebe93da5904a364daaad0c80df8",
+  "charts": [
+    {
+      "id": "native-chart-sales",
+      "groupQid": "svg-1",
+      "chartType": "column",
+      "geometryEvidenceDigest": "sha256:5da11c4ab220db4b17320acbb77f28177adc06e7f99e9e98a4dc92ca6782ba13",
+      "datums": [
+        {
+          "id": "native-chart-sales/s0/c0",
+          "seriesIndex": 0,
+          "categoryIndex": 0,
+          "value": "10",
+          "primitiveQids": [
+            "svg-5"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 200.0,
+              "y": 310.0
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c0/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      310.0
+                    ],
+                    [
+                      209.0,
+                      310.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s1/c0",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-10/native-chart-sales/s1/c0",
+                    "neighborSupportId": "native-chart-sales/s1/c0/value-base",
+                    "geometrySupportDigest": "sha256:c542fd26242e69cd8b9011b68847db25255d158cf09d7581471862e0d5b410cc",
+                    "cumulativeValue": "10",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s0/c0/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c0/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s1/c0",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-10/native-chart-sales/s1/c0",
+                    "neighborSupportId": "native-chart-sales/s1/c0/value-base",
+                    "geometrySupportDigest": "sha256:c542fd26242e69cd8b9011b68847db25255d158cf09d7581471862e0d5b410cc",
+                    "cumulativeValue": "10",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-15/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-18/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s0/c0/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c0/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c0",
+                      "targetId": "native-chart-sales/primitive/svg-5/native-chart-sales/s0/c0",
+                      "supportId": "native-chart-sales/s0/c0/value-base",
+                      "geometrySupportDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c0",
+                      "targetId": "native-chart-sales/primitive/svg-10/native-chart-sales/s1/c0",
+                      "supportId": "native-chart-sales/s1/c0/value-end",
+                      "geometrySupportDigest": "sha256:c542fd26242e69cd8b9011b68847db25255d158cf09d7581471862e0d5b410cc"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c0/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      350.0
+                    ],
+                    [
+                      209.0,
+                      350.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s0/c0/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-5",
+                "segments": [
+                  [
+                    [
+                      200.0,
+                      350.0
+                    ],
+                    [
+                      200.0,
+                      310.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s0/c0/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-5",
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      350.0
+                    ],
+                    [
+                      191.0,
+                      310.0
+                    ]
+                  ],
+                  [
+                    [
+                      209.0,
+                      350.0
+                    ],
+                    [
+                      209.0,
+                      310.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc"
+          }
+        },
+        {
+          "id": "native-chart-sales/s1/c0",
+          "seriesIndex": 1,
+          "categoryIndex": 0,
+          "value": "30",
+          "primitiveQids": [
+            "svg-10"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 200.0,
+              "y": 190.0
+            },
+            "baseline": 310.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s1/c0/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-10",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      190.0
+                    ],
+                    [
+                      209.0,
+                      190.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              },
+              {
+                "id": "native-chart-sales/s1/c0/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-10",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      310.0
+                    ],
+                    [
+                      209.0,
+                      310.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s0/c0",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-5/native-chart-sales/s0/c0",
+                    "neighborSupportId": "native-chart-sales/s0/c0/value-end",
+                    "geometrySupportDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc",
+                    "cumulativeValue": "10",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s1/c0/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c0/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s0/c0",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-5/native-chart-sales/s0/c0",
+                    "neighborSupportId": "native-chart-sales/s0/c0/value-end",
+                    "geometrySupportDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc",
+                    "cumulativeValue": "10",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-18/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-15/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s1/c0/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c0/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c0",
+                      "targetId": "native-chart-sales/primitive/svg-5/native-chart-sales/s0/c0",
+                      "supportId": "native-chart-sales/s0/c0/value-base",
+                      "geometrySupportDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c0",
+                      "targetId": "native-chart-sales/primitive/svg-10/native-chart-sales/s1/c0",
+                      "supportId": "native-chart-sales/s1/c0/value-end",
+                      "geometrySupportDigest": "sha256:c542fd26242e69cd8b9011b68847db25255d158cf09d7581471862e0d5b410cc"
+                    }
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s1/c0/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-10",
+                "segments": [
+                  [
+                    [
+                      200.0,
+                      310.0
+                    ],
+                    [
+                      200.0,
+                      190.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s1/c0/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-10",
+                "segments": [
+                  [
+                    [
+                      191.0,
+                      310.0
+                    ],
+                    [
+                      191.0,
+                      190.0
+                    ]
+                  ],
+                  [
+                    [
+                      209.0,
+                      310.0
+                    ],
+                    [
+                      209.0,
+                      190.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:c542fd26242e69cd8b9011b68847db25255d158cf09d7581471862e0d5b410cc"
+          }
+        },
+        {
+          "id": "native-chart-sales/s0/c1",
+          "seriesIndex": 0,
+          "categoryIndex": 1,
+          "value": "20",
+          "primitiveQids": [
+            "svg-6"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 400.0,
+              "y": 270.0
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c1/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-6",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      270.0
+                    ],
+                    [
+                      409.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s1/c1",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-11/native-chart-sales/s1/c1",
+                    "neighborSupportId": "native-chart-sales/s1/c1/value-base",
+                    "geometrySupportDigest": "sha256:8a1383b282d7c608224d42931f94c9f761c821cec9bffb084d23b4ccd6d89015",
+                    "cumulativeValue": "20",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s0/c1/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c1/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s1/c1",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-11/native-chart-sales/s1/c1",
+                    "neighborSupportId": "native-chart-sales/s1/c1/value-base",
+                    "geometrySupportDigest": "sha256:8a1383b282d7c608224d42931f94c9f761c821cec9bffb084d23b4ccd6d89015",
+                    "cumulativeValue": "20",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-16/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-19/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s0/c1/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c1/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c1",
+                      "targetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c1",
+                      "supportId": "native-chart-sales/s0/c1/value-base",
+                      "geometrySupportDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c1",
+                      "targetId": "native-chart-sales/primitive/svg-11/native-chart-sales/s1/c1",
+                      "supportId": "native-chart-sales/s1/c1/value-end",
+                      "geometrySupportDigest": "sha256:8a1383b282d7c608224d42931f94c9f761c821cec9bffb084d23b4ccd6d89015"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c1/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-6",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      350.0
+                    ],
+                    [
+                      409.0,
+                      350.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s0/c1/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-6",
+                "segments": [
+                  [
+                    [
+                      400.0,
+                      350.0
+                    ],
+                    [
+                      400.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s0/c1/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-6",
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      350.0
+                    ],
+                    [
+                      391.0,
+                      270.0
+                    ]
+                  ],
+                  [
+                    [
+                      409.0,
+                      350.0
+                    ],
+                    [
+                      409.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195"
+          }
+        },
+        {
+          "id": "native-chart-sales/s1/c1",
+          "seriesIndex": 1,
+          "categoryIndex": 1,
+          "value": "40",
+          "primitiveQids": [
+            "svg-11"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 400.0,
+              "y": 110.0
+            },
+            "baseline": 270.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s1/c1/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-11",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      110.0
+                    ],
+                    [
+                      409.0,
+                      110.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              },
+              {
+                "id": "native-chart-sales/s1/c1/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-11",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      270.0
+                    ],
+                    [
+                      409.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s0/c1",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c1",
+                    "neighborSupportId": "native-chart-sales/s0/c1/value-end",
+                    "geometrySupportDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195",
+                    "cumulativeValue": "20",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s1/c1/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c1/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s0/c1",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c1",
+                    "neighborSupportId": "native-chart-sales/s0/c1/value-end",
+                    "geometrySupportDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195",
+                    "cumulativeValue": "20",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-19/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-16/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s1/c1/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c1/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c1",
+                      "targetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c1",
+                      "supportId": "native-chart-sales/s0/c1/value-base",
+                      "geometrySupportDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c1",
+                      "targetId": "native-chart-sales/primitive/svg-11/native-chart-sales/s1/c1",
+                      "supportId": "native-chart-sales/s1/c1/value-end",
+                      "geometrySupportDigest": "sha256:8a1383b282d7c608224d42931f94c9f761c821cec9bffb084d23b4ccd6d89015"
+                    }
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s1/c1/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-11",
+                "segments": [
+                  [
+                    [
+                      400.0,
+                      270.0
+                    ],
+                    [
+                      400.0,
+                      110.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s1/c1/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-11",
+                "segments": [
+                  [
+                    [
+                      391.0,
+                      270.0
+                    ],
+                    [
+                      391.0,
+                      110.0
+                    ]
+                  ],
+                  [
+                    [
+                      409.0,
+                      270.0
+                    ],
+                    [
+                      409.0,
+                      110.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:8a1383b282d7c608224d42931f94c9f761c821cec9bffb084d23b4ccd6d89015"
+          }
+        },
+        {
+          "id": "native-chart-sales/s0/c2",
+          "seriesIndex": 0,
+          "categoryIndex": 2,
+          "value": "30",
+          "primitiveQids": [
+            "svg-7"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 600.0,
+              "y": 230.0
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c2/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-7",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      230.0
+                    ],
+                    [
+                      609.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s1/c2",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-12/native-chart-sales/s1/c2",
+                    "neighborSupportId": "native-chart-sales/s1/c2/value-base",
+                    "geometrySupportDigest": "sha256:61b36a4fd51804ebcee2c146434b1ef5bf976da9a1cb92e4f3d8be6a1c9982e9",
+                    "cumulativeValue": "30",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s0/c2/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c2/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s1/c2",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-12/native-chart-sales/s1/c2",
+                    "neighborSupportId": "native-chart-sales/s1/c2/value-base",
+                    "geometrySupportDigest": "sha256:61b36a4fd51804ebcee2c146434b1ef5bf976da9a1cb92e4f3d8be6a1c9982e9",
+                    "cumulativeValue": "30",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-17/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-20/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s0/c2/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s1/c2/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c2",
+                      "targetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c2",
+                      "supportId": "native-chart-sales/s0/c2/value-base",
+                      "geometrySupportDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c2",
+                      "targetId": "native-chart-sales/primitive/svg-12/native-chart-sales/s1/c2",
+                      "supportId": "native-chart-sales/s1/c2/value-end",
+                      "geometrySupportDigest": "sha256:61b36a4fd51804ebcee2c146434b1ef5bf976da9a1cb92e4f3d8be6a1c9982e9"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c2/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-7",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      350.0
+                    ],
+                    [
+                      609.0,
+                      350.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s0/c2/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-7",
+                "segments": [
+                  [
+                    [
+                      600.0,
+                      350.0
+                    ],
+                    [
+                      600.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s0/c2/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-7",
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      350.0
+                    ],
+                    [
+                      591.0,
+                      230.0
+                    ]
+                  ],
+                  [
+                    [
+                      609.0,
+                      350.0
+                    ],
+                    [
+                      609.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6"
+          }
+        },
+        {
+          "id": "native-chart-sales/s1/c2",
+          "seriesIndex": 1,
+          "categoryIndex": 2,
+          "value": "50",
+          "primitiveQids": [
+            "svg-12"
+          ],
+          "geometryRole": "stack-segment",
+          "geometrySupport": {
+            "anchor": {
+              "x": 600.0,
+              "y": 30.0
+            },
+            "baseline": 230.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s1/c2/value-end",
+                "kind": "value-end",
+                "primitiveQid": "svg-12",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      30.0
+                    ],
+                    [
+                      609.0,
+                      30.0
+                    ]
+                  ]
+                ],
+                "alternatives": []
+              },
+              {
+                "id": "native-chart-sales/s1/c2/value-base",
+                "kind": "value-base",
+                "primitiveQid": "svg-12",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      230.0
+                    ],
+                    [
+                      609.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "shared-stack-interface",
+                    "neighborDatumId": "native-chart-sales/s0/c2",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c2",
+                    "neighborSupportId": "native-chart-sales/s0/c2/value-end",
+                    "geometrySupportDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6",
+                    "cumulativeValue": "30",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "datumInteriorSupportId": "native-chart-sales/s1/c2/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c2/interior-profile",
+                    "requiresBothInteriorContribution": true,
+                    "requiresBoundaryContrast": true
+                  },
+                  {
+                    "kind": "bound-stack-value-glyphs",
+                    "neighborDatumId": "native-chart-sales/s0/c2",
+                    "neighborTargetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c2",
+                    "neighborSupportId": "native-chart-sales/s0/c2/value-end",
+                    "geometrySupportDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6",
+                    "cumulativeValue": "30",
+                    "grouping": "stacked",
+                    "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+                    "unitKey": "",
+                    "datumValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-20/0/2"
+                    ],
+                    "neighborValueGlyphTargetIds": [
+                      "native-chart-sales/glyph/svg-17/0/2"
+                    ],
+                    "datumInteriorSupportId": "native-chart-sales/s1/c2/interior-profile",
+                    "neighborInteriorSupportId": "native-chart-sales/s0/c2/interior-profile",
+                    "stackBaseline": {
+                      "datumId": "native-chart-sales/s0/c2",
+                      "targetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c2",
+                      "supportId": "native-chart-sales/s0/c2/value-base",
+                      "geometrySupportDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6"
+                    },
+                    "stackOuterTotal": {
+                      "datumId": "native-chart-sales/s1/c2",
+                      "targetId": "native-chart-sales/primitive/svg-12/native-chart-sales/s1/c2",
+                      "supportId": "native-chart-sales/s1/c2/value-end",
+                      "geometrySupportDigest": "sha256:61b36a4fd51804ebcee2c146434b1ef5bf976da9a1cb92e4f3d8be6a1c9982e9"
+                    }
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [
+              {
+                "id": "native-chart-sales/s1/c2/interior-profile",
+                "kind": "interior-profile",
+                "primitiveQid": "svg-12",
+                "segments": [
+                  [
+                    [
+                      600.0,
+                      230.0
+                    ],
+                    [
+                      600.0,
+                      30.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              },
+              {
+                "id": "native-chart-sales/s1/c2/incident-sides",
+                "kind": "incident-sides",
+                "primitiveQid": "svg-12",
+                "segments": [
+                  [
+                    [
+                      591.0,
+                      230.0
+                    ],
+                    [
+                      591.0,
+                      30.0
+                    ]
+                  ],
+                  [
+                    [
+                      609.0,
+                      230.0
+                    ],
+                    [
+                      609.0,
+                      30.0
+                    ]
+                  ]
+                ],
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1
+              }
+            ],
+            "axisKey": "sha256:b6ff3fda48bd30dbee5f013abb253e2c0228792145944a5a3bdc34f4df14b719",
+            "unitKey": "",
+            "geometryDigest": "sha256:61b36a4fd51804ebcee2c146434b1ef5bf976da9a1cb92e4f3d8be6a1c9982e9"
+          }
+        }
+      ],
+      "glyphs": [
+        {
+          "qid": "svg-2",
+          "ownedTextDigest": "sha256:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c0",
+            "native-chart-sales/s1/c0"
+          ]
+        },
+        {
+          "qid": "svg-3",
+          "ownedTextDigest": "sha256:df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c1",
+            "native-chart-sales/s1/c1"
+          ]
+        },
+        {
+          "qid": "svg-4",
+          "ownedTextDigest": "sha256:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c2",
+            "native-chart-sales/s1/c2"
+          ]
+        },
+        {
+          "qid": "svg-15",
+          "ownedTextDigest": "sha256:4a44dc15364204a80fe80e9039455cc1608281820fe2b24f1e5233ade6af1dd5",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s0/c0"
+          ]
+        },
+        {
+          "qid": "svg-18",
+          "ownedTextDigest": "sha256:624b60c58c9d8bfb6ff1886c2fd605d2adeb6ea4da576068201b6c6958ce93f4",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s1/c0"
+          ]
+        },
+        {
+          "qid": "svg-16",
+          "ownedTextDigest": "sha256:f5ca38f748a1d6eaf726b8a42fb575c3c71f1864a8143301782de13da2d9202b",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s0/c1"
+          ]
+        },
+        {
+          "qid": "svg-19",
+          "ownedTextDigest": "sha256:d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s1/c1"
+          ]
+        },
+        {
+          "qid": "svg-17",
+          "ownedTextDigest": "sha256:624b60c58c9d8bfb6ff1886c2fd605d2adeb6ea4da576068201b6c6958ce93f4",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s0/c2"
+          ]
+        },
+        {
+          "qid": "svg-20",
+          "ownedTextDigest": "sha256:1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 2
+            }
+          ],
+          "role": "value",
+          "datumIds": [
+            "native-chart-sales/s1/c2"
+          ]
+        },
+        {
+          "qid": "svg-9",
+          "ownedTextDigest": "sha256:5f83041785965562f20513c750d4bba3d6b78aa1b0e4ad709fbef7ea4a8a0306",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 8
+            }
+          ],
+          "role": "series",
+          "datumIds": [
+            "native-chart-sales/s0/c0",
+            "native-chart-sales/s0/c1",
+            "native-chart-sales/s0/c2"
+          ]
+        },
+        {
+          "qid": "svg-14",
+          "ownedTextDigest": "sha256:41dd0d730852a5f765f9343b84ec392d6b0318facd0614e7d12adbbd30b8362d",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 8
+            }
+          ],
+          "role": "series",
+          "datumIds": [
+            "native-chart-sales/s1/c0",
+            "native-chart-sales/s1/c1",
+            "native-chart-sales/s1/c2"
+          ]
+        }
+      ],
+      "compositionGroup": {
+        "id": "native-chart-sales/composition",
+        "primitiveQids": [
+          "svg-5",
+          "svg-6",
+          "svg-7",
+          "svg-8",
+          "svg-10",
+          "svg-11",
+          "svg-12",
+          "svg-13"
+        ],
+        "glyphTargets": [
+          {
+            "qid": "svg-2",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-3",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-4",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-15",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-18",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-16",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-19",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-17",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-20",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "qid": "svg-9",
+            "start": 0,
+            "length": 8
+          },
+          {
+            "qid": "svg-14",
+            "start": 0,
+            "length": 8
+          }
+        ],
+        "relationships": [
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s0/c0",
+            "qid": "svg-15",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s1/c0",
+            "qid": "svg-18",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s0/c1",
+            "qid": "svg-16",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s1/c1",
+            "qid": "svg-19",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s0/c2",
+            "qid": "svg-17",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "value-on-datum",
+            "datumId": "native-chart-sales/s1/c2",
+            "qid": "svg-20",
+            "start": 0,
+            "length": 2
+          },
+          {
+            "kind": "proved-stack-adjacency",
+            "localOverlaps": [
+              {
+                "datumId": "native-chart-sales/s0/c0",
+                "targetQid": "svg-5",
+                "occluderQid": "svg-10",
+                "geometrySupportDigest": "sha256:880ec6a141252c9534db7fa05013c3c3e6911bba145fb1cdf686fc36987de3fc",
+                "regionRule": "native-alpha-intersection-in-datum-support/v1",
+                "geometrySupport": {
+                  "anchor": {
+                    "x": 200.0,
+                    "y": 310.0
+                  },
+                  "baseline": 350.0
+                }
+              },
+              {
+                "datumId": "native-chart-sales/s0/c1",
+                "targetQid": "svg-6",
+                "occluderQid": "svg-11",
+                "geometrySupportDigest": "sha256:abb38d0ab127cd87bbfb72b0c76ad1fd7f842071a2849d677ecdcdad800b3195",
+                "regionRule": "native-alpha-intersection-in-datum-support/v1",
+                "geometrySupport": {
+                  "anchor": {
+                    "x": 400.0,
+                    "y": 270.0
+                  },
+                  "baseline": 350.0
+                }
+              },
+              {
+                "datumId": "native-chart-sales/s0/c2",
+                "targetQid": "svg-7",
+                "occluderQid": "svg-12",
+                "geometrySupportDigest": "sha256:b1237fd3e944ed424f0c90be6f3f61fb7847bf6e438c1e5fb694045c23b1bab6",
+                "regionRule": "native-alpha-intersection-in-datum-support/v1",
+                "geometrySupport": {
+                  "anchor": {
+                    "x": 600.0,
+                    "y": 230.0
+                  },
+                  "baseline": 350.0
+                }
+              }
+            ]
+          }
+        ],
+        "equivalenceClasses": []
+      }
+    }
+  ],
+  "nodeBindings": [
+    {
+      "qid": "svg-1",
+      "parentQid": "svg-0",
+      "tag": "g",
+      "attributesDigest": "sha256:02ecf755a4cdaaa9adb3d452592047443c9418c89cd9e71ab7af5671de4d6316"
+    },
+    {
+      "qid": "svg-2",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:44c6f524e815fd7a38931a90f86c9dc7712e29f2f9d165c600984478a9c56b43",
+      "ownedTextDigest": "sha256:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+    },
+    {
+      "qid": "svg-3",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:9750edc45f7fab50d41e5a100cdae132e1ba0fad197b50c388cf0c7afbec567e",
+      "ownedTextDigest": "sha256:df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
+    },
+    {
+      "qid": "svg-4",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:5b21350cf5fd7e6d23ae89ea35f49999c1e98f3173fa44d6ea9ccaef3b371331",
+      "ownedTextDigest": "sha256:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d"
+    },
+    {
+      "qid": "svg-5",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:880329e18ee739d1aa5c9c3dd810c2e82ea281c7bafab7501e6b0c2a9e276161"
+    },
+    {
+      "qid": "svg-6",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:4215d8b7f10bb30cda000412ee916f317ce65f8e2f26534088ddf5d5b00bcd11"
+    },
+    {
+      "qid": "svg-7",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:e25e908374d9fc72f648e3bd323ec8dff836dcab6977dd4376fa2a314cbe08cb"
+    },
+    {
+      "qid": "svg-8",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:f40612b642b438df13ade912420c0da6b9a3024ca4b94602a3f125b9c12fd748"
+    },
+    {
+      "qid": "svg-9",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:c63997c974d3647dcdd41281694249721bf19a195d1462c126bc58cf7918c0f3",
+      "ownedTextDigest": "sha256:5f83041785965562f20513c750d4bba3d6b78aa1b0e4ad709fbef7ea4a8a0306"
+    },
+    {
+      "qid": "svg-10",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:fd54b59094b7619192582801545a46dd828ab3db885f825e3ec01ce3c3eefef0"
+    },
+    {
+      "qid": "svg-11",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:5c568f6b5e6850a2c59815c89d5c05b38436f272aedfee7e23b17819eb22c288"
+    },
+    {
+      "qid": "svg-12",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:f0b8eba8da74875f3b942b4cd8d4fdeaf4ccea0604ba9379a280ea2b2b7bb3d6"
+    },
+    {
+      "qid": "svg-13",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:9dee7f8e4f1eac80772e1d16796ed9b8741395719491c894fda056a8c194e3c0"
+    },
+    {
+      "qid": "svg-14",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:35f00a6efc6a2aaec12beb23c9415416ab02bb0f15feb6071fff609e2cd92a7f",
+      "ownedTextDigest": "sha256:41dd0d730852a5f765f9343b84ec392d6b0318facd0614e7d12adbbd30b8362d"
+    },
+    {
+      "qid": "svg-15",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:e0331b1a4f01ec873e2fc9077964393f6a35998257f3320cb75ca3378298ef39",
+      "ownedTextDigest": "sha256:4a44dc15364204a80fe80e9039455cc1608281820fe2b24f1e5233ade6af1dd5"
+    },
+    {
+      "qid": "svg-16",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:89f0b79d24512c30b8d067f93aac7b7da79f4e39f889a9f2d00825d59c1a7cf7",
+      "ownedTextDigest": "sha256:f5ca38f748a1d6eaf726b8a42fb575c3c71f1864a8143301782de13da2d9202b"
+    },
+    {
+      "qid": "svg-17",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:66f1b547febde61d603d401738a1149dc50d7df5451a219013f91922ccf8df09",
+      "ownedTextDigest": "sha256:624b60c58c9d8bfb6ff1886c2fd605d2adeb6ea4da576068201b6c6958ce93f4"
+    },
+    {
+      "qid": "svg-18",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:f65c4a6e57fb694c08d6192da42a933839f7679dca35e8de07c55d28eec50a8f",
+      "ownedTextDigest": "sha256:624b60c58c9d8bfb6ff1886c2fd605d2adeb6ea4da576068201b6c6958ce93f4"
+    },
+    {
+      "qid": "svg-19",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:af4089f0195db65ab14ab40e7594829b72716a26f41df0d406ee68b3ce3aff9d",
+      "ownedTextDigest": "sha256:d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+    },
+    {
+      "qid": "svg-20",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:d1245f0f917ee945df2fa2f20bf88a711a9f3c1dac4ecb6132ee121e5288e88a",
+      "ownedTextDigest": "sha256:1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb"
+    }
+  ],
+  "manifestDigest": "sha256:d8dec1e3f53e50c040b4cf0f7a9e6535fa79691b6588c0b9b61d329c3e4ea746"
+}

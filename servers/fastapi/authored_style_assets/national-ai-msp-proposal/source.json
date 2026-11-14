@@ -1,0 +1,31 @@
+{
+  "source": {
+    "filename": "2026_국가AI_MSP_제안서_템플릿_v0.94_261013.pptx",
+    "digest": "sha256:85ef5637ae1fb7ec877156d021c359d7f8cc78adf42bbeda155ff28597d4541b",
+    "slideCount": 178,
+    "sizeEmu": [
+      10907713,
+      7775575
+    ]
+  },
+  "referenceSlides": [
+    1,
+    27,
+    30,
+    32
+  ],
+  "referenceRenderer": "Microsoft PowerPoint; read-only copy; PNG export",
+  "observedFonts": [
+    "Paperlogy 7 Bold",
+    "Paperlogy 4 Regular",
+    "Paperlogy 5 Medium"
+  ],
+  "runtimeFontFallback": "Noto Sans KR",
+  "referenceMode": "style_reference",
+  "assets": {
+    "slide-01.png": "sha256:1ea8ec2d44548db9d53b9b7f693f7c0bd3ab76c0c0b6739daffdbf0a4a97768a",
+    "slide-27.png": "sha256:d76e8493f697ed738354ffe385fd994ad9f1194aac755165372038bc2f1c37bd",
+    "slide-30.png": "sha256:5f9a67d47ca8283df76c1c832eb3d48b8585bafee163786d7ba4050d959b5980",
+    "slide-32.png": "sha256:c2de656ef35f47f0f9d2b8bc5aa79553ca0bff6bd2d7c83e243109d0181c852f"
+  }
+}

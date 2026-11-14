@@ -1,0 +1,480 @@
+{
+  "schema": "svg-native-chart-witness/v1",
+  "requirementsRevision": "svg-native-requirements/v5",
+  "canonicalSvgDigest": "sha256:b45a069fde35af44a1f02094bdffc225b2bf9e1eb2712ae151fc85a1012dfef0",
+  "treeDerivativeDigest": "sha256:679361df0bf1af9dba6c4c3bf142e43061cf777cb57c196e0c3ca6a737067d61",
+  "charts": [
+    {
+      "id": "native-chart-sales",
+      "groupQid": "svg-1",
+      "chartType": "line",
+      "geometryEvidenceDigest": "sha256:1102ec08322b140c1f0c4a749d439fe7d0859f223c34624ac34b4d5faf307337",
+      "datums": [
+        {
+          "id": "native-chart-sales/s0/c0",
+          "seriesIndex": 0,
+          "categoryIndex": 0,
+          "value": "10",
+          "primitiveQids": [
+            "svg-5",
+            "svg-6"
+          ],
+          "geometryRole": "line-trace",
+          "geometrySupport": {
+            "anchor": {
+              "x": 200.0,
+              "y": 310.0
+            },
+            "categoryStrip": {
+              "minimumX": null,
+              "maximumX": 300.0
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c0/value-anchor",
+                "kind": "value-anchor",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      200.0,
+                      310.0
+                    ],
+                    [
+                      200.0,
+                      310.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c0",
+                    "markerQid": "svg-6",
+                    "geometrySupportDigest": "sha256:f4dca9713865f6a8278e04d064353b30b07dffaec7bfff9c2ff546ea8d19b44d",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c0/incident-edge-1",
+                "kind": "incident-edge-1",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      200.0,
+                      310.0
+                    ],
+                    [
+                      300.0,
+                      290.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-6/native-chart-sales/s0/c0",
+                    "markerQid": "svg-6",
+                    "geometrySupportDigest": "sha256:f4dca9713865f6a8278e04d064353b30b07dffaec7bfff9c2ff546ea8d19b44d",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [],
+            "axisKey": "sha256:0532ca549680c510d08b8e9ff9661960565b1eb71c3c3c261b26926d90b8e1b3",
+            "unitKey": "",
+            "geometryDigest": "sha256:f4dca9713865f6a8278e04d064353b30b07dffaec7bfff9c2ff546ea8d19b44d"
+          }
+        },
+        {
+          "id": "native-chart-sales/s0/c1",
+          "seriesIndex": 0,
+          "categoryIndex": 1,
+          "value": "20",
+          "primitiveQids": [
+            "svg-5",
+            "svg-7"
+          ],
+          "geometryRole": "line-trace",
+          "geometrySupport": {
+            "anchor": {
+              "x": 400.0,
+              "y": 270.0
+            },
+            "categoryStrip": {
+              "minimumX": 300.0,
+              "maximumX": 500.0
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c1/value-anchor",
+                "kind": "value-anchor",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      400.0,
+                      270.0
+                    ],
+                    [
+                      400.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c1",
+                    "markerQid": "svg-7",
+                    "geometrySupportDigest": "sha256:4c669f52788dcb96f9b817349375fdc674c5cf03781f03063f683a65508fe26f",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c1/incident-edge-1",
+                "kind": "incident-edge-1",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      300.0,
+                      290.0
+                    ],
+                    [
+                      400.0,
+                      270.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c1",
+                    "markerQid": "svg-7",
+                    "geometrySupportDigest": "sha256:4c669f52788dcb96f9b817349375fdc674c5cf03781f03063f683a65508fe26f",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c1/incident-edge-2",
+                "kind": "incident-edge-2",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      400.0,
+                      270.0
+                    ],
+                    [
+                      500.0,
+                      250.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-7/native-chart-sales/s0/c1",
+                    "markerQid": "svg-7",
+                    "geometrySupportDigest": "sha256:4c669f52788dcb96f9b817349375fdc674c5cf03781f03063f683a65508fe26f",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [],
+            "axisKey": "sha256:0532ca549680c510d08b8e9ff9661960565b1eb71c3c3c261b26926d90b8e1b3",
+            "unitKey": "",
+            "geometryDigest": "sha256:4c669f52788dcb96f9b817349375fdc674c5cf03781f03063f683a65508fe26f"
+          }
+        },
+        {
+          "id": "native-chart-sales/s0/c2",
+          "seriesIndex": 0,
+          "categoryIndex": 2,
+          "value": "30",
+          "primitiveQids": [
+            "svg-5",
+            "svg-8"
+          ],
+          "geometryRole": "line-trace",
+          "geometrySupport": {
+            "anchor": {
+              "x": 600.0,
+              "y": 230.0
+            },
+            "categoryStrip": {
+              "minimumX": 500.0,
+              "maximumX": null
+            },
+            "baseline": 350.0,
+            "visibilityObligations": [
+              {
+                "id": "native-chart-sales/s0/c2/value-anchor",
+                "kind": "value-anchor",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      600.0,
+                      230.0
+                    ],
+                    [
+                      600.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-8/native-chart-sales/s0/c2",
+                    "markerQid": "svg-8",
+                    "geometrySupportDigest": "sha256:cbbd0561dba32a5a28b056f4d0c21f104cb5f7b0e22c7823fea757b67e0fab2c",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              },
+              {
+                "id": "native-chart-sales/s0/c2/incident-edge-1",
+                "kind": "incident-edge-1",
+                "primitiveQid": "svg-5",
+                "regionRule": "native-alpha-boundary-neighborhood/v1",
+                "radiusPhysicalPixels": 1,
+                "segments": [
+                  [
+                    [
+                      500.0,
+                      250.0
+                    ],
+                    [
+                      600.0,
+                      230.0
+                    ]
+                  ]
+                ],
+                "alternatives": [
+                  {
+                    "kind": "marker-on-datum",
+                    "markerTargetId": "native-chart-sales/primitive/svg-8/native-chart-sales/s0/c2",
+                    "markerQid": "svg-8",
+                    "geometrySupportDigest": "sha256:cbbd0561dba32a5a28b056f4d0c21f104cb5f7b0e22c7823fea757b67e0fab2c",
+                    "requiresEntireBoundaryCoverage": true,
+                    "requiresOriginalContribution": true
+                  }
+                ]
+              }
+            ],
+            "contributionRegions": [],
+            "axisKey": "sha256:0532ca549680c510d08b8e9ff9661960565b1eb71c3c3c261b26926d90b8e1b3",
+            "unitKey": "",
+            "geometryDigest": "sha256:cbbd0561dba32a5a28b056f4d0c21f104cb5f7b0e22c7823fea757b67e0fab2c"
+          }
+        }
+      ],
+      "glyphs": [
+        {
+          "qid": "svg-2",
+          "ownedTextDigest": "sha256:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c0"
+          ]
+        },
+        {
+          "qid": "svg-3",
+          "ownedTextDigest": "sha256:df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c1"
+          ]
+        },
+        {
+          "qid": "svg-4",
+          "ownedTextDigest": "sha256:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 1
+            }
+          ],
+          "role": "category",
+          "datumIds": [
+            "native-chart-sales/s0/c2"
+          ]
+        },
+        {
+          "qid": "svg-10",
+          "ownedTextDigest": "sha256:5f83041785965562f20513c750d4bba3d6b78aa1b0e4ad709fbef7ea4a8a0306",
+          "ranges": [
+            {
+              "start": 0,
+              "length": 8
+            }
+          ],
+          "role": "series",
+          "datumIds": [
+            "native-chart-sales/s0/c0",
+            "native-chart-sales/s0/c1",
+            "native-chart-sales/s0/c2"
+          ]
+        }
+      ],
+      "compositionGroup": {
+        "id": "native-chart-sales/composition",
+        "primitiveQids": [
+          "svg-5",
+          "svg-6",
+          "svg-7",
+          "svg-8",
+          "svg-9"
+        ],
+        "glyphTargets": [
+          {
+            "qid": "svg-2",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-3",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-4",
+            "start": 0,
+            "length": 1
+          },
+          {
+            "qid": "svg-10",
+            "start": 0,
+            "length": 8
+          }
+        ],
+        "relationships": [
+          {
+            "kind": "marker-on-datum",
+            "datumId": "native-chart-sales/s0/c0",
+            "qid": "svg-6"
+          },
+          {
+            "kind": "marker-on-datum",
+            "datumId": "native-chart-sales/s0/c1",
+            "qid": "svg-7"
+          },
+          {
+            "kind": "marker-on-datum",
+            "datumId": "native-chart-sales/s0/c2",
+            "qid": "svg-8"
+          }
+        ],
+        "equivalenceClasses": []
+      }
+    }
+  ],
+  "nodeBindings": [
+    {
+      "qid": "svg-1",
+      "parentQid": "svg-0",
+      "tag": "g",
+      "attributesDigest": "sha256:02ecf755a4cdaaa9adb3d452592047443c9418c89cd9e71ab7af5671de4d6316"
+    },
+    {
+      "qid": "svg-2",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:44c6f524e815fd7a38931a90f86c9dc7712e29f2f9d165c600984478a9c56b43",
+      "ownedTextDigest": "sha256:559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+    },
+    {
+      "qid": "svg-3",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:9750edc45f7fab50d41e5a100cdae132e1ba0fad197b50c388cf0c7afbec567e",
+      "ownedTextDigest": "sha256:df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
+    },
+    {
+      "qid": "svg-4",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:5b21350cf5fd7e6d23ae89ea35f49999c1e98f3173fa44d6ea9ccaef3b371331",
+      "ownedTextDigest": "sha256:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d"
+    },
+    {
+      "qid": "svg-5",
+      "parentQid": "svg-1",
+      "tag": "polyline",
+      "attributesDigest": "sha256:219755b32f5872271d836e8b3698170c8bf6d3486acd1d33df00fbfb98cbe34e"
+    },
+    {
+      "qid": "svg-6",
+      "parentQid": "svg-1",
+      "tag": "circle",
+      "attributesDigest": "sha256:a6a03a5b7cbfe33c0d32ff77db90dac448cde6720d8157a0da85cacf058aaa17"
+    },
+    {
+      "qid": "svg-7",
+      "parentQid": "svg-1",
+      "tag": "circle",
+      "attributesDigest": "sha256:d56e258e8d66e19842617b499627cd0c6305935a5232db44de1ddfc82ca12613"
+    },
+    {
+      "qid": "svg-8",
+      "parentQid": "svg-1",
+      "tag": "circle",
+      "attributesDigest": "sha256:b5510202752f8acf1fec7827feb6eade2f8dca10911c10f9be9757388f53d60d"
+    },
+    {
+      "qid": "svg-9",
+      "parentQid": "svg-1",
+      "tag": "rect",
+      "attributesDigest": "sha256:f40612b642b438df13ade912420c0da6b9a3024ca4b94602a3f125b9c12fd748"
+    },
+    {
+      "qid": "svg-10",
+      "parentQid": "svg-1",
+      "tag": "text",
+      "attributesDigest": "sha256:c63997c974d3647dcdd41281694249721bf19a195d1462c126bc58cf7918c0f3",
+      "ownedTextDigest": "sha256:5f83041785965562f20513c750d4bba3d6b78aa1b0e4ad709fbef7ea4a8a0306"
+    }
+  ],
+  "manifestDigest": "sha256:e350cc8366f3334643d181ae77d5b57af0c566664b10b0fbf5dc7244e647cb68"
+}

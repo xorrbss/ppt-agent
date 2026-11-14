@@ -1,0 +1,358 @@
+{
+  "schema": "svg-publication-assembly-input/v1",
+  "synthetic": true,
+  "capturesComplete": true,
+  "pendingCases": [],
+  "caseOrder": [
+    "column",
+    "coincident-line",
+    "stacked-column",
+    "donut",
+    "fixed-column",
+    "separator-pie",
+    "marker-line",
+    "horizontal-bar",
+    "signed-zero-multiseries-area"
+  ],
+  "runtimeHarnessSha256": "9bc2426d45e5f37f64601606cc70c3f45c02ddfd6324d208e7668d8df66cbe13",
+  "pinProvenance": {
+    "path": "C:\\project\\PPT-agent\\ppt-agent\\docs\\session-results\\svg-runtime-input-20261108\\final-nine-page-runtime-pin\\pin-provenance.json",
+    "sha256": "b1878253c97910d81d6f8da68445b830979873c9885d6c235b582fe9136d8a21"
+  },
+  "fixture": {
+    "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\authored-final-pin\\fixtures.json",
+    "sha256": "a317f42dfac7bedd4725911be34f04dba6033b866cea53c7ed78c1b70bd186b5"
+  },
+  "codeDigests": {
+    "servers/fastapi/models/canvas_defaults.py": "3874944ff5235347e193f0abe2d10a597c24df7f0eaa946ea52786b4cc92fad0",
+    "servers/fastapi/models/generate_presentation_request.py": "b599e6fa8c777a37ed3be63869b51e1d4a75699c558117d136295233b47bca62",
+    "servers/fastapi/services/authored_canvas.py": "d964324e339c12e39d7dda08a3e661a6a14dd6b21c2673673c0446daa932c05e",
+    "servers/fastapi/services/document_canvas_generation.py": "f98df79de82b7c8d388985ca2f7aeb3cdf14d739bc2b9c598ba2f3714e470364",
+    "servers/fastapi/services/generation_core/drivers/svg/chart_content_cartesian.py": "95cadeaa28b059e067debc5d83a47c9669da0adb4555a0c98d6fbfed4a64e17f",
+    "servers/fastapi/services/generation_core/drivers/svg/chart_content_paint.py": "39a4a177e6fb1c580a7ea866a9131a4c3e2184fe80e0350f7dcf5cf9d0eaca08",
+    "servers/fastapi/services/generation_core/drivers/svg/chart_content_polar.py": "7c09b5b92f765b59ee95b13157714a177359df4edb72aef777a90fb4f6a10bd6",
+    "servers/fastapi/services/generation_core/drivers/svg/export_projection.py": "64126d9f755d285fdf8fe0de2ab707b59b45347b1fc138562c836c859a2dac2a",
+    "servers/fastapi/services/generation_core/drivers/svg/fallback.py": "fbd315bea1cc3869babc20b5bde964332b595948346893b3b3dc0c55f693bcfb",
+    "servers/fastapi/services/generation_core/drivers/svg/native_chart.py": "76e5e79914f72487532db771a61741cab3e9aa3cca597b6591712520b0750584",
+    "servers/fastapi/services/generation_core/drivers/svg/native_chart_evidence.py": "b9a870b01abdc8d08b358f90382e7daf1dbf06256c49aa224487cb16499f6571",
+    "servers/fastapi/services/generation_core/drivers/svg/native_chart_visual.py": "b4f75ae230168399eb4f74d9d5cda3d8d754d3cebfe750fe8a1dc9bea6ea3d44",
+    "servers/fastapi/services/generation_core/drivers/svg/native_declarations.py": "72ff6429375c97c7f0e534740053ba2610634a0b7d389c76904dd7a11c03096b",
+    "servers/fastapi/services/generation_core/drivers/svg/native_geometry.py": "8a4fffc2edb10d2f2f2afa6c0fda573755dec4131238eb9f6e72e3ff58975bfc",
+    "servers/fastapi/services/generation_core/drivers/svg/native_paint.py": "953427317936e0958306f65659d79295d391da10e87f18429bafcb15a6bdf1aa",
+    "servers/fastapi/services/generation_core/drivers/svg/native_publish.py": "cbc2419f5e5d1108bffc986e34a76bcb9c5c84c4445f2f9ba17c8bca8467c74e",
+    "servers/fastapi/services/generation_core/drivers/svg/native_requirements.py": "d04a5f80dd7a3f539cfbb9bb5c1cc7f02a181db95f61b6b28411e9ba4c13a478",
+    "servers/fastapi/services/generation_core/drivers/svg/project_style.py": "2d642bac93b281a67e13c5ce8b2e102d836b298f382393e799ec047ddffcaa9c",
+    "servers/fastapi/services/generation_core/drivers/svg/render.py": "e4bc7ec6528ae1aee383347701c68f0616ad9b026edcc6dc50436fd3bac060c5",
+    "servers/fastapi/services/generation_core/drivers/svg/svg_style_adapter.py": "ad11c4466d6370a5846c9344e20edf0fad52d94b53b4e6de65fc3aaa25d445d3",
+    "servers/fastapi/services/generation_core/native_objects/model.py": "774c30461416142d63b998e100a977abff57d6ed5996a67a90f66010b4e1519f",
+    "servers/fastapi/services/generation_core/style/build.py": "75dbf450ca46e44ad81da81ec7740d74bb62efd08438af251b0a3255bac8fdd9",
+    "servers/fastapi/services/svg_authoring_profile.py": "011c0d7272eb840b3694a8226af7c94dec763bd23b313f8835a145461e71725d",
+    "servers/fastapi/services/svg_common_header_design_plan.py": "97efe162f5c81892fab1c8ef4e4e01560f919e30bbec259c5bc4cdf956ceffaa",
+    "servers/fastapi/services/svg_contract.py": "743f8bf4a2cf3a84f5523f69adc7a66620ffba62cdb388716bead0adf4cc16a7",
+    "servers/fastapi/services/svg_default_fonts.py": "4cc78a7165d9c3199aef749d559c5f69b7f5a0ba340b0b6ed22627fc3da5f688",
+    "servers/fastapi/services/svg_generation_admission.py": "3ca961512abf83fd43f35c32cbf19fe92a26e92eed7b4b3141c551c5368c91f8",
+    "servers/fastapi/services/svg_master_furniture.py": "6e623a7caed650d70525301fd2d42927be1935b5490748e26c5b75b6170570a2",
+    "servers/fastapi/services/svg_presentation_checkpoint.py": "55e550999b587eab2993f84eb4488c3274b9c72958d8f5353619dfa5bb5e1adf",
+    "servers/fastapi/services/svg_presentation_prepare.py": "0e1b578572d0bac56af9a4362ca492d1e901b1bf6f2277ee4556e71dc81407c6",
+    "servers/fastapi/services/svg_renderer.py": "28004ae3d78cfec235a49d0fdc8bca11d5c71ad2a4aa50a6a18cd856b8457c30",
+    "servers/fastapi/services/svg_text_overlap.py": "6900f9117c7d25df77bff3ad1b739e988178d9387d1d947f4938392c2ecf5943",
+    "servers/fastapi/services/svg_trusted_fonts.py": "36e0cfd0244e2dfa1d29d6c30ee5554ddbdb2a85fd9275bfdeaa97aacbefc2b0",
+    "servers/fastapi/utils/authored_renderer_session.py": "0c4a737f5f77aa4d134b02f0c64050c370cb9f30de22ac1696c7a5883be686dc",
+    "servers/fastapi/utils/authored_renderer_worker.py": "302c66d1d987d76588fdb000fa7f618b2fb61a0bfd386e12e7346944310ce258",
+    "servers/fastapi/utils/authored_styles.py": "ae333ae8f5911dffd5071c2638b312aadf25fbf49c5a4413ac7d57f8efdb3030",
+    "servers/fastapi/utils/get_env_concurrency.py": "401fb028bcf8fa2194a4ad0517632cde92d9a2ad64b367c7885880a8934b303e",
+    "servers/fastapi/utils/renderer_isolation.py": "d1dcfec9bd0e86929050e6d60c589e99a12d5f47a60d9df512071357563c353a",
+    "servers/fastapi/utils/slide_capture.py": "551e609f5c9440e9cf9204dead3adc56a93148b3814e2910185d59bb96ee2d17",
+    "servers/fastapi/utils/slide_capture_chart_adapter.py": "0594def8446306fd746909ae79361abe6a232023a00a456cfd0e6b1946e51244",
+    "servers/fastapi/utils/slide_capture_chart_paint.py": "1ae7983ee0a5f5644f27ebcb9c44668d1c7f2b7f80f31fbda063503d50f3447e",
+    "servers/fastapi/utils/slide_capture_chart_support.py": "3cbf4f744de4e6f5922a49b2146384bd0c3abe0bccd57720f2f93fbadc3fb043",
+    "servers/fastapi/utils/slide_capture_chart_text.py": "a985f73ee53721a74faa268a05dccf59d5790adca4903842a1d5d253f7db93b8",
+    "servers/fastapi/utils/slide_capture_chart_timing.py": "0b8fab590985666d6622aef97648e6c29bd5b9f52a555e82184caaf8e90dad9a",
+    "servers/fastapi/utils/slide_capture_pipe_render.py": "b6814b360e44762de716880cce446a746bb4da94f48c6b3eff8b0e883fa2178b",
+    "servers/fastapi/utils/slide_capture_worker_client.py": "3ba76e14e721e80efb9991707cc5e27839ac44c1ab35a9771d45e3599c434fd7",
+    "servers/fastapi/utils/svg_template_fonts.py": "020a193e3b66ebf722e8d7e9da815d8480642cf6589427325438856df8e76ee4",
+    "servers/fastapi/vendor/slide_master/svg_to_pptx/native_objects/chart_data.py": "828081eb2128afda818309c5f3da0f261c65047bc1480584dcb2bea647064748",
+    "servers/fastapi/vendor/slide_master/svg_to_pptx/native_objects/chart_xml.py": "0b51015f7df6771024c1f5a519b9c925677c5256a0a41d53697546667a8ccd4d"
+  },
+  "pages": [
+    {
+      "fixtureName": "column",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\canonical.svg",
+        "sha256": "7023b9af0d6fdfe168a63750c9045010017f64bd41b5d23e3a7669a7751bc41d"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\page-payload.json",
+        "sha256": "6e4cce0fb71d1167f2b9684f3c2382130da58c9c9af348847678cbf89cc40c8d"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\actual-svg-render-result.json",
+        "sha256": "6592ab09ba72ced23cddd0a7fa0eb54617db7ea13ef5f215a01faa38b3006932"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\producer-quality.json",
+        "sha256": "424f5b59917de8b1623a46754551f8963faf591cb9ef3e40398d5a9895d6d8c4"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\final.png",
+        "sha256": "10d6750f8b59f72ac44aa919a138fa4778f2bf304043dff5b56c7d2714a95650"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\column\\witness-manifest.json",
+        "sha256": "d323b6daa21549e9c046ba2d9b2359e9268d76aea697bc0d6d05379c1de5cfda"
+      }
+    },
+    {
+      "fixtureName": "coincident-line",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\canonical.svg",
+        "sha256": "08e99d266d3c571e62bbbcc65492baf72b0e8964c48ad3c4d352c705532c7f97"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\page-payload.json",
+        "sha256": "16c083b49f50ba529037b7f480383135fa23ee2881cc0d8904b23915a840851a"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\actual-svg-render-result.json",
+        "sha256": "8f50de514074936fa9dec4ee2b09b1bd42cb10ffcca878ef6c76c3f47f541576"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\producer-quality.json",
+        "sha256": "919245093883290eef9f304a042cbb15e71e55ea63606d141613f6805096cbaa"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\final.png",
+        "sha256": "1641a5009b11c9f97e27b2c55881c2c1a7285f0edee1721fa8b721d0df85c555"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\coincident-line\\witness-manifest.json",
+        "sha256": "8cceb7b06b8df8969c2d0cb1fe817d73dd0d537c5ceb492b0e585a2217e127d0"
+      }
+    },
+    {
+      "fixtureName": "stacked-column",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\canonical.svg",
+        "sha256": "8823a445a4fc98cdb18a6c5bf15f73ab174ad56253aad6294f6e0850dc9b7d36"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\page-payload.json",
+        "sha256": "8af1876cbbe57b0914166d709bd0e1b8793dee37461d505cf66165989265e20b"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\actual-svg-render-result.json",
+        "sha256": "b3527b0932b9dc220adb7fc61560d6e366907f617db1d205d2df845d9819e7ad"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\producer-quality.json",
+        "sha256": "0b59c4bfd718593253b3f4dada7fe81f251c7ff3806b336590a23901b5c8b9d9"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\final.png",
+        "sha256": "c400467005cd56be1b9f08fe65a2e7fe65d008a040fab82fb0271f512417f753"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\stacked-column\\witness-manifest.json",
+        "sha256": "5be1f3609e9ee5de9da5ef31f9d3a861be387d40fab62f2c13cfce149c85dd01"
+      }
+    },
+    {
+      "fixtureName": "donut",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\canonical.svg",
+        "sha256": "c058c287ee5c77f464167476078499f38a9344d4e51e19b2c53ec371692192e5"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\page-payload.json",
+        "sha256": "3f4e75a57c57c326d2fd2cc9249bef594d16eab7f3e11b672b12f46a6db96a93"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\actual-svg-render-result.json",
+        "sha256": "329d1f598247900619f35fc0ec36b50a7c2a1349ffce7028e22dfc9974d3cc99"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\producer-quality.json",
+        "sha256": "3260a1f26ca23404ee61cabbffc016e46450f5760949d55e61fe5eddbd7b3631"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\final.png",
+        "sha256": "8243497677055a7c1ce0614b50e45e845795eaa24b961a0b59388b107e46031d"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\strict-consumer.json",
+        "sha256": "02ec308f938f80125a159d19a6336743f1ed7a02b88cede5da378892a3d2dcc5"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-donut-native-composition-attempt-1\\donut\\witness-manifest.json",
+        "sha256": "043c8048d8760e1a67d2e652b06b720100131eb47c4b8ab454fd852820f63f96"
+      }
+    },
+    {
+      "fixtureName": "fixed-column",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\canonical.svg",
+        "sha256": "02b05b0d2afacbddad2c9a5a8fcc99dfa92fcd65e99a1e3ce38427bc7f06c5f2"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\page-payload.json",
+        "sha256": "c800599b4417fc15d1f878a9f307d8d88a849eb4e264bb28bef473090fa772e0"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\actual-svg-render-result.json",
+        "sha256": "4861e66845ffdabd5fb281638a1ae041fc2a5f05d3600122a73c504303dd9cf4"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\producer-quality.json",
+        "sha256": "1eeb153c147ed814bca692c44637a9e5309f0fe7b026454e3e2cd81ed44a17b8"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\final.png",
+        "sha256": "5faf08d12e03f4ef2b6d7b31391616f4658e96f805fdd77bf021a9b75e5b2e1e"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\fixed-column\\witness-manifest.json",
+        "sha256": "05e4547eba45ef9e7cfd91a85529435066bf0b14cb0b015c8bc71ef8f290be68"
+      }
+    },
+    {
+      "fixtureName": "separator-pie",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\canonical.svg",
+        "sha256": "b90d8ada404a6cfac4ab1389a6f50d04ced58354c944201bbef5efc5274817ab"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\page-payload.json",
+        "sha256": "c9397015eeae4540d88abdf2e9c4599281bdec717a60215f1f0bf77df92b23d6"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\actual-svg-render-result.json",
+        "sha256": "9b397c27dd5c60f6318cf5d53e969b8045ed87dfb34ed9884388ec33c9d53012"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\producer-quality.json",
+        "sha256": "653dfde9f6650ea17bdaa4febc609d54e97a698346bd2b9aaabf9f13fe869118"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\final.png",
+        "sha256": "b42aaf3764d8529cc99f6f8cec3384dadffdabee7256fb5568430ebb6cb9b048"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\separator-pie\\witness-manifest.json",
+        "sha256": "c84dd4b298d90306b12b76551662b76f34389d34f528a07637d53c494520b69b"
+      }
+    },
+    {
+      "fixtureName": "marker-line",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\canonical.svg",
+        "sha256": "b45a069fde35af44a1f02094bdffc225b2bf9e1eb2712ae151fc85a1012dfef0"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\page-payload.json",
+        "sha256": "538c24b3990c5acf1b9eba49eb804a780f9c64d913022cf0533347656e248644"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\actual-svg-render-result.json",
+        "sha256": "ceb60e24268f1a700e7a1d1e06e432c8bef2b617769056d09c89d4332643bc78"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\producer-quality.json",
+        "sha256": "48172b74e0858a2ca597963878b34738a30a6f62cff5ab0f2bca960c79987a6a"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\final.png",
+        "sha256": "199ba606038e41cb6bccbb947147c4aaae16583da4e15eaf340407ad425cd96b"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\strict-consumer.json",
+        "sha256": "02ec308f938f80125a159d19a6336743f1ed7a02b88cede5da378892a3d2dcc5"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\marker-line\\witness-manifest.json",
+        "sha256": "0f54b3a0e675496eca45dd45bbf333efdba9044e08777c0b24701fa73528afb1"
+      }
+    },
+    {
+      "fixtureName": "horizontal-bar",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\canonical.svg",
+        "sha256": "7c4d7b7fcba1cccd2ea0a712d1130ca4a4b8fe01a22db5217d47f4de924a12da"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\page-payload.json",
+        "sha256": "c64e57568264abcff7e0d1acfc4338a021c11fe2e636da06db2928a5263f758e"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\actual-svg-render-result.json",
+        "sha256": "556f4dda7adaa21acbfb4092a444da71abf207a39afa582d8aec10b7bdd1d2e3"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\producer-quality.json",
+        "sha256": "cf75d3b65d4ade468f4ececf044eee981520babba8279bf3839ca3254c4200b8"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\final.png",
+        "sha256": "be4799f44cc426bcf85822b61b993f6a1679d4664a241455235af93b598c4d28"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\strict-consumer.json",
+        "sha256": "554565c0625d384ed839578437067f2741755bee80c67d24a4271fe5e3cc20aa"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\horizontal-bar\\witness-manifest.json",
+        "sha256": "ebad505010d544dea50809f208a472bef870700d014386eb15d9fec2386cabe7"
+      }
+    },
+    {
+      "fixtureName": "signed-zero-multiseries-area",
+      "svg": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\canonical.svg",
+        "sha256": "ca0f3f1cb40c76dc2168f126fc7f61d7d06d27b1f50302eaae383eccbcdcdba6"
+      },
+      "payload": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\page-payload.json",
+        "sha256": "5b6597e4c5e4dfd8a46b47c535dc255b4e11e748966d0bebad44d88ef1edd168"
+      },
+      "capture": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\actual-svg-render-result.json",
+        "sha256": "593d8d475a245edce7360a9c05b757e435f8797f4cf0ab343bb9134e68eb60bd"
+      },
+      "producerQuality": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\producer-quality.json",
+        "sha256": "43f593dbbf145c6b5a02195b56eb1e6ad8783a04dbc2062d252ce09476a0629a"
+      },
+      "png": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\final.png",
+        "sha256": "ece22e64f31af7cd4795625a7b31f05f7a16b1412b8b0c574ecffe0ae8ed3730"
+      },
+      "consumer": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\strict-consumer.json",
+        "sha256": "02ec308f938f80125a159d19a6336743f1ed7a02b88cede5da378892a3d2dcc5"
+      },
+      "witnessManifest": {
+        "path": "C:\\Users\\ibiz\\orca\\workspaces\\ppt-agent\\svg-chart-render-proof-1108\\docs\\session-results\\svg-chart-render-proof-20261108\\normal-profile-nine\\acceptance-nine-native-composition-attempt-1\\signed-zero-multiseries-area\\witness-manifest.json",
+        "sha256": "1d05efbe8a670d2a8c3491f2062ad0f0ae8272b4926a8ab9fd71af3d17c9fbb0"
+      }
+    }
+  ]
+}

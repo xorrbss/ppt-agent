@@ -1,0 +1,19 @@
+.........................F..........                                     [100%]
+================================== FAILURES ===================================
+____ test_straight_connector_preset_preserves_legacy_shape_role_rectangle _____
+
+    def test_straight_connector_preset_preserves_legacy_shape_role_rectangle():
+        manifest = manifest_for([("text", {"text": "Title"}),
+            ("shape", {"preset": "straightConnector1"})])
+        result = assemble(manifest)
+        root = ET.fromstring(result.svg_content)
+        shape = root.find("{http://www.w3.org/2000/svg}rect")
+>       assert shape is not None and shape.get("id") == "source-element-1"
+E       AssertionError: assert (<Element '{http://www.w3.org/2000/svg}rect' at 0x000001FE394EE250> is not None and None == 'source-element-1')
+E        +  where None = <built-in method get of xml.etree.ElementTree.Element object at 0x000001FE394EE250>('id')
+E        +    where <built-in method get of xml.etree.ElementTree.Element object at 0x000001FE394EE250> = <Element '{http://www.w3.org/2000/svg}rect' at 0x000001FE394EE250>.get
+
+tests\unit\test_svg_source_layout.py:861: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_svg_source_layout.py::test_straight_connector_preset_preserves_legacy_shape_role_rectangle
+1 failed, 35 passed, 59 deselected in 6.37s

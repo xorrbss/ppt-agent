@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "reason": "chart_content_paint_captured_native_composition_retained",
+  "scope": "emitted-native-raster-composition",
+  "physicalExposureVerified": false,
+  "nativeCompositionVerified": true,
+  "unilateralVisibilityVerified": false,
+  "receiptBindingVerified": true,
+  "captureContextVerified": true,
+  "perClusterFontAttributionVerified": false,
+  "fontAttributionScope": "selected-target-aggregate"
+}
