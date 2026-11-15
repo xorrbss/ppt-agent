@@ -88,6 +88,25 @@ describe("<UploadPage /> authored-only creation", () => {
     cy.get('[data-testid="generate-presentation-button"]').should("be.visible");
   });
 
+  it("places the template block before the generate button", () => {
+    mount(
+      <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul">
+        <AppRouterContext.Provider value={router as any}>
+          <Provider store={makeStore()}>
+            <UploadPage masterFeatureEnabled={false} />
+            <Toaster />
+          </Provider>
+        </AppRouterContext.Provider>
+      </NextIntlClientProvider>,
+    );
+
+    cy.get('[data-testid="svg-design-reference"]').then(($reference) => {
+      cy.get('[data-testid="generate-presentation-button"]').then(($generate) => {
+        expect($reference[0].compareDocumentPosition($generate[0]) & Node.DOCUMENT_POSITION_FOLLOWING).to.be.greaterThan(0);
+      });
+    });
+  });
+
   it("keeps a newly accepted attachment available to an immediate submit", () => {
     mount(<NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul"><ImmediateFileSelectionHarness /></NextIntlClientProvider>);
 
