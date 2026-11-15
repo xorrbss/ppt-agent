@@ -54,8 +54,9 @@ REVIEW_GROUP_SIZE = 5
 FULL_REVIEW_PAGE_LIMIT = 8
 
 
-def _read_only_review_plan(slide_count: int, *, full_review_page_limit: int = REVIEW_GROUP_SIZE) -> dict:
-    rounds = 1 if slide_count == 1 else 2
+def _read_only_review_plan(slide_count: int, *, full_review_page_limit: int = REVIEW_GROUP_SIZE,
+                           single_page_rounds: int = 1) -> dict:
+    rounds = single_page_rounds if slide_count == 1 else 2
     groups = (1 if slide_count <= full_review_page_limit
               else (slide_count + REVIEW_GROUP_SIZE - 1) // REVIEW_GROUP_SIZE + 1)
     calls = rounds * groups * 2
@@ -89,10 +90,27 @@ def _axis_review_plan(slide_count: int) -> dict:
             "review_contract_version": REVIEW_CONTRACT_VERSION}
 
 
-def _full_review_plan(slide_count: int) -> dict:
-    """v4 with one full review per round for decks of at most ``FULL_REVIEW_PAGE_LIMIT`` pages."""
+def _full_review_plan_v5(slide_count: int) -> dict:
+    """v4 with one full review per round for decks of at most ``FULL_REVIEW_PAGE_LIMIT`` pages.
+
+    A one-page deck keeps a single review round, which ``recover_deck`` cannot
+    follow with a repair (it has no second round to check the repair); stored v5
+    operations keep that shape.
+    """
     return {**_read_only_review_plan(slide_count, full_review_page_limit=FULL_REVIEW_PAGE_LIMIT),
             "schema": "svg-quality-recovery-plan/v5", "review_contract_version": REVIEW_CONTRACT_VERSION,
+            "full_review_page_limit": FULL_REVIEW_PAGE_LIMIT}
+
+
+def _full_review_plan(slide_count: int) -> dict:
+    """v5 whose review round limit is two for every page count, a one-page deck included.
+
+    A fresh admission seals this plan, so a reviewed defect on a single page is
+    repaired and re-reviewed like a defect on a page of a larger deck.
+    """
+    return {**_read_only_review_plan(slide_count, full_review_page_limit=FULL_REVIEW_PAGE_LIMIT,
+                                     single_page_rounds=2),
+            "schema": "svg-quality-recovery-plan/v6", "review_contract_version": REVIEW_CONTRACT_VERSION,
             "full_review_page_limit": FULL_REVIEW_PAGE_LIMIT}
 
 
@@ -100,7 +118,8 @@ def _full_review_plan(slide_count: int) -> dict:
 _RETRY_PLAN_BUILDERS = {
     "svg-quality-recovery-plan/v3": _read_only_review_plan,
     "svg-quality-recovery-plan/v4": _axis_review_plan,
-    "svg-quality-recovery-plan/v5": _full_review_plan,
+    "svg-quality-recovery-plan/v5": _full_review_plan_v5,
+    "svg-quality-recovery-plan/v6": _full_review_plan,
 }
 
 
