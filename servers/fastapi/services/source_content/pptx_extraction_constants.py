@@ -46,6 +46,9 @@ _SUPPORTED_REL_SUFFIXES = {
     "/video",
     "/media",
     "/package",
+    # HD Photo layer PowerPoint keeps for picture artistic effects; the shown
+    # picture is carried by the slide's /image relationship.
+    "/hdphoto",
 }
 _UNSUPPORTED_CONTENT_REL_SUFFIXES = {
     "/diagramData",

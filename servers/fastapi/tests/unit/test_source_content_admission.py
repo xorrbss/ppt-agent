@@ -358,3 +358,36 @@ def test_svg_source_alias_admission_preserves_unknown_rejection(monkeypatch, sty
         assert error.value.status_code == 422
         assert "source_content_template_required" in str(error.value.detail)
         admit.assert_not_awaited()
+
+
+def test_pptx_manifest_accepts_hdphoto_effect_relationship(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    _fixture_pptx(source)
+    effect = tmp_path / "effect.pptx"
+    rel_name = "ppt/slides/_rels/slide1.xml.rels"
+    with ZipFile(source, "r") as package, ZipFile(effect, "w", ZIP_DEFLATED) as output:
+        for info in package.infolist():
+            payload = package.read(info.filename)
+            if info.filename == rel_name:
+                payload = payload.replace(
+                    b"</Relationships>",
+                    b'<Relationship Id="rIdHd" '
+                    b'Type="http://schemas.microsoft.com/office/2007/relationships/hdphoto" '
+                    b'Target="../media/hdphoto1.wdp"/></Relationships>',
+                )
+            output.writestr(info, payload)
+        output.writestr("ppt/media/hdphoto1.wdp", b"wdp")
+
+    extracted = extract_pptx_source_content(
+        effect,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+
+    assert extracted.manifest.object_inventory.unclassified_object_ids == ()
+    rel = {
+        item.object_id: item
+        for item in extracted.manifest.inventory_objects
+    }["rel:ppt/slides/_rels/slide1.xml.rels:rIdHd"]
+    assert rel.classification == "supported_relationship"
+    assert not rel.content_bearing
