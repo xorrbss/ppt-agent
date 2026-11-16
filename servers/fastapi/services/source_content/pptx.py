@@ -58,6 +58,7 @@ from services.source_content.pptx_package_parts import (
     _part_classification as _part_classification,
     _rel_classification as _rel_classification,
 )
+from services.source_content.pptx_image_crop import bake_crop, has_crop
 from services.source_content.pptx_geometry import (
     _compose_affine as _compose_affine,
     _apply_affine as _apply_affine,
@@ -361,6 +362,14 @@ def _extract_unit(
                 else:
                     media_part = target[0]
                     payload = package.read(media_part)
+                    crop = _image_crop(element)
+                    cropped_from = None
+                    if has_crop(crop):
+                        baked = bake_crop(payload, crop)
+                        if baked is not None:
+                            cropped_from = {"contentDigest": digest_bytes(payload), "crop": crop}
+                            payload = baked
+                            crop = dict.fromkeys(crop, 0.0)
                     media_digest = digest_bytes(payload)
                     asset_id = f"scma_{media_digest.removeprefix('sha256:')}"
                     media_assets.setdefault(
@@ -386,7 +395,8 @@ def _extract_unit(
                             "sizeBytes": len(payload),
                             "occurrence": image_occurrences[asset_id],
                             "geometry": geometry_for(block_id),
-                            "crop": _image_crop(element),
+                            "crop": crop,
+                            **({"croppedFrom": cropped_from} if cropped_from else {}),
                             "colorTransforms": _image_color_transforms(element),
                             "altText": shape_name,
                             **placeholder_payload(element),
@@ -534,7 +544,7 @@ def extract_pptx_source_content(
     source_bytes = path.read_bytes()
     source_digest = digest_bytes(source_bytes)
     # Revision is part of the seed so an extractor upgrade seals a new manifest_id.
-    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
+    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1+image-crop-baked-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
     manifest_id = f"scm_{sha256_hex(seed.encode('utf-8'))}"
 
     with ZipFile(path, "r") as package:

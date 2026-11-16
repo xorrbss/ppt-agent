@@ -391,3 +391,46 @@ def test_pptx_manifest_accepts_hdphoto_effect_relationship(tmp_path: Path) -> No
     }["rel:ppt/slides/_rels/slide1.xml.rels:rIdHd"]
     assert rel.classification == "supported_relationship"
     assert not rel.content_bearing
+
+
+def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from services.source_content.pptx_image_crop import bake_crop
+
+    wide = tmp_path / "wide.png"
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(wide)
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    text = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(5), Inches(1))
+    text.text_frame.text = "본문"
+    picture = slide.shapes.add_picture(str(wide), Inches(1), Inches(2), Inches(4), Inches(2))
+    picture.crop_left = 0.25
+    picture.crop_right = 0.25
+    source = tmp_path / "cropped.pptx"
+    deck.save(source)
+
+    extracted = extract_pptx_source_content(
+        source,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+    image = next(
+        block
+        for unit in extracted.manifest.units
+        for block in unit.blocks
+        if block.kind == "image"
+    )
+    assert not any(image.payload["crop"].values())
+    assert image.payload["croppedFrom"]["crop"]["left"] == 0.25
+    asset = next(a for a in extracted.assets if a.asset_id == image.payload["assetId"])
+    assert asset.content_digest == image.payload["contentDigest"]
+    assert asset.content_digest != image.payload["croppedFrom"]["contentDigest"]
+    assert Image.open(BytesIO(asset.payload)).size == (20, 20)
+
+    original = wide.read_bytes()
+    assert bake_crop(original, {"left": -0.1, "top": 0, "right": 0, "bottom": 0}) is None
+    assert bake_crop(original, {"left": 0.6, "top": 0, "right": 0.6, "bottom": 0}) is None
+    assert bake_crop(b"not an image", {"left": 0.1, "top": 0, "right": 0, "bottom": 0}) is None
