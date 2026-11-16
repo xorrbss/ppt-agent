@@ -361,6 +361,10 @@ const UploadPage = ({
                 </label>
               </details>}
 
+            <SvgTemplatePicker config={config} onConfigChange={handleConfigChange} sourceContentMode={sourceContentMode} hasCompanyMaster={Boolean(companyStandard)} />
+
+            <SvgDesignReferenceInput config={config} onConfigChange={handleConfigChange} disabled={Boolean(config.svgTemplatePin || companyStandard)} templateInUse={Boolean(config.svgTemplatePin)} />
+
             <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-4 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
                 <>
@@ -382,10 +386,6 @@ const UploadPage = ({
                 generating={loadingState.isLoading}
               />
             </div>
-
-            <SvgTemplatePicker config={config} onConfigChange={handleConfigChange} sourceContentMode={sourceContentMode} hasCompanyMaster={Boolean(companyStandard)} />
-
-            <SvgDesignReferenceInput config={config} onConfigChange={handleConfigChange} disabled={Boolean(config.svgTemplatePin || companyStandard)} />
 
             {masterAdmissionError ? (
               <div

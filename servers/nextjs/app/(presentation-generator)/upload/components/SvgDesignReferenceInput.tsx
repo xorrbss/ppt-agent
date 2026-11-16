@@ -7,12 +7,15 @@ import SupportingDoc from "./SupportingDoc";
 import { PresentationGenerationApi } from "../../services/api/presentation-generation";
 import type { PresentationConfig } from "../type";
 
-export default function SvgDesignReferenceInput({ config, onConfigChange, disabled = false }: {
+export default function SvgDesignReferenceInput({ config, onConfigChange, disabled = false, templateInUse = false }: {
   config: PresentationConfig;
   onConfigChange: (key: keyof PresentationConfig, value: unknown) => void;
   disabled?: boolean;
+  /** True when the template pin (not the company standard) is what disables this control. */
+  templateInUse?: boolean;
 }) {
   const t = useTranslations("uploadExtras");
+  const tTemplate = useTranslations("svgTemplatePicker");
   const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const epoch = useRef(0);
@@ -42,8 +45,8 @@ export default function SvgDesignReferenceInput({ config, onConfigChange, disabl
       notify.error(t("svgReferenceUploadFailedTitle"), t("svgReferenceUploadFailedBody"));
     } finally { setUploading(false); }
   };
-  return <details className="mt-3 rounded-xl border border-slate-200 p-3">
-    <summary className="cursor-pointer text-sm font-medium">{t("svgReferenceLabel")}</summary>
+  return <details className="mt-3 rounded-xl border border-slate-200 p-3" data-testid="svg-design-reference">
+    <summary className="cursor-pointer text-sm font-medium">{t("svgReferenceLabel")}{disabled && templateInUse ? <span className="ml-2 text-xs font-normal text-amber-700" data-testid="svg-reference-template-in-use">{tTemplate("templateInUse")}</span> : null}</summary>
     <p className="mt-2 text-xs text-slate-600">{t("svgReferenceDescription")}</p>
     <p className="mt-2 text-xs text-slate-500">{t("svgReferencePptxNote")}</p>
     {disabled ? <div><p className="mt-2 text-xs text-amber-700">{t("svgReferenceDisabledNote")}</p>{(files.length > 0 || config.svgDesignReferenceSnapshotId) ? <Button type="button" variant="ghost" size="sm" onClick={() => selectFiles([])}>{t("svgReferenceClear")}</Button> : null}</div> : <div className="mt-2 space-y-2">

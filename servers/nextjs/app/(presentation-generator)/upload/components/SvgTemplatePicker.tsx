@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { FilePlus2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useDispatch, useSelector } from "react-redux";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,8 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const addFormId = useId();
   const [draft, setDraft] = useState<SvgTemplateDraft | null>(null);
   const currentDraft = useRef(draft);
   useEffect(() => { currentDraft.current = draft; }, [draft]);
@@ -274,6 +277,18 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     {loading ? <p role="status" className="text-xs text-slate-500">{t("loading")}</p> : null}
     {error ? <p role="alert" className="text-sm text-rose-700">{t("loadFailed")}</p> : null}
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {available === true ? <div className="rounded-lg border border-dashed border-slate-300 p-3" data-testid="svg-template-add-card">
+        <FilePlus2 className="mb-2 h-5 w-5 text-violet-600" aria-hidden="true" />
+        <p className="text-sm font-medium">{t("addTemplate")}</p>
+        <p className="mt-1 text-xs text-slate-500">{t("addTemplateCardDescription")}</p>
+        <Button className="mt-2" type="button" variant="outline" size="sm" aria-expanded={addOpen} aria-controls={addFormId} data-testid="svg-template-add-toggle" onClick={() => setAddOpen(open => !open)}>{addOpen ? t("addTemplateHide") : t("addTemplateShow")}</Button>
+        <form id={addFormId} hidden={!addOpen} aria-label={t("addTemplate")} data-testid="svg-template-add-form" onSubmit={event => { event.preventDefault(); void register(); }}>
+          <p className="mt-3 text-xs text-slate-500">{t("addTemplateHint")}</p>
+          <label className="mt-3 block text-sm">{t("templateName")}<input className="mt-1 block w-full rounded border p-2" value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
+          <label className="mt-3 block text-sm">{t("pptxFile")}<input className="mt-1 block w-full text-xs" type="file" accept=".pptx" onChange={event => { const next = event.target.files?.[0] ?? null; if (next && !/\.pptx$/i.test(next.name)) { notify.error(t("pptxRequired")); return; } setFile(next); if (next && !name) setName(next.name.replace(/\.pptx$/i, "")); }} /></label>
+          <Button className="mt-3" type="submit" size="sm" disabled={busy || !file || !name.trim()}>{busy ? t("processing") : t("startAnalysis")}</Button>
+        </form>
+      </div> : null}
       {cards.filter(card => card.provider === "user" && card.registrationState !== "archived").map(card => <div key={card.templateId} className={`rounded-lg border p-3 ${selection?.pin.templateId === card.templateId ? "border-violet-500 bg-violet-50" : "border-slate-200"}`}>
         {card.previewUrl ? <img src={resolveBackendAssetUrl(card.previewUrl)} alt={t("cardPreviewAlt", { name: card.name })} className="mb-2 aspect-video w-full rounded object-contain" /> : null}
         <p className="text-sm font-medium">{card.name}</p><p className="mt-1 text-xs text-slate-500">{t("cardMeta", { kind: card.kind === "framed" ? t("kindFramed") : t("kindStyle"), state: stateLabels[card.registrationState] })}</p>
@@ -289,12 +304,6 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       {preparation ? <p role="status" className="text-xs text-slate-600">{t("preparationStatus", { state: templateOperationText(preparation.state), reason: preparation.errorCode ? localReasonText(preparation.errorCode) : "" })}</p> : null}
       {capability && capability.state !== "available" ? <p className="text-xs text-slate-600">{localReasonText(capability.reasonCode)} {capability.reasonCode === "capability_check_failed" ? null : templateActionText(capability.nextAction)}</p> : null}
     </div> : null}
-    {available === true ? <details className="rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-sm font-medium">{t("addTemplate")}</summary>
-      <p className="mt-2 text-xs text-slate-500">{t("addTemplateHint")}</p>
-      <label className="mt-3 block text-sm">{t("templateName")}<input className="mt-1 block w-full rounded border p-2" value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
-      <label className="mt-3 block text-sm">{t("pptxFile")}<input className="mt-1 block w-full text-xs" type="file" accept=".pptx" onChange={event => { const next = event.target.files?.[0] ?? null; if (next && !/\.pptx$/i.test(next.name)) { notify.error(t("pptxRequired")); return; } setFile(next); if (next && !name) setName(next.name.replace(/\.pptx$/i, "")); }} /></label>
-      <Button className="mt-3" type="button" size="sm" disabled={busy || !file || !name.trim()} onClick={() => void register()}>{busy ? t("processing") : t("startAnalysis")}</Button>
-    </details> : null}
     {available === true && draft ? <div className="space-y-3 rounded-lg border border-amber-200 p-3" aria-label={t("reviewAria")}>
       <h4 className="text-sm font-semibold">{draft.template.name} · {stateLabels[draft.template.registrationState]}</h4><details className="text-xs text-slate-500"><summary className="cursor-pointer">{t("jobInfo")}</summary><p>{t("jobId", { id: draft.operationId })}</p></details>
       <p className="text-xs">{t("fontPreparation", { state: templateFontText(draft.template.fontState) })}</p>{draft.errorCode ? <p role="alert" className="text-xs text-rose-700">{templateReason(draft.errorCode)}</p> : null}
