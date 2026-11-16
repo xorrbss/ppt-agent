@@ -425,6 +425,10 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         "workers/public_svg_pptx_render.py": ("f3431c93330bc418cf67df1a8b2bf603272cc450c409f250f47d3cef548039c4", "7e3210fcac8c6c7eb5c39ee0e1fca86786d05ce3d017e818965cfaec7f646651"),
     }),
     reviewed=MappingProxyType({
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
+        # literal coordinates with unused guides. It only accepts input that was refused before: every
+        # page that rendered or verified before is byte-identical.
+        "9dffa0ae16e9f53aca73966a6d7487ecefe906b5beaf7d520e2ed5b3f1e27f0d": "svg-whole-page-verifier/1",
         # 49e529d6b: the anchor state itself.
         "aa559f555120a1600b4a011ec2e0e00b013074649adad43703d5d649e2cb2469": "svg-whole-page-verifier/1",
         # Migration commit: the digest now resolves through this ledger; no export
@@ -683,6 +687,10 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
     # Stored before the migration as 91280a73...de1a on an LF checkout.
     anchor_files=_PARTIAL_RECOVERY_ANCHOR,
     reviewed=MappingProxyType({
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
+        # literal coordinates with unused guides. It only accepts input that was refused before: every
+        # page that rendered or verified before is byte-identical.
+        "e2ae0fb54c7cd4ad4be150895054f1cd179a70afc2455f5d2748c56280299c8b": "svg-partial-recovery-code/1",
         # 49e529d6b: the anchor state itself.
         "91280a73f656aa9b0d49d8701f159aa8474d6228d4fa63e40171a7b6fe5ade1a": "svg-partial-recovery-code/1",
         # Migration commit: _code_digest() and _page_render_code_digest() resolve
@@ -941,6 +949,11 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # 49e529d6b: the anchor state itself. The migration commit edits only
         # svg_partial_recovery.py, which this identity excludes, so it keeps this key.
         "80cbd150c5d4f35086749c0faefadcd15181f3a74019c5cf43247bbb70b8ce36": "svg-page-render-code/1",
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes (their geometry is
+        # transformed about the placed box centre; other angles, images and connectors stay refused),
+        # and a custom path of literal coordinates with unused guides. It only accepts input that was
+        # refused before: every page that rendered before renders byte-identically.
+        "2c20eef811a756e0cf33a810a38cb3b7612e58fa775a1b209cd29d4df39d14f9": "svg-page-render-code/1",
         # Cached-author-render deletion (same edit as the code ledger entry): no page
         # rendering or measurement behaviour changed.
         "8e9cd3ad649183f3635bf02e53d7f2efa86646b5823729d3511b82491ea4e921": "svg-page-render-code/1",

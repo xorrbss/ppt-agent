@@ -20,6 +20,8 @@ from services.source_content.contracts import SourceContentManifest
 from services.source_content.digests import digest_json
 from services.source_content.pptx_custom_geometry import validate_custom_geometry, flatten_custom_geometry
 from services.svg_source_preset_shapes import supports_source_preset, source_preset_paths
+from services.svg_source_shape_transform import (
+    is_identity, shape_quarter_turns, transform_path, transform_points)
 from services.svg_contract import SVG_NS, source_digest, validate_svg
 from services.authored_canvas import DEFAULT_CANVAS_HEIGHT_PX, DEFAULT_CANVAS_WIDTH_PX
 
@@ -264,7 +266,12 @@ def _validate_source_pages(manifest: SourceContentManifest, *, chart_contract=No
         "flipH",
          "flipV")
             if block.kind in {"image", "shape"} and any(geometry.get(key) for key in transform_keys):
-                raise ValueError(f"svg_source_transform_unsupported:page={index + 1}:block={block.source_block_id}")
+                # A text-free shape drawn from polygon, path, rect or ellipse geometry can carry quarter turns
+                # and flips in its coordinates; every other transformed object stays rejected.
+                if not (block.kind == "shape" and block.semantic_role != "connector"
+                        and block.payload.get("preset") not in {"line", "straightConnector1"}
+                        and shape_quarter_turns(geometry) is not None):
+                    raise ValueError(f"svg_source_transform_unsupported:page={index + 1}:block={block.source_block_id}")
             if block.kind == "image" and (any((block.payload.get("crop") or {}).values())
                                           or block.payload.get("colorTransforms")):
                 raise ValueError("svg_source_image_appearance_unsupported")
@@ -524,8 +531,14 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
             element_id = f"source-element-{len(bindings)}"
             preset = block.payload.get("preset")
             custom = block.payload.get("customGeometry")
+            spec = shape_quarter_turns(block.payload.get("geometry") or {}) if block.semantic_role != "connector" else None
+            if spec is not None and is_identity(spec):
+                spec = None
+            center = (p.x + p.width / 2, p.y + p.height / 2)
             if custom:
                 path = flatten_custom_geometry(custom, x=p.x, y=p.y, width=p.width, height=p.height)
+                if spec is not None:
+                    path = transform_path(path, center, spec)
                 _node(root, "path", id=element_id, d=path,
                     fill=p.background if custom["fill"] == "norm" else "none",
                     stroke=p.stroke if custom["stroke"] else "none")
@@ -536,20 +549,24 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
     id=element_id,
     cx=p.x+p.width/2,
     cy=p.y+p.height/2,
-    rx=p.width/2,
-    ry=p.height/2,
+    rx=(p.height if spec is not None and spec[0] % 2 else p.width)/2,
+    ry=(p.width if spec is not None and spec[0] % 2 else p.height)/2,
     fill=p.background,
      stroke=p.stroke)
             elif preset == "parallelogram":
                 skew = min(p.width / 4, p.height / 2)
-                points = " ".join(f"{_number(x)},{_number(y)}" for x, y in (
-                    (p.x + skew, p.y), (p.x + p.width, p.y),
-                    (p.x + p.width - skew, p.y + p.height), (p.x, p.y + p.height)))
+                corners = ((p.x + skew, p.y), (p.x + p.width, p.y),
+                           (p.x + p.width - skew, p.y + p.height), (p.x, p.y + p.height))
+                if spec is not None:
+                    corners = transform_points(corners, center, spec)
+                points = " ".join(f"{_number(x)},{_number(y)}" for x, y in corners)
                 _node(root, "polygon", id=element_id, points=points, fill=p.background, stroke=p.stroke)
             elif preset == "diamond":
-                points = " ".join(f"{_number(x)},{_number(y)}" for x, y in (
-                    (p.x + p.width / 2, p.y), (p.x + p.width, p.y + p.height / 2),
-                    (p.x + p.width / 2, p.y + p.height), (p.x, p.y + p.height / 2)))
+                corners = ((p.x + p.width / 2, p.y), (p.x + p.width, p.y + p.height / 2),
+                           (p.x + p.width / 2, p.y + p.height), (p.x, p.y + p.height / 2))
+                if spec is not None:
+                    corners = transform_points(corners, center, spec)
+                points = " ".join(f"{_number(x)},{_number(y)}" for x, y in corners)
                 _node(root, "polygon", id=element_id, points=points, fill=p.background, stroke=p.stroke)
             elif preset == "line" or block.semantic_role == "connector":
                 geometry = block.payload.get("geometry") or {}
@@ -560,17 +577,21 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
                 group = _node(root, "g", id=element_id)
                 for path in source_preset_paths(preset, x=p.x, y=p.y, width=p.width, height=p.height,
                                                background=p.background, stroke=p.stroke):
+                    if spec is not None:
+                        path = {**path, "d": transform_path(path["d"], center, spec)}
                     _node(group, "path", **path)
             else:
                 radius = (template_snapshot or {}).get("shape", {}).get("radius", 8) if preset == "roundRect" else 0
+                quarter = spec is not None and spec[0] % 2
+                rect_w, rect_h = (p.height, p.width) if quarter else (p.width, p.height)
                 _node(
     root,
     "rect",
     id=element_id,
-    x=p.x,
-    y=p.y,
-    width=p.width,
-    height=p.height,
+    x=center[0] - rect_w / 2 if quarter else p.x,
+    y=center[1] - rect_h / 2 if quarter else p.y,
+    width=rect_w,
+    height=rect_h,
     rx=radius,
     fill=p.background,
      stroke=p.stroke)

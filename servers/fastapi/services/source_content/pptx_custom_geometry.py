@@ -29,8 +29,9 @@ def extract_custom_geometry(element):
     if custom is None:
         return None
     try:
-        if custom.findall(f"{{{_NS}}}gdLst/{{{_NS}}}gd") or custom.findall(f"{{{_NS}}}avLst/{{{_NS}}}gd"):
-            raise ValueError("svg_source_custom_geometry_formula_unsupported")
+        # Guides and adjust values only matter through formulas the path references. A path of
+        # literal coordinates is independent of them (freeform shapes carry unused connsite guides),
+        # and a path point that names a guide is refused by ``_number`` below.
         paths = custom.findall(f"{{{_NS}}}pathLst/{{{_NS}}}path")
         if len(paths) != 1:
             raise ValueError("svg_source_custom_geometry_path_count_unsupported")
