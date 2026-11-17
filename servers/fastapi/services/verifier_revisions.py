@@ -690,6 +690,9 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
         # literal coordinates with unused guides. It only accepts input that was refused before: every
         # page that rendered or verified before is byte-identical.
+        # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
+        # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
+        "64a4687fd8a60f8c8b9f0e6ef4799826052893e33d6066e05f5c2d6d288060d3": "svg-partial-recovery-code/1",
         "e2ae0fb54c7cd4ad4be150895054f1cd179a70afc2455f5d2748c56280299c8b": "svg-partial-recovery-code/1",
         # 49e529d6b: the anchor state itself.
         "91280a73f656aa9b0d49d8701f159aa8474d6228d4fa63e40171a7b6fe5ade1a": "svg-partial-recovery-code/1",
@@ -953,6 +956,9 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # transformed about the placed box centre; other angles, images and connectors stay refused),
         # and a custom path of literal coordinates with unused guides. It only accepts input that was
         # refused before: every page that rendered before renders byte-identically.
+        # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
+        # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
+        "b64f8a483c41d0eaa76cf9196a9a13140e29713e7a46c1c3d4948c0efeae59c8": "svg-page-render-code/1",
         "2c20eef811a756e0cf33a810a38cb3b7612e58fa775a1b209cd29d4df39d14f9": "svg-page-render-code/1",
         # Cached-author-render deletion (same edit as the code ledger entry): no page
         # rendering or measurement behaviour changed.
