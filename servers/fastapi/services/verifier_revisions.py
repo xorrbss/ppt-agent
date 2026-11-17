@@ -618,6 +618,13 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # log now covers every review path. Prompts, schemas, images, receipts and verdicts
         # are byte-identical.
         "de04d716794af77aa1af5b80c4e50734976c81ee1963978412f53b3e0ae8214c": "svg-whole-page-verifier/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "95f6f9d0b3fc337169c8c6f1c7a056acfdd58698e772ae2654c5b942b6e3ec91": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -960,6 +967,13 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # log now covers every review path. Prompts, schemas, images, receipts and verdicts
         # are byte-identical.
         "2cfb186a8b4f9cd2cbdc90e0fbee84171f6ff53aeb8f2ad722a982d8d86e0d82": "svg-partial-recovery-code/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "02051c050e6ab2d4b9c2f82c4fccb87881c67f0d9ed91e7dd3664412de1b9662": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1188,6 +1202,13 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # immediately for svg and the key was never written for svg, so svg behaviour and
         # output are unchanged.
         "efe622331af9620a7dbe349c8409ac3ce80aa56c2b2b5190f54262b6e189108f": "svg-page-render-code/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "0e88bf08188c6403c01431e47a00d86e315d73985263287024917006e0e08e1b": "svg-page-render-code/1",
     }),
 )
 

@@ -4,6 +4,7 @@ tests/unit/test_artifact_style_builder.py
 tests/unit/test_author_anthropic_reasoning.py
 tests/unit/test_author_canvas_shape.py
 tests/unit/test_author_prompt_cache_and_hoist.py
+tests/unit/test_author_request_size_log.py
 tests/unit/test_author_slide_brief.py
 tests/unit/test_author_slide_output_token_limit.py
 tests/unit/test_author_slide_svg_asset_offer.py
@@ -164,6 +165,7 @@ tests/unit/test_icon_families.py
 tests/unit/test_icon_weights.py
 tests/unit/test_infographic_canvas_contracts.py
 tests/unit/test_internal_auth_headers.py
+tests/unit/test_openai_authoring_reasoning_effort.py
 tests/unit/test_osb_retained_native_scene.py
 tests/unit/test_outline_canvas_budget.py
 tests/unit/test_outline_canvas_budget_wiring.py
