@@ -393,6 +393,43 @@ def test_pptx_manifest_accepts_hdphoto_effect_relationship(tmp_path: Path) -> No
     assert not rel.content_bearing
 
 
+def test_pptx_manifest_accepts_embedded_font_parts(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    _fixture_pptx(source)
+    fonts = tmp_path / "fonts.pptx"
+    rel_name = "ppt/_rels/presentation.xml.rels"
+    font_rel = (
+        '<Relationship Id="rIdFont{n}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" '
+        'Target="fonts/font{n}.fntdata"/>'
+    )
+    with ZipFile(source, "r") as package, ZipFile(fonts, "w", ZIP_DEFLATED) as output:
+        for info in package.infolist():
+            payload = package.read(info.filename)
+            if info.filename == rel_name:
+                payload = payload.replace(
+                    b"</Relationships>",
+                    ("".join(font_rel.format(n=n) for n in (1, 2)) + "</Relationships>").encode(),
+                )
+            output.writestr(info, payload)
+        output.writestr("ppt/fonts/font1.fntdata", b"font-one")
+        output.writestr("ppt/fonts/font2.fntdata", b"font-two")
+
+    extracted = extract_pptx_source_content(
+        fonts,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+
+    inventory = extracted.manifest.object_inventory
+    assert inventory.unclassified_object_ids == ()
+    classified = {item.object_id: item for item in extracted.manifest.inventory_objects}
+    part = classified["part:ppt/fonts/font1.fntdata"]
+    assert part.classification == "source_decorative"
+    assert not part.content_bearing
+    assert classified["rel:ppt/_rels/presentation.xml.rels:rIdFont2"].supported
+
+
 def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path) -> None:
     from io import BytesIO
 

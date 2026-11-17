@@ -604,6 +604,12 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # icon_use_policy (fresh admissions) does. Every other prompt, the SVG transform,
         # validation and receipts are byte-identical; whole-page verification is unchanged.
         "6c1eaa02fb332340e944ca98065e75a673e4c0d031050dd13039f85afe7f9585": "svg-whole-page-verifier/1",
+        # 2026-11-17 source content: embedded font parts (ppt/fonts/*.fntdata, the /font
+        # relationship of the presentation part) are classified source_decorative instead of
+        # unclassified, so a PPTX that embeds fonts is no longer refused as
+        # source_content_manifest_invalid. Inputs without fonts, the SVG transform,
+        # validation, receipts and whole-page verification are unchanged.
+        "94235a193e64db66f2d1645ebba48cbc589b927b335673246df5dac06f24d416": "svg-whole-page-verifier/1",
     }),
 )
 
