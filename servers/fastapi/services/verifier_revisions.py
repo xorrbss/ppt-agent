@@ -610,6 +610,10 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # source_content_manifest_invalid. Inputs without fonts, the SVG transform,
         # validation, receipts and whole-page verification are unchanged.
         "94235a193e64db66f2d1645ebba48cbc589b927b335673246df5dac06f24d416": "svg-whole-page-verifier/1",
+        # 2026-11-17 diagnostics only: the design review request builder logs the sizes of
+        # its parts (counts and character totals, never content). Prompts, schemas, images,
+        # receipts and verdicts are byte-identical.
+        "72772096da1f99aff693dece69717b6c8c2d23c6e10171912f8d639961468523": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -944,6 +948,10 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # immediately for svg and the key was never written for svg, so svg behaviour and
         # output are unchanged.
         "9bdc6aa2df622724cf6fd63aa939fe1f71eadff3dc38084802fc385b1d7997c2": "svg-partial-recovery-code/1",
+        # 2026-11-17 diagnostics only: the design review request builder logs the sizes of
+        # its parts (counts and character totals, never content). Prompts, schemas, images,
+        # receipts and verdicts are byte-identical.
+        "a71990a7d82f0fbe7c2b5317b686e6c2df1b6e8c91712512166330968c465b6c": "svg-partial-recovery-code/1",
     }),
 )
 

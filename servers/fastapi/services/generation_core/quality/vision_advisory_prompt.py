@@ -24,6 +24,7 @@ Two things here answer that, and one thing deliberately does not:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 DESIGN_REVIEW_PROMPT_VERSION = "svg-quality-first-design-review/v1"
@@ -32,6 +33,29 @@ DESIGN_REVIEW_PROMPT_VERSIONS = frozenset({
     DESIGN_REVIEW_PROMPT_VERSION,
     AXIS_REVIEW_PROMPT_VERSION,
 })
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _log_design_review_request(*, system, public_context, design_context, pngs):
+    """Record how big each part of one review request is, never its content."""
+
+    import json
+
+    try:
+        sizes = {key: len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+                 for key, value in public_context.items()}
+        top = dict(sorted(sizes.items(), key=lambda item: item[1], reverse=True)[:8])
+        examples = design_context.get("examples", [])
+        LOGGER.info(
+            "design_review_request scope=%s pages=%d system_chars=%d context_chars=%d "
+            "context_top=%s examples=%d example_data_chars=%d page_png_bytes=%d prior=%d",
+            design_context.get("reviewScope", "full"), len(pngs), len(system), sum(sizes.values()), top,
+            len(examples), sum(len(example.get("data_url") or "") for example in examples),
+            sum(len(png) for png in pngs), len(design_context.get("priorCandidates", {})))
+    except Exception:  # Diagnostics must never change a review.
+        LOGGER.debug("design_review_request breakdown unavailable", exc_info=True)
 
 
 def is_design_review_version(version):
@@ -1219,6 +1243,7 @@ def _design_review_messages(*, slide_count: int, pngs, design_context,
         parts.extend([TextContentPart(text=f"PRIOR candidate for evaluation page {index + 1}. "
                                           f"Target axes: {', '.join(prior['targetAxes'])}."),
                       ImageContentPart(data=prior["png"], mime_type="image/png")])
+    _log_design_review_request(system=system, public_context=public_context, design_context=design_context, pngs=pngs)
     return [SystemMessage(content=system), UserMessage(content=parts)]
 
 
