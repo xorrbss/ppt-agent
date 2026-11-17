@@ -114,6 +114,8 @@ async def update_provider_settings(
         try:
             committed = await save_provider_settings_record(session, config)
         except ProviderSettingsValidationError as error:
+            # Only the setting name is logged, never a value.
+            logger.warning("provider settings rejected: %s", error)
             raise HTTPException(status_code=422, detail=str(error)) from None
         except ProviderSettingsConcurrencyError:
             raise HTTPException(
