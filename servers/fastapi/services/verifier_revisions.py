@@ -690,6 +690,9 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
         # literal coordinates with unused guides. It only accepts input that was refused before: every
         # page that rendered or verified before is byte-identical.
+        # Final-selected review identity reads a source-reflow page's sealed render when it carries no inline
+        # one (it raised TypeError before); pages identified before hash identically.
+        "1c452cb230c90ff08709adee53ef1b16615de7acb60582dc81e434720cfd06a5": "svg-partial-recovery-code/1",
         # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
         # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
         "64a4687fd8a60f8c8b9f0e6ef4799826052893e33d6066e05f5c2d6d288060d3": "svg-partial-recovery-code/1",
@@ -956,6 +959,9 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # transformed about the placed box centre; other angles, images and connectors stay refused),
         # and a custom path of literal coordinates with unused guides. It only accepts input that was
         # refused before: every page that rendered before renders byte-identically.
+        # Final-selected review identity reads a source-reflow page's sealed render when it carries no inline
+        # one (it raised TypeError before); pages identified before hash identically.
+        "1b2ff5d48b36354df4908bb5b0b0d6318b7cc031cda12a5d99c38b54d04bf8b3": "svg-page-render-code/1",
         # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
         # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
         "b64f8a483c41d0eaa76cf9196a9a13140e29713e7a46c1c3d4948c0efeae59c8": "svg-page-render-code/1",

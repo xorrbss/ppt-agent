@@ -1397,6 +1397,11 @@ def test_the_advisory_request_has_the_same_message_shape_as_the_critique_call(qu
             assert resumed['final_selected_review']['groups'] == records
             assert resume_ctx.quality_review_principles_version == prompt_mod.DESIGN_PRINCIPLES_VERSION
             assert resume_calls == [] and old_execution['final_selected_review']['status'] == 'review_inflight'
+            # A source-reflow page carries no inline render; its sealed one is read back, not hashed as None.
+            unrendered = deepcopy(old_execution)
+            _run(recovery._review_live_final_selected(resume_ctx, [(page_payload, None) for page_payload, _ in valid_pages], job,
+                SimpleNamespace(read_png=lambda _: png), forbid_resume_provider, unrendered, persist_resume))
+            assert unrendered['final_selected_review']['status'] == 'completed'
             unknown = deepcopy(old_execution)
             unknown['final_selected_review']['groups']['0']['status'] = 'review_inflight'
             before_unknown_groups = deepcopy(unknown['final_selected_review']['groups'])
