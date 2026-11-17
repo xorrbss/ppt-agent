@@ -154,6 +154,12 @@ def vision_review_receipt(pages, advisory, *, operation_usage=None) -> dict[str,
         "calls": calls, "rounds": rounds, "redesigns": _redesigns(pages),
         "usage": _usage(operation_usage),
     }
+    if isinstance(execution, Mapping) and isinstance(execution.get("advisoryOnlyPages"), list):
+        # Pages a v7 plan left unrewritten because every failed verdict was taste.
+        receipt["advisoryOnlyPages"] = [
+            {"index": item.get("index"), "targetAxes": list(item.get("targetAxes") or []),
+             "reason": item.get("reason")}
+            for item in execution["advisoryOnlyPages"] if isinstance(item, Mapping)]
     gate = _gate(advisory)
     receipt["finalGateStatus"] = gate.get("status") if gate else None
     receipt["finalFailedAxes"] = _failed_axes(gate)

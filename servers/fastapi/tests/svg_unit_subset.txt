@@ -307,6 +307,7 @@ tests/unit/test_svg_native_objects_export_scene.py
 tests/unit/test_svg_native_output_mode_migration.py
 tests/unit/test_svg_native_publish.py
 tests/unit/test_svg_native_template_tables.py
+tests/unit/test_svg_objective_rewrite_trigger.py
 tests/unit/test_svg_output_view.py
 tests/unit/test_svg_overload_cooldown.py
 tests/unit/test_svg_page_error_class.py

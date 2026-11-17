@@ -1162,14 +1162,63 @@ def _current_gate(advisory, pages):
     return gate
 
 
+#: Design axes a reviewer judges on taste. Under the objective rewrite trigger a
+#: failed verdict on one of them alone stays advisory evidence.
+_TASTE_AXES = frozenset({"hierarchy_emphasis", "brand_expression", "density_balance", "repetition_deck_flow"})
+#: ``advisoryOnlyPages`` reason of a page whose reviewed shortfalls are all taste.
+TASTE_ONLY_REVIEW_REASON = "taste_only_review"
+
+
+def _objective_rewrite_trigger(snapshot):
+    """Whether the sealed plan rewrites a reviewed page only for an objective defect."""
+    from services.svg_authoring_profile import OBJECTIVE_REWRITE_TRIGGER, read_quality_recovery_plan
+    plan = read_quality_recovery_plan(snapshot) if "quality_recovery_plan" in snapshot else None
+    return (plan or {}).get("rewrite_trigger") == OBJECTIVE_REWRITE_TRIGGER
+
+
+def _objective_review_defect(page):
+    """Whether a reviewed gate page carries a defect that is not a matter of taste.
+
+    Objective: mandatory evidence the gate did not accept, an ``illegible`` or
+    ``broken_figure`` issue (``_CRITICAL_DESIGN_ISSUES``; the other issue words
+    name taste), a failed ``information_structure`` (source relationships and
+    reading order), or a failed verdict of critical severity on any axis.
+    """
+    if page.get("mandatoryEvidenceValid") is not True:
+        return True
+    if any(issue in _CRITICAL_DESIGN_ISSUES for issue in page.get("issues") or []):
+        return True
+    return any(isinstance(axis, Mapping) and axis.get("verdict") == "failed"
+               and (name not in _TASTE_AXES or axis.get("severity") == "critical")
+               for name, axis in page["axes"].items())
+
+
 def quality_recovery_decisions(ctx, pages, advisory):
+    """The pages the first review sends to a rewrite, with each page's repair order."""
+    return _review_decisions(ctx, pages, advisory)[0]
+
+
+def quality_recovery_advisory_pages(ctx, pages, advisory):
+    """The reviewed shortfalls the objective rewrite trigger records without a rewrite."""
+    return [dict(index=index, targetAxes=decision["target_axes"], reason=TASTE_ONLY_REVIEW_REASON)
+            for index, decision in sorted(_review_decisions(ctx, pages, advisory)[1].items())]
+
+
+def _review_decisions(ctx, pages, advisory):
+    """Rewrite decisions, and the decisions a v7 plan's trigger leaves advisory.
+
+    Without ``rewrite_trigger`` every failed axis or blocking design target is a
+    rewrite, as admitted. With it only a page with an objective defect
+    (``_objective_review_defect``) is, keeping the same repair order.
+    """
     if not _quality_policy(getattr(ctx, "snapshot", {})):
-        return {}
+        return {}, {}
     gate = _current_gate(advisory, pages)
     if (gate is None or gate.get("snapshotDigest") != content_digest(ctx.snapshot)
             or gate.get("runtimeBinding") != getattr(ctx, "quality_recovery_runtime_binding", None)):
-        return {}
-    decisions = {}
+        return {}, {}
+    objective_only = _objective_rewrite_trigger(ctx.snapshot)
+    decisions, advisory_only = {}, {}
     for page in gate["pages"]:
         if page.get("evaluated") is not True:
             continue
@@ -1179,12 +1228,16 @@ def quality_recovery_decisions(ctx, pages, advisory):
             continue
         scope = ("design_rewrite" if targets or any(axis["repairScope"] == "design_rewrite" for axis in failed)
                  else "local_repair")
-        decisions[page["index"]] = dict(repair_scope=scope,
+        decision = dict(repair_scope=scope,
             target_axes=list(dict.fromkeys([*page["failedAxes"], *[target["axis"] for target in targets]])),
             issues=[dict(axis=name, **axis) for name, axis in page["axes"].items() if axis.get("verdict") == "failed"])
         if targets:
-            decisions[page["index"]]["design_targets"] = deepcopy(targets)
-    return decisions
+            decision["design_targets"] = deepcopy(targets)
+        if objective_only and not _objective_review_defect(page):
+            advisory_only[page["index"]] = decision
+        else:
+            decisions[page["index"]] = decision
+    return decisions, advisory_only
 
 
 def _candidate_local_valid(payload, *, ctx=None, index=None, snapshot=None):
@@ -1499,7 +1552,7 @@ def flag_source_visibility(payload, index):
 
 __all__ = ["REVIEW_FLAG_KEY", "apply_quality_recovery_publication", "classify_pages", "deck_advisory",
            "flag_source_visibility", "page_outcome", "quality_recovery_decisions", "reclassify_pages",
-           "compare_quality_recovery_candidates"]
+           "compare_quality_recovery_candidates", "quality_recovery_advisory_pages"]
 
 
 def _group_review_input_digest(group_context, group_renders, phase, ordinal, indices):

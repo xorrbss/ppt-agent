@@ -72,7 +72,7 @@ def test_admission_seals_one_read_retry_for_each_group_and_final_pass(count):
     execution = READ_EXECUTION_PLAN(snapshot)
     # v5: one full review per round up to the page limit, else local groups plus one global call.
     groups = 1 if count <= profiles.FULL_REVIEW_PAGE_LIMIT else (count + 4) // 5 + 1
-    assert plan["schema"] == "svg-quality-recovery-plan/v6"
+    assert plan["schema"] == "svg-quality-recovery-plan/v7"
     assert plan["full_review_page_limit"] == profiles.FULL_REVIEW_PAGE_LIMIT == 8
     assert plan["review_contract_version"] == profiles.REVIEW_CONTRACT_VERSION
     assert plan["review_retry_limit"] == 1

@@ -22,7 +22,7 @@ def _fresh(monkeypatch, count=7, plan=profiles._axis_review_plan):
 
     v4 reviews a deck of more than five pages as local groups plus one global
     call, which these local/global tests exercise; stored v4 operations keep it.
-    A fresh admission seals v6 (``profiles._full_review_plan``).
+    A fresh admission seals v7 (``profiles._objective_rewrite_plan``).
     """
     harness = _harness(monkeypatch, count)
     harness.snapshot["quality_recovery_plan"] = plan(count)
@@ -99,7 +99,7 @@ def test_invalid_full_review_does_not_manufacture_local_evidence(monkeypatch):
 ])
 def test_fresh_plan_reviews_up_to_eight_pages_in_one_full_call(monkeypatch, count, expected):
     harness = _fresh(monkeypatch, count, lambda n: profiles.seal_new_quality_recovery_plan(SimpleNamespace(), n))
-    assert harness.plan["schema"] == "svg-quality-recovery-plan/v6"
+    assert harness.plan["schema"] == "svg-quality-recovery-plan/v7"
     reviewed = _provider(harness)
     calls = []
 

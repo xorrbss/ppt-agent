@@ -105,13 +105,30 @@ def _full_review_plan_v5(slide_count: int) -> dict:
 def _full_review_plan(slide_count: int) -> dict:
     """v5 whose review round limit is two for every page count, a one-page deck included.
 
-    A fresh admission seals this plan, so a reviewed defect on a single page is
-    repaired and re-reviewed like a defect on a page of a larger deck.
+    A reviewed defect on a single page is repaired and re-reviewed like a defect on
+    a page of a larger deck. Fresh admissions sealed it until v7 (``_objective_rewrite_plan``).
     """
     return {**_read_only_review_plan(slide_count, full_review_page_limit=FULL_REVIEW_PAGE_LIMIT,
                                      single_page_rounds=2),
             "schema": "svg-quality-recovery-plan/v6", "review_contract_version": REVIEW_CONTRACT_VERSION,
             "full_review_page_limit": FULL_REVIEW_PAGE_LIMIT}
+
+
+#: ``rewrite_trigger`` of a v7 plan: the first review buys a page rewrite only for
+#: an objective defect (``quality.quality_recovery_decisions``).
+OBJECTIVE_REWRITE_TRIGGER = "objective-defect/v1"
+
+
+def _objective_rewrite_plan(slide_count: int) -> dict:
+    """v6 whose page rewrites are bought only for objective review defects.
+
+    A page the first review failed only on taste axes (density, hierarchy, brand,
+    deck flow) keeps its verdict as advisory evidence and is neither rewritten nor
+    reviewed again for it. Budgets and review shape are v6's; a fresh admission
+    seals this plan, and stored v3-v6 plans keep rewriting every failed axis.
+    """
+    return {**_full_review_plan(slide_count), "schema": "svg-quality-recovery-plan/v7",
+            "rewrite_trigger": OBJECTIVE_REWRITE_TRIGGER}
 
 
 #: Each sealed retry-plan schema and the builder its stored bytes must equal.
@@ -120,6 +137,7 @@ _RETRY_PLAN_BUILDERS = {
     "svg-quality-recovery-plan/v4": _axis_review_plan,
     "svg-quality-recovery-plan/v5": _full_review_plan_v5,
     "svg-quality-recovery-plan/v6": _full_review_plan,
+    "svg-quality-recovery-plan/v7": _objective_rewrite_plan,
 }
 
 
@@ -177,7 +195,7 @@ def seal_new_quality_recovery_plan(request: object, slide_count: int) -> dict | 
     single_page = slide_count == 1
     policy = request_quality_recovery_policy(request) or dict(QUALITY_RECOVERY_POLICY_V2)
     if policy["version"] == 2:
-        plan = _full_review_plan(slide_count)
+        plan = _objective_rewrite_plan(slide_count)
         request._svg_quality_recovery_plan = plan
         request._svg_quality_recovery_policy = policy
         return plan

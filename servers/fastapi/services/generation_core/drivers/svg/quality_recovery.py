@@ -475,6 +475,13 @@ async def recover_deck(ctx, request, presentation_id, outline, job, pages, state
     else:
         first_advisory = await review(0)
         decisions = quality.quality_recovery_decisions(ctx, pages, first_advisory)
+        if plan.get("rewrite_trigger") is not None:
+            # Taste-only verdicts stay in the sealed gate; record that no rewrite was bought.
+            from services.generation_core.drivers.svg.quality import quality_recovery_advisory_pages
+            advisory_pages = quality_recovery_advisory_pages(ctx, pages, first_advisory)
+            if advisory_pages and execution.get("advisoryOnlyPages") != advisory_pages:
+                execution["advisoryOnlyPages"] = advisory_pages
+                await persist()
         priors = {}
         for index in sorted(decisions):
             payload = pages[index][0]
