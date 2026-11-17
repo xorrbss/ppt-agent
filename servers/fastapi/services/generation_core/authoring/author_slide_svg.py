@@ -47,7 +47,7 @@ from utils.llm_calls.author_prompt_split import BLOCK_SEPARATOR, author_messages
 from utils.llm_calls.author_slide_effort import svg_author_call_timeout_seconds
 from services.generation_core.authoring.author_call_runtime import (
     _AUTHOR_EXECUTOR, _apply_anthropic_authoring_reasoning, _authoring_extra_body,
-    _authoring_output_profile, _wait_for_author_rate_slot,
+    _authoring_output_profile, _wait_for_author_rate_slot, log_author_request_sizes,
 )
 from services.generation_core.authoring.reference_images import REFERENCE_IMAGE_MAX_BYTES, reference_parts
 from utils.llm_config import enforce_llm_egress_policy, get_client, get_llm_config
@@ -1357,6 +1357,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     budget, effort = _authoring_output_profile(role=role, reference_mode="style_reference", structured_context=None,
                                                correction_hint=correction_hint)
     kwargs = get_generate_kwargs(model=model, messages=messages, max_tokens=budget)
+    log_author_request_sizes(messages, role=role, index=index)
     extra = _authoring_extra_body(reasoning_effort or effort, model=model)
     if extra:
         kwargs["extra_body"] = extra
