@@ -38,24 +38,44 @@ DESIGN_REVIEW_PROMPT_VERSIONS = frozenset({
 LOGGER = logging.getLogger(__name__)
 
 
-def _log_design_review_request(*, system, public_context, design_context, pngs):
+def _log_review_request(messages, design_context):
     """Record how big each part of one review request is, never its content."""
 
     import json
 
     try:
-        sizes = {key: len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-                 for key, value in public_context.items()}
-        top = dict(sorted(sizes.items(), key=lambda item: item[1], reverse=True)[:8])
-        examples = design_context.get("examples", [])
+        system_chars = text_chars = images = image_bytes = 0
+        text_parts = []
+        for message in messages:
+            content = message.content if isinstance(message.content, list) else [message.content]
+            for part in content:
+                if isinstance(part, str):
+                    size = len(part)
+                    kind = "text"
+                else:
+                    kind = type(part).__name__
+                    size = len(getattr(part, "text", None) or "")
+                if kind == "ImageContentPart":
+                    images += 1
+                    image_bytes += len(getattr(part, "data", b"") or b"")
+                elif message.role == "system":
+                    system_chars += size
+                else:
+                    text_chars += size
+                    text_parts.append(size)
+        public = {key: value for key, value in design_context.items()
+                  if key not in {"examples", "binding", "priorCandidates", "priorSheet"}}
+        sizes = {key: len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
+                 for key, value in public.items()}
+        top = dict(sorted(sizes.items(), key=lambda item: item[1], reverse=True)[:6])
         LOGGER.info(
-            "design_review_request scope=%s pages=%d system_chars=%d context_chars=%d "
-            "context_top=%s examples=%d example_data_chars=%d page_png_bytes=%d prior=%d",
-            design_context.get("reviewScope", "full"), len(pngs), len(system), sum(sizes.values()), top,
-            len(examples), sum(len(example.get("data_url") or "") for example in examples),
-            sum(len(png) for png in pngs), len(design_context.get("priorCandidates", {})))
+            "review_request scope=%s system_chars=%d user_text_chars=%d largest_user_text=%d images=%d "
+            "image_bytes=%d examples=%d prior=%d context_top=%s",
+            design_context.get("reviewScope", "full"), system_chars, text_chars,
+            max(text_parts, default=0), images, image_bytes, len(design_context.get("examples", [])),
+            len(design_context.get("priorCandidates", {})), top)
     except Exception:  # Diagnostics must never change a review.
-        LOGGER.debug("design_review_request breakdown unavailable", exc_info=True)
+        LOGGER.debug("review_request breakdown unavailable", exc_info=True)
 
 
 def is_design_review_version(version):
@@ -1243,7 +1263,6 @@ def _design_review_messages(*, slide_count: int, pngs, design_context,
         parts.extend([TextContentPart(text=f"PRIOR candidate for evaluation page {index + 1}. "
                                           f"Target axes: {', '.join(prior['targetAxes'])}."),
                       ImageContentPart(data=prior["png"], mime_type="image/png")])
-    _log_design_review_request(system=system, public_context=public_context, design_context=design_context, pngs=pngs)
     return [SystemMessage(content=system), UserMessage(content=parts)]
 
 
@@ -1452,12 +1471,15 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
 
     if design_context is not None:
         if baseline_review_active(design_context):
-            return _baseline_review_messages(sheet, slide_count=slide_count, pngs=pngs, context=design_context)
-        if design_context.get("reviewScope") == "edited":
-            return _edited_review_messages(sheet, pngs=pngs, design_context=design_context)
-        if design_context.get("reviewScope") == "global":
-            return _global_review_messages(sheet, pngs=pngs, design_context=design_context)
-        return _design_review_messages(slide_count=slide_count, pngs=pngs, design_context=design_context)
+            messages = _baseline_review_messages(sheet, slide_count=slide_count, pngs=pngs, context=design_context)
+        elif design_context.get("reviewScope") == "edited":
+            messages = _edited_review_messages(sheet, pngs=pngs, design_context=design_context)
+        elif design_context.get("reviewScope") == "global":
+            messages = _global_review_messages(sheet, pngs=pngs, design_context=design_context)
+        else:
+            messages = _design_review_messages(slide_count=slide_count, pngs=pngs, design_context=design_context)
+        _log_review_request(messages, design_context)
+        return messages
     from llmai.shared import (
         ImageContentPart,
         SystemMessage,

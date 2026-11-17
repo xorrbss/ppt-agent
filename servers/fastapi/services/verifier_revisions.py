@@ -614,6 +614,10 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # its parts (counts and character totals, never content). Prompts, schemas, images,
         # receipts and verdicts are byte-identical.
         "72772096da1f99aff693dece69717b6c8c2d23c6e10171912f8d639961468523": "svg-whole-page-verifier/1",
+        # 2026-11-17 diagnostics only (moved to the review request entry point): the size
+        # log now covers every review path. Prompts, schemas, images, receipts and verdicts
+        # are byte-identical.
+        "de04d716794af77aa1af5b80c4e50734976c81ee1963978412f53b3e0ae8214c": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -952,6 +956,10 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # its parts (counts and character totals, never content). Prompts, schemas, images,
         # receipts and verdicts are byte-identical.
         "a71990a7d82f0fbe7c2b5317b686e6c2df1b6e8c91712512166330968c465b6c": "svg-partial-recovery-code/1",
+        # 2026-11-17 diagnostics only (moved to the review request entry point): the size
+        # log now covers every review path. Prompts, schemas, images, receipts and verdicts
+        # are byte-identical.
+        "2cfb186a8b4f9cd2cbdc90e0fbee84171f6ff53aeb8f2ad722a982d8d86e0d82": "svg-partial-recovery-code/1",
     }),
 )
 
