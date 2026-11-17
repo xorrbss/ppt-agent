@@ -4,6 +4,7 @@ import React from "react";
 import ModelSelectField from "./text-provider/ModelSelectField";
 import ProviderCredentialFields from "./text-provider/ProviderCredentialFields";
 import ProviderSelectField from "./text-provider/ProviderSelectField";
+import ReasoningEffortField from "./text-provider/ReasoningEffortField";
 import type { OpenAIConfigProps } from "./text-provider/types";
 import { useTextProviderForm } from "./text-provider/useTextProviderForm";
 
@@ -168,6 +169,13 @@ const TextProvider = ({ onInputChange, llmConfig }: OpenAIConfigProps) => {
               onInputChange={onInputChange}
               openModelSelect={openModelSelect}
               setOpenModelSelect={setOpenModelSelect}
+            />
+          ) : null}
+          {/* Only OpenAI reasoning models take an effort; Codex has its own picker. */}
+          {!providerResolutionError && selectedProvider === "openai" && currentModel ? (
+            <ReasoningEffortField
+              value={llmConfig.OPENAI_REASONING_EFFORT || ""}
+              onInputChange={onInputChange}
             />
           ) : null}
         </div>

@@ -169,6 +169,12 @@ def resolve_authoring_reasoning_level(
     override = (effort or "").strip()
     if override:
         raw, source = override, "reasoning_effort argument"
+    elif _selected_llm_provider() == LLMProvider.OPENAI:
+        # The OpenAI provider has its own selection; the Codex setting must not
+        # steer it (the settings page stores both side by side).
+        from utils.get_env_programme import get_openai_reasoning_effort_env
+
+        raw, source = get_openai_reasoning_effort_env() or "", "OPENAI_REASONING_EFFORT"
     else:
         from utils.env_settings.authored_runtime import (
             get_authored_reasoning_effort,

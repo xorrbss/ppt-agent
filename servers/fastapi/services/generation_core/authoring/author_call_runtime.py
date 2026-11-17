@@ -80,9 +80,31 @@ def _authoring_extra_body(
     ``is_codex_selected`` to exercise the codex egress path.
     """
     if not is_codex_selected():
-        return None
+        return _openai_authoring_extra_body(effort, model=model)
     level = author_slide_effort.resolve_authoring_reasoning_level(effort, model)
     return None if level is None else {"reasoning": {"effort": level}}
+
+
+# Model families whose chat-completions endpoint takes ``reasoning_effort``;
+# every other OpenAI model rejects the field outright.
+_OPENAI_REASONING_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
+
+
+def _openai_authoring_extra_body(
+    effort: Optional[str], *, model: object
+) -> Optional[dict]:
+    """Per-slide reasoning effort for the OpenAI provider (flat chat-completions field)."""
+    from enums.llm_provider import LLMProvider
+
+    try:
+        if get_llm_provider() != LLMProvider.OPENAI:
+            return None
+    except Exception:
+        return None
+    if not str(model or "").strip().lower().startswith(_OPENAI_REASONING_MODEL_PREFIXES):
+        return None
+    level = author_slide_effort.resolve_authoring_reasoning_level(effort, model)
+    return None if level is None else {"reasoning_effort": level}
 
 
 _ANTHROPIC_EFFORTS = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "max"}
