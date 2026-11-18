@@ -6,7 +6,7 @@ from lxml import etree
 
 from models.svg_template_frame import FrameRect
 from services.source_content.pptx_extraction_constants import NS
-from services.svg_templates.frame_composition import _adapt_path_data
+from utils.svg_validation import validate_svg
 from services.svg_templates.frame_ooxml import OoxmlFrameContext, group_leaves, preset_path, shape_bounds
 
 A = NS["a"]
@@ -34,8 +34,16 @@ def _context():
     return OoxmlFrameContext(None, _Typography(), canvas, None)
 
 
+def validate_element(element):
+    """The element as a page: it must pass the template SVG contract (linear paths, no transform)."""
+    page = f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">{element.svg}</svg>'
+    validate_svg(page, width=1280, height=720, allow_system_page_number=False, _allow_textless_frame_review=True)
+
+
 def _emit(shape, bounds=BOUNDS):
-    return _context().emit(shape, "/ppt/slides/slide1.xml", element_id="e1", bounds=bounds)
+    element = _context().emit(shape, "/ppt/slides/slide1.xml", element_id="e1", bounds=bounds)
+    validate_element(element)
+    return element
 
 
 def _bounds(shape):
@@ -49,15 +57,23 @@ def test_round2_same_rect_flip_v_rounds_the_bottom_corners():
     assert "transform" not in node.attrib
     # Unflipped: top corners round; mirrored in y the rounded corners sit on the bottom edge
     # and each arc's sweep reverses.
-    assert node.get("d") == ("M26.667 120 L193.333 120 A16.667 16.667 0 0 0 210 103.333 L210 20 "
-                             "L10 20 L10 103.333 A16.667 16.667 0 0 0 26.667 120 Z")
+    d = node.get("d")
+    assert d.startswith("M26.667 120 L193.333 120 L195.5085 119.8574")
+    assert " L210 103.333 L210 20 L10 20 L10 103.333 L" in d
+    assert all(20 - .01 <= y <= 120.01 for _, y in _vertices(d))
 
 
-def test_round2_same_rect_flip_h_is_the_same_shape_with_reversed_sweep():
-    plain = preset_path("round2SameRect", _shape("round2SameRect").find("p:spPr/a:prstGeom", NS), BOUNDS)
-    flipped = preset_path("round2SameRect", _shape("round2SameRect").find("p:spPr/a:prstGeom", NS), BOUNDS, flip_h=True)
-    assert flipped != plain
-    assert flipped.count("A") == plain.count("A") == 2 and " 0 0 0 " in flipped and " 0 0 1 " not in flipped
+def _vertices(d):
+    return [(float(a), float(b)) for a, b in re.findall(r"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)", d)]
+
+
+def test_round2_same_rect_flip_h_is_the_mirror_image():
+    geometry = _shape("round2SameRect").find("p:spPr/a:prstGeom", NS)
+    plain = _vertices(preset_path("round2SameRect", geometry, BOUNDS))
+    flipped = _vertices(preset_path("round2SameRect", geometry, BOUNDS, flip_h=True))
+    assert len(plain) == len(flipped)
+    for (x, y), (fx, fy) in zip(plain, flipped, strict=True):
+        assert abs(fx - (220 - x)) < .01 and abs(fy - y) < .01
 
 
 def test_chevron_flip_h_points_left():
@@ -92,11 +108,20 @@ def test_ellipse_is_a_two_arc_path_with_the_shape_paint():
     element = _emit(_shape("ellipse"))
     node = etree.fromstring(element.svg)
     assert element.kind == "path" and node.get("fill") == "#112233" and node.get("stroke") == "none"
-    assert node.get("d") == "M10 70 A100 50 0 0 1 210 70 A100 50 0 0 1 10 70 Z"
-    # The frame adapter can scale and move it.
-    assert _adapt_path_data(node.get("d"), 2, 5, 5) == "M25 145 A200 100 0 0 1 425 145 A200 100 0 0 1 25 145 Z"
+    vertices = _vertices(node.get("d"))
+    assert vertices[0] == (10, 70) and len(vertices) == 48
+    # Every chord point lies on the ellipse about (110, 70) with radii 100 and 50.
+    assert all(abs(((x - 110) / 100) ** 2 + ((y - 70) / 50) ** 2 - 1) < 1e-3 for x, y in vertices)
+    assert (110, 20) in vertices and (210, 70) in vertices and (110, 120) in vertices
     flipped = etree.fromstring(_emit(_shape("ellipse", xfrm_attrs=' flipH="1" flipV="1"')).svg)
-    assert re.findall(r"[MA]", flipped.get("d")) == ["M", "A", "A"]
+    assert sorted(_vertices(flipped.get("d"))) == sorted(vertices)
+
+
+def test_every_emitted_path_uses_only_linear_commands():
+    for preset in ("round2SameRect", "chevron", "ellipse"):
+        for attrs in ("", ' flipH="1"', ' flipV="1"', ' flipH="1" flipV="1"'):
+            d = etree.fromstring(_emit(_shape(preset, xfrm_attrs=attrs)).svg).get("d")
+            assert not set(re.findall(r"[A-Za-z]", d)) - set("MLHVZ"), (preset, attrs)
 
 
 @pytest.mark.parametrize("attrs", [' rot="5400000"', ' rot="5400000" flipV="1"'])

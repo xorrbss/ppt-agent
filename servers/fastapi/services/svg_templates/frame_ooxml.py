@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import colorsys
+import math
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -245,29 +246,39 @@ def _num(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
 
 
+ARC_SEGMENTS_PER_QUARTER = 12
+
+
 def _path_data(commands, bounds, flip_h, flip_v) -> str:
-    """Format local-coordinate commands as absolute path data at ``bounds``; a flip mirrors
-    every point inside the box and reverses each arc's sweep."""
+    """Format local-coordinate commands as absolute linear path data (``M``/``L``/``Z`` only,
+    the template SVG contract) at ``bounds``.
+
+    An ``("A", (cx, cy, rx, ry, start_deg, end_deg))`` command is an elliptical arc about an
+    exact centre (angles grow clockwise on screen, as SVG's positive sweep), flattened into a
+    fixed number of chords per quarter turn so the output is deterministic. A flip mirrors
+    every point inside the box.
+    """
     x, y, w, h = bounds.x, bounds.y, bounds.width, bounds.height
-    mirrored = flip_h != flip_v
-    parts = []
+    points = []
     for command, values in commands:
         if command == "A":
-            radius_x, radius_y, rotation, large, sweep, end_x, end_y = values
-            if flip_h:
-                end_x = w - end_x
-            if flip_v:
-                end_y = h - end_y
-            if mirrored:
-                sweep = 1 - sweep
-            parts.append(f"A{_num(radius_x)} {_num(radius_y)} {rotation} {large} {sweep} {_num(x + end_x)} {_num(y + end_y)}")
+            center_x, center_y, radius_x, radius_y, start, end = values
+            steps = max(1, round(abs(end - start) / 90 * ARC_SEGMENTS_PER_QUARTER))
+            for step in range(1, steps + 1):
+                angle = math.radians(start + (end - start) * step / steps)
+                points.append(("L", (center_x + radius_x * math.cos(angle), center_y + radius_y * math.sin(angle))))
         else:
-            px, py = values
-            if flip_h:
-                px = w - px
-            if flip_v:
-                py = h - py
-            parts.append(f"{command}{_num(x + px)} {_num(y + py)}")
+            points.append((command, values))
+    parts = []
+    for command, (px, py) in points:
+        if flip_h:
+            px = w - px
+        if flip_v:
+            py = h - py
+        parts.append(f"{command}{_num(x + px)} {_num(y + py)}")
+    # A closing arc ends on the start point; Z closes the path.
+    if len(parts) > 1 and parts[-1][1:] == parts[0][1:]:
+        parts.pop()
     return " ".join(parts) + " Z"
 
 
@@ -288,24 +299,24 @@ def preset_path(preset: str, geometry, bounds, *, flip_h: bool = False, flip_v: 
         commands = [("M" if index == 0 else "L", point) for index, point in enumerate(points)]
         return _path_data(commands, bounds, flip_h, flip_v)
     if preset == "ellipse":
-        # Two half-turn arcs; a mirrored ellipse is the same ellipse.
-        commands = [("M", (0, h / 2)), ("A", (w / 2, h / 2, 0, 0, 1, w, h / 2)), ("A", (w / 2, h / 2, 0, 0, 1, 0, h / 2))]
+        # One full turn from the leftmost point, over the top.
+        commands = [("M", (0, h / 2)), ("A", (w / 2, h / 2, w / 2, h / 2, 180, 540))]
         return _path_data(commands, bounds, flip_h, flip_v)
     if preset == "round2SameRect":
         top = ss * min(max(0, _adjust(geometry, "adj1", 16667)), 50000) / 100000
         bottom = ss * min(max(0, _adjust(geometry, "adj2", 0)), 50000) / 100000
         commands = [("M", (top, 0)), ("L", (w - top, 0))]
         if top > 0:
-            commands.append(("A", (top, top, 0, 0, 1, w, top)))
+            commands.append(("A", (w - top, top, top, top, -90, 0)))
         commands.append(("L", (w, h - bottom)))
         if bottom > 0:
-            commands.append(("A", (bottom, bottom, 0, 0, 1, w - bottom, h)))
+            commands.append(("A", (w - bottom, h - bottom, bottom, bottom, 0, 90)))
         commands.append(("L", (bottom, h)))
         if bottom > 0:
-            commands.append(("A", (bottom, bottom, 0, 0, 1, 0, h - bottom)))
+            commands.append(("A", (bottom, h - bottom, bottom, bottom, 90, 180)))
         commands.append(("L", (0, top)))
         if top > 0:
-            commands.append(("A", (top, top, 0, 0, 1, top, 0)))
+            commands.append(("A", (top, top, top, top, 180, 270)))
         return _path_data(commands, bounds, flip_h, flip_v)
     raise ValueError("svg_template_primitive_unsupported")
 

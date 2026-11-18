@@ -55,15 +55,19 @@ def test_chevron_adjust_is_pinned_to_the_width_limit():
 
 def test_round2_same_rect_defaults_round_only_the_top_corners():
     d = etree.fromstring(_emit(_shape("round2SameRect")).svg).get("d")
-    # adj1 16667 of ss 100 -> radius 16.667; adj2 0 -> square bottom corners.
-    assert d == ("M26.667 20 L193.333 20 A16.667 16.667 0 0 1 210 36.667 L210 120 "
-                 "L10 120 L10 36.667 A16.667 16.667 0 0 1 26.667 20 Z")
+    # adj1 16667 of ss 100 -> radius 16.667 flattened into chords; adj2 0 -> square bottom corners.
+    assert d.startswith("M26.667 20 L193.333 20 L195.5085 20.1426")
+    assert " L210 36.667 L210 120 L10 120 L10 36.667 L" in d and d.endswith("L24.4915 20.1426 Z")
+    assert not re.search(r"[^MLZ0-9.\s-]", d)
 
 
 def test_round2_same_rect_bottom_corners_use_adj2_and_pin_at_half():
     adjusts = '<a:gd name="adj1" fmla="val 0"/><a:gd name="adj2" fmla="val 90000"/>'
-    assert _d("round2SameRect", adjusts) == (
-        "M10 20 L210 20 L210 70 A50 50 0 0 1 160 120 L60 120 A50 50 0 0 1 10 70 L10 20 Z")
+    d = _d("round2SameRect", adjusts)
+    # Radius pinned at 50: a 12-chord quarter turn from (210, 70) to (160, 120), likewise at the left.
+    assert d.startswith("M10 20 L210 20 L210 70 L") and " L160 120 L60 120 L" in d and d.endswith("L10 70 Z")
+    assert d.count(" L") == 1 + 1 + 12 + 1 + 12
+    assert not re.search(r"[^MLZ0-9.\s-]", d)
 
 
 def _vertices(d):
@@ -74,8 +78,14 @@ def _vertices(d):
 def test_default_geometry_matches_the_bundled_preset_registry(preset):
     reference = source_preset_paths(preset, x=10, y=20, width=200, height=100, background="#112233", stroke="none")
     reference_points = [tuple(map(float, pair)) for pair in re.findall(r"(-?\d+(?:\.\d+)?)[ ,](-?\d+(?:\.\d+)?)", reference[0]["d"])]
-    for x, y in _vertices(_d(preset)):
-        assert any(abs(x - rx) < .05 and abs(y - ry) < .05 for rx, ry in reference_points), (x, y)
+    mine = _vertices(_d(preset))
+    # The registry flattens its corner arcs coarsely; every point of it that is a plain vertex
+    # (not a chord point of a rounded corner) must also be a vertex here, and all of ours stay inside the box.
+    corners = {(26.667, 20), (193.333, 20), (210, 36.667), (210, 120), (10, 120), (10, 36.667)}
+    for rx, ry in reference_points:
+        if preset == "chevron" or (rx, ry) in corners:
+            assert any(abs(x - rx) < .05 and abs(y - ry) < .05 for x, y in mine), (rx, ry)
+    assert all(10 - .01 <= x <= 210.01 and 20 - .01 <= y <= 120.01 for x, y in mine)
 
 
 def test_non_val_adjust_formula_is_rejected():
