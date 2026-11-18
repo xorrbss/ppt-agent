@@ -388,6 +388,7 @@ tests/unit/test_svg_template_frame_presets.py
 tests/unit/test_svg_template_generality.py
 tests/unit/test_svg_template_glyph_frame_fallback.py
 tests/unit/test_svg_template_header_slots.py
+tests/unit/test_svg_template_libreoffice_locator.py
 tests/unit/test_svg_template_linux_preview.py
 tests/unit/test_svg_template_native_fixed_text.py
 tests/unit/test_svg_template_outline_sections.py

@@ -226,7 +226,16 @@ _LIBREOFFICE_TIMEOUT_SECONDS = 120
 
 def _libreoffice_executable():
     import shutil
-    return shutil.which("soffice") or shutil.which("libreoffice")
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found or os.name != "nt":
+        return found
+    # The Windows installer does not add LibreOffice to PATH.
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable)
+        candidate = Path(base) / "LibreOffice" / "program" / "soffice.exe" if base else None
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def source_preview_renderer() -> str | None:
