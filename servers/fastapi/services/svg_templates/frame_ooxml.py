@@ -25,6 +25,61 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_777_216
 
 
+def _crop_fractions(rect) -> tuple[int, int, int, int] | None:
+    """``a:srcRect`` as (l, t, r, b) in 1/1000 percent, or None when it crops nothing."""
+    if rect is None:
+        return None
+    values = tuple(int(rect.get(side, "0")) for side in ("l", "t", "r", "b"))
+    if not any(values):
+        return None
+    # A negative value pads the picture; the raster contract cannot draw padding.
+    if any(value < 0 for value in values) or values[0] + values[2] >= 100000 or values[1] + values[3] >= 100000:
+        raise ValueError("svg_template_image_crop_unsupported")
+    return values
+
+
+def _encode_raster(image, image_format: str) -> bytes:
+    """Fixed encoder settings, so processed bytes (and their digest) are reproducible."""
+    output = BytesIO()
+    if image_format == "PNG":
+        image.save(output, format="PNG", optimize=False, compress_level=9)
+    else:
+        if image.mode not in {"RGB", "L"}:
+            image = image.convert("RGB")
+        image.save(output, format="JPEG", quality=95, subsampling=0, optimize=False, progressive=False)
+    return output.getvalue()
+
+
+def _luminance_table(bright: int, contrast: int) -> list[int]:
+    """``a:lum`` as a 256-entry table: contrast about mid grey, then brightness."""
+    gain, shift = 1 + contrast / 100000, bright / 100000
+    return [min(255, max(0, round(((index / 255 - .5) * gain + .5 + shift) * 255))) for index in range(256)]
+
+
+def process_raster(content: bytes, *, crop=None, luminance=None) -> bytes:
+    """Crop (``crop`` from ``_crop_fractions``) and adjust (``luminance`` = (bright, contrast))
+    PNG/JPEG bytes; the result keeps the source format."""
+    with Image.open(BytesIO(content)) as source:
+        image_format = source.format
+        image = source.copy()
+    if crop is not None:
+        left, top, right, bottom = crop
+        box = (round(image.width * left / 100000), round(image.height * top / 100000),
+               image.width - round(image.width * right / 100000), image.height - round(image.height * bottom / 100000))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise ValueError("svg_template_image_crop_unsupported")
+        image = image.crop(box)
+    if luminance is not None and any(luminance):
+        table = _luminance_table(*luminance)
+        if image.mode not in {"RGB", "RGBA", "L", "LA"}:
+            image = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+        bands = image.split()
+        colour_bands = bands[:-1] if image.mode in {"RGBA", "LA"} else bands
+        adjusted = [band.point(table) for band in colour_bands] + list(bands[len(colour_bands):])
+        image = Image.merge(image.mode, adjusted)
+    return _encode_raster(image, image_format)
+
+
 def svg_node(name: str, **attributes) -> etree._Element:
     return etree.Element(f"{{{SVG_NS}}}{name}", nsmap={None: SVG_NS},
                          attrib={key.replace("_", "-"): str(value) for key, value in attributes.items()})
@@ -230,6 +285,61 @@ class OoxmlFrameContext:
             except ValueError:
                 pass
         return record.target_weight
+
+    def background_image(self, fill, part, element_id):
+        """A background ``a:blipFill`` as one full-canvas ``<image>``: the crop
+        (``a:srcRect``) and brightness/contrast (``a:lum``) are applied to the
+        raster here, so the SVG itself needs no clip, transform or filter."""
+        blip = fill.find("a:blip", NS)
+        if blip is None:
+            raise ValueError("svg_template_background_unsupported")
+        luminance = None
+        for child in blip:
+            if etree.QName(child).localname != "lum" or luminance is not None or len(child):
+                raise ValueError("svg_template_image_effect_unsupported")
+            luminance = (int(child.get("bright", "0")), int(child.get("contrast", "0")))
+        for child in fill:
+            name = etree.QName(child).localname
+            if name == "stretch":
+                edges = child.find("a:fillRect", NS)
+                if edges is not None and any(int(value) for value in edges.attrib.values()):
+                    raise ValueError("svg_template_background_unsupported")
+            elif name not in {"blip", "srcRect"}:
+                raise ValueError("svg_template_background_unsupported")
+        if fill.find("a:stretch", NS) is None:
+            raise ValueError("svg_template_background_unsupported")
+        crop = _crop_fractions(fill.find("a:srcRect", NS))
+        relation = _relationship_map(self.package, part).get(blip.get(f"{{{R_NS}}}embed", ""))
+        if relation is None or not relation[1].endswith("/image"):
+            raise ValueError("svg_template_image_reference_invalid")
+        content = self.package.read(relation[0])
+        if len(content) > MAX_IMAGE_BYTES:
+            raise ValueError("svg_template_image_bytes_exceeded")
+        try:
+            with Image.open(BytesIO(content)) as image:
+                if image.format not in {"PNG", "JPEG"}:
+                    raise ValueError("svg_template_image_format_unsupported")
+                if image.width * image.height > MAX_IMAGE_PIXELS or max(image.size) > 8192:
+                    raise ValueError("svg_template_image_pixels_exceeded")
+                media_type = "image/png" if image.format == "PNG" else "image/jpeg"
+                image.verify()
+            if crop is not None or (luminance is not None and any(luminance)):
+                content = process_raster(content, crop=crop, luminance=luminance)
+                if len(content) > MAX_IMAGE_BYTES:
+                    raise ValueError("svg_template_image_bytes_exceeded")
+            with Image.open(BytesIO(content)) as image:
+                width, height = image.size
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ValueError("svg_template_image_invalid") from error
+        canvas_width, canvas_height = self.canvas.width_px, self.canvas.height_px
+        if abs(canvas_width / canvas_height - width / height) > .005:
+            raise ValueError("svg_template_image_stretch_unsupported")
+        digest = bytes_digest(content)
+        asset = SvgTemplateAsset(asset_id="image-" + digest[7:23], digest=digest, media_type=media_type,
+            data_base64=base64.b64encode(content).decode("ascii"), width=width, height=height)
+        self.assets[asset.asset_id] = asset
+        return svg_node("image", id=element_id, x=0, y=0, width=round(canvas_width), height=round(canvas_height),
+                        href=f"data:{media_type};base64,{asset.data_base64}", preserveAspectRatio="xMidYMid meet")
 
     def root(self, part):
         return secure_xml(self.package.read(part), part_name=part)
@@ -500,9 +610,7 @@ class OoxmlFrameContext:
         used = ()
         text_region, text_align = None, "l"
         if kind == "pic":
-            crop = shape.find("p:blipFill/a:srcRect", NS)
-            if crop is not None and any(int(value) != 0 for value in crop.attrib.values()):
-                raise ValueError("svg_template_image_crop_unsupported")
+            crop = _crop_fractions(shape.find("p:blipFill/a:srcRect", NS))
             blip = shape.find("p:blipFill/a:blip", NS)
             if blip is None or len(blip):
                 raise ValueError("svg_template_image_effect_unsupported")
@@ -523,6 +631,13 @@ class OoxmlFrameContext:
                     image.verify()
             except (OSError, Image.DecompressionBombError) as error:
                 raise ValueError("svg_template_image_invalid") from error
+            if crop is not None:
+                # The cropped raster is what the template draws; uncropped bytes stay as stored.
+                content = process_raster(content, crop=crop)
+                if len(content) > MAX_IMAGE_BYTES:
+                    raise ValueError("svg_template_image_bytes_exceeded")
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
             digest = bytes_digest(content)
             if bounds.height <= 0 or abs(bounds.width / bounds.height - width / height) > .005:
                 raise ValueError("svg_template_image_stretch_unsupported")

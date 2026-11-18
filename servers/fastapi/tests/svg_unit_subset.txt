@@ -393,6 +393,7 @@ tests/unit/test_svg_template_outline_sections.py
 tests/unit/test_svg_template_picture_assets.py
 tests/unit/test_svg_template_picture_policy.py
 tests/unit/test_svg_template_raster_preservation.py
+tests/unit/test_svg_template_raster_processing.py
 tests/unit/test_svg_template_real_deck_registration.py
 tests/unit/test_svg_template_review_cause_and_preview.py
 tests/unit/test_svg_template_rules.py
