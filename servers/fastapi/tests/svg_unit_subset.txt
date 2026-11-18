@@ -392,6 +392,7 @@ tests/unit/test_svg_template_rules.py
 tests/unit/test_svg_template_selection_material.py
 tests/unit/test_svg_template_source_pdf_cleanup.py
 tests/unit/test_svg_template_step_pictures.py
+tests/unit/test_svg_template_text_spacing.py
 tests/unit/test_svg_template_visual_guidance.py
 tests/unit/test_svg_terminal_policy_flow.py
 tests/unit/test_svg_terminal_rescue.py
