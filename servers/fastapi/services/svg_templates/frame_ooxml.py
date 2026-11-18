@@ -147,6 +147,57 @@ def _spacing(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
 
 
+def _adjust(geometry, name: str, default: int) -> int:
+    """A preset's ``val`` adjust value; any other guide formula is not evaluated."""
+    guide = geometry.find(f"a:avLst/a:gd[@name='{name}']", NS)
+    formula = guide.get("fmla", f"val {default}") if guide is not None else f"val {default}"
+    if not formula.startswith("val "):
+        raise ValueError("svg_template_primitive_unsupported")
+    return int(formula[4:])
+
+
+def _num(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+def preset_path(preset: str, geometry, bounds) -> str:
+    """Path data of a DrawingML preset, per its presetShapeDefinitions formulas.
+
+    Absolute ``M``/``L``/``A``/``Z`` only (no transform, gradient or clip), so the
+    template SVG contract holds and the adapter can move and scale it.
+    """
+    x, y, w, h = bounds.x, bounds.y, bounds.width, bounds.height
+    ss = min(w, h)
+    if preset == "chevron":
+        a = min(max(0, _adjust(geometry, "adj", 50000)), 100000 * w / ss if ss else 0)
+        x1 = ss * a / 100000
+        x2 = w - x1
+        points = [(0, 0), (x2, 0), (w, h / 2), (x2, h), (0, h), (x1, h / 2)]
+        return "M" + " L".join(f"{_num(x + px)} {_num(y + py)}" for px, py in points) + " Z"
+    if preset == "round2SameRect":
+        top = ss * min(max(0, _adjust(geometry, "adj1", 16667)), 50000) / 100000
+        bottom = ss * min(max(0, _adjust(geometry, "adj2", 0)), 50000) / 100000
+        parts = [f"M{_num(x + top)} {_num(y)}", f"L{_num(x + w - top)} {_num(y)}"]
+
+        def arc(radius, end_x, end_y):
+            if radius > 0:
+                parts.append(f"A{_num(radius)} {_num(radius)} 0 0 1 {_num(x + end_x)} {_num(y + end_y)}")
+
+        arc(top, w, top)
+        parts.append(f"L{_num(x + w)} {_num(y + h - bottom)}")
+        arc(bottom, w - bottom, h)
+        parts.append(f"L{_num(x + bottom)} {_num(y + h)}")
+        arc(bottom, 0, h - bottom)
+        parts.append(f"L{_num(x)} {_num(y + top)}")
+        arc(top, top, 0)
+        return " ".join(parts) + " Z"
+    raise ValueError("svg_template_primitive_unsupported")
+
+
+PATH_PRESETS = frozenset({"round2SameRect", "chevron"})
+LINE_PRESETS = frozenset({"line", "straightConnector1"})
+
+
 class OoxmlFrameContext:
     def __init__(self, package: ZipFile, typography: PptxTypographyResolver, canvas, font_manifest):
         self.package = package
@@ -497,8 +548,8 @@ class OoxmlFrameContext:
                 node, used, text_region, text_align = self.text_svg(shape, part, bounds, dynamic_key)
                 bounds = self.grown_bounds or bounds
                 output_kind = "text"
-            elif preset in {"rect", "roundRect", "line"} or kind == "cxnSp":
-                if preset not in {"rect", "roundRect", "line", None}:
+            elif preset in {"rect", "roundRect", "line"} | PATH_PRESETS | LINE_PRESETS or kind == "cxnSp":
+                if preset not in {"rect", "roundRect", "line", None} | PATH_PRESETS | LINE_PRESETS:
                     raise ValueError("svg_template_primitive_unsupported")
                 fill, _ = self.fill(shape, part)
                 stroke, line = self.fill(shape, part, "line")
@@ -522,6 +573,10 @@ class OoxmlFrameContext:
                         node.set("rx", str(radius))
                         node.set("ry", str(radius))
                     output_kind = "rect"
+                elif preset in PATH_PRESETS:
+                    node = svg_node("path", d=preset_path(preset, geometry, bounds),
+                                    fill=fill, stroke=stroke, stroke_width=stroke_width)
+                    output_kind = "path"
                 else:
                     node = svg_node("line", x1=bounds.x, y1=bounds.y, x2=bounds.x + bounds.width,
                                     y2=bounds.y + bounds.height, stroke=stroke, stroke_width=stroke_width)
