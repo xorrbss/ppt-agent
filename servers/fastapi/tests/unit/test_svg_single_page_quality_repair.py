@@ -77,7 +77,7 @@ def test_a_stored_one_page_plan_keeps_its_single_review_round(monkeypatch, tmp_p
 @pytest.mark.parametrize("count", [1, 2, 8, 9, 12])
 def test_the_fresh_plan_validates_and_forged_round_limits_do_not(count):
     plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(), count)
-    assert plan["schema"] == "svg-quality-recovery-plan/v7"
+    assert plan["schema"] == "svg-quality-recovery-plan/v8"
     assert profiles.read_quality_recovery_plan(_snapshot(plan)) == plan
     execution = profiles.read_quality_recovery_execution_plan(_snapshot(plan))
     assert execution["phase_group_limit"] * execution["review_round_limit"] == execution["review_call_limit"]

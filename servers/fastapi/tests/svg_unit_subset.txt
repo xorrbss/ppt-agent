@@ -235,6 +235,7 @@ tests/unit/test_source_image_registry.py
 tests/unit/test_stream_receipt_retry_class.py
 tests/unit/test_svg_attempt_cause.py
 tests/unit/test_svg_attempt_observability.py
+tests/unit/test_svg_author_input_dedup.py
 tests/unit/test_svg_author_layered_rules.py
 tests/unit/test_svg_author_prompt_cache.py
 tests/unit/test_svg_author_timeout_recovery.py
@@ -283,6 +284,7 @@ tests/unit/test_svg_flagged_deck_lifecycle_export.py
 tests/unit/test_svg_generation_admission.py
 tests/unit/test_svg_generation_session.py
 tests/unit/test_svg_generation_timing_receipt.py
+tests/unit/test_svg_global_source_review_projection.py
 tests/unit/test_svg_header_capacity_policy.py
 tests/unit/test_svg_header_design_parallel_offer.py
 tests/unit/test_svg_header_flow_body_defects.py

@@ -124,11 +124,29 @@ def _objective_rewrite_plan(slide_count: int) -> dict:
 
     A page the first review failed only on taste axes (density, hierarchy, brand,
     deck flow) keeps its verdict as advisory evidence and is neither rewritten nor
-    reviewed again for it. Budgets and review shape are v6's; a fresh admission
-    seals this plan, and stored v3-v6 plans keep rewriting every failed axis.
+    reviewed again for it. Budgets and review shape are v6's. Fresh admissions sealed
+    it until v8 (``_global_projection_plan``); stored v3-v6 plans keep rewriting every
+    failed axis.
     """
     return {**_full_review_plan(slide_count), "schema": "svg-quality-recovery-plan/v7",
             "rewrite_trigger": OBJECTIVE_REWRITE_TRIGGER}
+
+
+#: ``global_wire_projection`` of a v8 plan: the GLOBAL deck-flow review carries each
+#: source unit in the LOCAL review projection and drops the per-page render contracts,
+#: authoring guidance and digests (``quality/source_review_projection``).
+GLOBAL_WIRE_PROJECTION = "source-relations/v4"
+
+
+def _global_projection_plan(slide_count: int) -> dict:
+    """v7 whose GLOBAL review request carries the review projection of each source page.
+
+    Only the GLOBAL request text changes; budgets, review shape, rewrite trigger,
+    local reviews and every gate are v7's. A fresh admission seals this plan, and a
+    stored v3-v7 plan keeps the ``source-relations/v3`` transport byte for byte.
+    """
+    return {**_objective_rewrite_plan(slide_count), "schema": "svg-quality-recovery-plan/v8",
+            "global_wire_projection": GLOBAL_WIRE_PROJECTION}
 
 
 #: Each sealed retry-plan schema and the builder its stored bytes must equal.
@@ -138,6 +156,7 @@ _RETRY_PLAN_BUILDERS = {
     "svg-quality-recovery-plan/v5": _full_review_plan_v5,
     "svg-quality-recovery-plan/v6": _full_review_plan,
     "svg-quality-recovery-plan/v7": _objective_rewrite_plan,
+    "svg-quality-recovery-plan/v8": _global_projection_plan,
 }
 
 
@@ -195,7 +214,7 @@ def seal_new_quality_recovery_plan(request: object, slide_count: int) -> dict | 
     single_page = slide_count == 1
     policy = request_quality_recovery_policy(request) or dict(QUALITY_RECOVERY_POLICY_V2)
     if policy["version"] == 2:
-        plan = _objective_rewrite_plan(slide_count)
+        plan = _global_projection_plan(slide_count)
         request._svg_quality_recovery_plan = plan
         request._svg_quality_recovery_policy = policy
         return plan

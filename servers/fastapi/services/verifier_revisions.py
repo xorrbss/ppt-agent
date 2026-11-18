@@ -625,6 +625,22 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
         # clipping/legibility gates and whole-page verification are unchanged.
         "95f6f9d0b3fc337169c8c6f1c7a056acfdd58698e772ae2654c5b942b6e3ec91": "svg-whole-page-verifier/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "007533326b1636f8a88a6c705e647f54c6c56a9a7df6e70be9ac72a5deaa18d0": "svg-whole-page-verifier/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "96935870e87457d84a44b4fbc119d4addf07154b1429d15b4a72da8dfafbdf41": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -974,6 +990,22 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
         # clipping/legibility gates and whole-page verification are unchanged.
         "02051c050e6ab2d4b9c2f82c4fccb87881c67f0d9ed91e7dd3664412de1b9662": "svg-partial-recovery-code/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "858ac0190cfa186983ccc0e99917759f35d7fa38a52e924831edd18fb98a2ed4": "svg-partial-recovery-code/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "7b7941bb14a66791c428a794c0b5c20daae466dbb49fd84780596c9d04310715": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1209,6 +1241,22 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
         # clipping/legibility gates and whole-page verification are unchanged.
         "0e88bf08188c6403c01431e47a00d86e315d73985263287024917006e0e08e1b": "svg-page-render-code/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "6385f44567835218cedb0c3c5102fcbd480a4913c4ca096d6a9b28a874584b60": "svg-page-render-code/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "3fbde4316172ab94757f7a2c0cac26d193a7981e5b77006d2ea17df4ae2b4591": "svg-page-render-code/1",
     }),
 )
 

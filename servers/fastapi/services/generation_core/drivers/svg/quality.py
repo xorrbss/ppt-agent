@@ -299,6 +299,17 @@ def _design_context(ctx, pages, *, job, read_png, review_principles_version=None
     return context
 
 
+def _global_wire_projection(snapshot):
+    """The GLOBAL wire projection the sealed plan pins; v3 for every plan before v8."""
+    from services.generation_core.quality.source_review_projection import GLOBAL_SOURCE_PROJECTION_REVISION
+    from services.svg_authoring_profile import read_quality_recovery_plan
+    plan = (read_quality_recovery_plan(snapshot)
+            if isinstance(snapshot, Mapping) and "quality_recovery_plan" in snapshot else None)
+    if (plan or {}).get("global_wire_projection") == GLOBAL_SOURCE_PROJECTION_REVISION:
+        return GLOBAL_SOURCE_PROJECTION_REVISION
+    return "source-relations/v3"
+
+
 def _global_review_context(ctx, context, pages, local_pages, records):
     """Narrow only the global wire scope after the existing full local gates."""
     from xml.etree import ElementTree as ET
@@ -365,7 +376,7 @@ def _global_review_context(ctx, context, pages, local_pages, records):
             page["alternativeRenderedText"] = svg_text(prior_pages[index][0])
         result["pages"].append(page)
     result["globalScopeRevision"] = "rendered-source-deck-flow/v2"
-    result["globalWireProjectionRevision"] = "source-relations/v3"
+    result["globalWireProjectionRevision"] = _global_wire_projection(getattr(ctx, "snapshot", None))
     result["localReviewSummary"] = {
         "coverageComplete": True, "pageCount": count,
         "evaluatedPageCount": sum(page.get("evaluated") is True for page in local_pages.values()),

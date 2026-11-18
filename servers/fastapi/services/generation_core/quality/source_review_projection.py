@@ -17,7 +17,10 @@ unknown is kept, and a unit that is not a valid source unit is returned
 unchanged. The result is deterministic for a given input.
 
 The pure validators below are shared with the GLOBAL wire projection in
-``vision_advisory_prompt._global_source_context``.
+``vision_advisory_prompt._global_source_context``. Under a v8 quality plan that
+projection (``source-relations/v4``) sends each GLOBAL page this same unit
+projection and drops the per-page render contracts, fixed authoring guidance and
+digests with the ``global_*`` helpers here; earlier plans keep ``source-relations/v3``.
 """
 
 from __future__ import annotations
@@ -343,7 +346,115 @@ def local_source_review_context(context: dict) -> dict:
     return {**context, "pages": projected, "sourceContentProjection": LOCAL_SOURCE_PROJECTION_REVISION}
 
 
+#: GLOBAL wire projection of a plan that seals ``global_wire_projection`` (plan v8).
+#: Earlier plans keep ``source-relations/v3`` byte for byte.
+GLOBAL_SOURCE_PROJECTION_REVISION = "source-relations/v4"
+
+GLOBAL_SOURCE_PROJECTION_RULES = (
+    " Under global wire projection " + GLOBAL_SOURCE_PROJECTION_REVISION + " each page.content is the original "
+    "source unit in review projection " + LOCAL_SOURCE_PROJECTION_REVISION + ": block identity, kind, role and "
+    "order, every source text with bullet and level structure, table cell matrices with merges, chart values and "
+    "titles, image identities and connector relations. Producer shape names and indices, fonts, sizes, geometry, "
+    "offsets and hashes are omitted. preservation keeps its verified binding counts and native object relations "
+    "without the deck-wide canvas, font and chart contracts; visualIntent keeps levels, focal text and repetition "
+    "facts without its fixed authoring guidance; rendered and source digests are omitted. None of these absences "
+    "is missing source content or evidence about the deck.")
+
+_HEX_DIGEST = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+
+# The fixed advice texts ``drivers/svg/visual_intent`` writes for each density
+# level, reading-flow intent and source evidence block. They are authoring
+# guidance derived from the level or intent the projection keeps.
+_DENSITY_GUIDANCE = {
+    "dense": "Use deliberate hierarchy and meaningful groups; expand available space before reducing readable type.",
+    "sparse": "Give the main message visual weight and whitespace without adding unsupported material.",
+    "balanced": "Balance emphasis and supporting detail with readable type and whitespace.",
+}
+_FLOW_GUIDANCE = {
+    "comparison": "Make the source comparison dimensions easy to align and inspect.",
+    "ordered_sequence": "Keep the explicitly ordered source sequence legible; connect only supported steps.",
+    "data_relationships": "Preserve table labels, row/column associations and every requested value.",
+    "message_and_evidence": "Lead with the source message, then arrange its supporting evidence for a clear "
+                            "reading order.",
+}
+_EVIDENCE_SEMANTICS = (
+    "Exact source evidence, not a summary, a claim ranking or a layout plan. Choose the focal message and relative "
+    "importance from these facts and user instructions; preserve required original titles and wording. Relationship "
+    "keywords are advisory cues, never proof of a connection or permission to add one.")
+
+
+def known_shape_geometry_binding(binding) -> bool:
+    """A verified shape binding whose only extra field is its custom geometry digest."""
+    return (isinstance(binding, dict) and set(binding) == {"source_id", "kind", "element_id", "geometry_digest"}
+            and binding["kind"] == "shape"
+            and all(isinstance(binding[key], str) for key in ("source_id", "element_id"))
+            and isinstance(binding["geometry_digest"], str) and _HEX_DIGEST.fullmatch(binding["geometry_digest"])
+            is not None)
+
+
+def global_preservation(preservation):
+    """Drop the deck-wide render contracts each page repeats, when of the producer's type.
+
+    Apply after the GLOBAL binding projection. The style carries the canvas; the
+    font floor, font profile and chart contract are local gate inputs, identical
+    on every page of a deck. Native table, chart and group relations are kept.
+    """
+    if not isinstance(preservation, dict):
+        return preservation
+    result = dict(preservation)
+    canvas = result.get("canvas")
+    if (isinstance(canvas, dict) and set(canvas) == {"width", "height"}
+            and all(finite_number(value) for value in canvas.values())):
+        result.pop("canvas")
+    policy = result.get("font_policy")
+    if (isinstance(policy, dict) and "minimum_px" in policy and set(policy) <= {"minimum_px", "unit", "policy"}
+            and finite_number(policy["minimum_px"])
+            and all(isinstance(policy[key], str) for key in set(policy) - {"minimum_px"})):
+        result.pop("font_policy")
+    if isinstance(result.get("font_profile"), str):
+        result.pop("font_profile")
+    contract = result.get("source_chart_contract")
+    if isinstance(contract, dict) and all(
+            isinstance(value, str) or isinstance(value, list) and all(isinstance(item, str) for item in value)
+            for value in contract.values()):
+        result.pop("source_chart_contract")
+    return result
+
+
+def global_visual_intent(intent):
+    """Drop the fixed authoring guidance texts; levels, intents and facts are kept."""
+    if not isinstance(intent, dict) or intent.get("contract_version") != "svg-visual-intent/v1":
+        return intent
+    result = dict(intent)
+    density = result.get("density")
+    if isinstance(density, dict) and density.get("guidance") == _DENSITY_GUIDANCE.get(density.get("level")):
+        result["density"] = {key: value for key, value in density.items() if key != "guidance"}
+    flow = result.get("reading_flow")
+    if isinstance(flow, dict) and flow.get("guidance") == _FLOW_GUIDANCE.get(flow.get("intent")):
+        result["reading_flow"] = {key: value for key, value in flow.items() if key != "guidance"}
+    evidence = result.get("source_evidence")
+    if isinstance(evidence, dict) and evidence.get("semantics") == _EVIDENCE_SEMANTICS:
+        result["source_evidence"] = {key: value for key, value in evidence.items() if key != "semantics"}
+    return result
+
+
+def global_page_digests(page: dict) -> dict:
+    """Drop rendered and source digests a reviewer cannot read; verification flags are kept."""
+    result = {key: value for key, value in page.items()
+              if not (key in {"renderedSvgDigest", "renderedPngDigest"} and isinstance(value, str)
+                      and _HEX_DIGEST.fullmatch(value))}
+    preserved = result.get("localSourcePreservation")
+    if isinstance(preserved, dict):
+        result["localSourcePreservation"] = {
+            key: value for key, value in preserved.items()
+            if not (key in {"manifestDigest", "sourceDigest"} and isinstance(value, str)
+                    and _HEX_DIGEST.fullmatch(value))}
+    return result
+
+
 __all__ = [
-    "LOCAL_SOURCE_PROJECTION_REVISION", "LOCAL_SOURCE_PROJECTION_RULES", "finite_number", "known_body_layout",
-    "known_run_styles", "local_source_review_context", "native_geometry", "project_source_unit",
+    "GLOBAL_SOURCE_PROJECTION_REVISION", "GLOBAL_SOURCE_PROJECTION_RULES", "LOCAL_SOURCE_PROJECTION_REVISION",
+    "LOCAL_SOURCE_PROJECTION_RULES", "finite_number", "global_page_digests", "global_preservation",
+    "global_visual_intent", "known_body_layout", "known_run_styles", "known_shape_geometry_binding",
+    "local_source_review_context", "native_geometry", "project_source_unit",
 ]
