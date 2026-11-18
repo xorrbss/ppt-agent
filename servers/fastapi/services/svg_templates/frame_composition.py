@@ -101,9 +101,16 @@ def adapt_frame(frame: SvgTemplateFrame, target_canvas: DocumentCanvasMetadata |
                 raise ValueError("svg_template_adaptation_fixed_element_does_not_fit")
             adapted_bounds = adapted_bounds.model_copy(update={"x": left, "width": right - left,
                                                                "y": top, "height": bottom - top})
-        if not _inside(adapted_bounds, page):
+        # A background paint (a full-bleed picture or rectangle) may overhang the
+        # page: PowerPoint clips it at the slide edge and so does the SVG
+        # viewport, so the overhang is invisible and carries no layout meaning.
+        # Its true bounds stay unchanged (colour sampling maps pixels by them).
+        # Anything else that leaves the page, or a background fully off it,
+        # still cannot be placed.
+        overhanging_background = element.layer == "background" and _intersects(adapted_bounds, page)
+        if not _inside(adapted_bounds, page) and not overhanging_background:
             raise ValueError("svg_template_adaptation_fixed_element_does_not_fit")
-        node = secure_xml(element.svg.encode(), part_name="frame-element.svg")
+        node =secure_xml(element.svg.encode(), part_name="frame-element.svg")
         # The existing SVG contract only accepts translations. Bake all physical
         # scale into explicit coordinates; never relax the global SVG allowlist.
         for child in node.iter():
