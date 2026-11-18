@@ -106,6 +106,7 @@ INTERNAL_ENV_NAMES: MappingProxyType[str, str] = MappingProxyType(
         "SVG_ILLUSTRATION_PARTS": "Model-drawn picture kinds in vector mode: cover,scene,spots,pairs,pictograph.",
         "SVG_ILLUSTRATION_TIMEOUT_SECONDS": "Per-illustration timeout for the SVG asset stage.",
         "SVG_SOURCE_OUTPUT_VIEW": "Source-restyle author output view pinned at admission (off, v1, stage list).",
+        "SVG_AUTHOR_INPUT_DEDUP_VERSION": "Source-restyle author request exact-duplicate removal pinned at admission (v2 default; v1/off).",
         # --- document decomposition / liteparse / external tools ---------------------------
         "DOCUMENT_DECOMPOSE_JOB_MAX_CONCURRENCY": "Concurrent document decomposition jobs (1-8).",
         "DOCUMENT_DECOMPOSE_JOB_MAX_PENDING": "Queued decomposition jobs before capacity errors (1-512).",

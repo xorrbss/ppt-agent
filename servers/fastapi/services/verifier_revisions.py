@@ -641,6 +641,9 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # size log now sizes the projected GLOBAL context. Source preservation, clipping and
         # legibility gates and whole-page verification are unchanged.
         "96935870e87457d84a44b4fbc119d4addf07154b1429d15b4a72da8dfafbdf41": "svg-whole-page-verifier/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "ecf643e004f6edd1e913986651c6cbf0f65cde56377a41d193c635fea3db3d9f": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -1006,6 +1009,9 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # size log now sizes the projected GLOBAL context. Source preservation, clipping and
         # legibility gates and whole-page verification are unchanged.
         "7b7941bb14a66791c428a794c0b5c20daae466dbb49fd84780596c9d04310715": "svg-partial-recovery-code/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "843a5b4338d429eacb33f233e59adfd5956387fdf32802174d08654d482ad02c": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1257,6 +1263,9 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # size log now sizes the projected GLOBAL context. Source preservation, clipping and
         # legibility gates and whole-page verification are unchanged.
         "3fbde4316172ab94757f7a2c0cac26d193a7981e5b77006d2ea17df4ae2b4591": "svg-page-render-code/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "458ccbc6a8555aaec89948940b92fe82478f6b2d2e675e31cfd94733445a637d": "svg-page-render-code/1",
     }),
 )
 

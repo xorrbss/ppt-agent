@@ -399,6 +399,13 @@ def pin_svg_style(request: object) -> dict:
                     output_view = admission_output_view(request)
                     if output_view is not None:
                         frozen["source_output_view"] = output_view
+                    # Exact-duplicate removal from the author request, pinned the same way: a
+                    # stored deck without the pin keeps its prompt bytes.
+                    from services.generation_core.authoring.author_input_dedup import (
+                        SNAPSHOT_KEY as INPUT_DEDUP_KEY, admission_input_dedup)
+                    input_dedup = admission_input_dedup(request)
+                    if input_dedup is not None:
+                        frozen[INPUT_DEDUP_KEY] = input_dedup
                     # The existing source measurement embeds this frozen font
                     # material; whole-page authors must receive the same family.
                     fonts = frozen["source_template"]["fonts"]
@@ -437,6 +444,8 @@ def pin_svg_style(request: object) -> dict:
             raise ValueError("svg_source_authoring_contract_invalid")
         from services.svg_author_output_view import snapshot_output_view
         snapshot_output_view(frozen)
+        from services.generation_core.authoring.author_input_dedup import snapshot_input_dedup
+        snapshot_input_dedup(frozen)
         from services.svg_source_charts import validate_source_chart_contract
         validate_source_chart_contract(frozen.get("source_chart_contract"))
         if frozen.get("source_chart_contract") and frozen.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}:

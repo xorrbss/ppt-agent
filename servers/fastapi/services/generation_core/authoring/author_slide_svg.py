@@ -50,6 +50,10 @@ from services.generation_core.authoring.author_call_runtime import (
     _authoring_output_profile, _wait_for_author_rate_slot, log_author_request_sizes,
 )
 from services.generation_core.authoring.reference_images import REFERENCE_IMAGE_MAX_BYTES, reference_parts
+from services.generation_core.authoring.author_input_dedup import (
+    INPUT_DEDUP_RULES, SNAPSHOT_KEY as INPUT_DEDUP_SNAPSHOT_KEY, dedup_design_examples, dedup_source_content,
+    dedup_visual_intent, snapshot_input_dedup,
+)
 from utils.llm_config import enforce_llm_egress_policy, get_client, get_llm_config
 from utils.llm_provider import get_llm_provider, get_model
 from utils.llm_utils import extract_text, get_generate_kwargs
@@ -883,13 +887,14 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         # Only the model's style view returns to the legacy recipe. Durable
         # selection, frozen bytes and input receipts retain revision seven.
         legacy = {key: value for key, value in style_snapshot.items()
-                  if key not in {"authoring_profile", "source_output_view"}}
+                  if key not in {"authoring_profile", "source_output_view", INPUT_DEDUP_SNAPSHOT_KEY}}
         legacy["digest"] = canonical_json_digest({key: value for key, value in legacy.items() if key != "digest"},
                                                 allow_nan=True)
         return public({key: value for key, value in legacy.items() if key not in {"references", "diagnostics"}})
-    # The pinned author output view is server-side transport, not design identity:
-    # the model learns the compact form from its rules, never from this key.
-    excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders"}
+    # The pinned author output view and input dedup revision are server-side transport, not
+    # design identity: the model learns the compact form from its rules, never from this key.
+    excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders",
+                INPUT_DEDUP_SNAPSHOT_KEY}
     if style_snapshot.get("svg_template") is not None:
         excluded.add("design_pack_template")
     if read_quality_recovery_policy(style_snapshot) is not None:
@@ -1104,8 +1109,17 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     # Local prompt value only: header binding, visual intent and native data above/below read ``content``.
     prompt_source, dedup_receipt = (_llm_source_content_view(content) if source_preserved
                                     else (content, {}))
+    # Exact-duplicate removal, pinned per deck (author_input_dedup); unpinned decks keep their bytes.
+    input_dedup = snapshot_input_dedup(style_snapshot) if source_preserved else None
+    input_dedup_counts = {}
+    if input_dedup is not None:
+        prompt_source, input_dedup_counts["source_copy_bytes"] = dedup_source_content(prompt_source)
     # Output view: aliased fact ids, and the one point where any correction text enters.
     prompt_source = outbound_source_content(prompt_source, view_plan)
+    prompt_visual_intent = visual_intent
+    if input_dedup is not None and visual_intent is not None:
+        prompt_visual_intent, input_dedup_counts["evidence_text_bytes"] = dedup_visual_intent(
+            visual_intent, prompt_source)
     prompt = design + "\n\n" + json.dumps({"role": role, "index": index, "slide_count": n,
                                            "instructions": instructions or "", "source_content": prompt_source,
                                            "correction": outbound_correction_hint(correction_hint, view_plan) or "",
@@ -1117,7 +1131,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                                    "content_top_px", style_snapshot["common_header"]["body_box"]["y"]),
                                                "shared_style": style_snapshot["common_header"].get("shared_style", {})}}
                                               if header_page is not None and header_page.get("applied") else {}),
-                                           **({"visual_intent": visual_intent} if visual_intent is not None else {})},
+                                           **({"visual_intent": prompt_visual_intent}
+                                              if visual_intent is not None else {})},
                                           ensure_ascii=False)
     requested_data = format_requested_native_data(content, requirements_revision(style_snapshot))
     if requested_data:
@@ -1199,8 +1214,12 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 header, data = item["data_url"].split(",", 1)
                 images.append(ImageContentPart(data=base64.b64decode(data), mime_type=header[5:].split(";")[0]))
     if quality_policy is not None:
+        prompt_example_inputs = example_inputs
+        if input_dedup is not None:
+            prompt_example_inputs, input_dedup_counts["advice_copy_bytes"] = dedup_design_examples(
+                selection["expression_advice"], example_inputs)
         prompt += "\n\nDESIGN EXAMPLE EVIDENCE (not current source content):\n" + json.dumps({
-            "expression_advice": selection["expression_advice"], "reference_images": example_inputs,
+            "expression_advice": selection["expression_advice"], "reference_images": prompt_example_inputs,
             "explicit_reference_images": bool(reference_images),
             "semantics": selection["semantics"],
             "availability": "image_examples_available" if images else "style_prose_only_no_image_example",
@@ -1335,6 +1354,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 "In a local correction, keep previous SVG text outside explicitly authorized "
                 "copy changes.\n"
             )
+    if input_dedup is not None:
+        # Deck-stable: every page of a pinned deck sends it, whatever its own copies were.
+        stable_rules.append(INPUT_DEDUP_RULES)
+        dedup_receipt = {**dedup_receipt, "input_assembly_version": input_dedup,
+                         "input_dedup_v2": input_dedup_counts}
     rules = "".join(stable_rules)
     if header_applied:
         rules = _common_header_author_rules(rules, style_snapshot, header_page)
