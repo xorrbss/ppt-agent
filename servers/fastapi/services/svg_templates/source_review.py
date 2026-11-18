@@ -229,12 +229,17 @@ def _libreoffice_executable():
     found = shutil.which("soffice") or shutil.which("libreoffice")
     if found or os.name != "nt":
         return found
-    # The Windows installer does not add LibreOffice to PATH.
+    # The Windows installer does not add LibreOffice to PATH. ``soffice.com`` is
+    # the console launcher: ``soffice.exe`` is a GUI-subsystem program that never
+    # returns when its output is piped from a process without a console.
     for variable in ("ProgramFiles", "ProgramFiles(x86)"):
         base = os.environ.get(variable)
-        candidate = Path(base) / "LibreOffice" / "program" / "soffice.exe" if base else None
-        if candidate is not None and candidate.is_file():
-            return str(candidate)
+        if not base:
+            continue
+        program = Path(base) / "LibreOffice" / "program"
+        for name in ("soffice.com", "soffice.exe"):
+            if (program / name).is_file():
+                return str(program / name)
     return None
 
 

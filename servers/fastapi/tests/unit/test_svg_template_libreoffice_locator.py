@@ -9,13 +9,17 @@ from services.svg_templates import source_review
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows install locations only")
 def test_windows_standard_install_is_found_without_path(monkeypatch, tmp_path):
-    executable = tmp_path / "LibreOffice" / "program" / "soffice.exe"
-    executable.parent.mkdir(parents=True)
-    executable.write_bytes(b"")
+    program = tmp_path / "LibreOffice" / "program"
+    program.mkdir(parents=True)
+    (program / "soffice.exe").write_bytes(b"")
+    (program / "soffice.com").write_bytes(b"")
     monkeypatch.setattr(shutil, "which", lambda name: None)
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
-    assert source_review._libreoffice_executable() == str(executable)
+    # The console launcher is preferred over the GUI one.
+    assert source_review._libreoffice_executable() == str(program / "soffice.com")
+    (program / "soffice.com").unlink()
+    assert source_review._libreoffice_executable() == str(program / "soffice.exe")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows install locations only")
