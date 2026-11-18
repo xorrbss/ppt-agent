@@ -116,6 +116,8 @@ def adapt_frame(frame: SvgTemplateFrame, target_canvas: DocumentCanvasMetadata |
             for key in ("width", "height", "rx", "ry", "r", "font-size", "stroke-width", "letter-spacing"):
                 if key in child.attrib:
                     child.set(key, str(float(child.get(key)) * scale))
+            if etree.QName(child).localname == "path" and "d" in child.attrib:
+                child.set("d", _adapt_path_data(child.get("d"), scale, dx, dy))
             if etree.QName(child).localname == "image":
                 child.set("width", str(max(1, round(float(child.get("width"))))))
                 child.set("height", str(max(1, round(float(child.get("height"))))))
@@ -281,6 +283,29 @@ def _fit_header_text(asset, value, size, spacing, region_width):
     while len(value) > 1 and width_of(value, size) > region_width:
         value = value[:-2].rstrip() + "\u2026" if len(value) > 2 else value[:-1]
     return value, size, width_of(value, size)
+
+
+def _adapt_path_data(data, scale, dx, dy):
+    """Scale and move absolute ``M``/``L``/``A``/``Z`` path data (the frame's own preset paths)."""
+    tokens = re.findall(r"[MLAZ]|-?\d+(?:\.\d+)?(?:e-?\d+)?", data)
+    out, index = [], 0
+    while index < len(tokens):
+        command = tokens[index]
+        index += 1
+        if command not in "MLAZ" or len(command) != 1:
+            raise ValueError("svg_template_adaptation_path_unsupported")
+        arity = {"M": 2, "L": 2, "A": 7, "Z": 0}[command]
+        values = [float(value) for value in tokens[index:index + arity]]
+        if len(values) != arity:
+            raise ValueError("svg_template_adaptation_path_unsupported")
+        index += arity
+        if command in "ML":
+            values = [values[0] * scale + dx, values[1] * scale + dy]
+        elif command == "A":
+            values = [values[0] * scale, values[1] * scale, values[2], values[3], values[4],
+                      values[5] * scale + dx, values[6] * scale + dy]
+        out.append(command + " ".join(f"{value:.4f}".rstrip("0").rstrip(".") or "0" for value in values))
+    return " ".join(out)
 
 
 def _element_node(element, frame, values, *, require_dynamic):
