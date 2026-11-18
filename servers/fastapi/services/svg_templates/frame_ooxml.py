@@ -472,6 +472,10 @@ class OoxmlFrameContext:
         local_body = body.find("a:bodyPr", NS)
         unwrapped = local_body is not None and local_body.get("wrap") == "none"
         lines = []
+        # Per line, beyond (runs, align): the gap above it (the previous paragraph's
+        # space after plus this one's space before), the line-box height set by the
+        # paragraph's own line spacing, and the x offset of marL + indent.
+        line_extras = []
         used = set()
         for paragraph in paragraphs:
             ppr = paragraph.find("a:pPr", NS)
@@ -530,16 +534,40 @@ class OoxmlFrameContext:
             if dynamic_key and (len(paragraphs) != 1 or len(runs) != 1):
                 raise ValueError("svg_template_dynamic_rich_text_unsupported")
             layout = context.paragraph_layout(paragraph)
-            if (any(layout.get(k) for k in ("marginLeftEmu", "indentEmu", "spaceBeforePt", "spaceAfterPt",
-                                           "spaceBeforePct", "spaceAfterPct", "lineSpacingPt"))
-                    or layout.get("lineSpacingPct") not in {None, 100.0}):
+            align = layout.get("alignment") or "l"
+            indent_emu = (layout.get("marginLeftEmu") or 0) + (layout.get("indentEmu") or 0)
+            if (layout.get("marginLeftEmu") or layout.get("indentEmu")) and (align != "l" or indent_emu < 0):
+                # Only a left-aligned first line has an unambiguous start.
                 raise ValueError("svg_template_text_spacing_unsupported")
-            lines.append((runs, layout.get("alignment") or "l"))
+            natural = max(run[4] + run[5] for run in runs)
+            line_pt, line_pct = layout.get("lineSpacingPt"), layout.get("lineSpacingPct")
+            box = None
+            if line_pt:
+                box = line_pt * 12700 / self.scale
+            elif line_pct not in {None, 100.0}:
+                box = natural * line_pct / 100
+
+            def gap(points, percent, natural=natural):
+                if points:
+                    return points * 12700 / self.scale
+                return natural * percent / 100 if percent else 0.0
+
+            lines.append((runs, align))
+            line_extras.append({
+                "before": gap(layout.get("spaceBeforePt"), layout.get("spaceBeforePct")),
+                "after": gap(layout.get("spaceAfterPt"), layout.get("spaceAfterPct")),
+                "box": box, "natural": natural, "offset": indent_emu / self.scale if indent_emu else 0.0})
         if not lines:
             raise ValueError("svg_template_text_empty")
-        line_heights = [max(run[4] + run[5] for run in runs) * (line_scale if index else 1)
-                        for index, (runs, _) in enumerate(lines)]
-        total_height = sum(line_heights)
+        # PowerPoint ignores the first paragraph's space before and the last one's space after.
+        gaps = [0.0 if index == 0 else extra["before"] + line_extras[index - 1]["after"]
+                for index, extra in enumerate(line_extras)]
+        line_heights = [(extra["natural"] if extra["box"] is None else extra["box"]) * (line_scale if index else 1)
+                        for index, extra in enumerate(line_extras)]
+        # Line spacing beyond the font's own line height adds its surplus above the baseline.
+        lifts = [0.0 if extra["box"] is None else max(0.0, extra["box"] - extra["natural"])
+                 for extra in line_extras]
+        total_height = sum(line_heights) + sum(gaps)
         available_height = bounds.height - top - bottom
         # A shape-fit box grows to its text in PowerPoint; a taller line box
         # (a substituted face's metrics) is centred on the anchor instead.
@@ -550,15 +578,17 @@ class OoxmlFrameContext:
             raise ValueError("svg_template_text_anchor_unsupported")
         y = bounds.y + top + ({"t": 0, "ctr": .5, "b": 1}[anchor] * (available_height - total_height))
         group = svg_node("g")
-        for (runs, align), height in zip(lines, line_heights, strict=True):
+        for index, ((runs, align), height) in enumerate(zip(lines, line_heights, strict=True)):
+            y += gaps[index]
+            offset = line_extras[index]["offset"]
             width = sum(run[3] for run in runs)
-            available_width = bounds.width - left - right
+            available_width = bounds.width - left - right - offset
             # An unwrapped box never breaks its line: its stored width is only what
             # the last editor measured, and a substituted face may run past it.
             if (width > available_width + .1 and not unwrapped) or align not in {"l", "ctr", "r"}:
                 raise ValueError("svg_template_text_overflow")
-            x = bounds.x + left + {"l": 0, "ctr": .5, "r": 1}[align] * (available_width - width)
-            baseline = y + max(run[4] for run in runs)
+            x = bounds.x + left + offset + {"l": 0, "ctr": .5, "r": 1}[align] * (available_width - width)
+            baseline = y + lifts[index] + max(run[4] for run in runs)
             # One text per line: the runs of a line are tspans of it, so the
             # PPTX export writes one text box with several runs that flow in
             # the viewer's own metrics, instead of one box per run placed at
@@ -584,14 +614,16 @@ class OoxmlFrameContext:
         self.grown_bounds = None
         if unwrapped:
             # The box grows to the text it holds, on the side its alignment lets it run over.
-            overrun = max(sum(run[3] for run in runs) for runs, _ in lines) - (bounds.width - left - right)
+            overrun = max(sum(run[3] for run in runs) + extra["offset"]
+                          for (runs, _), extra in zip(lines, line_extras, strict=True)) - (bounds.width - left - right)
             if overrun > .1:
                 share = {"l": 0, "ctr": .5, "r": 1}[lines[0][1]]
                 bounds = FrameRect(x=bounds.x - overrun * share, y=bounds.y,
                                    width=bounds.width + overrun, height=bounds.height)
                 self.grown_bounds = bounds
-        region = FrameRect(x=bounds.x + left, y=bounds.y + top,
-                           width=max(0, bounds.width - left - right), height=max(0, available_height))
+        region_offset = line_extras[0]["offset"]
+        region = FrameRect(x=bounds.x + left + region_offset, y=bounds.y + top,
+                           width=max(0, bounds.width - left - right - region_offset), height=max(0, available_height))
         return group, tuple(sorted(used)), region, lines[0][1]
 
     def emit(self, shape, part, *, element_id, dynamic_key=None, bounds=None, text_only=False):
