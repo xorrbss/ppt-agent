@@ -201,7 +201,9 @@ def chapter_values(frame: SvgTemplateFrame, chapter: dict | None, *, cover: bool
 def chapter_from_context(context: dict | None) -> dict | None:
     """The chapter a saved page was published with (its template page context)."""
     values = (context or {}).get("dynamic_values") or {}
-    if "chapter_number" in values and "chapter_title" in values:
+    # A page that belongs to no chapter (the cover) was published with empty
+    # chapter fields: that is no chapter, not a chapter with blank values.
+    if values.get("chapter_number") and values.get("chapter_title"):
         return {"number": values["chapter_number"], "title": values["chapter_title"]}
     return None
 
