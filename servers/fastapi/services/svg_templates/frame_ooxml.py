@@ -94,11 +94,38 @@ def shape_id(shape: etree._Element) -> str:
     return marker.get("id", "unknown") if marker is not None else "unknown"
 
 
+FLIP_PRESETS = frozenset({"rect", "roundRect", "ellipse", "line", "straightConnector1", "round2SameRect", "chevron"})
+
+
+def own_flips(shape) -> tuple[bool, bool]:
+    """(flipH, flipV) of the shape's own ``a:xfrm``."""
+    xfrm = shape.find("p:spPr/a:xfrm", NS)
+    if xfrm is None:
+        return False, False
+    return xfrm.get("flipH") in {"1", "true"}, xfrm.get("flipV") in {"1", "true"}
+
+
+def flip_supported(shape) -> bool:
+    """Whether a flip can be drawn as mirrored plain geometry: a text-free preset
+    shape or connector. Pictures and text keep their flip unsupported (no transform
+    attribute exists in the template SVG contract)."""
+    if etree.QName(shape).localname not in {"sp", "cxnSp"} or shape.find(".//a:t", NS) is not None:
+        return False
+    geometry = shape.find("p:spPr/a:prstGeom", NS)
+    return geometry is not None and geometry.get("prst") in FLIP_PRESETS
+
+
 def shape_bounds(shape, typography, part, scale):
     geometry = _geometry(shape, inherited_shapes=typography.placeholder_shape_chain(shape, part_name=part))
     if not all(key in geometry for key in ("x", "y", "cx", "cy")):
         raise ValueError("svg_template_geometry_missing")
-    if (geometry.get("rotationDegrees", 0) or geometry.get("flipH") or geometry.get("flipV")):
+    if geometry.get("rotationDegrees", 0):
+        raise ValueError("svg_template_transform_unsupported")
+    if (geometry.get("flipH") or geometry.get("flipV")) and own_flips(shape) != (
+            bool(geometry.get("flipH")), bool(geometry.get("flipV"))):
+        # A flip inherited from a placeholder is never applied to the shape's own geometry.
+        raise ValueError("svg_template_transform_unsupported")
+    if any(own_flips(shape)) and not flip_supported(shape):
         raise ValueError("svg_template_transform_unsupported")
     return FrameRect(x=geometry["x"] / scale, y=geometry["y"] / scale,
                      width=geometry["cx"] / scale, height=geometry["cy"] / scale)
@@ -123,11 +150,14 @@ def _preset_color(name: str) -> str:
     return f"{red:02X}{green:02X}{blue:02X}"
 
 
-def _xfrm(properties):
+def _xfrm(properties, leaf=None):
+    """The ``a:xfrm`` of a group or of a ``leaf`` shape; rotation is never supported and a
+    flip only for a leaf that ``flip_supported`` can mirror in its geometry."""
     xfrm = properties.find("a:xfrm", NS) if properties is not None else None
     if xfrm is None:
         return None
-    if int(xfrm.get("rot", "0")) or xfrm.get("flipH") in {"1", "true"} or xfrm.get("flipV") in {"1", "true"}:
+    flipped = xfrm.get("flipH") in {"1", "true"} or xfrm.get("flipV") in {"1", "true"}
+    if int(xfrm.get("rot", "0")) or (flipped and (leaf is None or not flip_supported(leaf))):
         raise ValueError("svg_template_transform_unsupported")
     return xfrm
 
@@ -171,7 +201,7 @@ def group_leaves(group, scale: float):
                 walk(child, transform)
                 continue
             try:
-                xfrm = _xfrm(child.find("p:spPr", NS))
+                xfrm = _xfrm(child.find("p:spPr", NS), child)
             except ValueError as error:
                 leaves.append((child, None, str(error)))
                 continue
@@ -215,41 +245,72 @@ def _num(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
 
 
-def preset_path(preset: str, geometry, bounds) -> str:
+def _path_data(commands, bounds, flip_h, flip_v) -> str:
+    """Format local-coordinate commands as absolute path data at ``bounds``; a flip mirrors
+    every point inside the box and reverses each arc's sweep."""
+    x, y, w, h = bounds.x, bounds.y, bounds.width, bounds.height
+    mirrored = flip_h != flip_v
+    parts = []
+    for command, values in commands:
+        if command == "A":
+            radius_x, radius_y, rotation, large, sweep, end_x, end_y = values
+            if flip_h:
+                end_x = w - end_x
+            if flip_v:
+                end_y = h - end_y
+            if mirrored:
+                sweep = 1 - sweep
+            parts.append(f"A{_num(radius_x)} {_num(radius_y)} {rotation} {large} {sweep} {_num(x + end_x)} {_num(y + end_y)}")
+        else:
+            px, py = values
+            if flip_h:
+                px = w - px
+            if flip_v:
+                py = h - py
+            parts.append(f"{command}{_num(x + px)} {_num(y + py)}")
+    return " ".join(parts) + " Z"
+
+
+def preset_path(preset: str, geometry, bounds, *, flip_h: bool = False, flip_v: bool = False) -> str:
     """Path data of a DrawingML preset, per its presetShapeDefinitions formulas.
 
     Absolute ``M``/``L``/``A``/``Z`` only (no transform, gradient or clip), so the
-    template SVG contract holds and the adapter can move and scale it.
+    template SVG contract holds and the adapter can move and scale it. A flip is
+    drawn by mirroring the geometry itself.
     """
-    x, y, w, h = bounds.x, bounds.y, bounds.width, bounds.height
+    w, h = bounds.width, bounds.height
     ss = min(w, h)
     if preset == "chevron":
         a = min(max(0, _adjust(geometry, "adj", 50000)), 100000 * w / ss if ss else 0)
         x1 = ss * a / 100000
         x2 = w - x1
         points = [(0, 0), (x2, 0), (w, h / 2), (x2, h), (0, h), (x1, h / 2)]
-        return "M" + " L".join(f"{_num(x + px)} {_num(y + py)}" for px, py in points) + " Z"
+        commands = [("M" if index == 0 else "L", point) for index, point in enumerate(points)]
+        return _path_data(commands, bounds, flip_h, flip_v)
+    if preset == "ellipse":
+        # Two half-turn arcs; a mirrored ellipse is the same ellipse.
+        commands = [("M", (0, h / 2)), ("A", (w / 2, h / 2, 0, 0, 1, w, h / 2)), ("A", (w / 2, h / 2, 0, 0, 1, 0, h / 2))]
+        return _path_data(commands, bounds, flip_h, flip_v)
     if preset == "round2SameRect":
         top = ss * min(max(0, _adjust(geometry, "adj1", 16667)), 50000) / 100000
         bottom = ss * min(max(0, _adjust(geometry, "adj2", 0)), 50000) / 100000
-        parts = [f"M{_num(x + top)} {_num(y)}", f"L{_num(x + w - top)} {_num(y)}"]
-
-        def arc(radius, end_x, end_y):
-            if radius > 0:
-                parts.append(f"A{_num(radius)} {_num(radius)} 0 0 1 {_num(x + end_x)} {_num(y + end_y)}")
-
-        arc(top, w, top)
-        parts.append(f"L{_num(x + w)} {_num(y + h - bottom)}")
-        arc(bottom, w - bottom, h)
-        parts.append(f"L{_num(x + bottom)} {_num(y + h)}")
-        arc(bottom, 0, h - bottom)
-        parts.append(f"L{_num(x)} {_num(y + top)}")
-        arc(top, top, 0)
-        return " ".join(parts) + " Z"
+        commands = [("M", (top, 0)), ("L", (w - top, 0))]
+        if top > 0:
+            commands.append(("A", (top, top, 0, 0, 1, w, top)))
+        commands.append(("L", (w, h - bottom)))
+        if bottom > 0:
+            commands.append(("A", (bottom, bottom, 0, 0, 1, w - bottom, h)))
+        commands.append(("L", (bottom, h)))
+        if bottom > 0:
+            commands.append(("A", (bottom, bottom, 0, 0, 1, 0, h - bottom)))
+        commands.append(("L", (0, top)))
+        if top > 0:
+            commands.append(("A", (top, top, 0, 0, 1, top, 0)))
+        return _path_data(commands, bounds, flip_h, flip_v)
     raise ValueError("svg_template_primitive_unsupported")
 
 
-PATH_PRESETS = frozenset({"round2SameRect", "chevron"})
+PATH_PRESETS = frozenset({"round2SameRect", "chevron", "ellipse"})
 LINE_PRESETS = frozenset({"line", "straightConnector1"})
 
 
@@ -295,6 +356,8 @@ class OoxmlFrameContext:
             raise ValueError("svg_template_background_unsupported")
         luminance = None
         for child in blip:
+            if etree.QName(child).localname == "extLst":
+                continue  # metadata (useLocalDpi...): no effect on the pixels
             if etree.QName(child).localname != "lum" or luminance is not None or len(child):
                 raise ValueError("svg_template_image_effect_unsupported")
             luminance = (int(child.get("bright", "0")), int(child.get("contrast", "0")))
@@ -644,7 +707,7 @@ class OoxmlFrameContext:
         if kind == "pic":
             crop = _crop_fractions(shape.find("p:blipFill/a:srcRect", NS))
             blip = shape.find("p:blipFill/a:blip", NS)
-            if blip is None or len(blip):
+            if blip is None or any(etree.QName(child).localname != "extLst" for child in blip):
                 raise ValueError("svg_template_image_effect_unsupported")
             relation = _relationship_map(self.package, part).get(blip.get(f"{{{R_NS}}}embed", ""))
             if relation is None or not relation[1].endswith("/image"):
@@ -721,12 +784,16 @@ class OoxmlFrameContext:
                         node.set("ry", str(radius))
                     output_kind = "rect"
                 elif preset in PATH_PRESETS:
-                    node = svg_node("path", d=preset_path(preset, geometry, bounds),
+                    flip_h, flip_v = own_flips(shape)
+                    node = svg_node("path", d=preset_path(preset, geometry, bounds, flip_h=flip_h, flip_v=flip_v),
                                     fill=fill, stroke=stroke, stroke_width=stroke_width)
                     output_kind = "path"
                 else:
-                    node = svg_node("line", x1=bounds.x, y1=bounds.y, x2=bounds.x + bounds.width,
-                                    y2=bounds.y + bounds.height, stroke=stroke, stroke_width=stroke_width)
+                    # A flip swaps the endpoints: flipH runs right to left, flipV bottom to top.
+                    flip_h, flip_v = own_flips(shape)
+                    left, right = (bounds.x + bounds.width, bounds.x) if flip_h else (bounds.x, bounds.x + bounds.width)
+                    top, bottom = (bounds.y + bounds.height, bounds.y) if flip_v else (bounds.y, bounds.y + bounds.height)
+                    node = svg_node("line", x1=left, y1=top, x2=right, y2=bottom, stroke=stroke, stroke_width=stroke_width)
                     output_kind = "line"
             else:
                 raise ValueError("svg_template_primitive_unsupported")

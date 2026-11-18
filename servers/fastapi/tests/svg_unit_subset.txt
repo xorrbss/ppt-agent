@@ -383,6 +383,7 @@ tests/unit/test_svg_template_fallback_body.py
 tests/unit/test_svg_template_feature_pinning.py
 tests/unit/test_svg_template_first_draft.py
 tests/unit/test_svg_template_first_draft_geometry.py
+tests/unit/test_svg_template_flip_ellipse.py
 tests/unit/test_svg_template_frame_presets.py
 tests/unit/test_svg_template_generality.py
 tests/unit/test_svg_template_glyph_frame_fallback.py

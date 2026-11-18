@@ -94,7 +94,7 @@ def test_straight_connector_is_a_line_and_arrowheads_stay_rejected():
 
 def test_other_presets_still_unsupported_and_rect_unchanged():
     with pytest.raises(ValueError, match="svg_template_primitive_unsupported"):
-        _emit(_shape("ellipse"))
+        _emit(_shape("triangle"))
     rect = etree.fromstring(_emit(_shape("rect")).svg)
     assert rect.get("fill") == "#112233" and rect.get("width") == "200.0"
 

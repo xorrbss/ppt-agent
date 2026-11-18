@@ -125,7 +125,12 @@ def adapt_frame(frame: SvgTemplateFrame, target_canvas: DocumentCanvasMetadata |
             node.set("width", str(width))
             node.set("height", str(height))
         elif element.kind == "line" and element.size_policy == "span-between-anchors":
-            node.set("x2", str(adapted_bounds.x + width))
+            if float(node.get("x1")) > float(node.get("x2")):
+                # A flipH line runs right to left: keep its direction.
+                node.set("x1", str(adapted_bounds.x + width))
+                node.set("x2", str(adapted_bounds.x))
+            else:
+                node.set("x2", str(adapted_bounds.x + width))
         text_region = element.text_region
         if text_region is not None:
             text_region = FrameRect(x=text_region.x * scale + dx, y=text_region.y * scale + dy,
