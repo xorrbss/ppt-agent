@@ -96,6 +96,32 @@ OUTLINE_SLIDE_COUNT_SHORT = (
 )
 
 
+OUTLINE_PAGES_EMPTY = (
+    "Failed to generate presentation outlines: some pages came back without any text. Please try again."
+)
+
+
+def empty_outline_pages(outline: PresentationOutlineModel) -> list[int]:
+    """Indexes of outline pages that hold no text at all (only heading marks and blanks).
+
+    A page like ``##`` is not a short or odd page but a collapsed model answer; the template
+    preflight would only notice it later as a page without a title, after the deck was set up.
+    """
+    return [index for index, slide in enumerate(outline.slides)
+            if not re.search(r"[^\W_]", slide.content or "")]
+
+
+def outline_empty_pages_correction(instructions: str | None, empty_pages: list[int], n_slides: int | None) -> str:
+    """Instructions for the one retry of an outline with pages that came back empty."""
+    listed = ", ".join(str(index + 1) for index in empty_pages[:12])
+    more = "" if len(empty_pages) <= 12 else f" and {len(empty_pages) - 12} more"
+    count = f" Return exactly {n_slides} slides." if n_slides else ""
+    note = (f"The previous outline left slide(s) {listed}{more} empty.{count} Give every slide its own heading"
+            " and content taken from the source. Do not write notes or explanations about the requested"
+            " slide count inside a slide.")
+    return f"{instructions}\n\n{note}" if instructions else note
+
+
 class OutlineResponseError(ValueError):
     """The outline model's streamed answer could not become the requested outline.
 

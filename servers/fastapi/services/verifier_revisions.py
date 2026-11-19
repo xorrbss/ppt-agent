@@ -1028,6 +1028,10 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # written from now on are keyed differently; stored receipts, rendered pages and recovery
         # decisions are untouched, so stored decks recover byte-identically.
         "23fc58904c9fac87d3155b3c2a343eaed85fd539b1bbe6747ab73b512c2ffad3": "svg-partial-recovery-code/1",
+        # 2026-11-19 (fourth state): an outline with pages that hold no text at all (only heading marks)
+        # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
+        # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
+        "8a4cf5bbd8eb3a55f84abc68934aa13930a02ec0a529d604753c016e8f1f1e45": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1298,6 +1302,10 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # written from now on are keyed differently; stored receipts, rendered pages and recovery
         # decisions are untouched, so stored decks recover byte-identically.
         "f13cc92be74a4319c94f7204ca75a329bd893ca15eff6476b36e46af3f88df0b": "svg-page-render-code/1",
+        # 2026-11-19 (fourth state): an outline with pages that hold no text at all (only heading marks)
+        # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
+        # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
+        "c7c2b71cba6bf4fd7100ce654d32add0e1674f08771427978848cb17b68adad3": "svg-page-render-code/1",
     }),
 )
 

@@ -377,3 +377,25 @@ Known limits, not fixed here:
 - Ledgers written before this change keep their v1 keys and are not accepted.
 - The rate of retried attempts was inflated by a slow provider during a two-deck parallel run
   (a content brief took 38 minutes against a 607 s limit); that was not investigated.
+
+## 15. Collapsed outline pages (2026-11-19)
+
+Live run `660e3407-...` failed in about three minutes with `svg_template_title_required`:
+the model returned an outline whose first page explained that the requested slide count
+could not hold the source, and whose other eight pages were only `##`. Nothing checked
+the pages until the template preflight found a page without a title, after the deck had
+been set up. This is unrelated to the ledger work above.
+
+`utils/outline_utils.py`: `empty_outline_pages` lists pages with no letter or digit at
+all (a page like `##`, not a short page and not a page with several sub-headings), and
+`outline_empty_pages_correction` builds the second request, naming the empty pages and
+the exact slide count and forbidding notes about the slide count inside a slide.
+`services/presentation_generation_pipeline.py`: after parsing, the first outline attempt
+with empty pages asks once more (the `.outline-retry` slot the page-count and
+unparseable-JSON retries share, so the bootstrap needs no change); a second collapsed
+answer fails the deck at the outline with `OUTLINE_PAGES_EMPTY` (HTTP 400) instead of at
+the template check. The shared parser and the SSE outline endpoint are not changed.
+
+Limit: the three retries share one extra request, so a first answer that is short or not
+JSON and a second that is collapsed is not asked for a third time. The explanation page
+itself (the first page of the failed outline) is not detected; only empty pages are.

@@ -417,3 +417,74 @@ def test_a_call_that_never_reached_the_sdk_leaves_no_failure_request_id(monkeypa
     asyncio.run(scenario())
 
     assert holder["scope"]._failed_receipt_request_ids == []
+
+
+# --- a collapsed outline: pages that are only heading marks -------------------------------------
+
+def _collapsed_outline(count: int = 10) -> str:
+    """What the model returned in live run 660e3407 (2026-11-19): an explanation instead of the first
+    page, then pages that are nothing but ``##``."""
+    slides = [{"content": "## Slide count check\n\nThe source holds 10 sections, so 9 slides cannot cover them."}]
+    slides += [{"content": "##"} for _ in range(count - 1)]
+    return json.dumps({"slides": slides})
+
+
+def test_a_collapsed_outline_is_asked_for_once_more_naming_its_empty_pages(
+    monkeypatch, fake_async_session, ledger,
+):
+    seen, _ = _run_generation(monkeypatch, fake_async_session, ledger, [_collapsed_outline(), 10])
+
+    assert seen["pages"] == 10
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+def test_a_second_collapsed_outline_fails_the_deck_at_the_outline_not_at_the_template_check(
+    monkeypatch, fake_async_session, ledger,
+):
+    failure, _ = _run_generation(
+        monkeypatch, fake_async_session, ledger,
+        [_collapsed_outline(), _collapsed_outline()], expect_outline_failure=True,
+    )
+
+    from utils.outline_utils import OUTLINE_PAGES_EMPTY
+
+    assert failure.status_code == 400
+    assert failure.detail == OUTLINE_PAGES_EMPTY
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+def test_the_retry_after_a_collapsed_outline_names_the_empty_pages(monkeypatch, fake_async_session, ledger):
+    prompts = []
+    original = outlines_module.get_messages
+
+    def spying(*args, **kwargs):
+        messages = original(*args, **kwargs)
+        prompts.append(" ".join(str(getattr(message, "content", "")) for message in messages))
+        return messages
+
+    monkeypatch.setattr(outlines_module, "get_messages", spying)
+    _run_generation(monkeypatch, fake_async_session, ledger, [_collapsed_outline(), 10])
+
+    assert len(prompts) == 2
+    assert "left slide(s) 2, 3, 4, 5, 6, 7, 8, 9, 10 empty" in prompts[1]
+    assert "Return exactly 10 slides" in prompts[1]
+    assert "left slide(s)" not in prompts[0]
+
+
+@pytest.mark.parametrize(("content", "empty"), [
+    ("##", True),
+    ("", True),
+    ("# \n\n- \n- ", True),
+    ("## | * - _", True),
+    ("# \ud55c\uae00 \uc81c\ubaa9", False),
+    ("## 1", False),
+    ("## a\n\n## b", False),
+])
+def test_only_a_page_with_no_text_counts_as_empty(content, empty):
+    from models.presentation_outline_model import PresentationOutlineModel
+    from utils.outline_utils import empty_outline_pages
+
+    outline = PresentationOutlineModel(slides=[{"content": "# Title\n\ntext"}, {"content": content}])
+    assert (empty_outline_pages(outline) == [1]) is empty
