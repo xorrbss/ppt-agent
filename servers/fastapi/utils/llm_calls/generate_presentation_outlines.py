@@ -53,8 +53,12 @@ from utils.schema_utils import prepare_schema_for_validation
 #: name, so the two cannot drift apart.
 OUTLINE_BUDGET_RETRY_SLOT_SUFFIX = ".outline-budget-retry"
 
+#: Semantic-slot suffix of the outline call asked for a second time (a short page count or a
+#: reply that was not valid JSON). The svg checkpoint bootstrap lists it for the same reason.
+OUTLINE_RETRY_SLOT_SUFFIX = ".outline-retry"
+
 #: Detail of the error chunk yielded when the provider's reply was not valid JSON. The pipeline
-#: asks for the outline once more (the ``.outline-retry`` slot, shared with the page-count retry).
+#: asks for the outline once more (the ``OUTLINE_RETRY_SLOT_SUFFIX`` slot, shared with the page-count retry).
 OUTLINE_MALFORMED_JSON_DETAIL = "outline_provider_json_malformed"
 
 
@@ -439,7 +443,7 @@ async def generate_ppt_outline(
     # The pipeline's page-count retry is its own logical call; every call this
     # outline makes inside it carries the same suffix so none reopens the slot
     # the first outline's call already settled in the same usage scope.
-    retry_suffix = ".outline-retry" if is_retry else ""
+    retry_suffix = OUTLINE_RETRY_SLOT_SUFFIX if is_retry else ""
     canvas_id = canvas_budget.canvas_id if canvas_budget is not None else None
     canvas_factor = float(canvas_budget.factor) if canvas_budget is not None else None
 

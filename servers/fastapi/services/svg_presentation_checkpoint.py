@@ -332,13 +332,15 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
     # These are the existing producer slots, independent of prompt/file/UI input.
     # The outline stage may also spend its density expansion (thin slides with
     # a source or brief) and condensation calls, each under its own slot prefix.
-    from utils.llm_calls.generate_presentation_outlines import OUTLINE_BUDGET_RETRY_SLOT_SUFFIX
+    from utils.llm_calls.generate_presentation_outlines import (
+        OUTLINE_BUDGET_RETRY_SLOT_SUFFIX, OUTLINE_RETRY_SLOT_SUFFIX,
+    )
     from utils.llm_calls.outline_density import EXPANSION_SEMANTIC_SLOT_PREFIX
     from utils.llm_calls.outline_density_ceiling import CONDENSE_SEMANTIC_SLOT_PREFIX
 
-    def structured_slots(prefix=None):
+    def structured_slots(prefix=None, suffix=""):
         return [
-            (structured_semantic_slot(validation_attempt=validation, parse_attempt=parse,
+            (structured_semantic_slot(validation_attempt=validation, parse_attempt=parse, suffix=suffix,
                                       **({"prefix": prefix} if prefix else {})) + ".attempt-1",
              validation > 0 or parse > 0)
             for validation in range(2) for parse in range(2)
@@ -348,6 +350,11 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
         "outline": [("stream.primary", False),
                     # The one rewrite of an outline that went over its per-slide budget.
                     (f"stream.primary{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
+                    # The outline asked for a second time (short page count, or a reply that was
+                    # not valid JSON), and that second outline's own budget rewrite and condensation.
+                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}", True),
+                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
+                    *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX, OUTLINE_RETRY_SLOT_SUFFIX),
                     *structured_slots(EXPANSION_SEMANTIC_SLOT_PREFIX),
                     *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX)],
         "content_brief": structured_slots(),

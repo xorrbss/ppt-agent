@@ -28,7 +28,7 @@ from test_authored_checkpoint_service import (
 )
 
 
-def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None):
+def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None):
     slot = slot or ("stream.primary" if stage == "outline" else "structured.initial.attempt-1")
     scope = ProviderUsageScope(job_id=job.id, operation="authored_generation",
         stage=stage, attempt_number=attempt)
@@ -38,7 +38,8 @@ def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None):
     preimage = (f"public-provider-call/v2:{job.workspace_operation_id}:{stage}:-1:{ordinal}:"
                 f"{sha256_hex(key.encode())}")
     scope._receipt_request_ids.append(scope.next_runtime_request_id(slot))
-    retry_class = ("retry" if ("repair" in slot or "budget-retry" in slot) else ("resume" if attempt > 1 else "initial"))
+    is_retry = ("repair" in slot or "budget-retry" in slot) if retry is None else retry
+    retry_class = ("retry" if is_retry else ("resume" if attempt > 1 else "initial"))
     return (
         PublicProviderLogicalCall(admission_id=admission_id, stage=stage, slide_index=-1,
             logical_call_ordinal=ordinal, idempotency_key_hash=sha256_hex(preimage.encode()),
@@ -297,6 +298,37 @@ def test_outline_budget_retry_setup_is_accounted(tmp_path, monkeypatch):
             async with world.maker() as session:
                 admission = await session.get(PublicOperationAdmission, world.admission_id)
                 session.add_all(_setup_pair(world.job, admission.id, "outline", slot=slot))
+                admission.retry_request_count += 1
+                admission.estimated_consumed_microunits += 3
+                admission.actual_consumed_microunits += 2
+                await session.commit()
+            await _enter(world, "preflight")
+            await _enter(world, "initialize")
+            assert len(await _pages(world)) == 10
+        finally:
+            await world.engine.dispose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("suffix", [
+    ".outline-retry",
+    ".outline-retry.outline-budget-retry",
+])
+def test_outline_count_or_json_retry_setup_is_accounted(tmp_path, monkeypatch, suffix):
+    """A short or unparseable outline is asked for once more under ``.outline-retry``.
+
+    That slot is the page-count retry's, and the malformed-JSON retry shares it; the
+    bootstrap must list it, or a deck that used either retry fails with
+    ``svg_checkpoint_missing`` after its outline succeeded.
+    """
+    slot = f"stream.primary{suffix}"
+
+    async def scenario():
+        world = await _world(tmp_path, monkeypatch)
+        try:
+            async with world.maker() as session:
+                admission = await session.get(PublicOperationAdmission, world.admission_id)
+                session.add_all(_setup_pair(world.job, admission.id, "outline", slot=slot, retry=True))
                 admission.retry_request_count += 1
                 admission.estimated_consumed_microunits += 3
                 admission.actual_consumed_microunits += 2
