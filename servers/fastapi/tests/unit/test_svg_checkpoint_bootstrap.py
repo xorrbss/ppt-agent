@@ -28,7 +28,7 @@ from test_authored_checkpoint_service import (
 )
 
 
-def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None):
+def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None, failed=None):
     slot = slot or ("stream.primary" if stage == "outline" else "structured.initial.attempt-1")
     scope = ProviderUsageScope(job_id=job.id, operation="authored_generation",
         stage=stage, attempt_number=attempt)
@@ -40,7 +40,7 @@ def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None):
     scope._receipt_request_ids.append(scope.next_runtime_request_id(slot))
     is_retry = ("repair" in slot or "budget-retry" in slot) if retry is None else retry
     retry_class = ("retry" if is_retry else ("resume" if attempt > 1 else "initial"))
-    return (
+    pair = (
         PublicProviderLogicalCall(admission_id=admission_id, stage=stage, slide_index=-1,
             logical_call_ordinal=ordinal, idempotency_key_hash=sha256_hex(preimage.encode()),
             retry_class=retry_class, provider_id="openai", model_id="test-model",
@@ -51,6 +51,13 @@ def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None):
             retry_class=retry_class, outcome="succeeded", usage_state="reported", request_count=1,
             latency_ms=1, reported_cost_microunits=2, pricing_version="test-v1"),
     )
+    if failed:
+        call, receipt = pair
+        call.outcome = receipt.outcome = "failed"
+        if failed == "unavailable":
+            call.state, call.actual_cost_microunits = "unavailable", None
+            receipt.usage_state, receipt.reported_cost_microunits = "unavailable", None
+    return pair
 
 
 async def _world(tmp_path, monkeypatch, *, stages=("content_brief", "outline"), payload=None):
@@ -373,3 +380,141 @@ def test_staged_preparation_does_not_fabricate_sealed_title_usage(tmp_path, monk
         finally:
             await world.engine.dispose()
     asyncio.run(scenario())
+
+
+# --- a retried attempt: the earlier attempts' setup calls are part of the history -----------------
+
+def _retried_attempt_ledger(job, admission_id, *, failed="unavailable", attempt=2):
+    """The ledger of operation 230d6e9d (2026-11-19), attempt 2 reaching the bootstrap.
+
+    Attempt 1 made a content brief, its timeout retry, and an outline whose reply was not valid
+    JSON (a failed call the provider never reported usage for); attempt 2 repeated the brief and
+    its retry and made the outline that succeeded.
+    """
+    from utils.llm_calls.generate_content_brief import BRIEF_RETRY_SLOT_SUFFIX
+
+    brief = "structured.initial.attempt-1"
+    brief_retry = f"structured.initial{BRIEF_RETRY_SLOT_SUFFIX}.attempt-1"
+    return [
+        _setup_pair(job, admission_id, "content_brief", attempt=1, slot=brief),
+        _setup_pair(job, admission_id, "content_brief", attempt=1, slot=brief_retry, retry=True),
+        _setup_pair(job, admission_id, "outline", attempt=1, slot="stream.primary", failed=failed),
+        _setup_pair(job, admission_id, "content_brief", attempt=attempt, slot=brief),
+        _setup_pair(job, admission_id, "content_brief", attempt=attempt, slot=brief_retry, retry=True),
+        _setup_pair(job, admission_id, "outline", attempt=attempt, slot="stream.primary"),
+    ]
+
+
+async def _retried_world(tmp_path, monkeypatch, *, failed="unavailable", mutate=None):
+    world = await _world(tmp_path, monkeypatch, stages=())
+    async with world.maker() as session:
+        stored = await session.get(PresentationGenerationJob, world.job.id)
+        stored.attempt_number = 2
+        operation = await session.get(WorkspaceOperation, world.operation_id)
+        operation.attempt_number = 2
+        admission = await session.get(PublicOperationAdmission, world.admission_id)
+        pairs = _retried_attempt_ledger(stored, admission.id, failed=failed)
+        session.add_all([item for pair in pairs for item in pair])
+        # Four calls are initial/resume and two are retries; every call estimates 3. The failed
+        # call without usage is booked at its estimate, the others at their reported 2.
+        admission.initial_request_count = 4
+        admission.retry_request_count = 2
+        admission.planned_request_limit = 55
+        admission.estimated_consumed_microunits = 18
+        admission.actual_consumed_microunits = 5 * 2 + (3 if failed == "unavailable" else 2)
+        admission.actual_cost_unavailable_count = 1 if failed == "unavailable" else 0
+        if mutate is not None:
+            await session.flush()
+            await mutate(session, stored, operation, admission, pairs)
+        await session.commit()
+    world.job.attempt_number = 2
+    return world
+
+
+@pytest.mark.parametrize("failed", ["unavailable", "reported"])
+def test_a_retried_attempt_accounts_for_the_earlier_attempts_setup_calls(tmp_path, monkeypatch, failed):
+    async def scenario():
+        world = await _retried_world(tmp_path, monkeypatch, failed=failed)
+        try:
+            # The staged preflight refuses any attempt but the first; the unstaged initializer is
+            # the path a retried attempt takes (see the design document, section 7).
+            await _enter(world, "initialize")
+            assert len(await _pages(world)) == 10
+        finally:
+            await world.engine.dispose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("violation", [
+    "current_attempt_failure", "unavailable_count_low", "unavailable_count_high",
+    "earlier_failure_is_a_success_without_usage", "future_attempt", "earlier_receipt_missing",
+    "unknown_slot", "cost_not_booked_at_estimate", "failed_call_in_page_stage",
+])
+def test_a_retried_attempt_still_rejects_an_unproven_history(tmp_path, monkeypatch, violation):
+    async def mutate(session, job, operation, admission, pairs):
+        failed_call, failed_receipt = pairs[2]
+        current_call, current_receipt = pairs[5]
+        if violation == "current_attempt_failure":
+            current_call.outcome = current_receipt.outcome = "failed"
+            current_call.state, current_call.actual_cost_microunits = "unavailable", None
+            current_receipt.usage_state, current_receipt.reported_cost_microunits = "unavailable", None
+        elif violation == "unavailable_count_low":
+            admission.actual_cost_unavailable_count = 0
+        elif violation == "unavailable_count_high":
+            admission.actual_cost_unavailable_count = 2
+        elif violation == "earlier_failure_is_a_success_without_usage":
+            failed_call.outcome = failed_receipt.outcome = "succeeded"
+        elif violation == "future_attempt":
+            session.add_all(_setup_pair(job, admission.id, "outline", attempt=3, slot="stream.primary"))
+            admission.initial_request_count += 1
+            admission.estimated_consumed_microunits += 3
+            admission.actual_consumed_microunits += 2
+        elif violation == "earlier_receipt_missing":
+            await session.delete(failed_receipt)
+        elif violation == "unknown_slot":
+            session.add_all(_setup_pair(job, admission.id, "outline", attempt=1, slot="stream.unlisted"))
+            admission.initial_request_count += 1
+            admission.estimated_consumed_microunits += 3
+            admission.actual_consumed_microunits += 2
+        elif violation == "cost_not_booked_at_estimate":
+            admission.actual_consumed_microunits -= 3
+        elif violation == "failed_call_in_page_stage":
+            failed_call.slide_index = 0
+
+    async def scenario():
+        world = await _retried_world(tmp_path, monkeypatch, mutate=mutate)
+        try:
+            with pytest.raises((RuntimeError, AuthoredStageError, ValueError)):
+                await _enter(world, "initialize")
+            assert len(await _pages(world)) == 0
+        finally:
+            await world.engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_every_slot_constant_a_setup_producer_exports_is_in_the_verifiers_catalogue():
+    """A producer that adds a slot suffix or prefix must list it for the bootstrap.
+
+    ``stream.primary.outline-retry`` and ``.brief-retry`` were spent by producers and missing from
+    the verifier's list, so decks that used them failed with ``svg_checkpoint_missing``.
+    """
+    import importlib
+    import inspect
+    import re
+
+    producers = [
+        "utils.llm_calls.generate_content_brief",
+        "utils.llm_calls.generate_presentation_outlines",
+        "utils.llm_calls.outline_density",
+        "utils.llm_calls.outline_density_ceiling",
+    ]
+    exported = {
+        f"{module}.{name}"
+        for module in producers
+        for name in vars(importlib.import_module(module))
+        if re.search(r"(_SLOT_SUFFIX|SEMANTIC_SLOT_PREFIX)$", name)
+    }
+    assert exported, "the producers export no slot constants; the pattern is out of date"
+    catalogue_source = inspect.getsource(checkpoints.setup_slot_catalogue)
+    missing = sorted(name for name in exported if name.rsplit(".", 1)[1] not in catalogue_source)
+    assert not missing, f"slot constants missing from setup_slot_catalogue: {missing}"

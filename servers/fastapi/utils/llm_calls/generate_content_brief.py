@@ -15,6 +15,10 @@ from utils.prompt_safety import format_untrusted_source_documents
 from utils.schema_utils import prepare_schema_for_validation
 from utils.structured_call_budget import StructuredProviderCallBudget
 
+#: Semantic-slot suffix of the content brief asked for a second time (after a timeout). The svg
+#: checkpoint bootstrap lists the slots it makes under this name.
+BRIEF_RETRY_SLOT_SUFFIX = ".brief-retry"
+
 
 def _resolve_prompt_language(language: Optional[str]) -> str:
     if language is None:
@@ -157,7 +161,7 @@ async def generate_content_brief(
             # The retry runs inside the caller's content_brief usage scope, so
             # it needs its own semantic slot or it would reopen the terminal
             # provider row the timed-out first attempt left behind.
-            semantic_slot_suffix=".brief-retry" if is_retry else "",
+            semantic_slot_suffix=BRIEF_RETRY_SLOT_SUFFIX if is_retry else "",
             call_budget=call_budget,
             call_timeout_seconds=call_timeout_seconds,
         )

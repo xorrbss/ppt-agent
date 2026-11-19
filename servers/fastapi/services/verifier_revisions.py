@@ -1012,6 +1012,12 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
         # Each is pinned for fresh admissions only; stored decks keep their bytes.
         "843a5b4338d429eacb33f233e59adfd5956387fdf32802174d08654d482ad02c": "svg-partial-recovery-code/1",
+        # 2026-11-19: the setup bootstrap accounts for a retried attempt's earlier setup calls (including a
+        # failed one the provider reported no usage for), the outline asked for a second time retries once
+        # when the reply is not valid JSON, and the outline/brief retry slots are listed. These only decide
+        # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
+        # recovery decision changes, so stored decks recover byte-identically.
+        "65707758c8a67a1c70b8a4ff79efe07998add2d2dea868b457230230eb8c1ff3": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1266,6 +1272,12 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
         # Each is pinned for fresh admissions only; stored decks keep their bytes.
         "458ccbc6a8555aaec89948940b92fe82478f6b2d2e675e31cfd94733445a637d": "svg-page-render-code/1",
+        # 2026-11-19: the setup bootstrap accounts for a retried attempt's earlier setup calls (including a
+        # failed one the provider reported no usage for), the outline asked for a second time retries once
+        # when the reply is not valid JSON, and the outline/brief retry slots are listed. These only decide
+        # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
+        # recovery decision changes, so stored decks recover byte-identically.
+        "10f686a33595a8d427c74056cc5859dd67fb7ab874ee1b4c5fff1f7ec221ac04": "svg-page-render-code/1",
     }),
 )
 

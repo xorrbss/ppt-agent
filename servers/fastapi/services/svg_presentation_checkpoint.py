@@ -291,36 +291,102 @@ async def _collect_pages_or_fail(tasks):
         raise
 
 
-def _verify_setup_accounting(usage, calls, admission):
-    """Reconcile every completed setup receipt with its admitted call and spend."""
+def _verify_setup_accounting(usage, calls, admission, *, earlier=None):
+    """Reconcile every completed setup receipt with its admitted call and spend.
+
+    ``earlier`` holds the ids of calls that an earlier attempt of the same operation made. Such a
+    call may also have failed after the provider received it, with usage reported or not. An
+    unreported failure is booked by the admission at the call's estimated cost and counted in
+    ``actual_cost_unavailable_count`` (see the reconcile update in ``public_operation_admission``);
+    the sums below expect exactly that. Every other call, and every call of the current attempt,
+    must have succeeded with its cost reported.
+    """
+    earlier = earlier or set()
     if len(usage) != len(calls):
         raise RuntimeError("svg_checkpoint_missing")
+    unavailable = 0
     for receipt, call in zip(usage, calls, strict=True):
         if (receipt.stage != call.stage or call.slide_index != -1
                 or call.admission_id != admission.id
-                or receipt.outcome != "succeeded" or receipt.request_count != 1
-                or receipt.usage_state != "reported"
+                or receipt.request_count != 1
                 or receipt.retry_class != call.retry_class
                 or receipt.provider != call.provider_id or receipt.model != call.model_id
-                or call.state != "reported" or call.outcome != "succeeded"
-                or call.reconciled_at is None or call.actual_cost_microunits is None
-                or receipt.reported_cost_microunits != call.actual_cost_microunits):
+                or call.reconciled_at is None):
             raise RuntimeError("svg_checkpoint_missing")
+        reported = (call.state == "reported" and receipt.usage_state == "reported"
+                    and call.actual_cost_microunits is not None
+                    and receipt.reported_cost_microunits == call.actual_cost_microunits)
+        if call.outcome == "succeeded" and receipt.outcome == "succeeded" and reported:
+            continue
+        if call.id not in earlier or call.outcome != "failed" or receipt.outcome != "failed":
+            raise RuntimeError("svg_checkpoint_missing")
+        if reported:
+            continue
+        if not (call.state == "unavailable" and receipt.usage_state == "unavailable"
+                and call.actual_cost_microunits is None and receipt.reported_cost_microunits is None):
+            raise RuntimeError("svg_checkpoint_missing")
+        unavailable += 1
+    actual = sum(call.estimated_cost_microunits if call.actual_cost_microunits is None
+                 else call.actual_cost_microunits for call in calls)
     if (admission.initial_request_count != sum(call.retry_class != "retry" for call in calls)
             or admission.retry_request_count != sum(call.retry_class == "retry" for call in calls)
             or admission.estimated_reserved_microunits != 0
             or admission.actual_reserved_microunits != 0
             or admission.estimated_consumed_microunits != sum(call.estimated_cost_microunits for call in calls)
-            or admission.actual_consumed_microunits != sum(call.actual_cost_microunits for call in calls)
-            or admission.actual_cost_unavailable_count != 0):
+            or admission.actual_consumed_microunits != actual
+            or admission.actual_cost_unavailable_count != unavailable):
         raise RuntimeError("svg_checkpoint_missing")
 
 
+def setup_slot_catalogue():
+    """Every provider slot the deck setup stages may spend, as ``{stage: [(slot, is_retry)]}``.
+
+    The producers own the slot names (each module exports its suffix or prefix constant); this is
+    the one place that lists them for the verifier. ``tests/unit/test_svg_checkpoint_bootstrap.py``
+    fails when a producer exports a slot constant this function does not use.
+    """
+    from utils.llm_calls.generate_content_brief import BRIEF_RETRY_SLOT_SUFFIX
+    from utils.llm_calls.generate_presentation_outlines import (
+        OUTLINE_BUDGET_RETRY_SLOT_SUFFIX, OUTLINE_RETRY_SLOT_SUFFIX,
+    )
+    from utils.llm_calls.outline_density import EXPANSION_SEMANTIC_SLOT_PREFIX
+    from utils.llm_calls.outline_density_ceiling import CONDENSE_SEMANTIC_SLOT_PREFIX
+    from utils.structured_semantic_slots import structured_semantic_slot
+
+    def structured_slots(prefix=None, suffix="", retry=False):
+        return [
+            (structured_semantic_slot(validation_attempt=validation, parse_attempt=parse, suffix=suffix,
+                                      **({"prefix": prefix} if prefix else {})) + ".attempt-1",
+             retry or validation > 0 or parse > 0)
+            for validation in range(2) for parse in range(2)
+        ]
+
+    return {
+        "outline": [("stream.primary", False),
+                    # The one rewrite of an outline that went over its per-slide budget.
+                    (f"stream.primary{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
+                    # The outline asked for a second time (short page count, or a reply that was
+                    # not valid JSON), and that second outline's own budget rewrite and condensation.
+                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}", True),
+                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
+                    # The outline stage may also spend its density expansion (thin slides with a
+                    # source or brief) and condensation calls, each under its own slot prefix.
+                    *structured_slots(EXPANSION_SEMANTIC_SLOT_PREFIX),
+                    *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX),
+                    *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX, OUTLINE_RETRY_SLOT_SUFFIX)],
+        "content_brief": [*structured_slots(), *structured_slots(suffix=BRIEF_RETRY_SLOT_SUFFIX, retry=True)],
+    }
+
+
 def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
-    """Bind ordinary deck setup to this job attempt and its durable admission."""
+    """Bind ordinary deck setup to this operation's attempts and its durable admission.
+
+    A retried attempt repeats the setup stages, so the ledger holds each attempt's calls under that
+    attempt's own keys (``public_logical_call_key`` adds ``.resume-N``). A call must match a
+    catalogued slot of some attempt up to the current one; anything else is refused.
+    """
     from services.provider_usage_instrumentation import ProviderUsageScope
     from services.public_operation_admission_models import _logical_call_ordinal
-    from utils.structured_semantic_slots import structured_semantic_slot
 
     if (operation.retry_of_operation_id is not None
             or job.attempt_number < 1 or job.attempt_number != operation.attempt_number
@@ -330,62 +396,38 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
             or admission.actual_consumed_microunits > admission.actual_cost_limit_microunits):
         raise RuntimeError("svg_checkpoint_missing")
     # These are the existing producer slots, independent of prompt/file/UI input.
-    # The outline stage may also spend its density expansion (thin slides with
-    # a source or brief) and condensation calls, each under its own slot prefix.
-    from utils.llm_calls.generate_presentation_outlines import (
-        OUTLINE_BUDGET_RETRY_SLOT_SUFFIX, OUTLINE_RETRY_SLOT_SUFFIX,
-    )
-    from utils.llm_calls.outline_density import EXPANSION_SEMANTIC_SLOT_PREFIX
-    from utils.llm_calls.outline_density_ceiling import CONDENSE_SEMANTIC_SLOT_PREFIX
-
-    def structured_slots(prefix=None, suffix=""):
-        return [
-            (structured_semantic_slot(validation_attempt=validation, parse_attempt=parse, suffix=suffix,
-                                      **({"prefix": prefix} if prefix else {})) + ".attempt-1",
-             validation > 0 or parse > 0)
-            for validation in range(2) for parse in range(2)
-        ]
-
-    slots = {
-        "outline": [("stream.primary", False),
-                    # The one rewrite of an outline that went over its per-slide budget.
-                    (f"stream.primary{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
-                    # The outline asked for a second time (short page count, or a reply that was
-                    # not valid JSON), and that second outline's own budget rewrite and condensation.
-                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}", True),
-                    (f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}{OUTLINE_BUDGET_RETRY_SLOT_SUFFIX}", True),
-                    *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX, OUTLINE_RETRY_SLOT_SUFFIX),
-                    *structured_slots(EXPANSION_SEMANTIC_SLOT_PREFIX),
-                    *structured_slots(CONDENSE_SEMANTIC_SLOT_PREFIX)],
-        "content_brief": structured_slots(),
-    }
+    catalogue = setup_slot_catalogue()
     expected = {}
-    for stage, stage_slots in slots.items():
-        for slot, is_retry in stage_slots:
-            scope = ProviderUsageScope(job_id=job.id, operation="authored_generation",
-                stage=stage, attempt_number=job.attempt_number)
-            key = scope.public_logical_call_key(slot)
-            ordinal = _logical_call_ordinal(operation_id=operation.id, stage=stage,
-                slide_index=-1, logical_call_ordinal=None, logical_call_key=key)
-            preimage = (f"public-provider-call/v2:{operation.id}:{stage}:-1:{ordinal}:"
-                        f"{sha256_hex(key.encode('utf-8'))}")
-            request_id = scope.next_runtime_request_id(slot)
-            receipt_hash = sha256_hex(f"receipt-v2:{job.id}:{request_id}:provider".encode("utf-8"))
-            retry_class = "retry" if is_retry else ("resume" if job.attempt_number > 1 else "initial")
-            expected[(stage, ordinal, sha256_hex(preimage.encode("utf-8")))] = (receipt_hash, retry_class)
+    for attempt in range(1, job.attempt_number + 1):
+        for stage, stage_slots in catalogue.items():
+            for slot, is_retry in stage_slots:
+                scope = ProviderUsageScope(job_id=job.id, operation="authored_generation",
+                    stage=stage, attempt_number=attempt)
+                key = scope.public_logical_call_key(slot)
+                ordinal = _logical_call_ordinal(operation_id=operation.id, stage=stage,
+                    slide_index=-1, logical_call_ordinal=None, logical_call_key=key)
+                preimage = (f"public-provider-call/v2:{operation.id}:{stage}:-1:{ordinal}:"
+                            f"{sha256_hex(key.encode('utf-8'))}")
+                request_id = scope.next_runtime_request_id(slot)
+                receipt_hash = sha256_hex(f"receipt-v2:{job.id}:{request_id}:provider".encode("utf-8"))
+                retry_class = "retry" if is_retry else ("resume" if attempt > 1 else "initial")
+                expected[(stage, ordinal, sha256_hex(preimage.encode("utf-8")))] = (
+                    receipt_hash, retry_class, attempt)
     receipts = {receipt.receipt_key_hash: receipt for receipt in usage}
-    matched = []
+    matched, earlier = [], set()
     for call in calls:
-        receipt_hash, retry_class = expected.get(
-            (call.stage, call.logical_call_ordinal, call.idempotency_key_hash), (None, None))
+        receipt_hash, retry_class, attempt = expected.get(
+            (call.stage, call.logical_call_ordinal, call.idempotency_key_hash), (None, None, None))
         receipt = receipts.pop(receipt_hash, None)
         if (receipt is None or receipt.job_id != job.id or receipt.operation != "authored_generation"
                 or call.retry_class != retry_class):
             raise RuntimeError("svg_checkpoint_missing")
+        if attempt < job.attempt_number:
+            earlier.add(call.id)
         matched.append(receipt)
     if receipts or len(matched) != len(usage):
         raise RuntimeError("svg_checkpoint_missing")
-    _verify_setup_accounting(matched, calls, admission)
+    _verify_setup_accounting(matched, calls, admission, earlier=earlier)
 
 
 async def _verified_header_title_bootstrap(session, job, roles, usage, operation, admission):
