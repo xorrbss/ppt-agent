@@ -1022,6 +1022,12 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
         # page render or a stored recovery decision changes.
         "9ade9d962a65dc530c4b03f05794a9b965f652c8af333819fcbfe41b7cffab75": "svg-partial-recovery-code/1",
+        # 2026-11-19 (third state): a call that failed or was cancelled after the SDK boundary writes its
+        # receipt under a key built from its own request id (it used a per-scope sequence that repeated
+        # across scopes), and the setup bootstrap accepts cancelled calls like failed ones. Only receipts
+        # written from now on are keyed differently; stored receipts, rendered pages and recovery
+        # decisions are untouched, so stored decks recover byte-identically.
+        "23fc58904c9fac87d3155b3c2a343eaed85fd539b1bbe6747ab73b512c2ffad3": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1286,6 +1292,12 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
         # page render or a stored recovery decision changes.
         "df2a93c302dcf08b747903bf8f24da9ace55f220f15269c22f371103374e3c78": "svg-page-render-code/1",
+        # 2026-11-19 (third state): a call that failed or was cancelled after the SDK boundary writes its
+        # receipt under a key built from its own request id (it used a per-scope sequence that repeated
+        # across scopes), and the setup bootstrap accepts cancelled calls like failed ones. Only receipts
+        # written from now on are keyed differently; stored receipts, rendered pages and recovery
+        # decisions are untouched, so stored decks recover byte-identically.
+        "f13cc92be74a4319c94f7204ca75a329bd893ca15eff6476b36e46af3f88df0b": "svg-page-render-code/1",
     }),
 )
 

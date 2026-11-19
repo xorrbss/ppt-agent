@@ -330,3 +330,50 @@ booked at the estimate. The header-title source accounting keeps the strict
 rule. The test added for this runs the live shape: a failed `stream.primary`
 call and a succeeded `stream.primary.outline-retry` call in attempt 1, with and
 without reported usage.
+
+## 14. Correction after replaying real ledgers (2026-11-19)
+
+Sections 12 and 13 were checked against fixtures built with the test helper, not
+against real rows. Replaying two real ledgers offline (`_verified_outline_bootstrap`
+on the stored rows of operations `230d6e9d-...` and `3d339737-...`) showed both
+were still refused, for reasons the fixtures had assumed away:
+
+1. **Failed and cancelled calls had receipts under another key.** A successful
+   call's receipt key is built from the call's request id (`receipt-v2:{job}:{request id}:provider`).
+   `provider_call_admission` queued that id only on success, so a call that failed or
+   was cancelled after the SDK boundary fell back to a per-scope sequence key
+   (`receipt-v1:{job}:{operation}:{stage}:{attempt}:{slide}:{sequence}:provider`).
+   The verifier only expected the v2 key, so the failed call's receipt was "missing".
+2. **Those v1 keys collide.** The sequence restarts in every usage scope and the
+   pipeline opens a new outline scope per outline attempt, so a failed first call and its
+   failed in-attempt retry (same job attempt, same stage) got the same key and one receipt
+   was lost (`3d339737`: 10 calls, 8 receipts).
+3. **A cancelled call** (the content brief's own timeout cancelling it) was not accepted.
+4. **A call refused before the SDK boundary** (`ProviderSpendFenceRejected`, an attempt that
+   had lost its lease) has a ledger row and no receipt at all.
+
+Decision (owner, 2026-11-19, "option 1"): fix the producer, keep the verifier strict.
+
+- `services/provider_usage_instrumentation.py`: a call that fails or is cancelled after the
+  SDK boundary queues its request id on a separate list
+  (`ProviderUsageScope._failed_receipt_request_ids`); `record_provider_call` takes the receipt
+  key of a non-successful outcome from it (`next_failure_receipt_key_hash`), in the same v2
+  format. The success list is untouched, so a caller that records no failure receipt cannot
+  shift later receipts. A call that never reached the SDK queues nothing.
+- `services/svg_presentation_checkpoint.py`: `cancelled` is accepted like `failed`
+  (an earlier attempt or the same attempt), with the same sums.
+- Tests: the failed first call and failed retry get two distinct keys equal to the
+  verifier's expectation (fails on the previous producer); a refusal before the SDK queues
+  nothing; cancelled calls verify in both positive scenarios.
+
+Known limits, not fixed here:
+
+- **No receipt for a call refused before the SDK boundary.** The ledger still books it at its
+  estimate (`actual_cost_unavailable_count`), but the bootstrap requires one receipt per call,
+  so a deck whose ledger holds such a row is still refused. In the observed ledger it came
+  from an attempt that had lost its lease while a later attempt ran. Fixing it needs a
+  decision: write a zero-request failure receipt for such a call, or let the verifier accept
+  a failed call with no receipt. Not decided.
+- Ledgers written before this change keep their v1 keys and are not accepted.
+- The rate of retried attempts was inflated by a slow provider during a two-deck parallel run
+  (a content brief took 38 minutes against a 607 s limit); that was not investigated.

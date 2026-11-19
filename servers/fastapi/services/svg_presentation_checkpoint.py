@@ -294,7 +294,7 @@ async def _collect_pages_or_fail(tasks):
 def _verify_setup_accounting(usage, calls, admission, *, allow_failed=False):
     """Reconcile every completed setup receipt with its admitted call and spend.
 
-    With ``allow_failed`` a call may also have failed after the provider received it, with usage
+    With ``allow_failed`` a call may also have failed or been cancelled after the provider received it, with usage
     reported or not: an earlier attempt of the operation made it, or the stage asked again inside
     this attempt (an unparseable outline reply, a timed-out brief). An unreported failure is booked
     by the admission at the call's estimated cost and counted in ``actual_cost_unavailable_count``
@@ -318,7 +318,8 @@ def _verify_setup_accounting(usage, calls, admission, *, allow_failed=False):
                     and receipt.reported_cost_microunits == call.actual_cost_microunits)
         if call.outcome == "succeeded" and receipt.outcome == "succeeded" and reported:
             continue
-        if not allow_failed or call.outcome != "failed" or receipt.outcome != "failed":
+        # A cancelled call (the brief's own timeout cancelling it) has the same standing as a failed one.
+        if not allow_failed or call.outcome not in {"failed", "cancelled"} or receipt.outcome != call.outcome:
             raise RuntimeError("svg_checkpoint_missing")
         if reported:
             continue

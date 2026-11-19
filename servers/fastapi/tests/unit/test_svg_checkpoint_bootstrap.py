@@ -53,8 +53,8 @@ def _setup_pair(job, admission_id, stage, *, attempt=1, slot=None, retry=None, f
     )
     if failed:
         call, receipt = pair
-        call.outcome = receipt.outcome = "failed"
-        if failed == "unavailable":
+        call.outcome = receipt.outcome = "cancelled" if failed == "cancelled" else "failed"
+        if failed in {"unavailable", "cancelled"}:
             call.state, call.actual_cost_microunits = "unavailable", None
             receipt.usage_state, receipt.reported_cost_microunits = "unavailable", None
     return pair
@@ -421,8 +421,8 @@ async def _retried_world(tmp_path, monkeypatch, *, failed="unavailable", mutate=
         admission.retry_request_count = 2
         admission.planned_request_limit = 55
         admission.estimated_consumed_microunits = 18
-        admission.actual_consumed_microunits = 5 * 2 + (3 if failed == "unavailable" else 2)
-        admission.actual_cost_unavailable_count = 1 if failed == "unavailable" else 0
+        admission.actual_consumed_microunits = 5 * 2 + (2 if failed == "reported" else 3)
+        admission.actual_cost_unavailable_count = 0 if failed == "reported" else 1
         if mutate is not None:
             await session.flush()
             await mutate(session, stored, operation, admission, pairs)
@@ -431,7 +431,7 @@ async def _retried_world(tmp_path, monkeypatch, *, failed="unavailable", mutate=
     return world
 
 
-@pytest.mark.parametrize("failed", ["unavailable", "reported"])
+@pytest.mark.parametrize("failed", ["unavailable", "reported", "cancelled"])
 def test_a_retried_attempt_accounts_for_the_earlier_attempts_setup_calls(tmp_path, monkeypatch, failed):
     async def scenario():
         world = await _retried_world(tmp_path, monkeypatch, failed=failed)
@@ -487,7 +487,7 @@ def test_a_retried_attempt_still_rejects_an_unproven_history(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failed", ["unavailable", "reported"])
+@pytest.mark.parametrize("failed", ["unavailable", "reported", "cancelled"])
 def test_a_failed_call_the_stage_asked_again_after_in_the_same_attempt_is_accounted(
     tmp_path, monkeypatch, failed,
 ):
@@ -510,8 +510,8 @@ def test_a_failed_call_the_stage_asked_again_after_in_the_same_attempt_is_accoun
                 admission.initial_request_count = 2
                 admission.retry_request_count = 1
                 admission.estimated_consumed_microunits = 9
-                admission.actual_consumed_microunits = 2 + (3 if failed == "unavailable" else 2) + 2
-                admission.actual_cost_unavailable_count = 1 if failed == "unavailable" else 0
+                admission.actual_consumed_microunits = 2 + (2 if failed == "reported" else 3) + 2
+                admission.actual_cost_unavailable_count = 0 if failed == "reported" else 1
                 await session.commit()
             await _enter(world, "preflight")
             await _enter(world, "initialize")

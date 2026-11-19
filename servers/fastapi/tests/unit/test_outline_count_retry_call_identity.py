@@ -327,3 +327,93 @@ def test_replaying_the_retry_slot_is_still_refused(monkeypatch, ledger):
         return refused.value.code
 
     assert asyncio.run(scenario()) == "public_provider_terminal_replay_unsupported"
+
+
+def test_a_failed_call_after_the_sdk_boundary_has_a_receipt_key_of_its_own(monkeypatch, ledger):
+    """Live run 3d339737 (2026-11-19): the receipts of failed outline calls were keyed by a per-scope
+    sequence, so the failed first call and its failed retry (two scopes, the same attempt) collided on
+    one key and the setup bootstrap could not match them to their ledger rows. A failed call's receipt
+    is now keyed by its own request id, exactly like a successful call's."""
+
+    from services.provider_usage_instrumentation import (
+        ProviderUsageScope,
+        provider_usage_scope,
+        public_operation_scope,
+    )
+    from utils.hashing import sha256_hex
+
+    receipts = []
+
+    async def capture(receipt):
+        receipts.append(receipt)
+
+    monkeypatch.setattr("services.provider_usage_receipt_service.record_provider_usage_receipt_detached", capture)
+
+    async def failing_stream(_client, **_kwargs):
+        raise RuntimeError("the provider reply could not be used")
+        yield  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(llm_utils, "_stream_generate_events_unadmitted", failing_stream)
+    job_id, operation_id = uuid.uuid4(), uuid.uuid4()
+    calls = [("", False, "stream.primary"), (".outline-retry", True, "stream.primary.outline-retry")]
+
+    async def scenario():
+        with public_operation_scope(operation_id, attempt_token="attempt-1", fencing_token=1):
+            for suffix, is_retry, _slot in calls:
+                # The pipeline opens a new usage scope for each outline attempt of one job attempt.
+                with provider_usage_scope(job_id=job_id, operation="authored_generation",
+                                          stage="outline", attempt_number=1):
+                    with pytest.raises(RuntimeError):
+                        async for _event in llm_utils.stream_generate_events(
+                            object(), model="test-model", is_retry=is_retry, semantic_slot_suffix=suffix,
+                        ):
+                            pass
+
+    asyncio.run(scenario())
+
+    assert [receipt.outcome for receipt in receipts] == ["failed", "failed"]
+    expected = []
+    for _suffix, _is_retry, slot in calls:
+        scope = ProviderUsageScope(job_id=job_id, operation="authored_generation", stage="outline",
+                                   attempt_number=1)
+        request_id = scope.next_runtime_request_id(slot)
+        expected.append(sha256_hex(f"receipt-v2:{job_id}:{request_id}:provider".encode("utf-8")))
+    assert [receipt.receipt_key_hash for receipt in receipts] == expected
+    assert len(set(expected)) == 2
+
+
+def test_a_call_that_never_reached_the_sdk_leaves_no_failure_request_id(monkeypatch, ledger):
+    """A refusal before the SDK boundary writes no receipt, so it must not queue a request id that
+    a later failed call's receipt would take."""
+
+    from services.provider_usage_instrumentation import (
+        _ACTIVE_SCOPE,
+        provider_usage_scope,
+        public_operation_scope,
+    )
+
+    async def never_called(_client, **_kwargs):
+        raise AssertionError("the SDK must not be reached")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(llm_utils, "_stream_generate_events_unadmitted", never_called)
+
+    async def refuse(_fence):
+        raise PublicAdmissionRejected("public_provider_budget_exhausted")
+
+    monkeypatch.setattr(
+        "services.provider_usage_instrumentation._assert_current_public_operation_fence", refuse)
+    holder = {}
+
+    async def scenario():
+        with public_operation_scope(uuid.uuid4(), attempt_token="attempt-1", fencing_token=1):
+            with provider_usage_scope(job_id=uuid.uuid4(), operation="authored_generation",
+                                      stage="outline", attempt_number=1):
+                holder["scope"] = _ACTIVE_SCOPE.get()
+                with pytest.raises(PublicAdmissionRejected):
+                    async for _event in llm_utils.stream_generate_events(object(), model="test-model"):
+                        pass
+
+    asyncio.run(scenario())
+
+    assert holder["scope"]._failed_receipt_request_ids == []

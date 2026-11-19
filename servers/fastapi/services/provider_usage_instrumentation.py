@@ -110,10 +110,29 @@ class ProviderUsageScope:
         default_factory=dict, init=False, repr=False
     )
     _receipt_request_ids: list[str] = field(default_factory=list, init=False, repr=False)
+    # Request ids of calls that failed or were cancelled after the SDK boundary was reached, in the
+    # order their receipts are written. Kept apart from ``_receipt_request_ids`` so a caller that
+    # records no receipt for a failure cannot shift the receipts of later successful calls.
+    _failed_receipt_request_ids: list[str] = field(default_factory=list, init=False, repr=False)
     _durable_leases: list[object] = field(default_factory=list, init=False, repr=False)
     _public_leases: list[_PublicCallAccounting] = field(
         default_factory=list, init=False, repr=False
     )
+
+    def next_failure_receipt_key_hash(self) -> str:
+        """The key of the receipt of a call that failed or was cancelled after the SDK boundary.
+
+        It is built from the call's own request id, exactly like a successful call's, so each such
+        call has a receipt key of its own that the call's ledger row can be matched to. Without a
+        recorded request id (a failure before the SDK boundary) it falls back to ``next_receipt_key_hash``.
+        """
+        if self._failed_receipt_request_ids:
+            request_id = self._failed_receipt_request_ids.pop(0)
+            key = f"receipt-v2:{self.job_id}:{request_id}:provider"
+            if self.workspace_operation_id is not None:
+                key += f":episode:{self.workspace_operation_id}"
+            return sha256_hex(key.encode("utf-8"))
+        return self.next_receipt_key_hash("provider")
 
     def next_receipt_key_hash(self, outcome: str) -> str:
         # Persist only this digest.  The preimage stays in process memory and is
@@ -632,6 +651,10 @@ async def provider_call_admission(
         yield lease
     except BaseException as error:
         dispatch_stopped = sdk_started_at is not None and _is_pre_sdk_dispatch_freeze(error)
+        if sdk_started_at is not None and not dispatch_stopped:
+            # The call reached the provider: its receipt (written by the caller's failure handler)
+            # takes this call's own key instead of a per-scope sequence that repeats across scopes.
+            scope._failed_receipt_request_ids.append(request_id)
         # Shielded: the settlement must reach the database even when the
         # request that owns this task is cancelled again while it runs (a user
         # closing the outline stream).  Unshielded, that second cancellation
@@ -884,7 +907,11 @@ async def record_provider_call(
             stage=scope.stage,
             provider=provider,
             model=model,
-            receipt_key_hash=scope.next_receipt_key_hash("provider"),
+            receipt_key_hash=(
+                scope.next_receipt_key_hash("provider")
+                if outcome in {"success", "succeeded"}
+                else scope.next_failure_receipt_key_hash()
+            ),
             retry_class=retry_class,
             outcome=outcome,
             latency_ms=max(0, round(float(latency_ms))),
