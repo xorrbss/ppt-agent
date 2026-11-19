@@ -24,7 +24,16 @@ Two things here answer that, and one thing deliberately does not:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+from services.generation_core.quality.source_review_projection import (
+    GLOBAL_SOURCE_PROJECTION_REVISION,
+    GLOBAL_SOURCE_PROJECTION_RULES,
+    LOCAL_SOURCE_PROJECTION_REVISION,
+    LOCAL_SOURCE_PROJECTION_RULES,
+    local_source_review_context,
+)
 
 DESIGN_REVIEW_PROMPT_VERSION = "svg-quality-first-design-review/v1"
 AXIS_REVIEW_PROMPT_VERSION = "svg-quality-first-design-review/v2"
@@ -32,6 +41,54 @@ DESIGN_REVIEW_PROMPT_VERSIONS = frozenset({
     DESIGN_REVIEW_PROMPT_VERSION,
     AXIS_REVIEW_PROMPT_VERSION,
 })
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _log_review_request(messages, design_context):
+    """Record how big each part of one review request is, never its content."""
+
+    import json
+
+    try:
+        system_chars = text_chars = images = image_bytes = 0
+        text_parts = []
+        for message in messages:
+            content = message.content if isinstance(message.content, list) else [message.content]
+            for part in content:
+                if isinstance(part, str):
+                    size = len(part)
+                    kind = "text"
+                else:
+                    kind = type(part).__name__
+                    size = len(getattr(part, "text", None) or "")
+                if kind == "ImageContentPart":
+                    images += 1
+                    image_bytes += len(getattr(part, "data", b"") or b"")
+                elif message.role == "system":
+                    system_chars += size
+                else:
+                    text_chars += size
+                    text_parts.append(size)
+        # Size the source content a LOCAL or GLOBAL request actually carried.
+        design_context = local_source_review_context(design_context)
+        if design_context.get("reviewScope") == "global":
+            design_context = _global_source_context(design_context)
+        # Panel images are counted with the images above.
+        public = {key: value for key, value in design_context.items()
+                  if key not in {"examples", "binding", "priorCandidates", "priorSheet", "_globalPagePanelImages"}}
+        sizes = {key: len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
+                 for key, value in public.items()}
+        top = dict(sorted(sizes.items(), key=lambda item: item[1], reverse=True)[:6])
+        LOGGER.info(
+            "review_request scope=%s system_chars=%d user_text_chars=%d largest_user_text=%d images=%d "
+            "image_bytes=%d examples=%d prior=%d context_top=%s",
+            design_context.get("reviewScope", "full"), system_chars, text_chars,
+            max(text_parts, default=0), images, image_bytes, len(design_context.get("examples", [])),
+            len(design_context.get("priorCandidates", {})), top)
+    except Exception:  # Diagnostics must never change a review.
+        LOGGER.debug("review_request breakdown unavailable", exc_info=True)
 
 
 def is_design_review_version(version):
@@ -298,14 +355,26 @@ def baseline_review_json_schema(*, slide_count, context):
 def _global_source_context(context):
     """Project only known source units for transmission, never server evidence."""
     import json
-    import math
     import re
+    from services.generation_core.quality.source_review_projection import (
+        finite_number as number,
+        global_page_digests,
+        global_preservation,
+        global_visual_intent,
+        known_body_layout as body_layout,
+        known_run_styles as run_styles,
+        known_shape_geometry_binding,
+        native_geometry,
+        project_source_unit,
+    )
 
     pages = context.get("pages")
     summary = context.get("localReviewSummary")
     summary = summary if isinstance(summary, dict) else {}
     focused = context.get("globalScopeRevision") == "rendered-source-deck-flow/v2"
-    lean = focused and context.get("globalWireProjectionRevision") == "source-relations/v3"
+    wire = context.get("globalWireProjectionRevision")
+    # v4 is v3 plus the review projection below; it applies only to a scoped page set.
+    lean = focused and wire in {"source-relations/v3", GLOBAL_SOURCE_PROJECTION_REVISION}
     scoped = (context.get("globalScopeRevision") in {"source-bound-deck-flow/v1", "rendered-source-deck-flow/v2"}
         and isinstance(pages, list) and len(pages) == summary.get("pageCount")
         and summary.get("coverageComplete") is True
@@ -316,43 +385,7 @@ def _global_source_context(context):
             and (page.get("localReview") or {}).get("evaluated") is True
             and set((page.get("localReview") or {}).get("axes", {})) == set(DESIGN_LOCAL_AXES)
             for page in pages))
-
-    def number(value):
-        try:
-            return type(value) in {int, float} and math.isfinite(value)
-        except OverflowError:
-            return False
-
-    def run_styles(styles, runs):
-        required = {"sizePt", "bold", "italic", "color", "fontFamily"}
-        positions = {"sourceParagraphIndex", "sourceRunIndex", "sourceFlatRunIndex", "textStart", "textEnd"}
-        return isinstance(styles, list) and len(styles) == len(runs) and all(
-            isinstance(style, dict) and set(style) == required | positions
-            and (style["sizePt"] is None or number(style["sizePt"]) and style["sizePt"] > 0)
-            and type(style["bold"]) is bool and type(style["italic"]) is bool
-            and (style["color"] is None or isinstance(style["color"], str)
-                 and re.fullmatch(r"#[0-9A-Fa-f]{6}", style["color"]) is not None)
-            and (style["fontFamily"] is None or isinstance(style["fontFamily"], str))
-            and all(type(style[key]) is int and style[key] >= 0 for key in positions - {"sourceRunIndex"})
-            and (style["sourceRunIndex"] is None or type(style["sourceRunIndex"]) is int and style[
-                "sourceRunIndex"] >= 0)
-            and style["textEnd"] >= style["textStart"]
-            for style in styles)
-
-    def body_layout(layout):
-        margins = {"marginLeftEmu", "marginRightEmu", "marginTopEmu", "marginBottomEmu"}
-        optional_numbers = {"rotationDegrees", "fontScalePct", "lineSpaceReductionPct"}
-        return (isinstance(layout, dict)
-            and set(layout) == margins | optional_numbers | {"anchor", "wrap", "vertical", "upright", "autoFit"}
-            and all(type(layout[key]) is int for key in margins)
-            and all(layout[key] is None or number(layout[key]) for key in optional_numbers)
-            and isinstance(layout["anchor"], str) and layout["anchor"] in {"t", "ctr", "b", "just", "dist"}
-            and isinstance(layout["wrap"], str) and layout["wrap"] in {"none", "square"}
-            and isinstance(layout["vertical"], str) and layout["vertical"] in {
-                "horz", "vert", "vert270", "wordArtVert", "eaVert", "mongolianVert", "wordArtVertRtl"}
-            and type(layout["upright"]) is bool
-            and (layout["autoFit"] is None or isinstance(layout["autoFit"], str)
-                 and layout["autoFit"] in {"none", "normal", "shape"}))
+    review_v4 = lean and scoped and wire == GLOBAL_SOURCE_PROJECTION_REVISION
 
     def text_body(body):
         if (not isinstance(body, dict) or not isinstance(body.get("text"), str)
@@ -493,22 +526,6 @@ def _global_source_context(context):
 
         return semantic(body)
 
-    def native_geometry(value):
-        required = {"x", "y", "cx", "cy", "source", "sources"}
-        optional = {"sourceBlockId", "rotationDegrees", "flipH", "flipV"}
-        provenance = {"slide", "layout", "master", "group"}
-        return (isinstance(value, dict) and required <= set(value) <= required | optional
-            and all(type(value[key]) is int for key in ("x", "y", "cx", "cy"))
-            and value["cx"] >= 0 and value["cy"] >= 0
-            and isinstance(value["source"], str) and value["source"] in provenance | {"mixed"}
-            and isinstance(value["sources"], dict)
-            and {"x", "y", "cx", "cy"} <= set(value["sources"]) <= {"x", "y", "cx", "cy", "rotationDegrees",
-                "flipH", "flipV"}
-            and all(isinstance(source, str) and source in provenance for source in value["sources"].values())
-            and ("sourceBlockId" not in value or isinstance(value["sourceBlockId"], str))
-            and ("rotationDegrees" not in value or number(value["rotationDegrees"]))
-            and all(key not in value or type(value[key]) is bool for key in ("flipH", "flipV")))
-
     def preservation_for_global(preservation):
         if (not scoped or not isinstance(preservation, dict)
                 or preservation.get("contract_version") != "svg-source-preservation/v1"
@@ -527,7 +544,9 @@ def _global_source_context(context):
         unknown, counts = [], {}
         for binding in preservation["bindings"]:
             kind = binding.get("kind") if isinstance(binding, dict) else None
-            if (not isinstance(kind, str) or kind not in shapes or set(binding) != shapes[kind]
+            if review_v4 and known_shape_geometry_binding(binding):
+                counts["shape"] = counts.get("shape", 0) + 1
+            elif (not isinstance(kind, str) or kind not in shapes or set(binding) != shapes[kind]
                     or any(type(value) is not (int if key in integers else str)
                            or key in integers and value < 0 for key, value in binding.items())):
                 unknown.append(binding)
@@ -696,6 +715,19 @@ def _global_source_context(context):
     pages = context.get("pages")
     if not isinstance(pages, list):
         return context
+    if review_v4:
+        def review_unit(content):
+            # The LOCAL review projection; an unknown unit keeps the v3 transport.
+            projected = project_source_unit(content)
+            return source_unit(content) if projected is content else projected
+
+        return {**context, "sourceContentProjection": LOCAL_SOURCE_PROJECTION_REVISION, "pages": [
+            global_page_digests({**page, "content": review_unit(page.get("content")),
+             **({"preservation": global_preservation(preservation_for_global(page.get("preservation")))}
+                if "preservation" in page else {}),
+             **({"visualIntent": global_visual_intent(flow_visual_intent(page.get("visualIntent")))}
+                if "visualIntent" in page else {})})
+            if isinstance(page, dict) and "content" in page else page for page in pages]}
     return {**context, "pages": [
         {**page, "content": source_unit(page.get("content")),
          **({"preservation": preservation_for_global(page.get("preservation"))}
@@ -832,7 +864,7 @@ def _baseline_review_messages(sheet, *, slide_count, pngs, context):
                 'binding. SourceEvidenceIntentional still requires '
             "concrete shared source relations on every member; never infer intentionality from appearance alone."
         )
-        if context.get("globalWireProjectionRevision") == "source-relations/v3":
+        if context.get("globalWireProjectionRevision") in {"source-relations/v3", GLOBAL_SOURCE_PROJECTION_REVISION}:
             system += (" Source body evidence blocks and repeated neighbor descriptions are omitted only after local "
                 "full-source checks. Their counts are not intentionality evidence. Use actual renderedText, exact "
                 "table cells matrices and retained merge/connector/image/source relations. Paragraph text order is "
@@ -859,6 +891,13 @@ def _baseline_review_messages(sheet, *, slide_count, pngs, context):
         # Project after public(): source IDs and unknown semantic keys inside
         # the formerly opaque source JSON must not be stripped recursively.
         transmitted = _global_source_context(transmitted)
+        if "sourceContentProjection" in transmitted:
+            system += GLOBAL_SOURCE_PROJECTION_RULES
+    else:
+        # Likewise after public(); raw contents still bind every review digest.
+        transmitted = local_source_review_context(transmitted)
+        if "sourceContentProjection" in transmitted:
+            system += LOCAL_SOURCE_PROJECTION_RULES
     parts = [TextContentPart(text=json.dumps(transmitted, ensure_ascii=False, separators=(",", ":")))]
     for example in context.get("examples", []):
         validate_raster_data_url(example["data_url"])
@@ -1201,6 +1240,11 @@ def _design_review_messages(*, slide_count: int, pngs, design_context,
                    "that a repeated family improved.")
     public_context = {key: value for key, value in design_context.items()
                       if key not in {"examples", "binding", "priorCandidates"}}
+    if local_only:
+        # An edited review's embedded local part keeps its existing transport.
+        public_context = local_source_review_context(public_context)
+        if "sourceContentProjection" in public_context:
+            system += LOCAL_SOURCE_PROJECTION_RULES
     parts = [TextContentPart(text="Chosen design and source context: " +
                             json.dumps(public_context, ensure_ascii=False, separators=(",", ":")))]
     for example in design_context.get("examples", []):
@@ -1399,7 +1443,8 @@ def _global_review_messages(sheet, *, pngs, design_context):
                 'Intentionality still requires concrete source relations '
             "and comparisonBasis on every group member."
         )
-        if design_context.get("globalWireProjectionRevision") == "source-relations/v3":
+        if design_context.get("globalWireProjectionRevision") in {"source-relations/v3",
+                                                                   GLOBAL_SOURCE_PROJECTION_REVISION}:
             system += (" Known source body evidence copies, duplicate neighbor descriptions and local font/LF "
                 "diagnostics are omitted. Body counts never prove intentionality. Exact table cells matrices, "
                 "paragraph text order when needed and all semantic relations remain authoritative review inputs.")
@@ -1407,6 +1452,8 @@ def _global_review_messages(sheet, *, pngs, design_context):
                if key not in {"examples", "binding", "priorCandidates", "priorSheet"}}
     if design_context.get("reviewScope") == "global":
         context = _global_source_context(context)
+        if "sourceContentProjection" in context:
+            system += GLOBAL_SOURCE_PROJECTION_RULES
     parts = [TextContentPart(text=json.dumps(context, ensure_ascii=False, separators=(",", ":"))),
              ImageContentPart(data=sheet, mime_type="image/jpeg")]
     for index in design_context.get("representativeIndices", []):
@@ -1427,12 +1474,15 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
 
     if design_context is not None:
         if baseline_review_active(design_context):
-            return _baseline_review_messages(sheet, slide_count=slide_count, pngs=pngs, context=design_context)
-        if design_context.get("reviewScope") == "edited":
-            return _edited_review_messages(sheet, pngs=pngs, design_context=design_context)
-        if design_context.get("reviewScope") == "global":
-            return _global_review_messages(sheet, pngs=pngs, design_context=design_context)
-        return _design_review_messages(slide_count=slide_count, pngs=pngs, design_context=design_context)
+            messages = _baseline_review_messages(sheet, slide_count=slide_count, pngs=pngs, context=design_context)
+        elif design_context.get("reviewScope") == "edited":
+            messages = _edited_review_messages(sheet, pngs=pngs, design_context=design_context)
+        elif design_context.get("reviewScope") == "global":
+            messages = _global_review_messages(sheet, pngs=pngs, design_context=design_context)
+        else:
+            messages = _design_review_messages(slide_count=slide_count, pngs=pngs, design_context=design_context)
+        _log_review_request(messages, design_context)
+        return messages
     from llmai.shared import (
         ImageContentPart,
         SystemMessage,

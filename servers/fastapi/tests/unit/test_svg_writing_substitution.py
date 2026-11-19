@@ -244,3 +244,13 @@ def test_required_literal_reaches_renderer_unchanged_without_correction(monkeypa
     assert renderer.await_args.kwargs["required_text"] == ["설계·개발"]
     assert "local_substitution" not in page[0]["quality"]["writing_policy"]
     assert page[0]["quality"]["writing_policy"]["protected_symbol_counts"] == {"middle_dot": 1}
+
+
+def test_source_binding_lines_stay_protected_when_a_node_holds_one_trimmed_line():
+    from services.ppt_writing_visible import assess_visible_nodes, literal_source_values
+
+    block = 'def main():\n    pass\nif __name__ == "__main__":\n'
+    values = literal_source_values(bindings=({"kind": "text", "text": block},))
+    line = 'if __name__ == "__main__":'
+    assert assess_visible_nodes([line], source_values=values)["hard_violation_counts"] == {}
+    assert assess_visible_nodes([line], source_values=())["hard_violation_counts"] == {"markdown_emphasis": 4}

@@ -122,6 +122,27 @@ describe("<TextProvider />", () => {
     cy.contains('button[role="combobox"]', "gpt-4.1").should("be.visible");
   });
 
+  it("lets the user pick the OpenAI reasoning effort once a model is chosen", () => {
+    const onChangeSpy = cy.spy().as("onInputChange");
+    apiMocks.setupPostIntercept(
+      "**/api/v1/ppt/openai/models/available",
+      ["gpt-6.1-sol"] as unknown as Record<string, any>,
+      "openaiModels"
+    );
+
+    mountProvider({ LLM: "openai", OPENAI_API_KEY: "sk-test-key" }, onChangeSpy);
+    cy.get("#openai-reasoning-effort").should("not.exist");
+
+    cy.contains("button", "모델 확인").click();
+    cy.wait("@openaiModels");
+
+    // An unset effort is shown as the server default.
+    cy.get("#openai-reasoning-effort").should("have.value", "medium");
+    cy.get("#openai-reasoning-effort").select("high");
+    cy.get("@onInputChange").should("have.been.calledWith", "high", "OPENAI_REASONING_EFFORT");
+    cy.get("#openai-reasoning-effort").should("have.value", "high");
+  });
+
   it("invalidates discovered models when a URL credential changes", () => {
     const onChangeSpy = cy.spy().as("onInputChange");
     apiMocks.setupPostIntercept(

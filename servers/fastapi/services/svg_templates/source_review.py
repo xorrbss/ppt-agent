@@ -226,7 +226,21 @@ _LIBREOFFICE_TIMEOUT_SECONDS = 120
 
 def _libreoffice_executable():
     import shutil
-    return shutil.which("soffice") or shutil.which("libreoffice")
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found or os.name != "nt":
+        return found
+    # The Windows installer does not add LibreOffice to PATH. ``soffice.com`` is
+    # the console launcher: ``soffice.exe`` is a GUI-subsystem program that never
+    # returns when its output is piped from a process without a console.
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable)
+        if not base:
+            continue
+        program = Path(base) / "LibreOffice" / "program"
+        for name in ("soffice.com", "soffice.exe"):
+            if (program / name).is_file():
+                return str(program / name)
+    return None
 
 
 def source_preview_renderer() -> str | None:

@@ -4,6 +4,7 @@ tests/unit/test_artifact_style_builder.py
 tests/unit/test_author_anthropic_reasoning.py
 tests/unit/test_author_canvas_shape.py
 tests/unit/test_author_prompt_cache_and_hoist.py
+tests/unit/test_author_request_size_log.py
 tests/unit/test_author_slide_brief.py
 tests/unit/test_author_slide_output_token_limit.py
 tests/unit/test_author_slide_svg_asset_offer.py
@@ -164,6 +165,7 @@ tests/unit/test_icon_families.py
 tests/unit/test_icon_weights.py
 tests/unit/test_infographic_canvas_contracts.py
 tests/unit/test_internal_auth_headers.py
+tests/unit/test_openai_authoring_reasoning_effort.py
 tests/unit/test_osb_retained_native_scene.py
 tests/unit/test_outline_canvas_budget.py
 tests/unit/test_outline_canvas_budget_wiring.py
@@ -233,6 +235,7 @@ tests/unit/test_source_image_registry.py
 tests/unit/test_stream_receipt_retry_class.py
 tests/unit/test_svg_attempt_cause.py
 tests/unit/test_svg_attempt_observability.py
+tests/unit/test_svg_author_input_dedup.py
 tests/unit/test_svg_author_layered_rules.py
 tests/unit/test_svg_author_prompt_cache.py
 tests/unit/test_svg_author_timeout_recovery.py
@@ -281,6 +284,7 @@ tests/unit/test_svg_flagged_deck_lifecycle_export.py
 tests/unit/test_svg_generation_admission.py
 tests/unit/test_svg_generation_session.py
 tests/unit/test_svg_generation_timing_receipt.py
+tests/unit/test_svg_global_source_review_projection.py
 tests/unit/test_svg_header_capacity_policy.py
 tests/unit/test_svg_header_design_parallel_offer.py
 tests/unit/test_svg_header_flow_body_defects.py
@@ -290,6 +294,7 @@ tests/unit/test_svg_icon_ink_binding.py
 tests/unit/test_svg_icon_use_policy.py
 tests/unit/test_svg_image_pipeline.py
 tests/unit/test_svg_live4_subset_review_replay.py
+tests/unit/test_svg_local_source_review_projection.py
 tests/unit/test_svg_native_chart_guidance_v4.py
 tests/unit/test_svg_native_chart_integrity_admission.py
 tests/unit/test_svg_native_chart_label_rules_v5.py
@@ -307,6 +312,7 @@ tests/unit/test_svg_native_objects_export_scene.py
 tests/unit/test_svg_native_output_mode_migration.py
 tests/unit/test_svg_native_publish.py
 tests/unit/test_svg_native_template_tables.py
+tests/unit/test_svg_objective_rewrite_trigger.py
 tests/unit/test_svg_output_view.py
 tests/unit/test_svg_overload_cooldown.py
 tests/unit/test_svg_page_error_class.py
@@ -377,21 +383,27 @@ tests/unit/test_svg_template_fallback_body.py
 tests/unit/test_svg_template_feature_pinning.py
 tests/unit/test_svg_template_first_draft.py
 tests/unit/test_svg_template_first_draft_geometry.py
+tests/unit/test_svg_template_flip_ellipse.py
+tests/unit/test_svg_template_frame_presets.py
 tests/unit/test_svg_template_generality.py
 tests/unit/test_svg_template_glyph_frame_fallback.py
 tests/unit/test_svg_template_header_slots.py
+tests/unit/test_svg_template_image_budget.py
+tests/unit/test_svg_template_libreoffice_locator.py
 tests/unit/test_svg_template_linux_preview.py
 tests/unit/test_svg_template_native_fixed_text.py
 tests/unit/test_svg_template_outline_sections.py
 tests/unit/test_svg_template_picture_assets.py
 tests/unit/test_svg_template_picture_policy.py
 tests/unit/test_svg_template_raster_preservation.py
+tests/unit/test_svg_template_raster_processing.py
 tests/unit/test_svg_template_real_deck_registration.py
 tests/unit/test_svg_template_review_cause_and_preview.py
 tests/unit/test_svg_template_rules.py
 tests/unit/test_svg_template_selection_material.py
 tests/unit/test_svg_template_source_pdf_cleanup.py
 tests/unit/test_svg_template_step_pictures.py
+tests/unit/test_svg_template_text_spacing.py
 tests/unit/test_svg_template_visual_guidance.py
 tests/unit/test_svg_terminal_policy_flow.py
 tests/unit/test_svg_terminal_rescue.py

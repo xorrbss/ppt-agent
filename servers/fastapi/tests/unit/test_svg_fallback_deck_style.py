@@ -283,3 +283,41 @@ def test_source_fallback_ink_and_table_cells_follow_the_page_background(backgrou
     assert pairs and len(pairs) >= 5
     for text, fill in pairs:
         assert _contrast(text, fill) >= 4.5, (text, fill)
+
+
+def _titled_manifest():
+    from test_svg_source_layout import SourceContentManifest, digest_json
+
+    blocks = [("title", "text", {"text": "네트워크 구성"}), ("text", "text", {"text": "본문 한 줄"})]
+    packed = [dict(sourceBlockId=f"p0:{i}", kind=kind, semanticRole=role, order=i, payload=payload,
+                   contentDigest=digest_json(payload)) for i, (role, kind, payload) in enumerate(blocks)]
+    manifest = SourceContentManifest(manifest_id="m", owner_id="owner", reference_snapshot_id="snap",
+        source_digest="sha256:input", manifest_digest="pending",
+        object_inventory=dict(discoveredObjectCount=0, classifiedObjectCount=0, contentBearingObjectCount=0),
+        inventory_objects=(), units=[dict(sourceUnitId="p0", sourceIndex=0, blocks=packed)],
+        counts=dict(sourceUnits=1, textBlocks=2, tableCells=0, chartValues=0, uniqueImages=0, imageOccurrences=0))
+    payload = manifest.model_dump(mode="json", by_alias=True)
+    payload.pop("manifestDigest")
+    return manifest.model_copy(update={"manifest_digest": digest_json(payload)})
+
+
+def test_source_fallback_draws_the_declared_header_band_with_the_page_title():
+    from services.generation_core.drivers.svg.source_fallback import source_fallback_page
+    from services.svg_source_layout import verify_source_receipt
+
+    manifest = _titled_manifest()
+    chrome = {"header_style": "tab-band", "header_fill": "#1859FB"}
+    base = {"digest": "sha256:style", "source_authoring_contract": {"version": "svg-source-whole-page/v1"}}
+    framed = {**base, "source_template": {"tokens": {"background": "#FFFFFF"}, "chrome": chrome}}
+    svg, receipt = source_fallback_page(manifest, 0, framed, image_slots={}, width=1280, height=720,
+                                        minimum_font_px=12)
+    assert verify_source_receipt(svg, receipt, manifest, 0)
+    band = [node for node in _nodes(svg, "rect") if node.get("fill") == "#1859FB"]
+    assert len(band) == 1 and band[0].get("y") == "0" and band[0].get("width") == "1280"
+    title = next(node for node in _nodes(svg, "text") if "네트워크" in "".join(node.itertext()))
+    body = next(node for node in _nodes(svg, "text") if "본문" in "".join(node.itertext()))
+    assert title.get("fill") == "#FFFFFF" and float(title.get("y")) < float(band[0].get("height"))
+    assert float(body.get("y")) > float(band[0].get("height"))
+    plain = {**base, "source_template": {"tokens": {"background": "#FFFFFF"}}}
+    svg, _ = source_fallback_page(manifest, 0, plain, image_slots={}, width=1280, height=720, minimum_font_px=12)
+    assert not [node for node in _nodes(svg, "rect") if node.get("fill") == "#1859FB"]

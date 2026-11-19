@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from typing import Optional
 
@@ -51,6 +52,26 @@ from utils.schema_utils import prepare_schema_for_validation
 #: checkpoint bootstrap lists every provider slot the outline stage may spend and imports this
 #: name, so the two cannot drift apart.
 OUTLINE_BUDGET_RETRY_SLOT_SUFFIX = ".outline-budget-retry"
+
+#: Semantic-slot suffix of the outline call asked for a second time (a short page count or a
+#: reply that was not valid JSON). The svg checkpoint bootstrap lists it for the same reason.
+OUTLINE_RETRY_SLOT_SUFFIX = ".outline-retry"
+
+#: Detail of the error chunk yielded when the provider's reply was not valid JSON. The pipeline
+#: asks for the outline once more (the ``OUTLINE_RETRY_SLOT_SUFFIX`` slot, shared with the page-count retry).
+OUTLINE_MALFORMED_JSON_DETAIL = "outline_provider_json_malformed"
+
+
+def is_malformed_provider_json(error: BaseException) -> bool:
+    """True when ``error`` or anything it was raised from is a JSON parse failure."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, json.JSONDecodeError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _canvas_verbosity_key(verbosity: Optional[str]) -> str:
@@ -422,7 +443,7 @@ async def generate_ppt_outline(
     # The pipeline's page-count retry is its own logical call; every call this
     # outline makes inside it carries the same suffix so none reopens the slot
     # the first outline's call already settled in the same usage scope.
-    retry_suffix = ".outline-retry" if is_retry else ""
+    retry_suffix = OUTLINE_RETRY_SLOT_SUFFIX if is_retry else ""
     canvas_id = canvas_budget.canvas_id if canvas_budget is not None else None
     canvas_factor = float(canvas_budget.factor) if canvas_budget is not None else None
 
@@ -577,6 +598,11 @@ async def generate_ppt_outline(
     except Exception as e:
         handled = handle_llm_client_exceptions(e)
         if isinstance(handled, HTTPException):
+            if is_malformed_provider_json(e):
+                # The provider's reply did not parse. Callers may ask once more
+                # (their own retry slot); any other provider error stays as is.
+                yield HTTPException(status_code=handled.status_code, detail=OUTLINE_MALFORMED_JSON_DETAIL)
+                return
             yield handled
             return
         # Public admission/control failures intentionally keep their stable

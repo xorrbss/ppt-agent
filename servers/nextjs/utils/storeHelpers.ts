@@ -287,10 +287,20 @@ export const handleSaveLLMConfig = async (llmConfig: LLMConfig) => {
     throw new Error(validationError);
   }
 
-  await fetch("/api/user-config", {
+  const response = await fetch("/api/user-config", {
     method: "POST",
     body: JSON.stringify(normalizedConfig),
   });
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const body = await response.json();
+      detail = String(body?.detail || body?.error || "");
+    } catch {
+      // The body is only a hint for the message.
+    }
+    throw new Error(detail || `Saving the settings failed (${response.status}).`);
+  }
 
   store.dispatch(setLLMConfig(normalizedConfig));
 };

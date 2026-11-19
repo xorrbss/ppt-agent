@@ -81,6 +81,11 @@ def test_every_page_gets_its_chapter_and_a_saved_page_keeps_it(tmp_path):
         chapters.chapter_values(frame, None)
     assert chapters.chapter_from_context({"dynamic_values": values}) == {"number": "Ⅱ", "title": "수행 방안"}
     assert chapters.chapter_from_context({"dynamic_values": {"title": "x"}}) is None
+    # A cover published with empty chapter fields has no chapter on refresh either.
+    cover = chapters.chapter_values(frame, None, cover=True)
+    saved = chapters.chapter_from_context({"dynamic_values": cover})
+    assert saved is None
+    assert chapters.chapter_values(frame, saved, cover=True) == cover
 
 
 def test_a_chapter_name_that_does_not_fit_the_tab_is_reported(tmp_path):

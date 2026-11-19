@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import colorsys
+import math
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -25,6 +26,99 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_777_216
 
 
+def _crop_fractions(rect) -> tuple[int, int, int, int] | None:
+    """``a:srcRect`` as (l, t, r, b) in 1/1000 percent, or None when it crops nothing."""
+    if rect is None:
+        return None
+    values = tuple(int(rect.get(side, "0")) for side in ("l", "t", "r", "b"))
+    if not any(values):
+        return None
+    # A negative value pads the picture; the raster contract cannot draw padding.
+    if any(value < 0 for value in values) or values[0] + values[2] >= 100000 or values[1] + values[3] >= 100000:
+        raise ValueError("svg_template_image_crop_unsupported")
+    return values
+
+
+def _encode_raster(image, image_format: str) -> bytes:
+    """Fixed encoder settings, so processed bytes (and their digest) are reproducible."""
+    output = BytesIO()
+    if image_format == "PNG":
+        image.save(output, format="PNG", optimize=False, compress_level=9)
+    else:
+        if image.mode not in {"RGB", "L"}:
+            image = image.convert("RGB")
+        image.save(output, format="JPEG", quality=95, subsampling=0, optimize=False, progressive=False)
+    return output.getvalue()
+
+
+#: Encoded bytes one frame image may keep. A frame's images travel inline in the
+#: furniture attestation of every page, and the export bundle bounds that
+#: attestation (1 MiB, base64 included): a larger image is re-encoded smaller here,
+#: once, at registration, instead of failing the export of every deck.
+EMBEDDED_IMAGE_BUDGET_BYTES = 512 * 1024
+
+
+def fit_raster_budget(content: bytes, media_type: str) -> tuple[bytes, str]:
+    """``(bytes, media_type)`` of at most ``EMBEDDED_IMAGE_BUDGET_BYTES``.
+
+    Within budget the stored bytes are returned unchanged. Otherwise the raster is
+    re-encoded with fixed settings (an opaque PNG becomes a JPEG; a PNG with
+    alpha keeps its format), lowering the quality and then the size in fixed steps
+    with the aspect ratio kept, so the same input always gives the same bytes."""
+    if len(content) <= EMBEDDED_IMAGE_BUDGET_BYTES:
+        return content, media_type
+    with Image.open(BytesIO(content)) as source:
+        image = source.copy()
+    has_alpha = "A" in image.getbands() or "transparency" in image.info
+    as_png = media_type == "image/png" and has_alpha
+    if not as_png and image.mode not in {"RGB", "L"}:
+        image = image.convert("RGB")
+    for scale in (1.0, .85, .7, .55, .4, .3, .2):
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        scaled = image if scale == 1.0 else image.resize(size, Image.LANCZOS)
+        qualities = (None,) if as_png else (88, 80, 72)
+        for quality in qualities:
+            output = BytesIO()
+            if as_png:
+                scaled.save(output, format="PNG", optimize=False, compress_level=9)
+            else:
+                scaled.save(output, format="JPEG", quality=quality, subsampling=2, optimize=False,
+                            progressive=False)
+            if output.tell() <= EMBEDDED_IMAGE_BUDGET_BYTES:
+                return output.getvalue(), "image/png" if as_png else "image/jpeg"
+    raise ValueError("svg_template_image_bytes_exceeded")
+
+
+def _luminance_table(bright: int, contrast: int) -> list[int]:
+    """``a:lum`` as a 256-entry table: contrast about mid grey, then brightness."""
+    gain, shift = 1 + contrast / 100000, bright / 100000
+    return [min(255, max(0, round(((index / 255 - .5) * gain + .5 + shift) * 255))) for index in range(256)]
+
+
+def process_raster(content: bytes, *, crop=None, luminance=None) -> bytes:
+    """Crop (``crop`` from ``_crop_fractions``) and adjust (``luminance`` = (bright, contrast))
+    PNG/JPEG bytes; the result keeps the source format."""
+    with Image.open(BytesIO(content)) as source:
+        image_format = source.format
+        image = source.copy()
+    if crop is not None:
+        left, top, right, bottom = crop
+        box = (round(image.width * left / 100000), round(image.height * top / 100000),
+               image.width - round(image.width * right / 100000), image.height - round(image.height * bottom / 100000))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise ValueError("svg_template_image_crop_unsupported")
+        image = image.crop(box)
+    if luminance is not None and any(luminance):
+        table = _luminance_table(*luminance)
+        if image.mode not in {"RGB", "RGBA", "L", "LA"}:
+            image = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+        bands = image.split()
+        colour_bands = bands[:-1] if image.mode in {"RGBA", "LA"} else bands
+        adjusted = [band.point(table) for band in colour_bands] + list(bands[len(colour_bands):])
+        image = Image.merge(image.mode, adjusted)
+    return _encode_raster(image, image_format)
+
+
 def svg_node(name: str, **attributes) -> etree._Element:
     return etree.Element(f"{{{SVG_NS}}}{name}", nsmap={None: SVG_NS},
                          attrib={key.replace("_", "-"): str(value) for key, value in attributes.items()})
@@ -39,11 +133,38 @@ def shape_id(shape: etree._Element) -> str:
     return marker.get("id", "unknown") if marker is not None else "unknown"
 
 
+FLIP_PRESETS = frozenset({"rect", "roundRect", "ellipse", "line", "straightConnector1", "round2SameRect", "chevron"})
+
+
+def own_flips(shape) -> tuple[bool, bool]:
+    """(flipH, flipV) of the shape's own ``a:xfrm``."""
+    xfrm = shape.find("p:spPr/a:xfrm", NS)
+    if xfrm is None:
+        return False, False
+    return xfrm.get("flipH") in {"1", "true"}, xfrm.get("flipV") in {"1", "true"}
+
+
+def flip_supported(shape) -> bool:
+    """Whether a flip can be drawn as mirrored plain geometry: a text-free preset
+    shape or connector. Pictures and text keep their flip unsupported (no transform
+    attribute exists in the template SVG contract)."""
+    if etree.QName(shape).localname not in {"sp", "cxnSp"} or shape.find(".//a:t", NS) is not None:
+        return False
+    geometry = shape.find("p:spPr/a:prstGeom", NS)
+    return geometry is not None and geometry.get("prst") in FLIP_PRESETS
+
+
 def shape_bounds(shape, typography, part, scale):
     geometry = _geometry(shape, inherited_shapes=typography.placeholder_shape_chain(shape, part_name=part))
     if not all(key in geometry for key in ("x", "y", "cx", "cy")):
         raise ValueError("svg_template_geometry_missing")
-    if (geometry.get("rotationDegrees", 0) or geometry.get("flipH") or geometry.get("flipV")):
+    if geometry.get("rotationDegrees", 0):
+        raise ValueError("svg_template_transform_unsupported")
+    if (geometry.get("flipH") or geometry.get("flipV")) and own_flips(shape) != (
+            bool(geometry.get("flipH")), bool(geometry.get("flipV"))):
+        # A flip inherited from a placeholder is never applied to the shape's own geometry.
+        raise ValueError("svg_template_transform_unsupported")
+    if any(own_flips(shape)) and not flip_supported(shape):
         raise ValueError("svg_template_transform_unsupported")
     return FrameRect(x=geometry["x"] / scale, y=geometry["y"] / scale,
                      width=geometry["cx"] / scale, height=geometry["cy"] / scale)
@@ -68,11 +189,14 @@ def _preset_color(name: str) -> str:
     return f"{red:02X}{green:02X}{blue:02X}"
 
 
-def _xfrm(properties):
+def _xfrm(properties, leaf=None):
+    """The ``a:xfrm`` of a group or of a ``leaf`` shape; rotation is never supported and a
+    flip only for a leaf that ``flip_supported`` can mirror in its geometry."""
     xfrm = properties.find("a:xfrm", NS) if properties is not None else None
     if xfrm is None:
         return None
-    if int(xfrm.get("rot", "0")) or xfrm.get("flipH") in {"1", "true"} or xfrm.get("flipV") in {"1", "true"}:
+    flipped = xfrm.get("flipH") in {"1", "true"} or xfrm.get("flipV") in {"1", "true"}
+    if int(xfrm.get("rot", "0")) or (flipped and (leaf is None or not flip_supported(leaf))):
         raise ValueError("svg_template_transform_unsupported")
     return xfrm
 
@@ -116,7 +240,7 @@ def group_leaves(group, scale: float):
                 walk(child, transform)
                 continue
             try:
-                xfrm = _xfrm(child.find("p:spPr", NS))
+                xfrm = _xfrm(child.find("p:spPr", NS), child)
             except ValueError as error:
                 leaves.append((child, None, str(error)))
                 continue
@@ -145,6 +269,98 @@ def slide_number_field(shape) -> bool:
 
 def _spacing(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
+
+
+def _adjust(geometry, name: str, default: int) -> int:
+    """A preset's ``val`` adjust value; any other guide formula is not evaluated."""
+    guide = geometry.find(f"a:avLst/a:gd[@name='{name}']", NS)
+    formula = guide.get("fmla", f"val {default}") if guide is not None else f"val {default}"
+    if not formula.startswith("val "):
+        raise ValueError("svg_template_primitive_unsupported")
+    return int(formula[4:])
+
+
+def _num(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+ARC_SEGMENTS_PER_QUARTER = 12
+
+
+def _path_data(commands, bounds, flip_h, flip_v) -> str:
+    """Format local-coordinate commands as absolute linear path data (``M``/``L``/``Z`` only,
+    the template SVG contract) at ``bounds``.
+
+    An ``("A", (cx, cy, rx, ry, start_deg, end_deg))`` command is an elliptical arc about an
+    exact centre (angles grow clockwise on screen, as SVG's positive sweep), flattened into a
+    fixed number of chords per quarter turn so the output is deterministic. A flip mirrors
+    every point inside the box.
+    """
+    x, y, w, h = bounds.x, bounds.y, bounds.width, bounds.height
+    points = []
+    for command, values in commands:
+        if command == "A":
+            center_x, center_y, radius_x, radius_y, start, end = values
+            steps = max(1, round(abs(end - start) / 90 * ARC_SEGMENTS_PER_QUARTER))
+            for step in range(1, steps + 1):
+                angle = math.radians(start + (end - start) * step / steps)
+                points.append(("L", (center_x + radius_x * math.cos(angle), center_y + radius_y * math.sin(angle))))
+        else:
+            points.append((command, values))
+    parts = []
+    for command, (px, py) in points:
+        if flip_h:
+            px = w - px
+        if flip_v:
+            py = h - py
+        parts.append(f"{command}{_num(x + px)} {_num(y + py)}")
+    # A closing arc ends on the start point; Z closes the path.
+    if len(parts) > 1 and parts[-1][1:] == parts[0][1:]:
+        parts.pop()
+    return " ".join(parts) + " Z"
+
+
+def preset_path(preset: str, geometry, bounds, *, flip_h: bool = False, flip_v: bool = False) -> str:
+    """Path data of a DrawingML preset, per its presetShapeDefinitions formulas.
+
+    Absolute ``M``/``L``/``A``/``Z`` only (no transform, gradient or clip), so the
+    template SVG contract holds and the adapter can move and scale it. A flip is
+    drawn by mirroring the geometry itself.
+    """
+    w, h = bounds.width, bounds.height
+    ss = min(w, h)
+    if preset == "chevron":
+        a = min(max(0, _adjust(geometry, "adj", 50000)), 100000 * w / ss if ss else 0)
+        x1 = ss * a / 100000
+        x2 = w - x1
+        points = [(0, 0), (x2, 0), (w, h / 2), (x2, h), (0, h), (x1, h / 2)]
+        commands = [("M" if index == 0 else "L", point) for index, point in enumerate(points)]
+        return _path_data(commands, bounds, flip_h, flip_v)
+    if preset == "ellipse":
+        # One full turn from the leftmost point, over the top.
+        commands = [("M", (0, h / 2)), ("A", (w / 2, h / 2, w / 2, h / 2, 180, 540))]
+        return _path_data(commands, bounds, flip_h, flip_v)
+    if preset == "round2SameRect":
+        top = ss * min(max(0, _adjust(geometry, "adj1", 16667)), 50000) / 100000
+        bottom = ss * min(max(0, _adjust(geometry, "adj2", 0)), 50000) / 100000
+        commands = [("M", (top, 0)), ("L", (w - top, 0))]
+        if top > 0:
+            commands.append(("A", (w - top, top, top, top, -90, 0)))
+        commands.append(("L", (w, h - bottom)))
+        if bottom > 0:
+            commands.append(("A", (w - bottom, h - bottom, bottom, bottom, 0, 90)))
+        commands.append(("L", (bottom, h)))
+        if bottom > 0:
+            commands.append(("A", (bottom, h - bottom, bottom, bottom, 90, 180)))
+        commands.append(("L", (0, top)))
+        if top > 0:
+            commands.append(("A", (top, top, top, top, 180, 270)))
+        return _path_data(commands, bounds, flip_h, flip_v)
+    raise ValueError("svg_template_primitive_unsupported")
+
+
+PATH_PRESETS = frozenset({"round2SameRect", "chevron", "ellipse"})
+LINE_PRESETS = frozenset({"line", "straightConnector1"})
 
 
 class OoxmlFrameContext:
@@ -179,6 +395,64 @@ class OoxmlFrameContext:
             except ValueError:
                 pass
         return record.target_weight
+
+    def background_image(self, fill, part, element_id):
+        """A background ``a:blipFill`` as one full-canvas ``<image>``: the crop
+        (``a:srcRect``) and brightness/contrast (``a:lum``) are applied to the
+        raster here, so the SVG itself needs no clip, transform or filter."""
+        blip = fill.find("a:blip", NS)
+        if blip is None:
+            raise ValueError("svg_template_background_unsupported")
+        luminance = None
+        for child in blip:
+            if etree.QName(child).localname == "extLst":
+                continue  # metadata (useLocalDpi...): no effect on the pixels
+            if etree.QName(child).localname != "lum" or luminance is not None or len(child):
+                raise ValueError("svg_template_image_effect_unsupported")
+            luminance = (int(child.get("bright", "0")), int(child.get("contrast", "0")))
+        for child in fill:
+            name = etree.QName(child).localname
+            if name == "stretch":
+                edges = child.find("a:fillRect", NS)
+                if edges is not None and any(int(value) for value in edges.attrib.values()):
+                    raise ValueError("svg_template_background_unsupported")
+            elif name not in {"blip", "srcRect"}:
+                raise ValueError("svg_template_background_unsupported")
+        if fill.find("a:stretch", NS) is None:
+            raise ValueError("svg_template_background_unsupported")
+        crop = _crop_fractions(fill.find("a:srcRect", NS))
+        relation = _relationship_map(self.package, part).get(blip.get(f"{{{R_NS}}}embed", ""))
+        if relation is None or not relation[1].endswith("/image"):
+            raise ValueError("svg_template_image_reference_invalid")
+        content = self.package.read(relation[0])
+        if len(content) > MAX_IMAGE_BYTES:
+            raise ValueError("svg_template_image_bytes_exceeded")
+        try:
+            with Image.open(BytesIO(content)) as image:
+                if image.format not in {"PNG", "JPEG"}:
+                    raise ValueError("svg_template_image_format_unsupported")
+                if image.width * image.height > MAX_IMAGE_PIXELS or max(image.size) > 8192:
+                    raise ValueError("svg_template_image_pixels_exceeded")
+                media_type = "image/png" if image.format == "PNG" else "image/jpeg"
+                image.verify()
+            if crop is not None or (luminance is not None and any(luminance)):
+                content = process_raster(content, crop=crop, luminance=luminance)
+                if len(content) > MAX_IMAGE_BYTES:
+                    raise ValueError("svg_template_image_bytes_exceeded")
+            content, media_type = fit_raster_budget(content, media_type)
+            with Image.open(BytesIO(content)) as image:
+                width, height = image.size
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ValueError("svg_template_image_invalid") from error
+        canvas_width, canvas_height = self.canvas.width_px, self.canvas.height_px
+        if abs(canvas_width / canvas_height - width / height) > .005:
+            raise ValueError("svg_template_image_stretch_unsupported")
+        digest = bytes_digest(content)
+        asset = SvgTemplateAsset(asset_id="image-" + digest[7:23], digest=digest, media_type=media_type,
+            data_base64=base64.b64encode(content).decode("ascii"), width=width, height=height)
+        self.assets[asset.asset_id] = asset
+        return svg_node("image", id=element_id, x=0, y=0, width=round(canvas_width), height=round(canvas_height),
+                        href=f"data:{media_type};base64,{asset.data_base64}", preserveAspectRatio="xMidYMid meet")
 
     def root(self, part):
         return secure_xml(self.package.read(part), part_name=part)
@@ -311,6 +585,10 @@ class OoxmlFrameContext:
         local_body = body.find("a:bodyPr", NS)
         unwrapped = local_body is not None and local_body.get("wrap") == "none"
         lines = []
+        # Per line, beyond (runs, align): the gap above it (the previous paragraph's
+        # space after plus this one's space before), the line-box height set by the
+        # paragraph's own line spacing, and the x offset of marL + indent.
+        line_extras = []
         used = set()
         for paragraph in paragraphs:
             ppr = paragraph.find("a:pPr", NS)
@@ -369,16 +647,40 @@ class OoxmlFrameContext:
             if dynamic_key and (len(paragraphs) != 1 or len(runs) != 1):
                 raise ValueError("svg_template_dynamic_rich_text_unsupported")
             layout = context.paragraph_layout(paragraph)
-            if (any(layout.get(k) for k in ("marginLeftEmu", "indentEmu", "spaceBeforePt", "spaceAfterPt",
-                                           "spaceBeforePct", "spaceAfterPct", "lineSpacingPt"))
-                    or layout.get("lineSpacingPct") not in {None, 100.0}):
+            align = layout.get("alignment") or "l"
+            indent_emu = (layout.get("marginLeftEmu") or 0) + (layout.get("indentEmu") or 0)
+            if (layout.get("marginLeftEmu") or layout.get("indentEmu")) and (align != "l" or indent_emu < 0):
+                # Only a left-aligned first line has an unambiguous start.
                 raise ValueError("svg_template_text_spacing_unsupported")
-            lines.append((runs, layout.get("alignment") or "l"))
+            natural = max(run[4] + run[5] for run in runs)
+            line_pt, line_pct = layout.get("lineSpacingPt"), layout.get("lineSpacingPct")
+            box = None
+            if line_pt:
+                box = line_pt * 12700 / self.scale
+            elif line_pct not in {None, 100.0}:
+                box = natural * line_pct / 100
+
+            def gap(points, percent, natural=natural):
+                if points:
+                    return points * 12700 / self.scale
+                return natural * percent / 100 if percent else 0.0
+
+            lines.append((runs, align))
+            line_extras.append({
+                "before": gap(layout.get("spaceBeforePt"), layout.get("spaceBeforePct")),
+                "after": gap(layout.get("spaceAfterPt"), layout.get("spaceAfterPct")),
+                "box": box, "natural": natural, "offset": indent_emu / self.scale if indent_emu else 0.0})
         if not lines:
             raise ValueError("svg_template_text_empty")
-        line_heights = [max(run[4] + run[5] for run in runs) * (line_scale if index else 1)
-                        for index, (runs, _) in enumerate(lines)]
-        total_height = sum(line_heights)
+        # PowerPoint ignores the first paragraph's space before and the last one's space after.
+        gaps = [0.0 if index == 0 else extra["before"] + line_extras[index - 1]["after"]
+                for index, extra in enumerate(line_extras)]
+        line_heights = [(extra["natural"] if extra["box"] is None else extra["box"]) * (line_scale if index else 1)
+                        for index, extra in enumerate(line_extras)]
+        # Line spacing beyond the font's own line height adds its surplus above the baseline.
+        lifts = [0.0 if extra["box"] is None else max(0.0, extra["box"] - extra["natural"])
+                 for extra in line_extras]
+        total_height = sum(line_heights) + sum(gaps)
         available_height = bounds.height - top - bottom
         # A shape-fit box grows to its text in PowerPoint; a taller line box
         # (a substituted face's metrics) is centred on the anchor instead.
@@ -389,15 +691,17 @@ class OoxmlFrameContext:
             raise ValueError("svg_template_text_anchor_unsupported")
         y = bounds.y + top + ({"t": 0, "ctr": .5, "b": 1}[anchor] * (available_height - total_height))
         group = svg_node("g")
-        for (runs, align), height in zip(lines, line_heights, strict=True):
+        for index, ((runs, align), height) in enumerate(zip(lines, line_heights, strict=True)):
+            y += gaps[index]
+            offset = line_extras[index]["offset"]
             width = sum(run[3] for run in runs)
-            available_width = bounds.width - left - right
+            available_width = bounds.width - left - right - offset
             # An unwrapped box never breaks its line: its stored width is only what
             # the last editor measured, and a substituted face may run past it.
             if (width > available_width + .1 and not unwrapped) or align not in {"l", "ctr", "r"}:
                 raise ValueError("svg_template_text_overflow")
-            x = bounds.x + left + {"l": 0, "ctr": .5, "r": 1}[align] * (available_width - width)
-            baseline = y + max(run[4] for run in runs)
+            x = bounds.x + left + offset + {"l": 0, "ctr": .5, "r": 1}[align] * (available_width - width)
+            baseline = y + lifts[index] + max(run[4] for run in runs)
             # One text per line: the runs of a line are tspans of it, so the
             # PPTX export writes one text box with several runs that flow in
             # the viewer's own metrics, instead of one box per run placed at
@@ -423,14 +727,16 @@ class OoxmlFrameContext:
         self.grown_bounds = None
         if unwrapped:
             # The box grows to the text it holds, on the side its alignment lets it run over.
-            overrun = max(sum(run[3] for run in runs) for runs, _ in lines) - (bounds.width - left - right)
+            overrun = max(sum(run[3] for run in runs) + extra["offset"]
+                          for (runs, _), extra in zip(lines, line_extras, strict=True)) - (bounds.width - left - right)
             if overrun > .1:
                 share = {"l": 0, "ctr": .5, "r": 1}[lines[0][1]]
                 bounds = FrameRect(x=bounds.x - overrun * share, y=bounds.y,
                                    width=bounds.width + overrun, height=bounds.height)
                 self.grown_bounds = bounds
-        region = FrameRect(x=bounds.x + left, y=bounds.y + top,
-                           width=max(0, bounds.width - left - right), height=max(0, available_height))
+        region_offset = line_extras[0]["offset"]
+        region = FrameRect(x=bounds.x + left + region_offset, y=bounds.y + top,
+                           width=max(0, bounds.width - left - right - region_offset), height=max(0, available_height))
         return group, tuple(sorted(used)), region, lines[0][1]
 
     def emit(self, shape, part, *, element_id, dynamic_key=None, bounds=None, text_only=False):
@@ -449,11 +755,9 @@ class OoxmlFrameContext:
         used = ()
         text_region, text_align = None, "l"
         if kind == "pic":
-            crop = shape.find("p:blipFill/a:srcRect", NS)
-            if crop is not None and any(int(value) != 0 for value in crop.attrib.values()):
-                raise ValueError("svg_template_image_crop_unsupported")
+            crop = _crop_fractions(shape.find("p:blipFill/a:srcRect", NS))
             blip = shape.find("p:blipFill/a:blip", NS)
-            if blip is None or len(blip):
+            if blip is None or any(etree.QName(child).localname != "extLst" for child in blip):
                 raise ValueError("svg_template_image_effect_unsupported")
             relation = _relationship_map(self.package, part).get(blip.get(f"{{{R_NS}}}embed", ""))
             if relation is None or not relation[1].endswith("/image"):
@@ -472,6 +776,17 @@ class OoxmlFrameContext:
                     image.verify()
             except (OSError, Image.DecompressionBombError) as error:
                 raise ValueError("svg_template_image_invalid") from error
+            if crop is not None:
+                # The cropped raster is what the template draws; uncropped bytes stay as stored.
+                content = process_raster(content, crop=crop)
+                if len(content) > MAX_IMAGE_BYTES:
+                    raise ValueError("svg_template_image_bytes_exceeded")
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
+            content, media_type = fit_raster_budget(content, media_type)
+            if len(content) != len(self.package.read(relation[0])) or crop is not None:
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
             digest = bytes_digest(content)
             if bounds.height <= 0 or abs(bounds.width / bounds.height - width / height) > .005:
                 raise ValueError("svg_template_image_stretch_unsupported")
@@ -497,8 +812,8 @@ class OoxmlFrameContext:
                 node, used, text_region, text_align = self.text_svg(shape, part, bounds, dynamic_key)
                 bounds = self.grown_bounds or bounds
                 output_kind = "text"
-            elif preset in {"rect", "roundRect", "line"} or kind == "cxnSp":
-                if preset not in {"rect", "roundRect", "line", None}:
+            elif preset in {"rect", "roundRect", "line"} | PATH_PRESETS | LINE_PRESETS or kind == "cxnSp":
+                if preset not in {"rect", "roundRect", "line", None} | PATH_PRESETS | LINE_PRESETS:
                     raise ValueError("svg_template_primitive_unsupported")
                 fill, _ = self.fill(shape, part)
                 stroke, line = self.fill(shape, part, "line")
@@ -522,9 +837,17 @@ class OoxmlFrameContext:
                         node.set("rx", str(radius))
                         node.set("ry", str(radius))
                     output_kind = "rect"
+                elif preset in PATH_PRESETS:
+                    flip_h, flip_v = own_flips(shape)
+                    node = svg_node("path", d=preset_path(preset, geometry, bounds, flip_h=flip_h, flip_v=flip_v),
+                                    fill=fill, stroke=stroke, stroke_width=stroke_width)
+                    output_kind = "path"
                 else:
-                    node = svg_node("line", x1=bounds.x, y1=bounds.y, x2=bounds.x + bounds.width,
-                                    y2=bounds.y + bounds.height, stroke=stroke, stroke_width=stroke_width)
+                    # A flip swaps the endpoints: flipH runs right to left, flipV bottom to top.
+                    flip_h, flip_v = own_flips(shape)
+                    left, right = (bounds.x + bounds.width, bounds.x) if flip_h else (bounds.x, bounds.x + bounds.width)
+                    top, bottom = (bounds.y + bounds.height, bounds.y) if flip_v else (bounds.y, bounds.y + bounds.height)
+                    node = svg_node("line", x1=left, y1=top, x2=right, y2=bottom, stroke=stroke, stroke_width=stroke_width)
                     output_kind = "line"
             else:
                 raise ValueError("svg_template_primitive_unsupported")

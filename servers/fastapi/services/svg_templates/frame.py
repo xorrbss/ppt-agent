@@ -404,6 +404,17 @@ def _background(context, ancestry, frame_id):
             placeholder = context.color(next(iter(reference), None), part)
             color = context.color(fill, part, placeholder=placeholder)
         else:
+            picture = properties.find("a:blipFill", NS)
+            if picture is not None and properties.find("a:solidFill", NS) is None and not any(
+                    etree.QName(child).localname not in {"blipFill", "effectLst"} or
+                    (etree.QName(child).localname == "effectLst" and len(child)) for child in properties):
+                element_id = frame_id + "-background"
+                svg = context.background_image(picture, part, element_id)
+                bounds = FrameRect(x=0, y=0, width=context.canvas.width_px, height=context.canvas.height_px)
+                return SvgTemplateFrameElement(element_id=element_id, source_part=part,
+                    source_shape_id="background", source_xml_digest=xml_digest(node), kind="image",
+                    layer="background", bounds=bounds, svg=etree.tostring(svg, encoding="unicode"),
+                    size_policy="span-between-anchors")
             fill = properties.find("a:solidFill", NS)
             if fill is None or any(etree.QName(child).localname not in {"solidFill", "effectLst"} or
                                    (etree.QName(child).localname == "effectLst" and len(child)) for child in properties):

@@ -22,6 +22,7 @@ from services.references.contracts import NormalizedReference
 from services.svg_templates.catalog import principal, scoped, get_template, template_card, normalized_canvas, persist_frame_adaptation
 from services.svg_templates.availability import require_new_template_admission
 from services.workspace_asset_service import import_workspace_document_asset
+from services.workspace_operation_lease import TERMINAL_OPERATION_STATES
 from services.workspace_service import bootstrap_workspace
 from utils.datetime_utils import get_current_utc_datetime
 from utils.hashing import canonical_json_digest, canonical_json_bytes
@@ -92,7 +93,7 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             raise HTTPException(409, "svg_template_head_conflict")
         if template.registration_state == "analyzing":
             active = await session.get(WorkspaceOperation, template.draft_operation_id)
-            if active is None or active.state not in {"succeeded", "failed", "cancelled"}:
+            if active is None or active.state not in TERMINAL_OPERATION_STATES:
                 raise HTTPException(409, "svg_template_analysis_in_progress")
     else:
         if expected_head_revision != 0:

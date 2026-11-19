@@ -475,6 +475,13 @@ async def recover_deck(ctx, request, presentation_id, outline, job, pages, state
     else:
         first_advisory = await review(0)
         decisions = quality.quality_recovery_decisions(ctx, pages, first_advisory)
+        if plan.get("rewrite_trigger") is not None:
+            # Taste-only verdicts stay in the sealed gate; record that no rewrite was bought.
+            from services.generation_core.drivers.svg.quality import quality_recovery_advisory_pages
+            advisory_pages = quality_recovery_advisory_pages(ctx, pages, first_advisory)
+            if advisory_pages and execution.get("advisoryOnlyPages") != advisory_pages:
+                execution["advisoryOnlyPages"] = advisory_pages
+                await persist()
         priors = {}
         for index in sorted(decisions):
             payload = pages[index][0]
@@ -655,7 +662,9 @@ async def _review_final_selected(ctx, request, pages, job, hooks, run_advisory, 
     )
     if proof is None:
         raise ValueError("svg_final_selected_evidence_unproven")
-    for index, (_, png) in enumerate(pages):
+    for index, (payload, png) in enumerate(pages):
+        # A source-reflow page carries no inline render; its sealed one is read back.
+        png = png if png is not None else hooks.read_png(payload)
         if sha256_hex(png) != proof["source_pages"][index]["png_digest"]:
             raise ValueError("svg_final_selected_evidence_unproven")
     marker = execution.get("final_selected_review")
@@ -732,7 +741,7 @@ async def _review_live_final_selected(ctx, pages, job, hooks, run_advisory, exec
             producer_input_digest=gate["inputDigest"], producer_binding=deepcopy(gate["binding"])))
     if not producers:
         raise ValueError("svg_final_selected_evidence_unproven")
-    identity = dict(selected=[dict(svg=sha256_hex(p["svg_content"].encode()), png=sha256_hex(png),
+    identity = dict(selected=[dict(svg=sha256_hex(p["svg_content"].encode()), png=sha256_hex(png if png is not None else hooks.read_png(p)),
                                      input_digest=p.get("input_digest")) for p, png in pages],
         producer_proofs=proofs, runtime_binding=ctx.quality_recovery_runtime_binding,
         snapshot_digest=_digest(ctx.snapshot), control=plan["final_selected_review"])

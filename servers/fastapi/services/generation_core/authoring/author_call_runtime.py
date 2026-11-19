@@ -80,9 +80,31 @@ def _authoring_extra_body(
     ``is_codex_selected`` to exercise the codex egress path.
     """
     if not is_codex_selected():
-        return None
+        return _openai_authoring_extra_body(effort, model=model)
     level = author_slide_effort.resolve_authoring_reasoning_level(effort, model)
     return None if level is None else {"reasoning": {"effort": level}}
+
+
+# Model families whose chat-completions endpoint takes ``reasoning_effort``;
+# every other OpenAI model rejects the field outright.
+_OPENAI_REASONING_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
+
+
+def _openai_authoring_extra_body(
+    effort: Optional[str], *, model: object
+) -> Optional[dict]:
+    """Per-slide reasoning effort for the OpenAI provider (flat chat-completions field)."""
+    from enums.llm_provider import LLMProvider
+
+    try:
+        if get_llm_provider() != LLMProvider.OPENAI:
+            return None
+    except Exception:
+        return None
+    if not str(model or "").strip().lower().startswith(_OPENAI_REASONING_MODEL_PREFIXES):
+        return None
+    level = author_slide_effort.resolve_authoring_reasoning_level(effort, model)
+    return None if level is None else {"reasoning_effort": level}
 
 
 _ANTHROPIC_EFFORTS = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "max"}
@@ -149,3 +171,46 @@ def _authoring_output_profile(
         correction_hint=correction_hint,
         model=model,
     )
+
+
+def log_author_request_sizes(messages, *, role, index) -> None:
+    """Record how large each part of one authoring request is, never its content.
+
+    Counts and character totals only: the system block, each user text part (and, when a
+    part opens with a JSON object, the size of its top-level keys), plus the number and
+    byte total of attached images. A failure here must never change an authoring call.
+    """
+    import json
+    import logging
+
+    try:
+        system_chars = text_chars = images = image_bytes = 0
+        user_parts = []
+        keys: dict = {}
+        decoder = json.JSONDecoder()
+        for message in messages:
+            content = message.content if isinstance(message.content, list) else [message.content]
+            for part in content:
+                text = part if isinstance(part, str) else getattr(part, "text", None)
+                if not isinstance(text, str):
+                    images += 1
+                    image_bytes += len(getattr(part, "data", b"") or b"")
+                    continue
+                if type(message).__name__ == "SystemMessage":
+                    system_chars += len(text)
+                    continue
+                text_chars += len(text)
+                user_parts.append(len(text))
+                if text.startswith("{"):
+                    value, end = decoder.raw_decode(text)
+                    if isinstance(value, dict):
+                        keys = {key: len(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
+                                for key, item in value.items()}
+                        user_parts[-1:] = [end, len(text) - end]
+        top = dict(sorted(keys.items(), key=lambda item: item[1], reverse=True)[:6])
+        logging.getLogger(__name__).info(
+            "author_request role=%s index=%s system_chars=%d user_text_chars=%d user_parts=%s "
+            "images=%d image_bytes=%d user_json_top=%s",
+            role, index, system_chars, text_chars, user_parts, images, image_bytes, top)
+    except Exception:  # Diagnostics must never change an authoring call.
+        logging.getLogger(__name__).debug("author_request breakdown unavailable", exc_info=True)

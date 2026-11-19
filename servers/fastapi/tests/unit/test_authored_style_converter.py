@@ -293,13 +293,14 @@ def test_rejects_uppercase_custom_output_suffix(tmp_path):
 
 def test_default_conversion_never_changes_official_catalogue(tmp_path):
     before = _digest_catalogue()
+    style_count = len(load_authored_styles())
     source = _copy_fixture(tmp_path / "default.yaml")
 
     with pytest.raises(ConversionError, match="use --overwrite"):
         convert_path(source, AUTHORED_STYLES_DIRECTORY)
 
     assert _digest_catalogue() == before
-    assert len(load_authored_styles()) == 44
+    assert len(load_authored_styles()) == style_count
 
 
 def test_cli_works_outside_repository_and_reports_errors_without_traceback(tmp_path):

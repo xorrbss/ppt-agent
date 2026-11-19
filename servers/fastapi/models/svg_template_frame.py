@@ -111,7 +111,7 @@ class SvgTemplateFrameElement(FrameModel):
     source_part: str
     source_shape_id: str
     source_xml_digest: str
-    kind: Literal["rect", "line", "image", "text"]
+    kind: Literal["rect", "line", "path", "image", "text"]
     layer: Literal["background", "foreground"] = "foreground"
     bounds: FrameRect
     svg: str

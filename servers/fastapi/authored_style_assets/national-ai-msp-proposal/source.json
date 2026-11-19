@@ -23,8 +23,8 @@
   "runtimeFontFallback": "Noto Sans KR",
   "referenceMode": "style_reference",
   "assets": {
-    "slide-01.png": "sha256:1ea8ec2d44548db9d53b9b7f693f7c0bd3ab76c0c0b6739daffdbf0a4a97768a",
-    "slide-27.png": "sha256:d76e8493f697ed738354ffe385fd994ad9f1194aac755165372038bc2f1c37bd",
+    "slide-01.png": "sha256:6b2886af0034af61a614b2fe085ca15d95f492bcb23e9610c7e5bd2333ca1f86",
+    "slide-27.png": "sha256:3545c33e9cdc41f027a81a20b562537da7708a022f47b19d104cbac8f04c3196",
     "slide-30.png": "sha256:5f9a67d47ca8283df76c1c832eb3d48b8585bafee163786d7ba4050d959b5980",
     "slide-32.png": "sha256:c2de656ef35f47f0f9d2b8bc5aa79553ca0bff6bd2d7c83e243109d0181c852f"
   }

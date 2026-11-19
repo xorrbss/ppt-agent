@@ -103,7 +103,11 @@ def _part_classification(name: str) -> tuple[str, bool]:
         return "content_asset", True
     if lowered.startswith("ppt/charts/") or lowered.startswith("ppt/embeddings/"):
         return "content_data", True
-    if lowered.startswith(("ppt/slidemasters/", "ppt/slidelayouts/", "ppt/theme/")):
+    # Embedded fonts (``ppt/fonts/*.fntdata``, the ``/font`` relationship of the
+    # presentation part) carry no slide content: the restyle sets its own type.
+    if lowered.startswith(
+        ("ppt/slidemasters/", "ppt/slidelayouts/", "ppt/theme/", "ppt/fonts/")
+    ):
         return "source_decorative", False
     if lowered.endswith(".rels"):
         return "relationship_container", False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import copy
+import inspect
 import logging
 import threading
 import time
@@ -129,6 +130,28 @@ def _phase_timeout(read_seconds: float) -> httpx.Timeout:
     )
 
 
+def _clone_options(raw_client: Any, options: Mapping[str, Any]) -> dict[str, Any]:
+    """Name the idempotency header the way this transport's ``with_options`` takes it.
+
+    ``extra_headers`` is a per-request argument. The OpenAI SDK's ``with_options``
+    is ``copy``, which has no such argument and takes ``default_headers``; a clone
+    serves one bounded call, so its default headers are that call's headers.
+    """
+
+    headers = options.get("extra_headers")
+    if headers is None:
+        return dict(options)
+    try:
+        parameters = inspect.signature(raw_client.with_options).parameters
+    except (TypeError, ValueError):
+        return dict(options)
+    if "extra_headers" in parameters or "default_headers" not in parameters:
+        return dict(options)
+    translated = {key: value for key, value in options.items() if key != "extra_headers"}
+    translated["default_headers"] = headers
+    return translated
+
+
 def _clone_raw_client(
     raw_client: Any,
     options: Mapping[str, Any],
@@ -138,6 +161,7 @@ def _clone_raw_client(
 ) -> Any:
     """Clone the transport with a request timeout, degrading loudly if refused."""
 
+    options = _clone_options(raw_client, options)
     read_timeout = (
         PROVIDER_CALL_TIMEOUT_SECONDS
         if timeout_seconds is None

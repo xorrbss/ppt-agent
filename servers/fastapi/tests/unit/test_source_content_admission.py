@@ -358,3 +358,116 @@ def test_svg_source_alias_admission_preserves_unknown_rejection(monkeypatch, sty
         assert error.value.status_code == 422
         assert "source_content_template_required" in str(error.value.detail)
         admit.assert_not_awaited()
+
+
+def test_pptx_manifest_accepts_hdphoto_effect_relationship(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    _fixture_pptx(source)
+    effect = tmp_path / "effect.pptx"
+    rel_name = "ppt/slides/_rels/slide1.xml.rels"
+    with ZipFile(source, "r") as package, ZipFile(effect, "w", ZIP_DEFLATED) as output:
+        for info in package.infolist():
+            payload = package.read(info.filename)
+            if info.filename == rel_name:
+                payload = payload.replace(
+                    b"</Relationships>",
+                    b'<Relationship Id="rIdHd" '
+                    b'Type="http://schemas.microsoft.com/office/2007/relationships/hdphoto" '
+                    b'Target="../media/hdphoto1.wdp"/></Relationships>',
+                )
+            output.writestr(info, payload)
+        output.writestr("ppt/media/hdphoto1.wdp", b"wdp")
+
+    extracted = extract_pptx_source_content(
+        effect,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+
+    assert extracted.manifest.object_inventory.unclassified_object_ids == ()
+    rel = {
+        item.object_id: item
+        for item in extracted.manifest.inventory_objects
+    }["rel:ppt/slides/_rels/slide1.xml.rels:rIdHd"]
+    assert rel.classification == "supported_relationship"
+    assert not rel.content_bearing
+
+
+def test_pptx_manifest_accepts_embedded_font_parts(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    _fixture_pptx(source)
+    fonts = tmp_path / "fonts.pptx"
+    rel_name = "ppt/_rels/presentation.xml.rels"
+    font_rel = (
+        '<Relationship Id="rIdFont{n}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" '
+        'Target="fonts/font{n}.fntdata"/>'
+    )
+    with ZipFile(source, "r") as package, ZipFile(fonts, "w", ZIP_DEFLATED) as output:
+        for info in package.infolist():
+            payload = package.read(info.filename)
+            if info.filename == rel_name:
+                payload = payload.replace(
+                    b"</Relationships>",
+                    ("".join(font_rel.format(n=n) for n in (1, 2)) + "</Relationships>").encode(),
+                )
+            output.writestr(info, payload)
+        output.writestr("ppt/fonts/font1.fntdata", b"font-one")
+        output.writestr("ppt/fonts/font2.fntdata", b"font-two")
+
+    extracted = extract_pptx_source_content(
+        fonts,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+
+    inventory = extracted.manifest.object_inventory
+    assert inventory.unclassified_object_ids == ()
+    classified = {item.object_id: item for item in extracted.manifest.inventory_objects}
+    part = classified["part:ppt/fonts/font1.fntdata"]
+    assert part.classification == "source_decorative"
+    assert not part.content_bearing
+    assert classified["rel:ppt/_rels/presentation.xml.rels:rIdFont2"].supported
+
+
+def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from services.source_content.pptx_image_crop import bake_crop
+
+    wide = tmp_path / "wide.png"
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(wide)
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    text = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(5), Inches(1))
+    text.text_frame.text = "본문"
+    picture = slide.shapes.add_picture(str(wide), Inches(1), Inches(2), Inches(4), Inches(2))
+    picture.crop_left = 0.25
+    picture.crop_right = 0.25
+    source = tmp_path / "cropped.pptx"
+    deck.save(source)
+
+    extracted = extract_pptx_source_content(
+        source,
+        owner_id="owner-a",
+        reference_snapshot_id="11111111-1111-1111-1111-111111111111",
+    )
+    image = next(
+        block
+        for unit in extracted.manifest.units
+        for block in unit.blocks
+        if block.kind == "image"
+    )
+    assert not any(image.payload["crop"].values())
+    assert image.payload["croppedFrom"]["crop"]["left"] == 0.25
+    asset = next(a for a in extracted.assets if a.asset_id == image.payload["assetId"])
+    assert asset.content_digest == image.payload["contentDigest"]
+    assert asset.content_digest != image.payload["croppedFrom"]["contentDigest"]
+    assert Image.open(BytesIO(asset.payload)).size == (20, 20)
+
+    original = wide.read_bytes()
+    assert bake_crop(original, {"left": -0.1, "top": 0, "right": 0, "bottom": 0}) is None
+    assert bake_crop(original, {"left": 0.6, "top": 0, "right": 0.6, "bottom": 0}) is None
+    assert bake_crop(b"not an image", {"left": 0.1, "top": 0, "right": 0, "bottom": 0}) is None

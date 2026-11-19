@@ -188,6 +188,19 @@ def get_svg_source_output_view_env(settings: RuntimeSettings | None = None) -> s
     return "v1" if value is None else value
 
 
+def get_svg_author_input_dedup_version_env(settings: RuntimeSettings | None = None) -> str:
+    """Raw ``SVG_AUTHOR_INPUT_DEDUP_VERSION`` text (unset = v2; ``v1`` or off pins nothing).
+
+    Read like ``SVG_SOURCE_OUTPUT_VIEW``: only at admission of a whole-page source restyle job,
+    whose frozen snapshot then pins the revision (``services/generation_core/authoring/
+    author_input_dedup.py`` owns the grammar), so a change affects new jobs only.
+    """
+    from utils.get_env import get_setting_env
+
+    value = get_setting_env("SVG_AUTHOR_INPUT_DEDUP_VERSION", settings)
+    return "v2" if value is None else value
+
+
 def get_svg_illustration_timeout_seconds_env(
     settings: RuntimeSettings | None = None,
 ) -> int | None:
