@@ -375,8 +375,8 @@ Known limits, not fixed here:
   decision: write a zero-request failure receipt for such a call, or let the verifier accept
   a failed call with no receipt. Not decided.
 - Ledgers written before this change keep their v1 keys and are not accepted.
-- The rate of retried attempts was inflated by a slow provider during a two-deck parallel run
-  (a content brief took 38 minutes against a 607 s limit); that was not investigated.
+- The retried attempts in the parallel run of that day were inflated by the machine sleeping,
+  not by a slow provider; see section 16.
 
 ## 15. Collapsed outline pages (2026-11-19)
 
@@ -399,3 +399,38 @@ the template check. The shared parser and the SSE outline endpoint are not chang
 Limit: the three retries share one extra request, so a first answer that is short or not
 JSON and a second that is collapsed is not asked for a third time. The explanation page
 itself (the first page of the failed outline) is not detected; only empty pages are.
+
+## 16. The 37-minute stall was the machine sleeping (2026-11-19)
+
+During the parallel measurement three decks stopped together and resumed together, and one
+provider call showed 2185 s in flight against a 607 s stage limit. It looked like a hung
+provider call whose cancellation did not take effect. It was neither.
+
+Evidence:
+
+- Three decks (`3d339737-...`, `ce8785ca-...`, `21068908-...`) each had their last event
+  between 18:54:52 and 18:55:41 and their next one between 19:33:06 and 19:33:07
+  (`workspace_operation_events`, gaps of 2246-2295 s).
+- Of 261 provider calls in the preceding four hours, exactly one lasted more than 240 s: that
+  call, which was in flight for the whole stall. Every stage averaged 10-37 s (brief 83 s).
+- The Windows System log shows Modern Standby entered at 18:57:24 (Kernel-Power 506, network
+  `Disconnected` at 18:57:32) and left at 19:32:56-57 (507, `Connected`).
+
+A suspended machine stops every timer. The 607 s deadline could not fire until the machine
+woke; then it fired at once (`Content brief timed out after 607.3 s ... elapsed=2281.6s`), the
+cancelled call was settled at 19:33:06, the operation lease had expired meanwhile
+(`provider_workspace_operation_fence_lost`), and the next attempts started. This also explains
+the failed call with no receipt in `3d339737-...`: a call row opened by an attempt that had lost
+its lease while the machine slept.
+
+Consequences:
+
+- No timeout or cancellation defect exists here; nothing was changed in the code for it.
+- Parallel decks are not slower: eight parallel decks after the stall took 443-673 s.
+- Any measurement or generation on a machine that can enter standby can be cut by it. Keep it
+  awake while running (for example `powercfg /change standby-timeout-ac 0`, plus no connected
+  standby on AC), and read a stall that starts and ends for several operations at the same
+  instants as the machine, not the provider.
+- The "call refused before the SDK boundary has no receipt" case of section 14 therefore
+  comes from a lease lost during a suspension. Whether to accept such a row is still open, now
+  with that cause known.
