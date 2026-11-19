@@ -51,6 +51,44 @@ def _encode_raster(image, image_format: str) -> bytes:
     return output.getvalue()
 
 
+#: Encoded bytes one frame image may keep. A frame's images travel inline in the
+#: furniture attestation of every page, and the export bundle bounds that
+#: attestation (1 MiB, base64 included): a larger image is re-encoded smaller here,
+#: once, at registration, instead of failing the export of every deck.
+EMBEDDED_IMAGE_BUDGET_BYTES = 512 * 1024
+
+
+def fit_raster_budget(content: bytes, media_type: str) -> tuple[bytes, str]:
+    """``(bytes, media_type)`` of at most ``EMBEDDED_IMAGE_BUDGET_BYTES``.
+
+    Within budget the stored bytes are returned unchanged. Otherwise the raster is
+    re-encoded with fixed settings (an opaque PNG becomes a JPEG; a PNG with
+    alpha keeps its format), lowering the quality and then the size in fixed steps
+    with the aspect ratio kept, so the same input always gives the same bytes."""
+    if len(content) <= EMBEDDED_IMAGE_BUDGET_BYTES:
+        return content, media_type
+    with Image.open(BytesIO(content)) as source:
+        image = source.copy()
+    has_alpha = "A" in image.getbands() or "transparency" in image.info
+    as_png = media_type == "image/png" and has_alpha
+    if not as_png and image.mode not in {"RGB", "L"}:
+        image = image.convert("RGB")
+    for scale in (1.0, .85, .7, .55, .4, .3, .2):
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        scaled = image if scale == 1.0 else image.resize(size, Image.LANCZOS)
+        qualities = (None,) if as_png else (88, 80, 72)
+        for quality in qualities:
+            output = BytesIO()
+            if as_png:
+                scaled.save(output, format="PNG", optimize=False, compress_level=9)
+            else:
+                scaled.save(output, format="JPEG", quality=quality, subsampling=2, optimize=False,
+                            progressive=False)
+            if output.tell() <= EMBEDDED_IMAGE_BUDGET_BYTES:
+                return output.getvalue(), "image/png" if as_png else "image/jpeg"
+    raise ValueError("svg_template_image_bytes_exceeded")
+
+
 def _luminance_table(bright: int, contrast: int) -> list[int]:
     """``a:lum`` as a 256-entry table: contrast about mid grey, then brightness."""
     gain, shift = 1 + contrast / 100000, bright / 100000
@@ -401,6 +439,7 @@ class OoxmlFrameContext:
                 content = process_raster(content, crop=crop, luminance=luminance)
                 if len(content) > MAX_IMAGE_BYTES:
                     raise ValueError("svg_template_image_bytes_exceeded")
+            content, media_type = fit_raster_budget(content, media_type)
             with Image.open(BytesIO(content)) as image:
                 width, height = image.size
         except (OSError, Image.DecompressionBombError) as error:
@@ -742,6 +781,10 @@ class OoxmlFrameContext:
                 content = process_raster(content, crop=crop)
                 if len(content) > MAX_IMAGE_BYTES:
                     raise ValueError("svg_template_image_bytes_exceeded")
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
+            content, media_type = fit_raster_budget(content, media_type)
+            if len(content) != len(self.package.read(relation[0])) or crop is not None:
                 with Image.open(BytesIO(content)) as image:
                     width, height = image.size
             digest = bytes_digest(content)
