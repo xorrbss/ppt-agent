@@ -30,24 +30,6 @@ ADMITTED_IDS = sorted(
 SIZES = ((1188, 840), (840, 1188), (720, 720), (1680, 720), (720, 1280), (720, 1040))
 ANCHOR = re.compile(r"1280x720|1280 by 720|16:9")
 
-#: Anchors in each canonical style's 16:9 ``common_guidance``: occurrences of
-#: ``1280x720`` (rewritten to ``{w}x{h}``) and of ``16:9`` (rewritten to the
-#: aspect label). Measured 2026-09-29; edit deliberately when a YAML changes.
-EXPECTED_ANCHORS = {
-    "academic-edge": (1, 0), "architectural-portfolio": (1, 0), "botanical-journal": (1, 0),
-    "broadside": (1, 1), "chroma-fold": (0, 0), "clinical-precision": (1, 0), "cobalt-editorial": (1, 0),
-    "cyber-ai": (1, 0), "default": (1, 0), "devax-si-proposal": (1, 0), "editorial-tritone": (1, 0),
-    "exec-report": (1, 0), "flat-infographic": (1, 0), "geometric-mono": (1, 0), "groovy-70s": (1, 0),
-    "hyundai-culture-center": (1, 0), "iso-blueprint": (1, 0), "kbs-company-proposal": (0, 0),
-    "liquid-executive": (1, 0), "luxury-editorial": (1, 0), "minimal-vellum": (1, 0), "neo-grid-bold": (1, 0),
-    "neon-venture": (1, 0), "osb-smart-banking": (0, 0), "prestige-gold": (1, 0), "prime-noir": (1, 0),
-    "prismatic-tech": (1, 0), "project-launch": (1, 0), "scholars-journal": (1, 0), "science-sketch": (1, 0),
-    "screenshot-blue": (0, 0), "signal": (2, 0), "silicon-refined": (1, 0), "sketch-note": (1, 0),
-    "startup-aura": (1, 0), "strategic-navy": (1, 0), "structured-mint": (1, 0), "tech-blueprint": (1, 0),
-    "visual-discovery": (1, 0),
-}
-
-
 @pytest.fixture(autouse=True)
 def _pinned_knobs(monkeypatch):
     for key in list(os.environ):
@@ -82,22 +64,26 @@ def _guidance(snapshot: dict) -> str:
 # --- 1. no anchor survives off-16:9 -----------------------------------------
 
 
-def test_expected_anchor_table_covers_every_canonical_style():
-    canonical = {_style(style_id).id for style_id in ADMITTED_IDS}
-    assert set(EXPECTED_ANCHORS) == canonical
-    assert sum(1 for a, b in EXPECTED_ANCHORS.values() if a or b) == 35
+def _anchor_counts(style_id: str) -> tuple[int, int]:
+    """Occurrences of ``1280x720`` and ``16:9`` in a style's own 16:9 ``common_guidance``.
+
+    Measured from the style itself, so a new style or canvas size needs no table entry.
+    """
+    base = _guidance(_snapshot(style_id))
+    return base.count("1280x720"), base.count("16:9")
+
+
+def test_some_style_carries_a_16x9_anchor_so_the_rewrite_check_is_not_vacuous():
+    assert any(sum(_anchor_counts(style_id)) for style_id in ADMITTED_IDS)
 
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("style_id", ADMITTED_IDS)
 def test_no_16x9_anchor_survives_in_common_guidance(style_id, size):
     w, h = size
-    canonical = _style(style_id).id
-    base = _guidance(_snapshot(style_id))
-    assert (base.count("1280x720"), base.count("16:9")) == EXPECTED_ANCHORS[canonical]
     text = _guidance(_snapshot(style_id, size))
     assert not ANCHOR.search(text), (style_id, size)
-    n_size, n_ratio = EXPECTED_ANCHORS[canonical]
+    n_size, n_ratio = _anchor_counts(style_id)
     # Off-16:9 the size token appears once per rewritten 1280x720, plus once per
     # 16:9 anchor when the aspect label is the size itself (A4: 1188x840 and
     # 840x1188 reduce to 99:70 / 70:99, beyond the 32 cap of aspect_ratio_label).
