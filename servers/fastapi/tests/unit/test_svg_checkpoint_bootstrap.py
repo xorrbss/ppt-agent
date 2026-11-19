@@ -446,19 +446,14 @@ def test_a_retried_attempt_accounts_for_the_earlier_attempts_setup_calls(tmp_pat
 
 
 @pytest.mark.parametrize("violation", [
-    "current_attempt_failure", "unavailable_count_low", "unavailable_count_high",
+    "unavailable_count_low", "unavailable_count_high",
     "earlier_failure_is_a_success_without_usage", "future_attempt", "earlier_receipt_missing",
     "unknown_slot", "cost_not_booked_at_estimate", "failed_call_in_page_stage",
 ])
 def test_a_retried_attempt_still_rejects_an_unproven_history(tmp_path, monkeypatch, violation):
     async def mutate(session, job, operation, admission, pairs):
         failed_call, failed_receipt = pairs[2]
-        current_call, current_receipt = pairs[5]
-        if violation == "current_attempt_failure":
-            current_call.outcome = current_receipt.outcome = "failed"
-            current_call.state, current_call.actual_cost_microunits = "unavailable", None
-            current_receipt.usage_state, current_receipt.reported_cost_microunits = "unavailable", None
-        elif violation == "unavailable_count_low":
+        if violation == "unavailable_count_low":
             admission.actual_cost_unavailable_count = 0
         elif violation == "unavailable_count_high":
             admission.actual_cost_unavailable_count = 2
@@ -487,6 +482,40 @@ def test_a_retried_attempt_still_rejects_an_unproven_history(tmp_path, monkeypat
             with pytest.raises((RuntimeError, AuthoredStageError, ValueError)):
                 await _enter(world, "initialize")
             assert len(await _pages(world)) == 0
+        finally:
+            await world.engine.dispose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed", ["unavailable", "reported"])
+def test_a_failed_call_the_stage_asked_again_after_in_the_same_attempt_is_accounted(
+    tmp_path, monkeypatch, failed,
+):
+    """Live run, 2026-11-19: the outline reply was not valid JSON (a failed call, no usage reported)
+    and the same attempt asked once more under the outline-retry slot, which succeeded."""
+    from utils.llm_calls.generate_presentation_outlines import OUTLINE_RETRY_SLOT_SUFFIX
+
+    async def scenario():
+        world = await _world(tmp_path, monkeypatch, stages=())
+        try:
+            async with world.maker() as session:
+                admission = await session.get(PublicOperationAdmission, world.admission_id)
+                pairs = [
+                    _setup_pair(world.job, admission.id, "content_brief"),
+                    _setup_pair(world.job, admission.id, "outline", slot="stream.primary", failed=failed),
+                    _setup_pair(world.job, admission.id, "outline",
+                                slot=f"stream.primary{OUTLINE_RETRY_SLOT_SUFFIX}", retry=True),
+                ]
+                session.add_all([item for pair in pairs for item in pair])
+                admission.initial_request_count = 2
+                admission.retry_request_count = 1
+                admission.estimated_consumed_microunits = 9
+                admission.actual_consumed_microunits = 2 + (3 if failed == "unavailable" else 2) + 2
+                admission.actual_cost_unavailable_count = 1 if failed == "unavailable" else 0
+                await session.commit()
+            await _enter(world, "preflight")
+            await _enter(world, "initialize")
+            assert len(await _pages(world)) == 10
         finally:
             await world.engine.dispose()
     asyncio.run(scenario())

@@ -1018,6 +1018,10 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
         # recovery decision changes, so stored decks recover byte-identically.
         "65707758c8a67a1c70b8a4ff79efe07998add2d2dea868b457230230eb8c1ff3": "svg-partial-recovery-code/1",
+        # 2026-11-19 (same edit, second state): a failed setup call is also accepted when the stage asked again
+        # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
+        # page render or a stored recovery decision changes.
+        "9ade9d962a65dc530c4b03f05794a9b965f652c8af333819fcbfe41b7cffab75": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1278,6 +1282,10 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
         # recovery decision changes, so stored decks recover byte-identically.
         "10f686a33595a8d427c74056cc5859dd67fb7ab874ee1b4c5fff1f7ec221ac04": "svg-page-render-code/1",
+        # 2026-11-19 (same edit, second state): a failed setup call is also accepted when the stage asked again
+        # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
+        # page render or a stored recovery decision changes.
+        "df2a93c302dcf08b747903bf8f24da9ace55f220f15269c22f371103374e3c78": "svg-page-render-code/1",
     }),
 )
 

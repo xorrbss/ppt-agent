@@ -161,7 +161,7 @@ Proposed rule, applied only to a setup-stage call of an *earlier* attempt:
 - `actual_cost_unavailable_count` must equal the number of such calls, no more;
 - the retry limit and the cost limit still apply to the totals.
 
-The current attempt's calls stay as strict as today (succeeded and reported).
+The first version of this rule kept the current attempt strict; see section 13 for why that was wrong.
 Checked in the reconcile code
 (`services/public_operation_admission.py`, the reconcile update near line 1941):
 for a call with no actual cost the admission charges `actual_charge =
@@ -280,8 +280,8 @@ What changed:
     be `failed`, with usage reported or not. An unreported failure must be
     `state=unavailable`, no cost on call or receipt, and the admission must
     show `actual_cost_unavailable_count` equal to their number and consumption
-    at the estimate. The current attempt's calls, and the header-title source
-    accounting, stay as strict as before.
+    at the estimate. Superseded by section 13: this applies to the current
+    attempt too. The header-title source accounting stays strict.
 - `utils/llm_calls/generate_content_brief.py`: `BRIEF_RETRY_SLOT_SUFFIX`.
 - `utils/llm_calls/generate_presentation_outlines.py`: `OUTLINE_RETRY_SLOT_SUFFIX`
   (shared with the verifier) and the in-attempt retry of an unparseable reply.
@@ -311,3 +311,22 @@ Known limits:
   `initialize_svg_checkpoints`, which this change covers. Whether staged decks
   retry setup stages in production was not established.
 - Live behaviour is unmeasured: only the unit fixtures replay the ledger.
+
+## 13. Correction after the first live run (2026-11-19)
+
+The first version accepted a failed setup call only from an *earlier* attempt.
+That contradicted the in-attempt retry of an unparseable outline reply
+(`915b9ef61`): in a live dense run (operation `6f01ac59-ba65-459f-815f-74f85b0f0ae1`,
+attempt 1) the first outline reply was not valid JSON, the same attempt asked
+again and the retry succeeded, and the bootstrap then refused the deck with
+`svg_checkpoint_missing` because the failed first call belonged to the current
+attempt. Each change had its own tests; their combination had none.
+
+Now `_verify_setup_accounting(..., allow_failed=True)` accepts a failed call in
+any attempt of the operation, for the bootstrap only. An outcome other than
+`failed` (an unknown provider result) is still refused, as are a missing
+receipt, an unlisted slot, a wrong unavailable count and consumption that is not
+booked at the estimate. The header-title source accounting keeps the strict
+rule. The test added for this runs the live shape: a failed `stream.primary`
+call and a succeeded `stream.primary.outline-retry` call in attempt 1, with and
+without reported usage.

@@ -291,17 +291,17 @@ async def _collect_pages_or_fail(tasks):
         raise
 
 
-def _verify_setup_accounting(usage, calls, admission, *, earlier=None):
+def _verify_setup_accounting(usage, calls, admission, *, allow_failed=False):
     """Reconcile every completed setup receipt with its admitted call and spend.
 
-    ``earlier`` holds the ids of calls that an earlier attempt of the same operation made. Such a
-    call may also have failed after the provider received it, with usage reported or not. An
-    unreported failure is booked by the admission at the call's estimated cost and counted in
-    ``actual_cost_unavailable_count`` (see the reconcile update in ``public_operation_admission``);
-    the sums below expect exactly that. Every other call, and every call of the current attempt,
-    must have succeeded with its cost reported.
+    With ``allow_failed`` a call may also have failed after the provider received it, with usage
+    reported or not: an earlier attempt of the operation made it, or the stage asked again inside
+    this attempt (an unparseable outline reply, a timed-out brief). An unreported failure is booked
+    by the admission at the call's estimated cost and counted in ``actual_cost_unavailable_count``
+    (see the reconcile update in ``public_operation_admission``); the sums below expect exactly
+    that. Without it, and for every other outcome (an unknown result stays refused), each call must
+    have succeeded with its cost reported.
     """
-    earlier = earlier or set()
     if len(usage) != len(calls):
         raise RuntimeError("svg_checkpoint_missing")
     unavailable = 0
@@ -318,7 +318,7 @@ def _verify_setup_accounting(usage, calls, admission, *, earlier=None):
                     and receipt.reported_cost_microunits == call.actual_cost_microunits)
         if call.outcome == "succeeded" and receipt.outcome == "succeeded" and reported:
             continue
-        if call.id not in earlier or call.outcome != "failed" or receipt.outcome != "failed":
+        if not allow_failed or call.outcome != "failed" or receipt.outcome != "failed":
             raise RuntimeError("svg_checkpoint_missing")
         if reported:
             continue
@@ -383,7 +383,8 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
 
     A retried attempt repeats the setup stages, so the ledger holds each attempt's calls under that
     attempt's own keys (``public_logical_call_key`` adds ``.resume-N``). A call must match a
-    catalogued slot of some attempt up to the current one; anything else is refused.
+    catalogued slot of some attempt up to the current one; anything else is refused. A call may have
+    failed (see ``_verify_setup_accounting``); the sums and limits still bind the whole history.
     """
     from services.provider_usage_instrumentation import ProviderUsageScope
     from services.public_operation_admission_models import _logical_call_ordinal
@@ -411,23 +412,20 @@ def _verified_outline_bootstrap(job, count, usage, operation, admission, calls):
                 request_id = scope.next_runtime_request_id(slot)
                 receipt_hash = sha256_hex(f"receipt-v2:{job.id}:{request_id}:provider".encode("utf-8"))
                 retry_class = "retry" if is_retry else ("resume" if attempt > 1 else "initial")
-                expected[(stage, ordinal, sha256_hex(preimage.encode("utf-8")))] = (
-                    receipt_hash, retry_class, attempt)
+                expected[(stage, ordinal, sha256_hex(preimage.encode("utf-8")))] = (receipt_hash, retry_class)
     receipts = {receipt.receipt_key_hash: receipt for receipt in usage}
-    matched, earlier = [], set()
+    matched = []
     for call in calls:
-        receipt_hash, retry_class, attempt = expected.get(
-            (call.stage, call.logical_call_ordinal, call.idempotency_key_hash), (None, None, None))
+        receipt_hash, retry_class = expected.get(
+            (call.stage, call.logical_call_ordinal, call.idempotency_key_hash), (None, None))
         receipt = receipts.pop(receipt_hash, None)
         if (receipt is None or receipt.job_id != job.id or receipt.operation != "authored_generation"
                 or call.retry_class != retry_class):
             raise RuntimeError("svg_checkpoint_missing")
-        if attempt < job.attempt_number:
-            earlier.add(call.id)
         matched.append(receipt)
     if receipts or len(matched) != len(usage):
         raise RuntimeError("svg_checkpoint_missing")
-    _verify_setup_accounting(matched, calls, admission, earlier=earlier)
+    _verify_setup_accounting(matched, calls, admission, allow_failed=True)
 
 
 async def _verified_header_title_bootstrap(session, job, roles, usage, operation, admission):
