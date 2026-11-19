@@ -187,6 +187,7 @@ from services.content_brief_policy import (
 from services.authored_content_brief_checkpoint import run_content_brief_with_checkpoint
 from utils.llm_calls.generate_content_brief import generate_content_brief
 from utils.llm_calls.generate_presentation_outlines import (
+    OUTLINE_MALFORMED_JSON_DETAIL,
     generate_ppt_outline,
     get_messages as get_outline_messages,
 )
@@ -1086,6 +1087,7 @@ async def generate_presentation_handler(
                 )
 
             outline_instructions = request.instructions
+            outline_json_retry = False
             for outline_attempt in range(2):
                 presentation_outlines_text = ""
                 outline_started = time.monotonic()
@@ -1123,6 +1125,11 @@ async def generate_presentation_handler(
                     ):
 
                         if isinstance(chunk, HTTPException):
+                            if outline_attempt == 0 and chunk.detail == OUTLINE_MALFORMED_JSON_DETAIL:
+                                # The reply was not valid JSON: ask once more, in the
+                                # retry slot the page-count retry already uses.
+                                outline_json_retry = True
+                                break
                             raise chunk
 
                         if not presentation_outlines_text:
@@ -1131,6 +1138,9 @@ async def generate_presentation_handler(
                                 (time.monotonic() - outline_started) * 1000,
                             )
                         presentation_outlines_text += chunk
+                if outline_json_retry:
+                    outline_json_retry = False
+                    continue
                 outline_spans.set(
                     "outline_total", (time.monotonic() - outline_started) * 1000
                 )

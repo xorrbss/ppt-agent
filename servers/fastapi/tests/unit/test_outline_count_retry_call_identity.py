@@ -124,12 +124,14 @@ def ledger(monkeypatch):
     return ledger
 
 
-def _run_generation(monkeypatch, fake_async_session, ledger, page_counts):
+def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, expect_outline_failure=False):
     monkeypatch.setenv("AUTHORED_CONTENT_BRIEF_ENABLED", "false")
     streams = iter(page_counts)
 
     async def fake_stream(_client, **_kwargs):
         page_count = next(streams)
+        if isinstance(page_count, Exception):
+            raise page_count
         text = page_count if isinstance(page_count, str) else _outline(page_count)
         yield SimpleNamespace(type="content", chunk=text)
 
@@ -166,6 +168,9 @@ def _run_generation(monkeypatch, fake_async_session, ledger, page_counts):
                 request=request, presentation_id=uuid.uuid4(), async_status=None,
                 generation_job=generation_job, sql_session=fake_async_session,
             ))
+    if expect_outline_failure:
+        assert "pages" not in seen  # the deck failed before authoring
+        return stopped.value, operation_id
     assert stopped.value.detail["code"] == "internal_defect"
     return seen, operation_id
 
@@ -183,6 +188,56 @@ def test_a_short_outline_is_retried_under_its_own_call_identity(
     assert [row["retry_class"] for row in outline_calls] == ["initial", "retry"]
     assert {row["operation_id"] for row in outline_calls} == {operation_id}
     assert all(row.state == "succeeded" for row in ledger.rows.values())
+
+
+def _malformed_json_error():
+    """What llmai raises when the reply does not parse: an LLMError raised from a JSONDecodeError."""
+    from llmai.shared.errors import LLMError
+
+    try:
+        try:
+            json.loads('{"slides": [1 2]}')
+        except json.JSONDecodeError as cause:
+            raise LLMError(500, str(cause)) from cause
+    except LLMError as error:
+        return error
+
+
+def test_a_reply_that_is_not_json_is_asked_for_once_more_in_the_same_attempt(
+    monkeypatch, fake_async_session, ledger,
+):
+    seen, _ = _run_generation(
+        monkeypatch, fake_async_session, ledger, [_malformed_json_error(), 10],
+    )
+
+    assert seen["pages"] == 10
+    outline_calls = [row for row in ledger.reservations if row["stage"] == "outline"]
+    assert [row["logical_call_key"] for row in outline_calls] == [
+        "stream.primary", "stream.primary.outline-retry",
+    ]
+    assert [row["retry_class"] for row in outline_calls] == ["initial", "retry"]
+
+
+def test_a_second_reply_that_is_not_json_fails_the_deck(
+    monkeypatch, fake_async_session, ledger,
+):
+    _run_generation(
+        monkeypatch, fake_async_session, ledger,
+        [_malformed_json_error(), _malformed_json_error()], expect_outline_failure=True,
+    )
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+def test_a_provider_error_that_is_not_a_parse_failure_is_not_retried_here(
+    monkeypatch, fake_async_session, ledger,
+):
+    from llmai.shared.errors import LLMError
+
+    _run_generation(monkeypatch, fake_async_session, ledger,
+                    [LLMError(500, "upstream down"), 10], expect_outline_failure=True)
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary"]
 
 
 def test_a_full_outline_makes_exactly_one_provider_call(
