@@ -30,6 +30,20 @@ fallback runs through the page render step itself (``render.attempt_render``):
 the same frame composition, screen placement, glyph materializer and marker
 as an authored page, and the same publication check.
 
+A deck admitted with the terminal-ladder pin (``LADDER_SNAPSHOT_KEY``,
+``svg-terminal-ladder/v2``) changes two rungs; a deck without it walks the
+ladder above exactly as before:
+
+* when the page's last attempt failed validation, the previous valid render
+  (``last_valid_svg``) is measured again with the attempt state it was first
+  measured with (``record_last_valid_render``) and offered to rung a;
+* a template-redesign deck whose template fallback is refused publishes a
+  **template placeholder**: the frame with the slide's title alone as its body,
+  proven like any template page (``author:placeholder``,
+  ``svg_failure_placeholder``). A fixed-glyph (v3) frame's fallback and
+  placeholder keep a page the render step measured below a quality gate when
+  it passes the deck's publication check, as every other template page does.
+
 A deck under a quality-recovery policy reserves its validated adaptation first
 (``collect._page`` returns ``ScreenRecoveryPending``); a page that reaches this
 module under that policy records why adaptation did not rescue it and then
@@ -71,6 +85,15 @@ SOURCE_FALLBACK_REASON = "author:source_verbatim_fallback"
 SOURCE_FALLBACK_OUTCOME = "svg_source_fallback_page"
 PLACEHOLDER_REASON = "author:placeholder"
 PLACEHOLDER_OUTCOME = FAILURE_PLACEHOLDER_OUTCOME
+#: The local attempt a fixed-glyph (v3) frame placeholder records.
+TEMPLATE_GLYPH_PLACEHOLDER_VERSION = "svg-template-frame-placeholder/v1"
+#: The terminal-ladder revision a deck freezes at admission (``svg_generation_admission``).
+LADDER_SNAPSHOT_KEY = "svg_terminal_ladder"
+LADDER_REVISION = "svg-terminal-ladder/v2"
+#: The previous valid render's attempt state (``record_last_valid_render``).
+LAST_VALID_RENDER_KEY = "last_valid_render"
+#: The local attempt that measures the previous valid render again.
+LAST_VALID_REMEASURE_VERSION = "svg-terminal-last-valid-remeasure/v1"
 
 #: Payload keys a rescued page keeps from the attempt it replaces: identity for
 #: resume, the attempt history the receipt already reports, and why a
@@ -78,6 +101,34 @@ PLACEHOLDER_OUTCOME = FAILURE_PLACEHOLDER_OUTCOME
 _IDENTITY_KEYS = ("schema_version", "source_format", "input_digest", "source_manifest_ref",
                   "source_manifest_digest", "attempts", "model_attempt_count", "provider_failures",
                   "initial_quality", "quality_recovery_fallback")
+
+
+def terminal_ladder_v2(snapshot) -> bool:
+    """Whether a deck was admitted with the v2 terminal ladder (frozen at admission)."""
+    return isinstance(snapshot, dict) and snapshot.get(LADDER_SNAPSHOT_KEY) == LADDER_REVISION
+
+
+def _last_valid_state_keys():
+    """Payload keys the render step reads for one drawing besides its SVG.
+
+    An author attempt replaces each of them (``author.py``), so a later attempt
+    leaves values that describe its own drawing, not the previous one.
+    """
+    from services.generation_core.drivers.svg.native_declarations import PAYLOAD_KEY
+    return (PAYLOAD_KEY, "assetOffer", "svgAssetManifest", "fontAdvisories")
+
+
+def record_last_valid_render(snapshot, payload, svg) -> None:
+    """Keep the attempt state ``svg`` (the new ``last_valid_svg``) is measured with.
+
+    Called by the render step where it sets ``last_valid_svg``; a no-op for a deck
+    without the v2 ladder pin, whose payload keeps today's keys.
+    """
+    if not terminal_ladder_v2(snapshot):
+        return
+    payload[LAST_VALID_RENDER_KEY] = {
+        "svg_sha256": sha256_hex(svg.encode()),
+        "state": {key: deepcopy(payload[key]) for key in _last_valid_state_keys() if key in payload}}
 
 
 def terminal_policy_of(ctx) -> TerminalPolicy:
@@ -107,6 +158,12 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
     from services.svg_templates.generation import template_selection, validate_template_publication_page
     selection = template_selection(getattr(ctx, "snapshot", {}) or {})
     template_redesign = bool(selection and selection["mode"] == "template-redesign")
+    ladder_v2 = terminal_ladder_v2(getattr(ctx, "snapshot", None))
+    template_rescue = _template_rescue if ladder_v2 else _template_fallback
+    if ladder_v2:
+        await _remeasure_last_valid(ctx=ctx, request=request, index=index, content=content, payload=payload,
+                                    job=job, checkpoint=checkpoint, write_png=write_png,
+                                    presentation_id=presentation_id, async_session_maker=async_session_maker)
     if template_redesign:
         # Keep the last render only when it carries the template's own
         # preservation proof; otherwise (no valid render, or a body outside
@@ -122,7 +179,7 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
             except (ValueError, TypeError, KeyError, IndexError):
                 intact = False
         if not intact:
-            return await _template_fallback(ctx=ctx, request=request, index=index, content=content,
+            return await template_rescue(ctx=ctx, request=request, index=index, content=content,
                                             payload=payload, error=error, job=job, checkpoint=checkpoint,
                                             write_png=write_png, presentation_id=presentation_id,
                                             async_session_maker=async_session_maker)
@@ -146,7 +203,7 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
     if template_redesign:
         # A generic substitute has no framed body/furniture preservation proof;
         # the template fallback earns one through the same template checks.
-        return await _template_fallback(ctx=ctx, request=request, index=index, content=content,
+        return await template_rescue(ctx=ctx, request=request, index=index, content=content,
                                         payload=payload, error=error, job=job, checkpoint=checkpoint,
                                         write_png=write_png, presentation_id=presentation_id,
                                         async_session_maker=async_session_maker)
@@ -175,6 +232,79 @@ def _last_rendered_svg(payload):
         if svg and payload.get("source_digest") == sha256_hex(svg.encode()):
             return svg
     return None
+
+
+def _failed_validation(payload) -> bool:
+    attempts = payload.get("attempts")
+    last = attempts[-1] if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict) else {}
+    return bool(last.get("validation_error") or (last.get("receipt") or {}).get("validation_error"))
+
+
+async def _remeasure_last_valid(*, ctx, request, index, content, payload, job, checkpoint, write_png,
+                                presentation_id, async_session_maker) -> None:
+    """Offer the previous valid render to the ladder when the last attempt failed validation.
+
+    A page whose first drawing rendered and failed a quality gate goes back to
+    the author; when that answer fails validation, the payload keeps no
+    measurement (``quality``/``source_digest``/PNG) of any page, so rung a had
+    nothing to keep. The previous drawing (``last_valid_svg``) is measured again
+    by the page render step, as one local attempt, with exactly the attempt
+    state it was measured with the first time (``record_last_valid_render``,
+    bound to its digest). A render the step completed -- passed or measured
+    below a gate -- becomes the payload the ladder reads; otherwise the payload
+    and its checkpoint stay as they were. As in :func:`_glyph_frame_fallback`,
+    an error of the render step that is neither a page-quality refusal nor one
+    of the failure kinds it measured on this page (a lost fence, a store
+    failure) propagates as itself.
+
+    Composed pages only: a verbatim source page and a reconstructed raster page
+    keep their own evidence, and a validated adaptation's ``last_valid_svg`` is
+    another page's drawing (no recorded state binds it).
+    """
+    if ctx.source_reflow or ctx.raster_reconstruction or _last_rendered_svg(payload) is not None:
+        return
+    svg, recorded = payload.get("last_valid_svg"), payload.get(LAST_VALID_RENDER_KEY)
+    if (not _failed_validation(payload) or not isinstance(svg, str) or not svg or not isinstance(recorded, dict)
+            or recorded.get("svg_sha256") != sha256_hex(svg.encode())
+            or not isinstance(recorded.get("state"), dict)):
+        return
+    from services.generation_core.drivers.svg import render
+
+    candidate = deepcopy(payload)
+    # Only this render's own measurement may stand: no earlier one is carried over.
+    for key in (*_last_valid_state_keys(), "svg_content", "source_digest", "quality", "png_sha256", "png_path",
+                "fixedGlyphPreview"):
+        candidate.pop(key, None)
+    candidate.update(deepcopy(recorded["state"]))
+    candidate["attempts"].append({"kind": "local", "receipt": {
+        "terminal_remeasure": LAST_VALID_REMEASURE_VERSION, "svg_digest": sha256_hex(svg.encode()),
+        "validation_error": None}})
+    try:
+        # The drawing is already composed (frame, header, page number): the step
+        # checks the server layers are exactly the ones it would add.
+        await render.attempt_render(ctx=ctx, request=request, presentation_id=presentation_id, index=index,
+            content=content, payload=candidate, svg=svg, ordinal=1, job=job, checkpoint=checkpoint,
+            async_session_maker=async_session_maker, write_png=write_png, allow_existing_common_header=True)
+    except AuthoredStageError as measured:
+        measured_kinds = {failure.get("kind") for failure in (candidate.get("quality") or {}).get("failures", [])
+                          if isinstance(failure, dict)}
+        if page_error_class(measured.code) != PAGE_QUALITY and measured.code not in measured_kinds:
+            raise
+        # A measured gate failure after the page rendered keeps the rendered
+        # page (checked below); anything earlier left no page to offer.
+        LOGGER.warning("[svg] previous valid render measured %s slide=%d", measured.code, index + 1)
+    except (ValueError, TypeError, KeyError, IndexError):
+        LOGGER.warning("[svg] previous valid render not remeasured slide=%d", index + 1, exc_info=True)
+    final = candidate.get("svg_content")
+    if (not final or candidate.get("source_digest") != sha256_hex(final.encode())
+            or not isinstance(candidate.get("quality"), dict) or not candidate.get("png_sha256")):
+        await checkpoint(job, index, payload=payload)
+        return
+    payload.clear()
+    payload.update(candidate)
+    await checkpoint(job, index, payload=payload)
+    LOGGER.warning("[svg] previous valid render remeasured slide=%d passed=%s", index + 1,
+                   payload["quality"].get("passed"))
 
 
 async def _flag_only(*, ctx, index, payload, error, job, checkpoint, read_png):
@@ -305,21 +435,10 @@ async def _template_fallback(*, ctx, request, index, content, payload, error, jo
     """
 
     from services.generation_core.drivers.svg.fallback import template_fallback_body_svg
-    from services.svg_master_furniture import master_furniture_receipt
     from services.svg_presentation_checkpoint import _required_numeric_claims
-    from services.svg_renderer import render_svg_with_metrics
-    from services.svg_templates.generation import (
-        apply_template_body_quality, compose_template_page, context_frame, template_page_context,
-    )
 
     try:
-        from services.svg_templates.chapters import page_chapter
-        context = template_page_context(ctx.snapshot, index, ctx.count, content, chapter=page_chapter(ctx, index),
-                                        saved_context=payload.get("svg_template_page"))
-        frame = context_frame(ctx.snapshot, context)
-        faces = sorted(context["font_faces"], key=lambda face: face["weight"])
-        body_face = min(faces, key=lambda face: abs(face["weight"] - 400))
-        title_face = min(faces, key=lambda face: abs(face["weight"] - 700))
+        context, frame, title_face, body_face = _template_page_inputs(ctx, index, content, payload)
         body = template_fallback_body_svg(content=content, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
             body_region=context["body_region"], title_in_frame="title" in context["dynamic_fields"],
             title_face=title_face, body_face=body_face, style_snapshot=ctx.snapshot,
@@ -332,6 +451,43 @@ async def _template_fallback(*, ctx, request, index, content, payload, error, jo
         return await _glyph_frame_fallback(ctx=ctx, request=request, index=index, content=content, body=body,
             payload=payload, error=error, job=job, checkpoint=checkpoint, write_png=write_png,
             presentation_id=presentation_id, async_session_maker=async_session_maker)
+    return await _publish_template_body(ctx=ctx, request=request, index=index, body=body, context=context,
+        payload=payload, error=error, job=job, checkpoint=checkpoint, write_png=write_png,
+        required_text=_required_numeric_claims(content), reason=FALLBACK_REASON,
+        outcome=TEMPLATE_FALLBACK_OUTCOME, label="template fallback page")
+
+
+def _template_page_inputs(ctx, index, content, payload):
+    """``(context, frame, title_face, body_face)`` of a template substitute page.
+
+    The page context is computed from the slide's own content, as publication
+    computes it (``validate_template_publication_page``), whatever body the
+    substitute draws.
+    """
+    from services.svg_templates.chapters import page_chapter
+    from services.svg_templates.generation import context_frame, template_page_context
+
+    context = template_page_context(ctx.snapshot, index, ctx.count, content, chapter=page_chapter(ctx, index),
+                                    saved_context=payload.get("svg_template_page"))
+    frame = context_frame(ctx.snapshot, context)
+    faces = sorted(context["font_faces"], key=lambda face: face["weight"])
+    body_face = min(faces, key=lambda face: abs(face["weight"] - 400))
+    title_face = min(faces, key=lambda face: abs(face["weight"] - 700))
+    return context, frame, title_face, body_face
+
+
+async def _publish_template_body(*, ctx, request, index, body, context, payload, error, job, checkpoint, write_png,
+                                 required_text, reason, outcome, label):
+    """Compose ``body`` into the page's frame, measure it and publish it once proven.
+
+    The checks an authored template page passes (``compose_template_page``,
+    ``master_furniture_receipt``, ``apply_template_body_quality``); ``None``
+    when the body's paint is not proven inside the frame's body region.
+    """
+    from services.svg_master_furniture import master_furniture_receipt
+    from services.svg_renderer import render_svg_with_metrics
+    from services.svg_templates.generation import apply_template_body_quality, compose_template_page
+
     try:
         svg = compose_template_page(ctx.snapshot, body, context)
         furniture = master_furniture_receipt(svg, ctx.snapshot, index=index, n=ctx.count,
@@ -339,25 +495,69 @@ async def _template_fallback(*, ctx, request, index, content, payload, error, jo
         async with ctx.render_semaphore:
             rendered = await render_svg_with_metrics(
                 svg, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
-                instructions=request.instructions, required_text=_required_numeric_claims(content),
+                instructions=request.instructions, required_text=required_text,
                 font_manifest=template_package(ctx.snapshot["svg_template"])["font_manifest"],
                 **({"system_furniture": furniture} if furniture is not None else {}), **ctx.physical_kwargs)
         apply_template_body_quality(rendered.quality, svg, ctx.snapshot, context)
     except (ValueError, TypeError, KeyError, IndexError):
-        LOGGER.warning("[svg] template fallback page failed slide=%d", index + 1, exc_info=True)
+        LOGGER.warning("[svg] %s failed slide=%d", label, index + 1, exc_info=True)
         return None
     proof = rendered.quality.get("template_preservation") or {}
     if proof.get("body_paint_measured") is not True or rendered.quality.get("measurement_complete") is not True:
-        LOGGER.warning("[svg] template fallback page unproven slide=%d", index + 1)
+        LOGGER.warning("[svg] %s unproven slide=%d", label, index + 1)
         return None
     return await _publish_substitute(ctx=ctx, svg=svg, rendered=rendered, index=index, payload=payload,
-        error=error, job=job, checkpoint=checkpoint, write_png=write_png, reason=FALLBACK_REASON,
-        outcome=TEMPLATE_FALLBACK_OUTCOME, png_returned=True,
+        error=error, job=job, checkpoint=checkpoint, write_png=write_png, reason=reason,
+        outcome=outcome, png_returned=True,
         extra={"svg_template_page": context, **({"system_furniture": furniture} if furniture is not None else {})})
 
 
+async def _template_rescue(**kwargs):
+    """The v2 ladder's template rungs: the complete-content fallback, then the placeholder."""
+    rescued = await _template_fallback(**kwargs)
+    if rescued is None:
+        rescued = await _template_placeholder(**kwargs)
+    return rescued
+
+
+async def _template_placeholder(*, ctx, request, index, content, payload, error, job, checkpoint, write_png,
+                                presentation_id=None, async_session_maker=None):
+    """The template deck's last rung: the frame with the slide's title alone as its body.
+
+    The template counterpart of :func:`_placeholder`, for a page whose complete
+    content does not fit the frame's body region (or otherwise failed its
+    proof). The body (``fallback.template_placeholder_body_svg``) is composed
+    and proven exactly like the template fallback; the page context is the
+    slide's own (:func:`_template_page_inputs`), so publication accepts it. It
+    publishes flagged as ``svg_failure_placeholder``. ``None`` -- the deck keeps
+    failing -- only when even this cannot be proven.
+    """
+    from services.generation_core.drivers.svg.fallback import template_placeholder_body_svg
+
+    try:
+        context, frame, title_face, body_face = _template_page_inputs(ctx, index, content, payload)
+        body = template_placeholder_body_svg(title=str(content or ""), width=ctx.canvas.width_px,
+            height=ctx.canvas.height_px, body_region=context["body_region"], title_face=title_face,
+            body_face=body_face, style_snapshot=ctx.snapshot, body_background=context.get("body_background"),
+            body_photo=_picture_under_body(frame), minimum_font_px=_page_font_floor(ctx, request))
+    except (ValueError, TypeError, KeyError, IndexError):
+        LOGGER.error("[svg] template placeholder failed slide=%d", index + 1, exc_info=True)
+        return None
+    if frame.schema_version == "svg-template-frame/v3":
+        return await _glyph_frame_fallback(ctx=ctx, request=request, index=index, content=content, body=body,
+            payload=payload, error=error, job=job, checkpoint=checkpoint, write_png=write_png,
+            presentation_id=presentation_id, async_session_maker=async_session_maker,
+            reason=PLACEHOLDER_REASON, outcome=PLACEHOLDER_OUTCOME,
+            receipt={"template_placeholder": TEMPLATE_GLYPH_PLACEHOLDER_VERSION})
+    # The placeholder carries no claim of the slide's numbers: it says what is missing by its flag.
+    return await _publish_template_body(ctx=ctx, request=request, index=index, body=body, context=context,
+        payload=payload, error=error, job=job, checkpoint=checkpoint, write_png=write_png, required_text=None,
+        reason=PLACEHOLDER_REASON, outcome=PLACEHOLDER_OUTCOME, label="template placeholder")
+
+
 async def _glyph_frame_fallback(*, ctx, request, index, content, body, payload, error, job, checkpoint,
-                                write_png, presentation_id, async_session_maker):
+                                write_png, presentation_id, async_session_maker, reason=FALLBACK_REASON,
+                                outcome=TEMPLATE_FALLBACK_OUTCOME, receipt=None):
     """Rescue a page of a fixed-glyph (``svg-template-frame/v3``) frame.
 
     A v3 page publishes only with a ``fixedGlyphPreview`` marker: the frame's
@@ -373,6 +573,12 @@ async def _glyph_frame_fallback(*, ctx, request, index, content, body, payload, 
 
     Only a page-quality refusal declines the rescue; an integrity error (a lost
     fence, a store failure) raised by the render step propagates as itself.
+
+    Under the v2 ladder (:func:`terminal_ladder_v2`) a page the render step
+    completed and then measured below one of its quality gates is not refused
+    for that alone: like every other template page it publishes flagged when it
+    passes the publication check. ``reason``/``outcome`` name the substitute
+    (the fallback, or the placeholder with its own ``receipt``).
     """
     from services.generation_core.drivers.svg import render
     from services.svg_templates.chapters import page_chapter
@@ -381,20 +587,38 @@ async def _glyph_frame_fallback(*, ctx, request, index, content, body, payload, 
 
     rescued = _rescued_identity(payload)
     rescued.setdefault("attempts", []).append({"kind": "local", "receipt": {
-        "template_fallback": TEMPLATE_GLYPH_FALLBACK_VERSION, "body_digest": sha256_hex(body.encode()),
+        **(receipt or {"template_fallback": TEMPLATE_GLYPH_FALLBACK_VERSION}), "body_digest": sha256_hex(body.encode()),
         "validation_error": None}})
     # Every checkpoint the render step writes already names the substitute, so
     # a resume never takes this page for an authored one.
-    rescued.update(terminal=flagged_entry(index=index, reason=FALLBACK_REASON, attempted=False,
-                                          outcome=TEMPLATE_FALLBACK_OUTCOME), terminal_error=error.code)
+    rescued.update(terminal=flagged_entry(index=index, reason=reason, attempted=False,
+                                          outcome=outcome), terminal_error=error.code)
     if payload.get("author_body_svg") and payload.get("header_author_attempt_identity"):
         # As in _publish_substitute: the header choice promotes the author's body.
         rescued.update(author_body_svg=payload["author_body_svg"],
                        header_author_attempt_identity=deepcopy(payload["header_author_attempt_identity"]))
+    keep_measured = terminal_ladder_v2(ctx.snapshot)
+    written = {}
+
+    def write_and_keep_png(png):
+        written["png"] = png
+        return write_png(png)
     try:
-        result = await render.attempt_render(ctx=ctx, request=request, presentation_id=presentation_id,
-            index=index, content=content, payload=rescued, svg=body, ordinal=1, job=job, checkpoint=checkpoint,
-            async_session_maker=async_session_maker, write_png=write_png)
+        try:
+            result = await render.attempt_render(ctx=ctx, request=request, presentation_id=presentation_id,
+                index=index, content=content, payload=rescued, svg=body, ordinal=1, job=job, checkpoint=checkpoint,
+                async_session_maker=async_session_maker, write_png=write_and_keep_png if keep_measured else write_png)
+        except AuthoredStageError as measured:
+            final = rescued.get("svg_content")
+            if (not keep_measured or page_error_class(measured.code) != PAGE_QUALITY or not final
+                    or rescued.get("source_digest") != sha256_hex(final.encode())
+                    or not isinstance(written.get("png"), bytes)
+                    or sha256_hex(written["png"]) != rescued.get("png_sha256")):
+                raise
+            # The page rendered and was measured below a gate: the publication
+            # check below decides, as for any template page.
+            LOGGER.warning("[svg] glyph frame substitute measured %s slide=%d", measured.code, index + 1)
+            result = rescued, written["png"]
         if result is render.RETRY:
             raise ValueError("svg_template_glyph_fallback_unrendered")
         _measured, png = result
@@ -414,8 +638,7 @@ async def _glyph_frame_fallback(*, ctx, request, index, content, body, payload, 
         return None
     _bind_recovery_evidence(ctx, rescued)
     await checkpoint(job, index, payload=rescued)
-    LOGGER.warning("[svg] terminal page replaced slide=%d outcome=%s code=%s", index + 1,
-                   TEMPLATE_FALLBACK_OUTCOME, error.code)
+    LOGGER.warning("[svg] terminal page replaced slide=%d outcome=%s code=%s", index + 1, outcome, error.code)
     return rescued, png
 
 
@@ -573,7 +796,9 @@ async def _placeholder(*, ctx, request, index, content, payload, error, job, che
 
 __all__ = [
     "FALLBACK_OUTCOME", "FALLBACK_REASON", "FLAG_ONLY_OUTCOME", "TEMPLATE_FALLBACK_OUTCOME",
-    "TEMPLATE_GLYPH_FALLBACK_VERSION",
+    "TEMPLATE_GLYPH_FALLBACK_VERSION", "TEMPLATE_GLYPH_PLACEHOLDER_VERSION",
+    "LADDER_REVISION", "LADDER_SNAPSHOT_KEY", "LAST_VALID_REMEASURE_VERSION", "LAST_VALID_RENDER_KEY",
     "PLACEHOLDER_OUTCOME", "PLACEHOLDER_REASON", "SOURCE_FALLBACK_OUTCOME", "SOURCE_FALLBACK_REASON",
-    "is_exhausted_page", "rescue_terminal_page", "terminal_policy_of",
+    "is_exhausted_page", "record_last_valid_render", "rescue_terminal_page", "terminal_ladder_v2",
+    "terminal_policy_of",
 ]

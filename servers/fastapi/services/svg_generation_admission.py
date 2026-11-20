@@ -386,6 +386,21 @@ def pin_svg_style(request: object) -> dict:
                     SNAPSHOT_KEY as ICON_USE_KEY,
                 )
                 frozen[ICON_USE_KEY] = ICON_USE_REVISION
+                # A requested table drawn with exactly its rows that only the export's paint
+                # projection dropped is a layout failure, and its repair names the drop reason.
+                # Pinned the same way: a stored deck without the pin keeps its verdicts and hints.
+                from services.generation_core.drivers.svg.native_requirements import (
+                    TABLE_PAINT_REVISION, TABLE_PAINT_SNAPSHOT_KEY,
+                )
+                frozen[TABLE_PAINT_SNAPSHOT_KEY] = TABLE_PAINT_REVISION
+                # The v2 terminal ladder: the previous valid render is measured again after a
+                # validation failure, and a template page that cannot be rescued with its whole
+                # content publishes a flagged template placeholder. Pinned the same way: a stored
+                # deck without the pin walks the ladder it was admitted with.
+                from services.generation_core.drivers.svg.terminal import (
+                    LADDER_REVISION, LADDER_SNAPSHOT_KEY,
+                )
+                frozen[LADDER_SNAPSHOT_KEY] = LADDER_REVISION
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract
