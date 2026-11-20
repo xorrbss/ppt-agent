@@ -195,12 +195,10 @@ from utils.llm_calls.outline_canvas_budget import budget_for_canvas_contract
 from utils.llm_utils import message_content_to_text
 from utils.outline_citations import strip_outline_citations
 from utils.outline_utils import (
-    OUTLINE_PAGES_EMPTY,
     OUTLINE_SLIDE_COUNT_SHORT,
     OutlineResponseError,
-    empty_outline_pages,
+    outline_collapse,
     outline_count_correction,
-    outline_empty_pages_correction,
     get_no_of_outlines_to_generate_for_n_slides,
     parse_outline_response,
 )
@@ -1163,15 +1161,15 @@ async def generate_presentation_handler(
                             request.instructions, n_slides_to_generate, presentation_outlines_text)
                         continue
                     raise HTTPException(status_code=400, detail=error.detail) from None
-                empty_pages = empty_outline_pages(presentation_outlines)
-                if empty_pages:
-                    # A collapsed answer (pages that are only heading marks): ask once more, naming the
-                    # pages, in the retry slot the count and JSON retries share.
+                collapse = outline_collapse(
+                    presentation_outlines, request.instructions, n_slides_to_generate)
+                if collapse is not None:
+                    # A collapsed answer (empty pages, or most pages copies of one text): ask once
+                    # more, naming the pages, in the retry slot the count and JSON retries share.
                     if outline_attempt == 0:
-                        outline_instructions = outline_empty_pages_correction(
-                            request.instructions, empty_pages, n_slides_to_generate)
+                        outline_instructions = collapse.correction
                         continue
-                    raise HTTPException(status_code=400, detail=OUTLINE_PAGES_EMPTY)
+                    raise HTTPException(status_code=400, detail=collapse.detail)
                 break
 
             if template_outline_sections(request):

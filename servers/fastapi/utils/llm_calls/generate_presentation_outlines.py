@@ -305,9 +305,26 @@ def get_user_prompt(
         )
         else ""
     )
+    # A requested slide count is the user's own setting and outranks instructions that imply
+    # another count (2026-11-21). Told to "follow user instructions strictly", the model answered
+    # "one slide per chapter, never merge chapters" with 10 chapters and 9 slides by asking which
+    # count to use, and that question was published as every slide of the deck. An outline call
+    # cannot ask the user anything, so the conflict is settled here. Not revisioned: an admitted
+    # deck pins its outline after this call (``authored_outline``) and never sends it again, and
+    # the user prompt already carries today's date, so no deck depends on these bytes.
+    fixed_count_instruction = (
+        f"The number of slides is fixed at {n_slides}. If the instructions or the source call for a "
+        "different number (for example one slide per chapter with more chapters than slides), "
+        f"still return exactly {n_slides} slides of presentation content, combining or shortening "
+        "the least essential parts to fit. Never answer with a question, a request for "
+        "confirmation or a note about the slide count in place of slide content.\n"
+        if n_slides is not None
+        else ""
+    )
     return (
         f"Content: {content or ''}\n"
         f"Number of Slides: {display_slides}\n"
+        f"{fixed_count_instruction}"
         f"{slide_count_instruction}"
         f"Language: {display_language}\n"
         f"Tone: {tone or ''}\n"
