@@ -245,3 +245,121 @@ def test_static_repair_asks_for_an_offered_icon_and_the_repaired_page_passes(loo
     assert [icon["slot_id"] for icon in hint["offered_icons"]] == [ICON_A, ICON_B]
     assert h.saved[0]["assetOffer"]["vectorIcons"][policy.PAYLOAD_KEY]["figure"] == "process"
     assert h.saved[0]["quality"]["passed"] is True
+
+
+# --- model-drawn pictures of a template-picture deck: every offered one must be placed -------------
+
+PICTURE_PIN = {"template_pictures": True, policy.PICTURE_USE_KEY: policy.PICTURE_USE_REVISION}
+SPOT_B = "source-slot-spotb"
+
+
+def _spots():
+    return {SPOT: _vector(kind="spot", description="picture: 수집"),
+            SPOT_B: _vector(kind="spot", description="picture: 분석")}
+
+
+@pytest.mark.parametrize("snapshot, expected", [
+    (PICTURE_PIN, True),
+    ({}, False),
+    ({policy.PICTURE_USE_KEY: policy.PICTURE_USE_REVISION}, False),      # the knob's own pin is missing
+    ({"template_pictures": True}, False),                                # a deck admitted before the rule
+    ({**PICTURE_PIN, policy.PICTURE_USE_KEY: "svg-template-picture-use/v0"}, False),
+    (None, False),
+])
+def test_picture_use_is_gated_by_its_own_frozen_pin(snapshot, expected):
+    assert policy.picture_use_policy(snapshot) is expected
+
+
+@pytest.mark.parametrize("archetype", ["process", "roadmap", "before_after", "kpi", None])
+def test_a_page_offered_pictures_must_place_all_of_them_whatever_its_figure(archetype):
+    snapshot = {**PINNED, **PICTURE_PIN}
+    requirement = policy.required_icon_use(snapshot, _offer(archetype, vectors=_spots()), 0, icons_optional=True)
+    assert requirement == {"figure": archetype or "picture", "slots": {},
+                           "pictures": {SPOT: "picture: 수집", SPOT_B: "picture: 분석"}}
+
+
+def test_pictures_and_icons_on_one_page_keep_both_requirements():
+    vectors = {ICON_A: _vector(), **_spots()}
+    requirement = policy.required_icon_use({**PINNED, **PICTURE_PIN}, _offer("process", vectors=vectors), 0,
+                                           icons_optional=True)
+    assert requirement == {"figure": "process", "slots": {ICON_A: "icon: 수집"},
+                           "pictures": {SPOT: "picture: 수집", SPOT_B: "picture: 분석"}}
+
+
+def test_without_the_pin_pictures_stay_optional_and_the_icon_requirement_is_unchanged():
+    assert policy.required_icon_use(PINNED, _offer("process", vectors=_spots()), 0, icons_optional=True) is None
+    mixed = {ICON_A: _vector(), **_spots()}
+    assert policy.required_icon_use(PINNED, _offer("process", vectors=mixed), 0, icons_optional=True) == {
+        "figure": "process", "slots": {ICON_A: "icon: 수집"}}
+    # A pinned deck's page without any picture keeps the exact icon-only shape.
+    assert policy.required_icon_use({**PINNED, **PICTURE_PIN}, _offer("process"), 0, icons_optional=True) == {
+        "figure": "process", "slots": {ICON_A: "icon: 수집", ICON_B: "icon: 분석"}}
+
+
+def test_a_picture_slot_without_a_flattened_drawing_is_not_required():
+    vectors = {SPOT: _vector(kind="spot", vector=None)}
+    assert policy.required_icon_use({**PINNED, **PICTURE_PIN}, _offer("process", vectors=vectors), 0,
+                                    icons_optional=True) is None
+
+
+def test_prompt_block_lists_every_picture_and_keeps_the_icon_rule_for_icons():
+    requirement = {"figure": "process", "slots": {ICON_A: "icon: 수집"},
+                   "pictures": {SPOT_B: "picture: 분석", SPOT: "picture: 수집"}}
+    block = json.loads(policy.icon_use_prompt(requirement, {ICON_A: {}, SPOT: {}, SPOT_B: {}}))["required_icon_use"]
+    assert block["all_of"] == [{"slot_id": SPOT, "description": "picture: 수집"},
+                               {"slot_id": SPOT_B, "description": "picture: 분석"}]
+    assert block["at_least_one_of"] == [{"slot_id": ICON_A, "description": "icon: 수집"}]
+    assert block["rule"] == policy.PROMPT_RULE and block["picture_rule"] == policy.PICTURE_PROMPT_RULE
+    only = json.loads(policy.icon_use_prompt({"figure": "picture", "slots": {}, "pictures": {SPOT: "x"}},
+                                             {SPOT: {}}))["required_icon_use"]
+    assert "at_least_one_of" not in only and "rule" not in only and only["figure"] == "picture"
+    for bad in ({"figure": "process", "slots": {}, "pictures": {}},
+                {"figure": "process", "slots": {}, "pictures": {"source-slot-unknown": "x"}},
+                {"figure": 3, "slots": {}, "pictures": {SPOT: "x"}}):
+        with pytest.raises(ValueError, match="svg_required_icon_use_invalid"):
+            policy.icon_use_prompt(bad, {SPOT: {}})
+
+
+def _picture_payload(used, requirement=None):
+    requirement = requirement or {"figure": "roadmap", "slots": {},
+                                  "pictures": {SPOT: "picture: 수집", SPOT_B: "picture: 분석"}}
+    return {"assetOffer": {"slots": {}, "vectorIcons": {
+        "offered": [SPOT, SPOT_B], "used": used, "optional": [SPOT, SPOT_B], policy.PAYLOAD_KEY: requirement}}}
+
+
+def test_a_page_that_left_a_required_picture_out_fails_as_layout_and_names_the_missing_ones():
+    quality = {"passed": True, "geometry_passed": True}
+    policy.apply_icon_use_quality(quality, _picture_payload([SPOT]))
+    assert quality["passed"] is False and quality["geometry_passed"] is True
+    assert quality["failures"] == [{"kind": policy.FAILURE_KIND, "figure": "roadmap",
+                                    "pictures": [{"slot_id": SPOT_B, "description": "picture: 분석"}]}]
+    assert page_failure_kind(policy.FAILURE_KIND) == LAYOUT and quality_keeps_content(quality)
+
+
+def test_all_pictures_placed_passes_and_icons_alone_do_not_excuse_a_missing_picture():
+    quality = {"passed": True}
+    policy.apply_icon_use_quality(quality, _picture_payload([SPOT_B, SPOT]))
+    assert quality == {"passed": True}
+    both = {"figure": "process", "slots": {ICON_A: "icon: 수집"}, "pictures": {SPOT: "picture: 수집"}}
+    quality = {"passed": True}
+    policy.apply_icon_use_quality(quality, _picture_payload([ICON_A], both))
+    assert quality["failures"][0]["pictures"] == [{"slot_id": SPOT, "description": "picture: 수집"}]
+    assert "icons" not in quality["failures"][0]
+    quality = {"passed": True}
+    policy.apply_icon_use_quality(quality, _picture_payload([SPOT], both))
+    assert quality["failures"][0]["icons"] == [{"slot_id": ICON_A, "description": "icon: 수집"}]
+    assert "pictures" not in quality["failures"][0]
+
+
+def test_picture_repair_hint_names_the_missing_pictures_and_keeps_the_icon_hint_unchanged():
+    quality = {"passed": True}
+    policy.apply_icon_use_quality(quality, _picture_payload([SPOT]))
+    quality["failures"].append({"kind": "text_overlap", "qid": "svg-4"})
+    hint = json.loads(policy.icon_use_repair_hint(quality))
+    assert hint["kind"] == "svg_icon_use_repair" and hint["instruction"] == policy.PICTURE_REPAIR_INSTRUCTION
+    assert hint["missing_pictures"] == [{"slot_id": SPOT_B, "description": "picture: 분석"}]
+    assert hint["other_failures"] == {"text_overlap": {"count": 1, "qids": ["svg-4"]}}
+    icons_only = {"passed": True}
+    policy.apply_icon_use_quality(icons_only, _payload([]))
+    assert json.loads(policy.icon_use_repair_hint(icons_only))["instruction"] == policy.REPAIR_INSTRUCTION
+    assert "missing_pictures" not in json.loads(policy.icon_use_repair_hint(icons_only))

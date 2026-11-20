@@ -137,6 +137,11 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
             from services.svg_templates.picture_policy import TEMPLATE_PICTURES_REVISION
             snapshot["template_pictures"] = True
             snapshot["template_pictures_revision"] = TEMPLATE_PICTURES_REVISION
+            # The pictures the offer draws are required on their page (``icon_use_policy``): left
+            # optional, the author omitted every one. Frozen with the knob, like the rest.
+            from services.generation_core.drivers.svg.icon_use_policy import (
+                PICTURE_USE_KEY, PICTURE_USE_REVISION)
+            snapshot[PICTURE_USE_KEY] = PICTURE_USE_REVISION
     snapshot["digest"] = canonical_json_digest({key: value for key, value in snapshot.items() if key != "digest"}, allow_nan=True)
 
 
