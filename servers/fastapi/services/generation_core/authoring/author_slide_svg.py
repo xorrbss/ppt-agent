@@ -1037,7 +1037,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     icon_use_block = ""
     if required_icon_use is not None:
         from services.generation_core.drivers.svg.icon_use_policy import icon_use_prompt
-        icon_use_block = icon_use_prompt(required_icon_use, manifest)
+        icon_use_block = icon_use_prompt(required_icon_use, manifest, snapshot=style_snapshot)
     # The job's pinned source output view (whole-page source authoring only): the model
     # reads and writes the compact form, and its response is restored to the canonical
     # tree right after parsing. ``None`` keeps every prompt and receipt byte as before.
@@ -1479,14 +1479,22 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 vector_used = replace_vector_icon_images(root, vectors,
                                                          id_prefix=vector_icon_id_prefix(style_snapshot))
                 used |= vector_used
+            unknown_slots = []
             for node in root.iter():
                 if node.tag == "{http://www.w3.org/2000/svg}image":
                     slot = node.get("href")
                     if slot not in manifest:
-                        raise ValueError("svg_source_image_unknown_slot")
+                        unknown_slots.append(slot)
+                        continue
                     used.add(slot)
                     if not canonical_source_images:
                         node.set("href", manifest[slot]["data_url"])
+            if unknown_slots:
+                # The bare code for every deck but one pinned to picture-use v2, which also names
+                # the unknown hrefs and the unplaced offered slots for the retry's correction.
+                from services.generation_core.drivers.svg.icon_use_policy import unknown_slot_error
+                raise ValueError(unknown_slot_error(style_snapshot, unknown_slots, offered=manifest, used=used,
+                                                    requirement=required_icon_use))
             if any((v.get("required") or v.get("allowOmit") is False) and k not in used for k, v in manifest.items()):
                 raise ValueError("svg_required_source_image_missing")
             svg = ET.tostring(root, encoding="unicode")

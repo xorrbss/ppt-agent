@@ -352,14 +352,19 @@ def setup_slot_catalogue():
     )
     from utils.llm_calls.outline_density import EXPANSION_SEMANTIC_SLOT_PREFIX
     from utils.llm_calls.outline_density_ceiling import CONDENSE_SEMANTIC_SLOT_PREFIX
-    from utils.structured_semantic_slots import structured_semantic_slot
+    from utils.llm_utils import TRANSIENT_LLM_MAX_ATTEMPTS
+    from utils.structured_semantic_slots import structured_semantic_slot, transient_attempt_slot
 
     def structured_slots(prefix=None, suffix="", retry=False):
+        # Every round may be sent again after a transient provider error, under the next
+        # ``.attempt-N``; the loop admits those tries as retries.
         return [
-            (structured_semantic_slot(validation_attempt=validation, parse_attempt=parse, suffix=suffix,
-                                      **({"prefix": prefix} if prefix else {})) + ".attempt-1",
-             retry or validation > 0 or parse > 0)
+            (transient_attempt_slot(
+                structured_semantic_slot(validation_attempt=validation, parse_attempt=parse, suffix=suffix,
+                                         **({"prefix": prefix} if prefix else {})), attempt),
+             retry or validation > 0 or parse > 0 or attempt > 1)
             for validation in range(2) for parse in range(2)
+            for attempt in range(1, TRANSIENT_LLM_MAX_ATTEMPTS + 1)
         ]
 
     return {

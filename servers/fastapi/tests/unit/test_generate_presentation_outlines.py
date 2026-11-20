@@ -36,6 +36,30 @@ def test_get_user_prompt_uses_autodetect_defaults():
     assert "Language: auto-detect" in prompt
     assert "Tone: professional" in prompt
     assert "Context: None" in prompt
+    # No count to keep: nothing about a fixed count.
+    assert "is fixed at" not in prompt
+
+
+def test_a_requested_slide_count_outranks_instructions_that_imply_another():
+    """2026-11-21: "one slide per chapter" with 10 chapters and 9 slides was answered with a question
+    about the count on every page. The requested count is stated as fixed, right after it, and the
+    system prompt does not move."""
+    prompt = outline_module.get_user_prompt(
+        content="Source", n_slides=9, language="Korean",
+        instructions="One chapter per slide; never merge or split chapters.",
+    )
+
+    clause = (
+        "Number of Slides: 9\n"
+        "The number of slides is fixed at 9. If the instructions or the source call for a different number "
+        "(for example one slide per chapter with more chapters than slides), still return exactly 9 slides "
+        "of presentation content, combining or shortening the least essential parts to fit. Never answer "
+        "with a question, a request for confirmation or a note about the slide count in place of slide "
+        "content.\nLanguage: Korean\n"
+    )
+    assert clause in prompt
+    system = outline_module.get_messages("Source", 9, "Korean", verbosity="standard")[0].content
+    assert "is fixed at" not in system
 
 
 def test_generate_ppt_outline_streams_json_chunks_and_keeps_schema_shape():

@@ -79,3 +79,15 @@ def structured_semantic_slot(
             SCHEMA_REPAIR_ROUND if parse_attempt == 0 else SCHEMA_PARSE_REPAIR_ROUND
         )
     return f"{prefix}.{round_name}{suffix}"
+
+
+def transient_attempt_slot(semantic_slot: str, attempt: int) -> str:
+    """Name one physical try of a structured round (``.attempt-N``, counted from 1).
+
+    ``utils.llm_utils`` sends a round again under the next number when the provider
+    answers with a transient error (``TRANSIENT_LLM_STATUS_CODES``), at most
+    ``TRANSIENT_LLM_MAX_ATTEMPTS`` times. Every try is its own logical call, and the
+    svg checkpoint bootstrap lists each of them for the setup stages.
+    """
+
+    return f"{semantic_slot}.attempt-{attempt}"

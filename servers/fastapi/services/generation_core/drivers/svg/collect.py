@@ -162,10 +162,13 @@ async def _stage_preflight(plan, job, checkpoint, count):
             saved = None
         saved_pages.append(saved or {})
     if missing:
+        # A later attempt whose earlier attempts failed in the setup stages has no page
+        # checkpoints either; the bootstrap verification below accounts for every attempt's
+        # setup calls, exactly as it does for the unstaged initializer.
         if (
             any(saved_pages)
             or job is None
-            or getattr(job, "attempt_number", 0) != 1
+            or getattr(job, "attempt_number", 0) < 1
             or getattr(job, "resume_count", 0)
             or getattr(job, "completed_slides", 0)
         ):

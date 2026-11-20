@@ -1,5 +1,6 @@
 import math
 import re
+from dataclasses import dataclass
 
 import dirtyjson
 
@@ -113,13 +114,98 @@ def empty_outline_pages(outline: PresentationOutlineModel) -> list[int]:
 
 def outline_empty_pages_correction(instructions: str | None, empty_pages: list[int], n_slides: int | None) -> str:
     """Instructions for the one retry of an outline with pages that came back empty."""
-    listed = ", ".join(str(index + 1) for index in empty_pages[:12])
-    more = "" if len(empty_pages) <= 12 else f" and {len(empty_pages) - 12} more"
+    listed, more = _listed_pages(empty_pages)
     count = f" Return exactly {n_slides} slides." if n_slides else ""
     note = (f"The previous outline left slide(s) {listed}{more} empty.{count} Give every slide its own heading"
             " and content taken from the source. Do not write notes or explanations about the requested"
             " slide count inside a slide.")
     return f"{instructions}\n\n{note}" if instructions else note
+
+
+def _listed_pages(pages: list[int]) -> tuple[str, str]:
+    """One-based page numbers (at most twelve) and the count of the rest, for a retry note."""
+    listed = ", ".join(str(index + 1) for index in pages[:12])
+    more = "" if len(pages) <= 12 else f" and {len(pages) - 12} more"
+    return listed, more
+
+
+OUTLINE_PAGES_REPEATED = (
+    "Failed to generate presentation outlines: most pages came back with the same text. Please try again."
+)
+
+
+def _page_text_key(content: str | None) -> str:
+    """A page's letters and digits, case-folded: what a reader would see as its text."""
+    return "".join(re.findall(r"[^\W_]+", (content or "").casefold()))
+
+
+def repeated_outline_pages(outline: PresentationOutlineModel) -> list[int]:
+    """Indexes of pages that repeat an earlier page's text, when such copies are half the outline or more.
+
+    When the requested slide count conflicts with the instructions, the model has answered with a
+    question about the count instead of content and then copied that question (or one filler
+    line such as the deck title or a "deleted" marker) onto every other page. Two pages are copies
+    only when their letters and digits are identical (Markdown marks, spacing and case aside), so
+    pages that share a heading, or differ by one number, are not; and an outline is judged only
+    when copies make up at least half of it, which a deck repeating an agenda or divider page
+    between sections stays well below. The rule reads no words, so it holds in every language.
+    """
+    seen: set[str] = set()
+    copies: list[int] = []
+    for index, slide in enumerate(outline.slides):
+        key = _page_text_key(slide.content)
+        if key in seen:
+            copies.append(index)
+        else:
+            seen.add(key)
+    return copies if copies and len(copies) * 2 >= len(outline.slides) else []
+
+
+def outline_repeated_pages_correction(
+    instructions: str | None, repeated_pages: list[int], n_slides: int | None
+) -> str:
+    """Instructions for the one retry of an outline whose pages came back as copies of each other."""
+    listed, more = _listed_pages(repeated_pages)
+    count = f" The slide count is fixed: return exactly {n_slides} slides." if n_slides else ""
+    note = (f"The previous outline repeated the text of an earlier slide on slide(s) {listed}{more} instead"
+            f" of giving each slide its own content.{count} Give every slide its own heading and content"
+            " taken from the source. When the instructions or the source call for a different number of"
+            " slides, fit the material into the requested slides by combining or shortening the least"
+            " essential parts; never write a question, a request for confirmation or a note about the"
+            " slide count in place of slide content.")
+    return f"{instructions}\n\n{note}" if instructions else note
+
+
+@dataclass(frozen=True)
+class OutlineCollapse:
+    """A freshly generated outline that came back without usable pages.
+
+    ``correction`` is the instructions for the one retry the pipeline makes in the
+    ``.outline-retry`` slot; ``detail`` is the failure when that retry collapses too.
+    """
+
+    detail: str
+    correction: str
+
+
+def outline_collapse(
+    outline: PresentationOutlineModel, instructions: str | None, n_slides: int | None
+) -> OutlineCollapse | None:
+    """Why a freshly generated outline cannot become a deck, or None when its pages are usable.
+
+    Only a model answer is judged: a stored, resumed or user-submitted outline never reaches
+    this check. Empty pages are named first, since a page with no text also repeats any other.
+    """
+    empty_pages = empty_outline_pages(outline)
+    if empty_pages:
+        return OutlineCollapse(
+            OUTLINE_PAGES_EMPTY, outline_empty_pages_correction(instructions, empty_pages, n_slides))
+    repeated_pages = repeated_outline_pages(outline)
+    if repeated_pages:
+        return OutlineCollapse(
+            OUTLINE_PAGES_REPEATED,
+            outline_repeated_pages_correction(instructions, repeated_pages, n_slides))
+    return None
 
 
 class OutlineResponseError(ValueError):

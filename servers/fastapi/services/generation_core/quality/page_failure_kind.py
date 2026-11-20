@@ -69,6 +69,11 @@ CONTENT_FAILURE_KINDS = frozenset({
 LAYOUT_FAILURE_KINDS = frozenset({
     # V4 emits this only after exact bound data and visible values are proven.
     "native_requested_chart_not_editable",
+    # A requested table drawn with exactly its rows, whose native annotation only the
+    # export's paint projection dropped (``native_paint.py``): every cell is on the page,
+    # only native editability is lost. Emitted only for a deck admitted with the
+    # table-paint verdict (``native_requirements.TABLE_PAINT_SNAPSHOT_KEY``).
+    "native_requested_table_not_editable",
     # A chart drawn as plain shapes: its data is visible, only native editability is lost
     # (SVG_SERVER_CHARTS decks, ``drivers/svg/undeclared_chart.py``).
     "undeclared_chart_drawn",

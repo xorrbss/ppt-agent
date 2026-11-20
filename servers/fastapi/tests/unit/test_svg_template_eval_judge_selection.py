@@ -1,6 +1,7 @@
 """Per-template judge references and anchors of scripts/svg_template_eval/request_builder.py (synthetic)."""
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,10 +23,11 @@ def _manifest(tmp_path, name, judge=None):
 
 
 def test_manifest_judge_paths_resolve_against_manifest(tmp_path):
-    spec = rb.load_template_spec(_manifest(tmp_path, "a", {"references": "refs", "anchor_high": ["r1.png", "/abs/r2.png"],
+    absolute = Path(os.path.abspath(os.sep + "abs")) / "r2.png"
+    spec = rb.load_template_spec(_manifest(tmp_path, "a", {"references": "refs", "anchor_high": ["r1.png", str(absolute)],
                                                           "anchor_low": "low.png"}))
     assert spec["judge"]["references"] == str(tmp_path / "refs")
-    assert spec["judge"]["anchor_high"] == [str(tmp_path / "r1.png"), "/abs/r2.png"]
+    assert spec["judge"]["anchor_high"] == [str(tmp_path / "r1.png"), str(absolute)]
     assert spec["judge"]["anchor_low"] == [str(tmp_path / "low.png")]
 
 

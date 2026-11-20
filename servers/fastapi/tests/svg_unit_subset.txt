@@ -311,6 +311,7 @@ tests/unit/test_svg_native_objects_end_to_end.py
 tests/unit/test_svg_native_objects_export_scene.py
 tests/unit/test_svg_native_output_mode_migration.py
 tests/unit/test_svg_native_publish.py
+tests/unit/test_svg_native_table_paint_verdict.py
 tests/unit/test_svg_native_template_tables.py
 tests/unit/test_svg_objective_rewrite_trigger.py
 tests/unit/test_svg_output_view.py
@@ -378,6 +379,7 @@ tests/unit/test_svg_template_eval_decide.py
 tests/unit/test_svg_template_eval_judge.py
 tests/unit/test_svg_template_eval_judge_selection.py
 tests/unit/test_svg_template_eval_metrics.py
+tests/unit/test_svg_template_eval_old_records.py
 tests/unit/test_svg_template_eval_recovery.py
 tests/unit/test_svg_template_fallback_body.py
 tests/unit/test_svg_template_feature_pinning.py
@@ -405,6 +407,7 @@ tests/unit/test_svg_template_source_pdf_cleanup.py
 tests/unit/test_svg_template_step_pictures.py
 tests/unit/test_svg_template_text_spacing.py
 tests/unit/test_svg_template_visual_guidance.py
+tests/unit/test_svg_terminal_ladder_v2.py
 tests/unit/test_svg_terminal_policy_flow.py
 tests/unit/test_svg_terminal_rescue.py
 tests/unit/test_svg_terminal_rescue_stages.py

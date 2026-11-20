@@ -373,6 +373,12 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # icon_use_policy (fresh admissions) record. Header measurement and verification
         # are unchanged; stored decks without the pin render as before.
         "sha256:7fa04414be781be502740b22282db1c422dbc8df004cb1555514c641a5659834": "svg-common-header-verifier/1",
+        # 2026-11-21: render classifies a requested table that only the paint projection dropped as a
+        # layout failure with a repair hint naming the drop reason, and keeps a re-measured last valid
+        # render, only for snapshots pinned to native_table_paint_verdict / svg_terminal_ladder (fresh
+        # admissions); both pins are stripped from the header design input. Header measurement and
+        # verification are unchanged; stored decks without the pins render as before.
+        "sha256:0eac979ea0d16ab4a9f830e9b46194310b5dd425400b4b7cddfc06eb293cb131": "svg-common-header-verifier/1",
     }),
 )
 
@@ -644,6 +650,19 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
         # Each is pinned for fresh admissions only; stored decks keep their bytes.
         "ecf643e004f6edd1e913986651c6cbf0f65cde56377a41d193c635fea3db3d9f": "svg-whole-page-verifier/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "66cfabe1886a9985ff92a3a084423047628b93f37bceeee6f2f9892078877745": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -1037,6 +1056,19 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # author left them all out while they were optional). Only a deck carrying that pin reads the
         # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
         "f4d2fe9742e2d69cd423ea335a320371fc86805db3a8f91dc9d9aeb48a2f166a": "svg-partial-recovery-code/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "622939df0369047d974170e1a39ddb84a20ad5eb8268d4224a5b273b76af9a50": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1316,6 +1348,19 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # author left them all out while they were optional). Only a deck carrying that pin reads the
         # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
         "6b12f2929d4f2b142100e1aeeaf8e33b5bd5afda14f4ba8e5acaefc248ea44bb": "svg-page-render-code/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "b4f7382c91cb289f9a7e620002bfe872003aa761044c4928e30a1b1383375865": "svg-page-render-code/1",
     }),
 )
 

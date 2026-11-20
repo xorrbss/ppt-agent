@@ -951,11 +951,11 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         from services.authored_canvas import request_canvas_metadata
         from services.generation_core.drivers.svg.native_publish import canvas_point_per_px
         from services.generation_core.drivers.svg.native_requirements import (
-            REQUIREMENTS_VERSION_V5, apply_requested_native_quality, requirements_revision)
+            REQUIREMENTS_VERSION_V5, apply_requested_native_quality, requirements_revision, table_paint_policy)
         native_source = _native_source_content(request, index, ctx.count, content)
         apply_requested_native_quality(rendered.quality, payload, final, native_source,
             pt_per_px=canvas_point_per_px(request_canvas_metadata(request)),
-            revision=requirements_revision(ctx.snapshot),
+            revision=requirements_revision(ctx.snapshot), table_paint=table_paint_policy(ctx.snapshot),
             **({"render_capture": rendered, "post_render": True, "paint_deferred": True}
                if requirements_revision(ctx.snapshot) == REQUIREMENTS_VERSION_V5 else {}))
         from services.generation_core.drivers.svg.server_chart import (
@@ -1061,6 +1061,9 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
             **rendered.quality, "stage": "first_response",
         }
     payload["last_valid_svg"] = final
+    from services.generation_core.drivers.svg.terminal import record_last_valid_render
+    # A no-op without the terminal-ladder pin: the attempt state this render was measured with.
+    record_last_valid_render(ctx.snapshot, payload, final)
     clip_repair = await _local_text_clip_repair(ctx=ctx, request=request, presentation_id=presentation_id,
         index=index, content=content, payload=payload, svg=final, ordinal=ordinal, job=job,
         checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
@@ -1187,6 +1190,12 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         if icon_use_hint and not icon_use_selected:
             # Another defect chose the hint; the required icon stays named in the same repair.
             hint = (icon_use_hint + "\n" + hint)[:3000]
+        from services.generation_core.drivers.svg.native_requirements import (
+            native_table_repair_hint, table_paint_policy)
+        table_hint = native_table_repair_hint(rendered.quality) if table_paint_policy(ctx.snapshot) else None
+        if table_hint:
+            # Whatever defect chose the hint, a dropped table's reason is named in the same repair.
+            hint = (table_hint + "\n" + hint)[:3000]
         payload["repair_hint"] = hint
         payload["svg_content"] = None
         payload["next_attempt_cause"] = repair_cause

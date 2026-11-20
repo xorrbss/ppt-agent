@@ -150,7 +150,7 @@ def test_fresh_pictures_pin_changes_only_its_policy_and_digest(monkeypatch):
     generation.apply_template_snapshot(fresh, request)
     assert fresh["template_pictures"] is True
     assert fresh["template_pictures_revision"] == "svg-template-pictures/v1"
-    assert fresh["template_picture_use"] == "svg-template-picture-use/v1"
+    assert fresh["template_picture_use"] == "svg-template-picture-use/v2"
     assert fresh["digest"] != legacy["digest"]
     for key, value in legacy.items():
         if key != "digest":

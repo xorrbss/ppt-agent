@@ -434,3 +434,44 @@ Consequences:
 - The "call refused before the SDK boundary has no receipt" case of section 14 therefore
   comes from a lease lost during a suspension. Whether to accept such a row is still open, now
   with that cause known.
+
+## 17. Clarification questions published as slides (2026-11-21)
+
+A measurement request said "one chapter per slide, never merge or split chapters" for a
+source of 10 chapters with `n_slides=9`. All 26 outlines the measurement series recorded for
+it were the model asking which count to use instead of content, and they were published as
+decks. Their shapes:
+
+- 13: the question on every page, byte for byte.
+- 3: the question on the first page, then eight copies of one filler page (`## 삭제`
+  ("deleted"), the deck title alone, or the question again in another language).
+- 10: nine different pages that all talk about the conflict (restating the instructions,
+  listing the chapters, "waiting for your confirmation"); one of them also summarised the
+  first five chapters.
+
+Detection (`utils/outline_utils.py`, `repeated_outline_pages`): a page is a copy when its
+letters and digits, case-folded, equal an earlier page's (Markdown marks and spacing aside);
+an outline is judged when copies are at least half of its pages. The rule reads no words, so
+it holds in every language. `outline_collapse` checks empty pages first, then copies, and
+returns the failure detail and the retry note; the pipeline asks once more in the shared
+`.outline-retry` slot and otherwise fails with `OUTLINE_PAGES_REPEATED` (HTTP 400). Stored,
+resumed and user-submitted outlines never reach it. Over all 517 outlines stored in the local
+database it flags 19: 18 of this request and one 8-page outline whose last five pages repeat
+its first three. Six decks with fewer copies than half (a 43-page source deck whose section
+title repeats across consecutive pages, a 25-page outline that wrapped) are not flagged; a
+near-duplicate measure (character trigrams, Jaccard 0.9) was rejected because it flagged
+source-restyle pages that differ only in a page number.
+
+Prevention (`utils/llm_calls/generate_presentation_outlines.py`, user prompt): with a
+requested count, the line after `Number of Slides` says the count is fixed, that a different
+count implied by the instructions or source is met by combining or shortening, and that a
+question or a note about the count never replaces content. The outline prompt is not
+revisioned; this is safe because an admitted deck pins its outline after the call and never
+sends it again, and the user prompt already carries today's date.
+
+Limit: the third shape (different pages that all discuss the request) is not detected. Source
+grounding (share of a page's character 4-grams found in the source) separated it on this one
+source (0.00-0.23 against 0.34-0.59 for decks of a second source) but not in general: decks
+written from a short source scored 0.23-0.26, and a source in another language than the deck
+scores near zero. It was not made a failure. Whether the prompt line prevents that shape needs
+a live run of the same request.

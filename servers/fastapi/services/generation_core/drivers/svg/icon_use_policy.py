@@ -26,7 +26,7 @@ a stored or resumed deck admitted before it keeps its prompts and verdicts.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence, Set
 
 SNAPSHOT_KEY = "icon_use_policy"
 REVISION = "svg-icon-use/v1"
@@ -50,7 +50,17 @@ REQUIRED_ARCHETYPES = STEP_ARCHETYPES | DIAGRAM_ARCHETYPES
 #: offered step pictures; 6 of 6 placed some once they were required). A page that was offered such
 #: pictures must place all of them. Frozen next to ``template_pictures`` at admission.
 PICTURE_USE_KEY = "template_picture_use"
-PICTURE_USE_REVISION = "svg-template-picture-use/v1"
+PICTURE_USE_REVISION_V1 = "svg-template-picture-use/v1"
+#: Revision two (2026-11-21), what fresh admissions pin: a dense page asked to place five pictures
+#: wrote one ``source-slot-`` id that was offered nowhere (the ids carry 20 hex digits), and both of its
+#: attempts failed ``svg_source_image_unknown_slot``. The correction those attempts got was the bare
+#: code, so the retry could not tell which href was wrong or which slot it was meant to be, and the
+#: second failure failed the deck. A deck pinned to it asks for exact copies in the picture rule
+#: (``PICTURE_PROMPT_RULE_V2``) and names the unknown hrefs and the offered slots the response left
+#: unplaced in that validation error (``unknown_slot_error``), which ``render._attempt_render`` hands the
+#: retry as its correction. A deck pinned to v1 keeps every v1 prompt and correction byte.
+PICTURE_USE_REVISION = "svg-template-picture-use/v2"
+PICTURE_USE_REVISIONS = frozenset({PICTURE_USE_REVISION_V1, PICTURE_USE_REVISION})
 
 FAILURE_KIND = "asset_icon_required_unused"
 #: ``payload["assetOffer"]["vectorIcons"]`` key of a page's requirement.
@@ -71,6 +81,30 @@ PICTURE_PROMPT_RULE = (
     "other content to make room; never delete, shorten or shrink text below the page's text floor to "
     "do it. Use only offered slots; never draw, invent or fetch another picture."
 )
+
+#: v2 also makes the pictures smaller and names the inset: measured 2026-11-20/21 on the 4-page
+#: structured proposal, 5 of 11 pages that placed their pictures were published flagged
+#: ``text_container_inset_tight`` (text 5-5.5px from its box edge, floor 6px) against 1 of 18 pages
+#: of the same decks without pictures.
+_PICTURE_SIZE_V1 = "about 80-160px wide for a step picture, larger for a comparison picture"
+_PICTURE_SIZE_V2 = ("64-96px wide for a step picture and at most 200px wide for a comparison picture; a "
+                    "picture never takes room the text needs, so make it smaller before any text comes "
+                    "within 8px of the edge of the box that holds it")
+assert PICTURE_PROMPT_RULE.count(_PICTURE_SIZE_V1) == 1
+PICTURE_PROMPT_RULE_V2 = PICTURE_PROMPT_RULE.replace(_PICTURE_SIZE_V1, _PICTURE_SIZE_V2) + (
+    " Copy every href character for character from a slot_id listed here or in source_images: an href "
+    "that names no offered slot fails the whole page."
+)
+
+UNKNOWN_SLOT_CODE = "svg_source_image_unknown_slot"
+UNKNOWN_SLOT_INSTRUCTION = (
+    "An <image href> named no offered slot. Every href must be an offered slot_id copied exactly. "
+    "Replace each unknown href with the offered slot it was meant to be (usually an unplaced one)."
+)
+#: ``render._attempt_render`` keeps this many characters of a validation error as the correction.
+_CORRECTION_LIMIT = 600
+_UNKNOWN_HREF_LIMIT = 3
+_UNKNOWN_HREF_CHARS = 80
 
 PICTURE_REPAIR_INSTRUCTION = (
     "This page was offered the pictures below, each drawn for one of its items, but left some out. "
@@ -98,10 +132,17 @@ def icon_use_policy(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and snapshot.get(SNAPSHOT_KEY) == REVISION
 
 
+def picture_use_revision(snapshot: object) -> str | None:
+    """The template-picture use revision a deck was admitted with, or ``None`` (frozen at admission)."""
+    if not isinstance(snapshot, Mapping) or snapshot.get("template_pictures") is not True:
+        return None
+    revision = snapshot.get(PICTURE_USE_KEY)
+    return revision if revision in PICTURE_USE_REVISIONS else None
+
+
 def picture_use_policy(snapshot: object) -> bool:
     """Whether a deck was admitted with the template-picture use rule (frozen at admission)."""
-    return (isinstance(snapshot, Mapping) and snapshot.get("template_pictures") is True
-            and snapshot.get(PICTURE_USE_KEY) == PICTURE_USE_REVISION)
+    return picture_use_revision(snapshot) is not None
 
 
 def _required_pictures(snapshot: object, offer: object, index: int) -> dict:
@@ -152,8 +193,12 @@ def _required_icons(snapshot: object, offer: object, index: int, *, icons_option
     return {"figure": figure, "slots": slots}
 
 
-def icon_use_prompt(requirement: Mapping, manifest: Mapping) -> str:
-    """The per-page prompt block that names the required icon slots."""
+def icon_use_prompt(requirement: Mapping, manifest: Mapping, *, snapshot: object = None) -> str:
+    """The per-page prompt block that names the required icon slots.
+
+    ``snapshot`` selects the picture rule: a deck pinned to picture-use v2 gets
+    ``PICTURE_PROMPT_RULE_V2``, every other deck (v1 included) the v1 bytes.
+    """
     slots = requirement.get("slots") if isinstance(requirement, Mapping) else None
     pictures = requirement.get("pictures") if isinstance(requirement, Mapping) else None
     if pictures is not None:
@@ -166,7 +211,8 @@ def icon_use_prompt(requirement: Mapping, manifest: Mapping) -> str:
             block["at_least_one_of"] = [{"slot_id": slot, "description": slots[slot]} for slot in sorted(slots)]
             block["rule"] = PROMPT_RULE
         block["all_of"] = [{"slot_id": slot, "description": pictures[slot]} for slot in sorted(pictures)]
-        block["picture_rule"] = PICTURE_PROMPT_RULE
+        block["picture_rule"] = (PICTURE_PROMPT_RULE_V2 if picture_use_revision(snapshot) == PICTURE_USE_REVISION
+                                 else PICTURE_PROMPT_RULE)
         return "\n\n" + json.dumps({"required_icon_use": block}, ensure_ascii=False)
     if (not isinstance(slots, Mapping) or not slots or requirement.get("figure") not in REQUIRED_ARCHETYPES
             or not set(slots) <= set(manifest)):
@@ -227,9 +273,54 @@ def icon_use_repair_hint(quality: Mapping) -> str | None:
                        "other_failures": others}, ensure_ascii=False, separators=(",", ":"))
 
 
+def unknown_slot_error(snapshot: object, unknown: Sequence[object], *, offered: Mapping, used: Set[str],
+                       requirement: Mapping | None = None) -> str:
+    """The validation error of a response whose ``<image href>`` names no offered slot.
+
+    Every deck but one pinned to picture-use v2 gets the bare code, exactly as before. A v2 deck
+    gets ``code: {json}`` naming up to three unknown hrefs the response wrote and the offered slots
+    it left unplaced (the page's required pictures first), bounded to what the retry's correction
+    keeps; the code before the colon still classifies the attempt and the page's failure.
+    """
+    if picture_use_revision(snapshot) != PICTURE_USE_REVISION:
+        return UNKNOWN_SLOT_CODE
+    written = list(dict.fromkeys("" if href is None else str(href)[:_UNKNOWN_HREF_CHARS]
+                                 for href in unknown))[:_UNKNOWN_HREF_LIMIT]
+    pictures = requirement.get("pictures") if isinstance(requirement, Mapping) else None
+    first = sorted(slot for slot in pictures if slot in offered) if isinstance(pictures, Mapping) else []
+    unplaced = [slot for slot in [*first, *sorted(set(offered) - set(first))] if slot not in used]
+
+    def render(listed: list, hrefs: list) -> str:
+        detail = {"instruction": UNKNOWN_SLOT_INSTRUCTION, "unknown_hrefs": hrefs,
+                  "unplaced_offered_slots": listed}
+        if len(listed) < len(unplaced):
+            detail["unplaced_not_listed"] = len(unplaced) - len(listed)
+        return UNKNOWN_SLOT_CODE + ": " + json.dumps(detail, ensure_ascii=False, separators=(",", ":"))
+
+    # The offered slot ids are what the retry needs: the unknown hrefs give way first (down to one),
+    # then the tail of the slot list, and an href that alone leaves room for no slot is dropped.
+    listed = list(unplaced)
+    text = render(listed, written)
+    while len(text) > _CORRECTION_LIMIT and len(written) > 1:
+        written.pop()
+        text = render(listed, written)
+    while len(text) > _CORRECTION_LIMIT and listed:
+        listed.pop()
+        text = render(listed, written)
+    if unplaced and not listed and written:
+        written, listed = [], []
+        for slot in unplaced:
+            if len(render([*listed, slot], written)) > _CORRECTION_LIMIT:
+                break
+            listed.append(slot)
+        text = render(listed, written)
+    return text
+
+
 __all__ = [
     "DIAGRAM_ARCHETYPES", "FAILURE_KIND", "PAYLOAD_KEY", "PICTURE_USE_KEY", "PICTURE_USE_REVISION",
-    "RECEIPT_KEY", "REQUIRED_ARCHETYPES", "REVISION", "SNAPSHOT_KEY", "STEP_ARCHETYPES",
+    "PICTURE_USE_REVISIONS", "PICTURE_USE_REVISION_V1", "RECEIPT_KEY", "REQUIRED_ARCHETYPES", "REVISION",
+    "SNAPSHOT_KEY", "STEP_ARCHETYPES", "UNKNOWN_SLOT_CODE",
     "apply_icon_use_quality", "icon_use_policy", "icon_use_prompt", "icon_use_repair_hint",
-    "picture_use_policy", "required_icon_use",
+    "picture_use_policy", "picture_use_revision", "required_icon_use", "unknown_slot_error",
 ]

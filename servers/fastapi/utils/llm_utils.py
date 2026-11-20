@@ -28,7 +28,10 @@ from utils.llm_content_extraction import (
     serialize_structured_content,  # noqa: F401
 )
 from utils.schema_utils import get_schema_validation_errors
-from utils.structured_semantic_slots import structured_semantic_slot
+from utils.structured_semantic_slots import (
+    structured_semantic_slot,
+    transient_attempt_slot,
+)
 from services.provider_usage_instrumentation import (
     ProviderCallTimer,
     current_provider_idempotency_key,
@@ -210,7 +213,7 @@ async def _generate_structured_content_with_transient_retries(
         timer = ProviderCallTimer()
         provider = _provider_receipt_identity()
         model = str(kwargs.get("model") or "unknown")
-        physical_semantic_slot = f"{semantic_slot}.attempt-{attempt}"
+        physical_semantic_slot = transient_attempt_slot(semantic_slot, attempt)
         entered_provider_boundary = False
         outcome = "succeeded"
         result: _StructuredGenerationResult | None = None
@@ -249,6 +252,9 @@ async def _generate_structured_content_with_transient_retries(
                         retry_class=(
                             "retry" if is_retry or attempt > 1 else "initial"
                         ),
+                        # A later operation attempt reserves its first try as ``resume``;
+                        # the receipt takes the class its ledger row was reserved under.
+                        use_reserved_retry_class=True,
                         outcome=outcome,
                     )
             if result is None:
@@ -858,10 +864,11 @@ async def stream_generate_events(
                 model=model,
                 response=completion,
                 latency_ms=timer.elapsed_ms,
-                # The usage receipt must carry the class the durable ledger call was
-                # admitted under (``provider_call_admission(is_retry=...)`` above), as the
+                # The usage receipt must carry the class the public ledger call was
+                # reserved under (``resume`` on a later operation attempt), as the
                 # structured path does; the setup accounting reconciles the two.
                 retry_class="retry" if is_retry else "initial",
+                use_reserved_retry_class=True,
                 outcome=outcome,
             )
     if completion is not None:

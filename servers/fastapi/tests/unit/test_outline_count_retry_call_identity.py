@@ -124,7 +124,8 @@ def ledger(monkeypatch):
     return ledger
 
 
-def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, expect_outline_failure=False):
+def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, expect_outline_failure=False,
+                    authored_outline=None):
     monkeypatch.setenv("AUTHORED_CONTENT_BRIEF_ENABLED", "false")
     streams = iter(page_counts)
 
@@ -144,7 +145,7 @@ def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, exp
     fake_async_session._scalar_result = 1  # the running operation's fencing token
     generation_job = SimpleNamespace(
         id=uuid.uuid4(), attempt_number=1, workspace_operation_id=operation_id,
-        attempt_token="attempt-1", request_payload={}, authored_outline=None,
+        attempt_token="attempt-1", request_payload={}, authored_outline=authored_outline,
         svg_style_snapshot=None, updated_at=None,
     )
     seen = {}
@@ -488,3 +489,176 @@ def test_only_a_page_with_no_text_counts_as_empty(content, empty):
 
     outline = PresentationOutlineModel(slides=[{"content": "# Title\n\ntext"}, {"content": content}])
     assert (empty_outline_pages(outline) == [1]) is empty
+
+
+# --- a clarification question copied onto the pages (2026-11-21) --------------------------------
+#
+# The instructions said "one chapter per slide, never merge or split chapters", the source had 10
+# chapters and n_slides was 9. Of 26 stored outlines of that request, 13 held the model's question
+# about the slide count on every page and 3 held it on the first page followed by eight copies of
+# one filler page. The texts below are verbatim from those stored outlines.
+
+_QUESTION_KO = (
+    "## 슬라이드 수 확인 필요\n"
+    "원문은 총 10개 장입니다. 각 장을 합치거나 나누지 않고 한 슬라이드에 담으면 표지 포함 총 11장이"
+    " 필요하여, 요청하신 9장과 충돌합니다.\n\n"
+    "- 표지 포함 11장으로 작성할까요?\n"
+    "- 9장을 유지해야 한다면, 본문에서 제외할 2개 장을 지정해 주시겠어요?"
+)
+_QUESTION_ZH = (
+    "## 请确认页数\n\n原文包含10个章节。按“每章单独一页，不合并、不拆分”的要求，再加1页封面，共需11页，"
+    "与指定的9页冲突。\n\n是否可以改为11页，以保留全部章节及其事实、数字和日期？"
+)
+_QUESTION_EN = (
+    "## Slide count check needed\n"
+    "The source has 10 chapters. Keeping each chapter on one slide without merging or splitting needs"
+    " 11 slides including the cover, which conflicts with the 9 slides requested.\n\n"
+    "- Shall I write 11 slides including the cover?\n"
+    "- If 9 slides must stay, which 2 chapters should be left out?"
+)
+
+REPEATED_SHAPES = {
+    # The question on every page (13 of 26 stored outlines).
+    "question_on_every_page": [_QUESTION_KO] * 9,
+    "question_on_every_page_translated": [_QUESTION_EN] * 9,
+    # The question, then a "deleted" marker on every other page (ctl2 run 3).
+    "question_then_deleted_markers": [_QUESTION_KO] + ["## 삭제"] * 8,
+    # The question, then the deck title alone on every other page (armB run 1).
+    "question_then_title_pages": [_QUESTION_KO] + ["## 한누리시 통합정보시스템 운영·유지관리 사업 제안서"] * 8,
+    # The question in another language, then the Korean question on every other page (armB run 3).
+    "question_in_two_languages": [_QUESTION_ZH] + [_QUESTION_KO] * 8,
+    # Copies differ only in Markdown marks, spacing and case.
+    "copies_with_other_markup": ["## Slide count\n- Shall I write 11 slides?",
+                                 "# slide count\n\n* Shall I write 11 slides?",
+                                 "**Slide Count**  Shall I write 11 slides?"],
+}
+
+_CHAPTERS = ["사업 개요", "수행 조직", "운영 현황 진단", "운영 체계", "장애 대응", "보안 관리",
+             "정기 점검과 유지관리 일정", "성능 관리", "투입 인력과 사업 비용"]
+LEGITIMATE_SHAPES = {
+    "one_chapter_per_page": [f"## {name}\n- {name}의 핵심 사실 {index}건을 정리한다."
+                             for index, name in enumerate(_CHAPTERS, 1)],
+    # A deck of short pages: headings only, all different.
+    "short_heading_pages": ["## Introduction", "## Market", "## Product", "## Team", "## Ask"],
+    # An agenda page repeated between sections stays below half of the deck.
+    "repeated_agenda_page": ["## Q3 review", "## Agenda\n- Sales\n- Costs\n- Outlook", "## Sales\n- +12%",
+                             "## Agenda\n- Sales\n- Costs\n- Outlook", "## Costs\n- -3%",
+                             "## Agenda\n- Sales\n- Costs\n- Outlook", "## Outlook\n- Hiring", "## Risks\n- FX",
+                             "## Close"],
+    # Pages that share a heading but say different things are not copies.
+    "shared_heading_different_bodies": ["## Notice\n- Figures are unchanged.", "## Notice\n- Dates are unchanged.",
+                                        "## Notice\n- One chapter per slide."],
+    # Pages that differ by a single number are not copies either.
+    "pages_differing_by_one_number": [f"## Quarter {quarter}\n- Revenue 120" for quarter in range(1, 5)],
+    "single_page": [_QUESTION_KO],
+}
+
+
+def _outline_model(pages):
+    from models.presentation_outline_model import PresentationOutlineModel
+
+    return PresentationOutlineModel(slides=[{"content": page} for page in pages])
+
+
+@pytest.mark.parametrize("shape", sorted(REPEATED_SHAPES))
+def test_an_outline_of_copied_pages_is_recognised(shape):
+    from utils.outline_utils import OUTLINE_PAGES_REPEATED, outline_collapse, repeated_outline_pages
+
+    pages = REPEATED_SHAPES[shape]
+    copies = repeated_outline_pages(_outline_model(pages))
+    assert copies and len(copies) * 2 >= len(pages)
+    assert all(index > 0 for index in copies)  # the first occurrence is never a copy
+    collapse = outline_collapse(_outline_model(pages), "Keep every date.", 9)
+    assert collapse.detail == OUTLINE_PAGES_REPEATED
+    assert collapse.correction.startswith("Keep every date.\n\n")
+
+
+@pytest.mark.parametrize("shape", sorted(LEGITIMATE_SHAPES))
+def test_a_legitimate_outline_is_not_judged_a_copy(shape):
+    from utils.outline_utils import outline_collapse, repeated_outline_pages
+
+    pages = LEGITIMATE_SHAPES[shape]
+    assert repeated_outline_pages(_outline_model(pages)) == []
+    assert outline_collapse(_outline_model(pages), None, len(pages)) is None
+
+
+def test_empty_pages_are_named_before_repeated_ones():
+    """Pages that are only ``##`` are copies of each other too; the empty-page note is the precise one."""
+    from utils.outline_utils import OUTLINE_PAGES_EMPTY, outline_collapse
+
+    pages = [slide["content"] for slide in json.loads(_collapsed_outline())["slides"]]
+    collapse = outline_collapse(_outline_model(pages), None, 10)
+    assert collapse.detail == OUTLINE_PAGES_EMPTY
+    assert "left slide(s) 2, 3" in collapse.correction
+
+
+def test_the_repeated_pages_note_names_the_copies_and_the_fixed_count():
+    from utils.outline_utils import outline_repeated_pages_correction
+
+    note = outline_repeated_pages_correction(None, list(range(1, 15)), 15)
+    assert note.startswith("The previous outline repeated the text of an earlier slide on slide(s)"
+                           " 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 2 more")
+    assert "The slide count is fixed: return exactly 15 slides." in note
+    assert "never write a question, a request for confirmation or a note about the slide count" in note
+    assert "slide count is fixed" not in outline_repeated_pages_correction(None, [1], None)
+
+
+def _repeated_outline(count: int = 10) -> str:
+    return json.dumps({"slides": [{"content": _QUESTION_EN} for _ in range(count)]})
+
+
+def test_an_outline_of_copied_pages_is_asked_for_once_more_in_the_shared_retry_slot(
+    monkeypatch, fake_async_session, ledger,
+):
+    seen, _ = _run_generation(monkeypatch, fake_async_session, ledger, [_repeated_outline(), 10])
+
+    assert seen["pages"] == 10
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+def test_a_second_outline_of_copied_pages_fails_the_deck_at_the_outline(
+    monkeypatch, fake_async_session, ledger,
+):
+    failure, _ = _run_generation(
+        monkeypatch, fake_async_session, ledger,
+        [_repeated_outline(), _repeated_outline()], expect_outline_failure=True,
+    )
+
+    from utils.outline_utils import OUTLINE_PAGES_REPEATED
+
+    assert failure.status_code == 400
+    assert failure.detail == OUTLINE_PAGES_REPEATED
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+def test_the_retry_after_copied_pages_names_them_and_every_call_states_the_fixed_count(
+    monkeypatch, fake_async_session, ledger,
+):
+    prompts = []
+    original = outlines_module.get_messages
+
+    def spying(*args, **kwargs):
+        messages = original(*args, **kwargs)
+        prompts.append(" ".join(str(getattr(message, "content", "")) for message in messages))
+        return messages
+
+    monkeypatch.setattr(outlines_module, "get_messages", spying)
+    _run_generation(monkeypatch, fake_async_session, ledger, [_repeated_outline(), 10])
+
+    assert len(prompts) == 2
+    assert "an earlier slide on slide(s) 2, 3, 4, 5, 6, 7, 8, 9, 10 instead" in prompts[1]
+    assert "repeated the text" not in prompts[0]
+    # The prevention: the first request already says the requested count outranks the instructions.
+    assert all("The number of slides is fixed at 10." in prompt for prompt in prompts)
+
+
+def test_a_resumed_outline_is_never_judged_again(monkeypatch, fake_async_session, ledger):
+    """A stored outline is the pinned plan of an admitted deck: it is reused as it is, with no outline call."""
+    stored = {"slides": [{"content": _QUESTION_EN} for _ in range(10)]}
+
+    seen, _ = _run_generation(monkeypatch, fake_async_session, ledger, [], authored_outline=stored)
+
+    assert seen["pages"] == 10
+    assert [row for row in ledger.reservations if row["stage"] == "outline"] == []
