@@ -3,6 +3,7 @@ of the source content it kept. No I/O, so it is unit-tested (tests/unit/test_svg
 """
 from __future__ import annotations
 
+import json
 import re
 import math
 import statistics
@@ -25,9 +26,13 @@ def _local(tag: str) -> str:
 def svg_structure(svg: str) -> dict:
     """Counts of what the page's own body drew.
 
-    Template frame furniture (``svg-system-template-*`` except the body group) is skipped, and an
-    embedded icon or picture slot (``body-asset-*``) counts once as an icon instead of being
-    counted by the strokes it is made of. Returns counts plus the body's texts.
+    Template frame furniture (``svg-system-template-*`` except the body group) is skipped. Every
+    embedded asset group (``body-asset-*``) counts once as ``icons`` instead of being counted by
+    the strokes it is made of: an icon, a model-drawn vector picture (step picture, before/after
+    pair, pictograph) and a figure all look the same in the SVG, so ``icons`` is "embedded asset
+    groups", NOT icons only. ``pictures`` counts only ``<image>`` tags (raster or linked
+    pictures) and is 0 for a vector picture. Use ``receipt_asset_metrics`` (the page receipts)
+    to tell drawn pictures from icons. Returns counts plus the body's texts.
     """
     root = ET.fromstring(svg)
     counts: Counter = Counter()
@@ -58,6 +63,112 @@ def svg_structure(svg: str) -> dict:
             "polyline": counts["polyline"], "rect": counts["rect"], "text": counts["text"],
             "icons": counts["icons"], "pictures": counts["pictures"], "arrow_glyphs": arrows,
             "flow_shapes": sum(counts[tag] for tag in FLOW_TAGS), "texts": texts}
+
+
+#: ``assetOfferPlan`` slot origins that are model-drawn pictures; anything else is an icon family name.
+DRAWN_ORIGINS = frozenset({"model-vector", "pictograph"})
+
+RECEIPT_ASSET_KEYS = ("vector_slots_offered", "vector_slots_used", "drawn_pictures_offered",
+                      "drawn_pictures_required", "drawn_pictures_placed", "picture_jobs_requested",
+                      "picture_jobs_accepted", "picture_jobs_rejected")
+
+
+def _decode_content(content):
+    """A slide's ``content`` as a dict: it may be a dict, a JSON string, or a JSON string of a JSON string."""
+    for _ in range(3):
+        if not isinstance(content, str):
+            break
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return None
+    return content if isinstance(content, (dict, list)) else None
+
+
+def _find_first(node, key: str):
+    """The value of the first ``key`` found depth-first in nested dicts/lists, else None."""
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        children = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = _find_first(child, key)
+        if found is not None:
+            return found
+    return None
+
+
+def _count(value) -> int | None:
+    return len(value) if isinstance(value, (list, dict)) else None
+
+
+def receipt_asset_metrics(contents: list) -> dict:
+    """Icons versus model-drawn pictures, read from the pages' stored receipts (``slides.content``).
+
+    The SVG cannot tell them apart (see ``svg_structure``). ``contents`` holds one ``content`` value per
+    slide (dict, JSON string or double-encoded JSON string; anything unreadable is skipped). Every field
+    is ``None`` when its receipt is absent, never 0:
+
+    - ``vector_slots_offered`` / ``vector_slots_used``: asset slots (icons and drawn pictures) offered to
+      and used by the pages, summed over the pages' ``vectorIcons`` receipts.
+    - ``drawn_pictures_offered``: slots of the deck's ``assetOfferPlan`` whose origin is ``model-vector`` or
+      ``pictograph`` (an icon family name marks an icon).
+    - ``drawn_pictures_required``: pictures the pages' ``requiredOneOf.pictures`` demand (0 when the pages
+      have receipts but none demands a picture); ``drawn_pictures_placed``: those that appear in ``used``.
+    - ``picture_jobs_requested`` / ``_accepted`` / ``_rejected``: the plan receipt's ``vectorDrawings`` counts
+      (``rejected`` is summed over its reasons).
+    """
+    offered = used = required = placed = None
+    plan = drawings = None
+    for content in contents:
+        data = _decode_content(content)
+        if data is None:
+            continue
+        icons = _find_first(data, "vectorIcons")
+        if isinstance(icons, dict):
+            offered_ids, used_ids = icons.get("offered"), icons.get("used")
+            if isinstance(offered_ids, list):
+                offered = (offered or 0) + len(offered_ids)
+            if isinstance(used_ids, list):
+                used = (used or 0) + len(used_ids)
+            demanded = (icons.get("requiredOneOf") or {}).get("pictures") if isinstance(
+                icons.get("requiredOneOf"), dict) else None
+            demanded = set(demanded) if isinstance(demanded, (list, dict)) else set()
+            required = (required or 0) + len(demanded)
+            placed = (placed or 0) + len(demanded & set(used_ids if isinstance(used_ids, list) else []))
+        if plan is None:
+            found = _find_first(data, "assetOfferPlan")
+            if isinstance(found, dict):
+                plan = found
+    drawn_offered = None
+    if plan is not None:
+        slots = plan.get("slots")
+        if isinstance(slots, list):
+            drawn_offered = sum(isinstance(slot, dict) and slot.get("origin") in DRAWN_ORIGINS for slot in slots)
+        receipt = plan.get("receipt")
+        drawings = receipt.get("vectorDrawings") if isinstance(receipt, dict) else None
+    requested = accepted = rejected = None
+    if isinstance(drawings, dict):
+        requested, accepted = drawings.get("requested"), drawings.get("accepted")
+        requested = requested if _finite_int(requested) else None
+        accepted = accepted if _finite_int(accepted) else None
+        reasons = drawings.get("rejected")
+        if isinstance(reasons, dict):
+            rejected = sum(value for value in reasons.values() if _finite_int(value))
+        elif _finite_int(reasons):
+            rejected = reasons
+    return {"vector_slots_offered": offered, "vector_slots_used": used, "drawn_pictures_offered": drawn_offered,
+            "drawn_pictures_required": required, "drawn_pictures_placed": placed,
+            "picture_jobs_requested": requested, "picture_jobs_accepted": accepted,
+            "picture_jobs_rejected": rejected}
+
+
+def _finite_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def retention(source: str, generated: str) -> dict:

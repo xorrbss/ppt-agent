@@ -10,9 +10,9 @@ import math
 import statistics
 
 try:
-    from scripts.svg_template_eval.metrics import attempt_accounting, normalized_page_metrics
+    from scripts.svg_template_eval.metrics import RECEIPT_ASSET_KEYS, attempt_accounting, normalized_page_metrics
 except ModuleNotFoundError:  # Direct run_eval.py execution places this directory on sys.path.
-    from metrics import attempt_accounting, normalized_page_metrics
+    from metrics import RECEIPT_ASSET_KEYS, attempt_accounting, normalized_page_metrics
 
 DEFAULT_CELL = "default"
 JUDGE_AXES = ("structure", "density", "hierarchy", "tone", "visuals")
@@ -271,8 +271,12 @@ def decide(a: dict, b: dict, rules: dict[str, tuple[float, int]] | None = None) 
         else:
             entry["verdict"] = "report only"
         report[key] = entry
+    # Receipt counts are descriptive and are absent by design from a deck without that receipt (a
+    # result written before they existed, a deck whose picture call failed), so a gap in them is
+    # shown as "not comparable" on its own row but never withholds the decision.
     blocked = [key for key, entry in report.items()
-               if not key.startswith("_") and entry["verdict"] == "not comparable"]
+               if not key.startswith("_") and entry["verdict"] == "not comparable"
+               and key not in RECEIPT_ASSET_KEYS]
     report["_comparison"]["blocked_metrics"] = blocked
     if blocked:
         report["_comparison"]["status"] = "not comparable" if len(blocked) == len(report) - 1 else "partially comparable"

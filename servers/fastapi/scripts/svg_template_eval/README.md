@@ -60,9 +60,20 @@ template manifest `"template_text": "<the template .pptx>"` (a local file) to re
 
 - **Stability:** quality gate (passed / flagged), fallback pages (pages excluded from review), pages right on the
   first draft, and why the others needed a repair (`repair_causes`).
-- **Structure** (from the page SVG, frame furniture and icons left out): `polygon` (the closest signal for an arrowhead
+- **Structure** (from the page SVG, frame furniture left out): `polygon` (the closest signal for an arrowhead
   or a chevron), `line`, `path`, `polyline` (rules and dividers count too), `rect`, `text`, `icons`, `pictures`,
   `arrow_glyphs` in body text, `flow_shapes` (sum of the four shape kinds) and `pages_with_flow_shapes`.
+  Caution: `icons` counts every embedded `body-asset-*` group, so it includes model-drawn vector pictures (step
+  pictures, before/after pairs, pictographs) as well as icons and figures; `pictures` counts only `<image>` tags and
+  is 0 for vector pictures. Read the next item to tell drawn pictures from icons.
+- **Assets from the receipts** (`slides.content`, read by `metrics.receipt_asset_metrics`; each field is absent/`null`,
+  never 0, when its receipt is missing, e.g. a deck from before the receipts): `vector_slots_offered` and
+  `vector_slots_used` (icon and drawn-picture slots offered to and used by the pages, from each page's `vectorIcons`),
+  `drawn_pictures_offered` (slots of the deck's `assetOfferPlan` whose origin is `model-vector` or `pictograph`),
+  `drawn_pictures_required` (pictures the pages' `requiredOneOf.pictures` demand; 0 when the deck does not require
+  any), `drawn_pictures_placed` (the required ones that the page used), and `picture_jobs_requested` /
+  `picture_jobs_accepted` / `picture_jobs_rejected` (the plan receipt's `vectorDrawings` counts). `placed` below
+  `required` means the model skipped a picture it was told to draw into the page.
 - **Native objects** (`--pptx`): `tables`, `charts`, `pages_with_table` in the exported PPTX.
 - **Content kept** (`--source`): `words_kept` and `numbers_kept`, the share of the source's words and numbers
   that appear in the deck.
