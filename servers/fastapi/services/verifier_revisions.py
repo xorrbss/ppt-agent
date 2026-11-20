@@ -1032,6 +1032,11 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
         # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
         "8a4cf5bbd8eb3a55f84abc68934aa13930a02ec0a529d604753c016e8f1f1e45": "svg-partial-recovery-code/1",
+        # 2026-11-20 (fifth state): a template-redesign deck admitted with SVG_TEMPLATE_PICTURES freezes
+        # `template_picture_use` and must place every model-drawn picture its page was offered (the
+        # author left them all out while they were optional). Only a deck carrying that pin reads the
+        # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
+        "f4d2fe9742e2d69cd423ea335a320371fc86805db3a8f91dc9d9aeb48a2f166a": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1306,6 +1311,11 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
         # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
         "c7c2b71cba6bf4fd7100ce654d32add0e1674f08771427978848cb17b68adad3": "svg-page-render-code/1",
+        # 2026-11-20 (fifth state): a template-redesign deck admitted with SVG_TEMPLATE_PICTURES freezes
+        # `template_picture_use` and must place every model-drawn picture its page was offered (the
+        # author left them all out while they were optional). Only a deck carrying that pin reads the
+        # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
+        "6b12f2929d4f2b142100e1aeeaf8e33b5bd5afda14f4ba8e5acaefc248ea44bb": "svg-page-render-code/1",
     }),
 )
 
