@@ -264,6 +264,8 @@ def _spots():
     ({policy.PICTURE_USE_KEY: policy.PICTURE_USE_REVISION}, False),      # the knob's own pin is missing
     ({"template_pictures": True}, False),                                # a deck admitted before the rule
     ({**PICTURE_PIN, policy.PICTURE_USE_KEY: "svg-template-picture-use/v0"}, False),
+    ({**PICTURE_PIN, policy.PICTURE_USE_KEY: "svg-template-picture-use/v1"}, True),   # admitted before v2
+    ({**PICTURE_PIN, policy.PICTURE_USE_KEY: "svg-template-picture-use/v3"}, False),
     (None, False),
 ])
 def test_picture_use_is_gated_by_its_own_frozen_pin(snapshot, expected):
@@ -363,3 +365,187 @@ def test_picture_repair_hint_names_the_missing_pictures_and_keeps_the_icon_hint_
     policy.apply_icon_use_quality(icons_only, _payload([]))
     assert json.loads(policy.icon_use_repair_hint(icons_only))["instruction"] == policy.REPAIR_INSTRUCTION
     assert "missing_pictures" not in json.loads(policy.icon_use_repair_hint(icons_only))
+
+
+# --- picture-use v2: a mistyped slot id is named on the retry instead of failing it blind ------------
+
+PICTURE_PIN_V1 = {"template_pictures": True, policy.PICTURE_USE_KEY: policy.PICTURE_USE_REVISION_V1}
+#: Slot ids as the offer writes them (20 hex digits), so a mistyped one looks like the live failure.
+LIVE_SPOTS = [f"source-slot-{index:x}4cafddc61862b6afdc8" for index in range(5)]
+TYPO = "source-slot-04cafddc61862b6afcd8"
+#: sha256 of the v1 picture blocks, recorded from the code of 2ff1df3b5 (before revision two existed).
+V1_MIXED_BLOCK_SHA256 = "e40b58756f0b4d3e400bf5f43bb8f98860e74f886afdb619144a49b519536b65"
+V1_PICTURE_BLOCK_SHA256 = "ce8382e4e0d360ac1da4adf97141a5a2d7dbfd69493fd94dfabac23f36523ae4"
+MIXED = {"figure": "process", "slots": {ICON_A: "icon: 수집"},
+         "pictures": {SPOT_B: "picture: 분석", SPOT: "picture: 수집"}}
+
+
+def _sha256(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_fresh_admissions_pin_v2_and_both_revisions_require_the_same_pictures():
+    assert policy.PICTURE_USE_REVISION == "svg-template-picture-use/v2"
+    assert policy.PICTURE_USE_REVISION_V1 == "svg-template-picture-use/v1"
+    assert policy.picture_use_revision(PICTURE_PIN) == policy.PICTURE_USE_REVISION
+    assert policy.picture_use_revision(PICTURE_PIN_V1) == policy.PICTURE_USE_REVISION_V1
+    assert policy.picture_use_revision({policy.PICTURE_USE_KEY: policy.PICTURE_USE_REVISION}) is None
+    for pin in (PICTURE_PIN, PICTURE_PIN_V1):
+        assert policy.required_icon_use({**PINNED, **pin}, _offer("process", vectors=_spots()), 0,
+                                        icons_optional=True) == {
+            "figure": "process", "slots": {}, "pictures": {SPOT: "picture: 수집", SPOT_B: "picture: 분석"}}
+
+
+@pytest.mark.parametrize("snapshot", [None, {}, PINNED, PICTURE_PIN_V1, {**PINNED, **PICTURE_PIN_V1},
+                                      {**PICTURE_PIN, policy.PICTURE_USE_KEY: "svg-template-picture-use/v3"}])
+def test_every_deck_but_a_v2_one_keeps_the_v1_picture_block_bytes(snapshot):
+    manifest = {ICON_A: {}, SPOT: {}, SPOT_B: {}}
+    assert _sha256(policy.icon_use_prompt(MIXED, manifest, snapshot=snapshot)) == V1_MIXED_BLOCK_SHA256
+    assert _sha256(policy.icon_use_prompt(MIXED, manifest)) == V1_MIXED_BLOCK_SHA256
+    only = {"figure": "picture", "slots": {}, "pictures": {SPOT: "picture: 수집"}}
+    assert _sha256(policy.icon_use_prompt(only, {SPOT: {}}, snapshot=snapshot)) == V1_PICTURE_BLOCK_SHA256
+    # The icon-only block has no picture rule and ignores the snapshot.
+    icons = {"figure": "process", "slots": {ICON_A: "icon: 수집"}}
+    assert (policy.icon_use_prompt(icons, {ICON_A: {}}, snapshot=PICTURE_PIN)
+            == policy.icon_use_prompt(icons, {ICON_A: {}}, snapshot=snapshot))
+
+
+def test_a_v2_deck_is_asked_to_copy_every_slot_id_exactly():
+    manifest = {ICON_A: {}, SPOT: {}, SPOT_B: {}}
+    v2 = json.loads(policy.icon_use_prompt(MIXED, manifest, snapshot=PICTURE_PIN))["required_icon_use"]
+    v1 = json.loads(policy.icon_use_prompt(MIXED, manifest, snapshot=PICTURE_PIN_V1))["required_icon_use"]
+    assert v2["picture_rule"] == policy.PICTURE_PROMPT_RULE_V2
+    assert "character for character" in policy.PICTURE_PROMPT_RULE_V2
+    # v2 differs from v1 only by the smaller picture size with its inset and the copy sentence.
+    assert "80-160px" in policy.PICTURE_PROMPT_RULE and "80-160px" not in policy.PICTURE_PROMPT_RULE_V2
+    assert "64-96px wide for a step picture" in policy.PICTURE_PROMPT_RULE_V2
+    assert "within 8px of the edge of the box" in policy.PICTURE_PROMPT_RULE_V2
+    head, tail = policy.PICTURE_PROMPT_RULE.split(policy._PICTURE_SIZE_V1)
+    assert policy.PICTURE_PROMPT_RULE_V2.startswith(head + policy._PICTURE_SIZE_V2 + tail)
+    assert {key: value for key, value in v2.items() if key != "picture_rule"} == {
+        key: value for key, value in v1.items() if key != "picture_rule"}
+
+
+@pytest.mark.parametrize("snapshot", [None, {}, PINNED, PICTURE_PIN_V1,
+                                      {**PICTURE_PIN, "template_pictures": False}])
+def test_an_unknown_slot_is_the_bare_code_for_every_deck_but_a_v2_one(snapshot):
+    assert policy.unknown_slot_error(snapshot, [TYPO], offered={LIVE_SPOTS[0]: {}}, used=set(),
+                                     requirement={"figure": "process", "slots": {},
+                                                  "pictures": {LIVE_SPOTS[0]: "x"}}) == policy.UNKNOWN_SLOT_CODE
+
+
+def test_a_v2_unknown_slot_names_the_written_href_and_the_unplaced_slots_required_pictures_first():
+    from services.generation_core.drivers.svg.attempt_cause import static_cause
+    from services.generation_failure_class import classify_generation_failure
+
+    offered = {**{slot: {} for slot in LIVE_SPOTS}, ICON_A: {}, "source-slot-photo": {}}
+    requirement = {"figure": "process", "slots": {ICON_A: "icon: 수집"},
+                   "pictures": {slot: f"picture {index}" for index, slot in enumerate(LIVE_SPOTS)}}
+    used = set(LIVE_SPOTS[:2] + LIVE_SPOTS[3:])            # four of five pictures placed
+    error = policy.unknown_slot_error(PICTURE_PIN, [TYPO, TYPO, None], offered=offered, used=used,
+                                      requirement=requirement)
+    code, separator, rest = error.partition(": ")
+    assert (code, separator) == (policy.UNKNOWN_SLOT_CODE, ": ")
+    detail = json.loads(rest)
+    assert detail["instruction"] == policy.UNKNOWN_SLOT_INSTRUCTION
+    assert detail["unknown_hrefs"] == [TYPO, ""]
+    assert detail["unplaced_offered_slots"] == [LIVE_SPOTS[2], ICON_A, "source-slot-photo"]
+    assert "unplaced_not_listed" not in detail
+    assert len(error) <= 600
+    # The code before the colon still classifies the retry and the page's failure.
+    assert static_cause(validation_error=error) == {"code": "static_quality:" + policy.UNKNOWN_SLOT_CODE}
+    assert classify_generation_failure(error) == classify_generation_failure(policy.UNKNOWN_SLOT_CODE)
+    assert error.split(":", 1)[0] == policy.UNKNOWN_SLOT_CODE
+
+
+def test_a_v2_unknown_slot_detail_fits_the_correction_the_retry_keeps():
+    offered = {f"source-slot-{index:020x}": {} for index in range(40)}
+    pictures = {slot: "" for slot in list(offered)[30:]}
+    long_hrefs = [f"https://example.invalid/{index}/" + "x" * 300 for index in range(5)]
+    error = policy.unknown_slot_error(PICTURE_PIN, long_hrefs, offered=offered, used=set(),
+                                      requirement={"figure": "process", "slots": {}, "pictures": pictures})
+    assert len(error) <= 600
+    detail = json.loads(error.partition(": ")[2])
+    # The hrefs give way before the slot ids do: one is kept, cut to 80 characters.
+    assert len(detail["unknown_hrefs"]) == 1 and len(detail["unknown_hrefs"][0]) == 80
+    listed = detail["unplaced_offered_slots"]
+    assert len(listed) >= 5
+    assert listed and listed == (sorted(pictures) + sorted(set(offered) - set(pictures)))[:len(listed)]
+    assert detail["unplaced_not_listed"] == 40 - len(listed)
+    # An href that escapes to several times its length leaves no room for a slot: it is dropped
+    # and the slot ids are listed instead, so the retry always learns a valid id.
+    escaped = json.loads(policy.unknown_slot_error(
+        PICTURE_PIN, [chr(1) * 300], offered=offered, used=set(),
+        requirement={"figure": "process", "slots": {}, "pictures": pictures}).partition(": ")[2])
+    assert escaped["unknown_hrefs"] == [] and len(escaped["unplaced_offered_slots"]) >= 7
+    # Nothing unplaced: the list is empty and nothing is reported as left out.
+    assert json.loads(policy.unknown_slot_error(PICTURE_PIN, [TYPO], offered={SPOT: {}}, used={SPOT})
+                      .partition(": ")[2])["unplaced_offered_slots"] == []
+
+
+def _author_pictures(monkeypatch, snapshot, href):
+    from services.generation_core.authoring import author_slide_svg as module
+    from services.generation_core.drivers.svg.embed_assets import flatten_icon_svg
+
+    picture = flatten_icon_svg(ICON.read_text(encoding="utf-8"), color="#1E5EFF")
+    manifest = {slot: {"data_url": _data_url((0, 0, 0, 0)), "description": f"picture {index}", "required": False,
+                       "allowOmit": True, "kind": "spot", "vector": picture}
+                for index, slot in enumerate(LIVE_SPOTS[:2])}
+    requirement = {"figure": "process", "slots": {}, "pictures": {slot: manifest[slot]["description"]
+                                                                  for slot in manifest}}
+    response = _page_svg("".join(f'<image href="{slot}" x="{40 + 200 * index}" y="200" width="120" height="120" '
+                                 'preserveAspectRatio="xMidYMid meet"/>'
+                                 for index, slot in enumerate([LIVE_SPOTS[0], href])))
+    seen: dict = {}
+    _stub_provider(monkeypatch, response, seen)
+    result = asyncio.run(module.author_slide_svg("# 제목", {**_style(), **snapshot}, "content", 1, 3,
+                                                 source_images=manifest, canonical_source_images=True,
+                                                 writing_policy=WRITING_POLICY_ID, required_icon_use=requirement))
+    texts = []
+    for message in seen["messages"]:
+        parts = [message.content] if isinstance(message.content, str) else message.content
+        texts.extend(part if isinstance(part, str) else getattr(part, "text", "") for part in parts)
+    return result, "\n".join(texts), requirement
+
+
+def test_the_author_names_a_mistyped_picture_slot_only_for_a_v2_deck(monkeypatch):
+    result, prompt, requirement = _author_pictures(monkeypatch, PICTURE_PIN, TYPO)
+    error = result.receipt["validation_error"]
+    assert error.startswith(policy.UNKNOWN_SLOT_CODE + ": ")
+    detail = json.loads(error.partition(": ")[2])
+    assert detail["unknown_hrefs"] == [TYPO] and detail["unplaced_offered_slots"] == [LIVE_SPOTS[1]]
+    assert json.dumps(policy.PICTURE_PROMPT_RULE_V2, ensure_ascii=False) in prompt
+    placed, _prompt, _requirement = _author_pictures(monkeypatch, PICTURE_PIN, LIVE_SPOTS[1])
+    assert placed.receipt["validation_error"] is None
+    assert placed.receipt["vector_icons_used"] == sorted(LIVE_SPOTS[:2])
+    for snapshot in (PICTURE_PIN_V1, {}):
+        unchanged, v1_prompt, _requirement = _author_pictures(monkeypatch, snapshot, TYPO)
+        assert unchanged.receipt["validation_error"] == policy.UNKNOWN_SLOT_CODE
+        manifest = dict.fromkeys(LIVE_SPOTS[:2], {})
+        assert policy.icon_use_prompt(requirement, manifest) in v1_prompt
+        assert "character for character" not in v1_prompt
+
+
+def test_the_retry_after_an_unknown_slot_receives_the_named_slots(loop_harness, monkeypatch):  # noqa: F811
+    """Wiring: ``render`` turns the v2 validation error into the retry's correction, unshortened."""
+    h = loop_harness
+    error = policy.unknown_slot_error(PICTURE_PIN, [TYPO], offered=dict.fromkeys(LIVE_SPOTS, {}),
+                                      used=set(LIVE_SPOTS[:4]),
+                                      requirement={"figure": "process", "slots": {},
+                                                   "pictures": dict.fromkeys(LIVE_SPOTS, "")})
+    responses = [SvgAuthorResult('<svg data-index="0"/>', "raw-1", {"attempt_ordinal": 1, "validation_error": error}),
+                 SvgAuthorResult('<svg data-index="0"/>', "raw-2", {"attempt_ordinal": 2, "validation_error": None})]
+
+    async def provider(*, index, before_dispatch, **kwargs):
+        await before_dispatch()
+        h.calls.append((index, deepcopy(h.saved[index]), kwargs))
+        return responses.pop(0)
+
+    monkeypatch.setattr("services.generation_core.authoring.author_slide_svg.author_slide_svg", provider)
+    asyncio.run(h.run())
+    assert [call[1]["attempts"][-1]["attempt_cause"]["code"] for call in h.calls] == [
+        "initial", "static_quality:" + policy.UNKNOWN_SLOT_CODE]
+    assert h.calls[1][2]["correction_hint"] == error
+    assert json.loads(error.partition(": ")[2])["unplaced_offered_slots"] == [LIVE_SPOTS[4]]
+    assert h.saved[0]["quality"]["passed"] is True
