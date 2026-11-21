@@ -475,3 +475,40 @@ source (0.00-0.23 against 0.34-0.59 for decks of a second source) but not in gen
 written from a short source scored 0.23-0.26, and a source in another language than the deck
 scores near zero. It was not made a failure. Whether the prompt line prevents that shape needs
 a live run of the same request.
+
+## 18. Pages addressed to the requester (2026-11-21, follow-up to section 17)
+
+Detection (`utils/outline_utils.py`, `requester_addressed_pages`): the third shape of section 17,
+and a question on the cover followed by content, is now judged by who a page is written to. Four
+small documented marker classes are matched per page, in Korean and English: `ask` (a request to
+reply, choose or confirm: "지정해 주세요", "진행할까요?", "please confirm", "shall I"), `requester`
+(the request or its author: "요청하신", "your instructions"), `deck` (the slide count or what the
+writer will write: "슬라이드 수", "11장으로 작성", "작성하겠습니다", "number of slides") and `deferred`
+(content withheld: "확인 후 ... 작성하겠습니다", "범위 확정 후 작성", "pending your confirmation").
+Each class alone also occurs in real slide text (a rhetorical "왜 지금 바꿔야 할까요?", a proposal's
+"요청하신 보고서", a plan's "확정 후 작성"), so a page counts as addressed only with two different
+classes, and the outline is judged by structure: one addressed page that also asks something is
+enough (the cover question); otherwise addressed pages must be at least half of the outline.
+`outline_collapse` checks it after empty pages and copies, and the pipeline uses the same retry
+slot (`.outline-retry`) and fails a second such answer with `OUTLINE_PAGES_ADDRESSED_TO_REQUESTER`
+(HTTP 400); the pipeline itself is unchanged. Over the 659 non-empty outlines stored locally it
+judged exactly the 34 outlines of the conflicting request (20 already caught as copies, 14 new)
+and no other; no page of any other outline showed two classes. A broader requester pattern
+("사용자 승인") was dropped because it is everyday text in software proposals.
+
+Prevention (`utils/llm_calls/generate_presentation_outlines.py`): the system prompt states once,
+right after the grounding rule, that every slide speaks to the audience and never to the requester
+(no question, request for confirmation, promise of later writing, or remark about the request,
+instructions, sources, scope or slide count; conflicting instructions are settled by the model),
+and that the grounding rules are applied silently: an unsupported item is left out rather than
+reported missing, unless the source itself calls it undecided. The fixed-count line of the user
+prompt now covers both directions and says the count wins, merging sections or splitting one
+across slides without comment; its old "never answer with a question" sentence moved into the
+system rule. The content brief prompt says the same in one line. Neither prompt is revisioned,
+for the reason in section 17.
+
+Analyst voice (advisory only): "... 제안서에 명시되지 않았다", "판단할 수 없다" stood on half or more
+of the pages of 23 stored outlines and on fewer pages of 71 more. `outline_absence_statement_pages`
+matches a small set of absence statements; an accepted outline with such pages is logged as
+`outline advisory: N of M page(s) state that the source lacks something`. It never fails or retries
+a deck, since a source can itself say that something is undecided.

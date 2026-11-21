@@ -58,6 +58,11 @@ def get_system_prompt(
         "When only a topic is given without source material, draw on your own well-established domain knowledge to "
         "add specific, accurate facts and examples — but never fabricate precise statistics, quotes, or sources you "
         "are not confident about.\n"
+        # 2026-11-21: the brief is context for the outline, so a remark of its own about what the
+        # source lacks, or about the request, can reach slides through it. Same rule as the
+        # outline prompt's silent grounding and audience rules.
+        "Leave out what the sources do not support instead of noting that it is missing, and never "
+        "address the requester or comment on the request or the instructions: the brief holds knowledge only.\n"
         "Maintain factual accuracy and a clear, professional, logical structure.\n"
         "Output plain text only: no markdown headings, no bold/italic, no emojis, no $schema fields.\n"
         "Follow the user's language; if 'auto-detect', infer it from the content/context.\n"
