@@ -329,6 +329,7 @@ tests/unit/test_svg_pptx_font_subset.py
 tests/unit/test_svg_prepare_provenance.py
 tests/unit/test_svg_preview_reader.py
 tests/unit/test_svg_prose_chart_literal.py
+tests/unit/test_svg_provider_failure_classification.py
 tests/unit/test_svg_raster_redesign_publication.py
 tests/unit/test_svg_raster_renumber.py
 tests/unit/test_svg_render_deck_scope.py

@@ -125,7 +125,7 @@ def ledger(monkeypatch):
 
 
 def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, expect_outline_failure=False,
-                    authored_outline=None):
+                    authored_outline=None, async_status=None):
     monkeypatch.setenv("AUTHORED_CONTENT_BRIEF_ENABLED", "false")
     streams = iter(page_counts)
 
@@ -162,6 +162,15 @@ def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, exp
         "services.svg_presentation_service.generate_svg_presentation",
         side_effect=stop_after_outline,
     ):
+        if async_status is not None:
+            # The durable route stores the failure on the task status instead
+            # of raising it; the operation handler reads it from there.
+            asyncio.run(pipeline.generate_presentation_handler(
+                request=request, presentation_id=uuid.uuid4(), async_status=async_status,
+                generation_job=generation_job, sql_session=fake_async_session,
+            ))
+            assert "pages" not in seen
+            return async_status, operation_id
         # The handler wraps the stop into its error envelope; reaching the
         # authoring step with the outline is what this test needs.
         with pytest.raises(HTTPException) as stopped:
@@ -237,6 +246,50 @@ def test_a_provider_error_that_is_not_a_parse_failure_is_not_retried_here(
 
     _run_generation(monkeypatch, fake_async_session, ledger,
                     [LLMError(500, "upstream down"), 10], expect_outline_failure=True)
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary"]
+
+
+def _credit_exhausted_error():
+    """Live 2026-11-20 17:27: OpenAI answered the outline with a 429 whose code was credit exhaustion."""
+    import httpx
+    import openai
+    from llmai.shared.errors import normalize_llm_error
+
+    cause = openai.RateLimitError(
+        "private provider message",
+        response=httpx.Response(429, request=httpx.Request("POST", "https://provider.invalid")),
+        body={"message": "private provider message", "code": "credit_balance_exhausted"},
+    )
+    return normalize_llm_error(cause, provider="openai")
+
+
+@pytest.mark.parametrize(("error", "code", "retryable"), [
+    (_credit_exhausted_error(), "provider_quota_exhausted", False),
+    (None, "provider_circuit_open", True),
+])
+def test_a_typed_outline_provider_failure_is_stored_with_its_code_and_decision(
+    monkeypatch, fake_async_session, ledger, error, code, retryable,
+):
+    """The outline helper wraps provider errors into ``HTTPException``; the stored status error must
+    still say what happened and whether another operation attempt can help, not ``http_error_500``."""
+    from services.generation_failure_class import classify_generation_failure
+    from services.presentation_generation_attempt_timing import _safe_failure
+    from services.provider_runtime_primitives import CircuitOpenError
+
+    if error is None:
+        error = CircuitOpenError("provider_circuit_open")
+    status = SimpleNamespace(status="pending", message=None, updated_at=None, error=None)
+    stored, _ = _run_generation(monkeypatch, fake_async_session, ledger, [error, 10],
+                                async_status=status)
+
+    assert stored.status == "error"
+    assert stored.error["code"] == code
+    assert stored.error["retryable"] is retryable
+    assert _safe_failure(json.loads(json.dumps(stored.error))) == (code, retryable)
+    assert "private" not in json.dumps(stored.error)
+    assert classify_generation_failure(code) != "service_interrupted"
+    # The outline stage asked once: a provider failure is not a parse failure.
     assert [row["logical_call_key"] for row in ledger.reservations
             if row["stage"] == "outline"] == ["stream.primary"]
 

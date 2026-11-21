@@ -71,15 +71,13 @@ def _generation_exception_failure(error: BaseException) -> dict[str, object]:
     import re
 
     import asyncpg
-    import anthropic
-    import httpx
-    import openai
-    from google.genai.errors import ServerError
-    from llmai.shared.errors import LLMConnectionError, LLMRateLimitError
     from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeoutError
 
-    from services.provider_runtime_primitives import BackpressureError, BudgetExceededError, CircuitOpenError
+    from utils.provider_failure import classify_provider_failure
 
+    exception_type = type(error).__name__
+    if len(exception_type) > 64 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", exception_type):
+        exception_type = "Exception"
     explicit_code = getattr(error, "code", None)
     # SQLAlchemy's code identifies a documentation page, not a domain failure.
     database_error = isinstance(error, SQLAlchemyError)
@@ -93,6 +91,16 @@ def _generation_exception_failure(error: BaseException) -> dict[str, object]:
     # provider outcome whose uncertain billing explicitly forbids another call.
     if has_code and isinstance(explicit_retryable, bool):
         return {"code": explicit_code, "retryable": explicit_retryable}
+    # Provider failures (SDK/bridge errors, the provider circuit, backpressure
+    # and budget) are classified in one place, shared with the HTTPException
+    # route of ``utils/llm_client_error_handler``.
+    provider_failure = classify_provider_failure(error)
+    if provider_failure is not None:
+        return {
+            "code": provider_failure.code,
+            "retryable": provider_failure.retryable,
+            "exception_type": exception_type,
+        }
 
     shape = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?::[a-z0-9]+(?:_[a-z0-9]+)*){0,3}"
     message = str(error)
@@ -116,34 +124,9 @@ def _generation_exception_failure(error: BaseException) -> dict[str, object]:
                 sqlstate in {"40001", "40P01", "57P01"} or sqlstate.startswith("08")
             )
         )
-    provider_transient = isinstance(error, (
-        httpx.TransportError,
-        openai.APIConnectionError,
-        openai.RateLimitError,
-        openai.InternalServerError,
-        anthropic.APIConnectionError,
-        anthropic.RateLimitError,
-        anthropic.InternalServerError,
-        LLMConnectionError,
-        LLMRateLimitError,
-        ServerError,
-        CircuitOpenError,
-        BackpressureError,
-    ))
-    retryable = database_transient or provider_transient or isinstance(error, (TimeoutError, ConnectionError))
-    if isinstance(error, BudgetExceededError):
-        code = "provider_budget_exceeded"
-    elif isinstance(error, CircuitOpenError):
-        code = "provider_circuit_open"
-    elif isinstance(error, BackpressureError):
-        code = "provider_backpressure"
-    elif provider_transient:
-        code = "provider_transport_unavailable"
-    elif retryable:
+    retryable = database_transient or isinstance(error, (TimeoutError, ConnectionError))
+    if retryable:
         code = "generation_service_interrupted"
-    exception_type = type(error).__name__
-    if len(exception_type) > 64 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", exception_type):
-        exception_type = "Exception"
     return {"code": code, "retryable": bool(retryable), "exception_type": exception_type}
 
 

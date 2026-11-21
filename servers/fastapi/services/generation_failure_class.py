@@ -33,6 +33,10 @@ _PROVIDER_UNSTABLE = frozenset(
         "provider_circuit_open",
         "provider_backpressure",
         "provider_transport_unavailable",
+        # ``utils/provider_failure`` codes for a provider that answered with a
+        # rate limit or an overload status; both are retried by the operation.
+        "provider_rate_limited",
+        "provider_overloaded",
         "public_provider_call_timeout",
         "public_provider_timeout",
         "public_provider_overload",
@@ -114,6 +118,10 @@ _SOURCE_UNPROCESSABLE = frozenset(
 _LIMIT_REACHED = frozenset(
     {
         "provider_budget_exceeded",
+        # The provider account has no credit/quota left, or its subscription
+        # window is used up (``utils/provider_failure``); not retried.
+        "provider_quota_exhausted",
+        "provider_usage_limit_reached",
         "public_deadline_exceeded",
         "public_deadline_insufficient",
         "retry_amplification_ceiling_exceeded",
@@ -181,7 +189,11 @@ _FAMILIES: tuple[tuple[str, str, GenerationFailureClass], ...] = (
 # ``svg_asset_capture_failed`` (any render ValueError while canonical assets are
 # bound, whether from the output or the renderer), ``generation_profile_conflict``
 # and ``generation_strategy_capability_missing`` (request/profile mismatches
-# that neither resuming nor a new document addresses).
+# that neither resuming nor a new document addresses), and the provider
+# configuration failures of ``utils/provider_failure``
+# (``provider_authentication_failed``, ``provider_permission_denied``,
+# ``provider_request_invalid``, ``provider_model_not_found``): the fix is a
+# provider setting, which none of the classes' guidance names.
 
 
 def classify_generation_failure(code: str | None) -> GenerationFailureClass | None:
