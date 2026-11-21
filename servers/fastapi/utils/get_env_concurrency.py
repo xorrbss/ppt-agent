@@ -359,6 +359,19 @@ def get_svg_repair_hint_v2_env(settings: RuntimeSettings | None = None) -> bool:
     return value in {"on", "true", "1"}
 
 
+def get_svg_inset_local_fix_env(settings: RuntimeSettings | None = None) -> bool:
+    """Provider-free correction of text set closer than the minimum inset to its box edge
+    (``SVG_INSET_LOCAL_FIX``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin
+    the revision into the deck snapshot (``drivers/svg/inset_local_fix.py``); a deck without the
+    pin sends a tight inset to the provider repair as before. Internal knob, listed in
+    ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    value = (get_setting_env("SVG_INSET_LOCAL_FIX", settings) or "").strip().lower()
+    return value in {"on", "true", "1"}
+
+
 def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     """Server-drawn native charts for fresh SVG admissions (``SVG_SERVER_CHARTS``): ``on`` (also when
     unset: the default since 2026-11-09, owner decision after the paid measurement in

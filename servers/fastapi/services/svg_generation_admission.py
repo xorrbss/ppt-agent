@@ -420,6 +420,14 @@ def pin_svg_style(request: object) -> dict:
                     from services.generation_core.drivers.svg.repair_hint_v2 import (
                         REVISION as REPAIR_HINT_REVISION, SNAPSHOT_KEY as REPAIR_HINT_KEY)
                     frozen[REPAIR_HINT_KEY] = REPAIR_HINT_REVISION
+                # Provider-free correction of text a few pixels inside its box's minimum inset
+                # (SVG_INSET_LOCAL_FIX), pinned only when on: a stored deck without the pin
+                # sends every tight inset to the provider repair as before.
+                from utils.get_env_concurrency import get_svg_inset_local_fix_env
+                if get_svg_inset_local_fix_env():
+                    from services.generation_core.drivers.svg.inset_local_fix import (
+                        REVISION as INSET_FIX_REVISION, SNAPSHOT_KEY as INSET_FIX_KEY)
+                    frozen[INSET_FIX_KEY] = INSET_FIX_REVISION
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract

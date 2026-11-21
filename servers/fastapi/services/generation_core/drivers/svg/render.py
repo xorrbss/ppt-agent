@@ -24,6 +24,16 @@ from services.svg_presentation_checkpoint import _required_numeric_claims
 from utils.hashing import sha256_hex
 
 RETRY = object()
+#: Returned by a trial measurement (``local_trial=True``) whose candidate did not pass every
+#: check: the caller restores the page as it was and continues its own path.
+LOCAL_TRIAL_FAILED = object()
+_NATIVE_BOUND_TRIAL = "native_bound"
+
+
+def _native_record_binds(payload, svg) -> bool:
+    from services.generation_core.drivers.svg.native_declarations import bound_declarations
+
+    return bound_declarations(payload, svg)[1]
 
 
 def _native_source_content(request, index, count, content):
@@ -524,7 +534,7 @@ def native_table_line_pitch_hint(quality, svg, preservation):
 async def _local_text_clip_repair(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
                                   job, checkpoint, async_session_maker, write_png, observations, quality,
                                   recovery_readability_policy, template_page, template_source_manifest,
-                                  cache_remeasurement):
+                                  cache_remeasurement, local_trial=False):
     """One provider-free repair of clipped text per author attempt, measured again.
 
     Returns the re-measured attempt's result, or ``None`` when the page has no
@@ -571,9 +581,101 @@ async def _local_text_clip_repair(*, ctx, request, presentation_id, index, conte
             index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
             job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
             recovery_readability_policy=recovery_readability_policy, allow_existing_common_header=True,
-            observations=observations, allow_existing_template=template_page is not None)
+            observations=observations, allow_existing_template=template_page is not None,
+            **({"local_trial": local_trial} if local_trial else {}))
     finally:
         local.update(remeasured=True, still_clipped=still_clipped(attempt.get("quality")))
+    if initial_quality is not None:
+        payload["initial_quality"] = initial_quality  # the author's first response, not the repair
+    await checkpoint(job, index, payload=payload)
+    return result
+
+
+async def _local_text_inset_repair(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
+                                   job, checkpoint, async_session_maker, write_png, observations, quality,
+                                   recovery_readability_policy, template_page, template_source_manifest,
+                                   cache_remeasurement):
+    """One provider-free correction of tight text insets per author attempt (``SVG_INSET_LOCAL_FIX``).
+
+    Runs only for a deck admitted with the pin, on a page whose remaining
+    failures are ``text_container_inset_tight`` and kinds the local path answers
+    (``inset_local_fix.LOCALLY_REPAIRABLE_KINDS``). The candidate is measured as a
+    trial: it is kept only when every check passes. Otherwise the page is restored
+    exactly as measured and ``None`` is returned, so the caller continues on its
+    own path (the provider repair) with the original measurement. Pages with native
+    objects take part: their declarations follow the edit when no declared group
+    changed, and an edit touching a declared group is refused.
+    """
+    import copy
+
+    from services.generation_core.drivers.svg import inset_local_fix as inset
+    from services.svg_presentation_checkpoint import quality_browser_metrics
+
+    attempt = payload["attempts"][-1]
+    if (not inset.inset_fix_policy(ctx.snapshot) or quality.get("passed") is not False
+            or inset.ATTEMPT_KEY in attempt):
+        return None
+    refused = {"status": "not_repairable", "provider_calls": 0}
+    if not any(isinstance(item, dict) and item.get("kind") == inset.CONTAINER_INSET_KIND
+               for item in quality.get("failures") or []):
+        return None
+    if (ctx.source_reflow or ctx.raster_reconstruction or cache_remeasurement
+            or payload.get("cached_author_render")):
+        attempt[inset.ATTEMPT_KEY] = {**refused, "reason": "verbatim_page_protected"}
+        return None
+    local = inset.text_inset_repair(svg, quality, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
+                                    metrics=quality_browser_metrics(quality),
+                                    native_ids=inset.native_group_ids(payload))
+    candidate = local.pop("svg", None)
+    if candidate is not None and template_page is not None:
+        import xml.etree.ElementTree as ET
+        from services.svg_templates.generation import compose_template_page
+        try:
+            compose_template_page(ctx.snapshot, candidate, template_page, allow_existing=True,
+                                  source_manifest=template_source_manifest)
+        except (ValueError, ET.ParseError):
+            candidate = None
+            local = {**refused, "reason": "template_fixed_frame_protected"}
+    if candidate is None:
+        attempt[inset.ATTEMPT_KEY] = local
+        return None
+    saved = copy.deepcopy(payload)
+    carried = inset.follow_geometry_edit(payload, svg, candidate)
+    if carried is False:
+        attempt[inset.ATTEMPT_KEY] = {**refused, "reason": "native_object_member"}
+        return None
+    attempt[inset.ATTEMPT_KEY] = local
+    initial_quality = payload.get("initial_quality")
+    live_quality = attempt.get("quality")  # the caller's own quality dict, kept by identity
+    payload["svg_content"] = candidate
+    await checkpoint(job, index, payload=payload)
+    try:
+        result = await _attempt_render(ctx=ctx, request=request, presentation_id=presentation_id,
+            index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
+            job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
+            recovery_readability_policy=recovery_readability_policy, allow_existing_common_header=True,
+            observations=observations, allow_existing_template=template_page is not None,
+            # A carried native record must still bind the page the trial measured.
+            local_trial=_NATIVE_BOUND_TRIAL if carried else True)
+    except AuthoredStageError as error:
+        # The candidate, not the author's page, met a terminal render condition.
+        result, local["trial_error"] = LOCAL_TRIAL_FAILED, error.code
+    if result is LOCAL_TRIAL_FAILED:
+        remeasured = payload["attempts"][-1].get("quality")
+        local.update(remeasured=True, remeasurement_passed=False)
+        if isinstance(remeasured, dict) and remeasured is not live_quality:
+            local["remaining_failure_kinds"] = sorted({str(item.get("kind")) for item in remeasured.get("failures") or []
+                                                       if isinstance(item, dict)})
+        # The page continues exactly as it was measured: the provider repair sees the
+        # author's page and its own measurement, never the refused candidate's.
+        payload.clear()
+        payload.update(saved)
+        if live_quality is not None:
+            payload["attempts"][-1]["quality"] = live_quality
+        payload["attempts"][-1][inset.ATTEMPT_KEY] = local
+        await checkpoint(job, index, payload=payload)
+        return None
+    local.update(remeasured=True, remeasurement_passed=True)
     if initial_quality is not None:
         payload["initial_quality"] = initial_quality  # the author's first response, not the repair
     await checkpoint(job, index, payload=payload)
@@ -606,7 +708,7 @@ async def attempt_render(*, ctx, request, presentation_id, index, content, paylo
 async def _attempt_render(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
                          job, checkpoint, async_session_maker, write_png,
                          recovery_readability_policy, allow_existing_common_header, observations,
-                         dispatch_hook=None, allow_existing_template=False):
+                         dispatch_hook=None, allow_existing_template=False, local_trial=False):
     from services.svg_contract import finalize_svg
     from services.svg_renderer import render_svg_with_metrics
     from services.svg_source_layout import verify_source_receipt
@@ -923,6 +1025,9 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                     code="svg_chart_capture_unproven", retryable=False) from error
             raise
     except ValueError as error:
+        if local_trial:
+            # A local candidate that fails validation is refused; its caller restores the page.
+            return LOCAL_TRIAL_FAILED
         hint = str(error)[:600]
         payload["next_attempt_cause"] = static_cause(validation_error=hint)
         payload["repair_hint"] = hint
@@ -1093,9 +1198,20 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         observations=observations, quality=measured(), template_page=template_page,
         recovery_readability_policy=recovery_readability_policy,
         template_source_manifest=template_source_manifest if template_page is not None else None,
-        cache_remeasurement=cache_remeasurement)
+        cache_remeasurement=cache_remeasurement, **({"local_trial": local_trial} if local_trial else {}))
     if clip_repair is not None:
         return clip_repair
+    if not local_trial:
+        # SVG_INSET_LOCAL_FIX (pinned at admission): a no-op for a deck admitted without it.
+        inset_repair = await _local_text_inset_repair(ctx=ctx, request=request,
+            presentation_id=presentation_id, index=index, content=content, payload=payload, svg=final,
+            ordinal=ordinal, job=job, checkpoint=checkpoint, async_session_maker=async_session_maker,
+            write_png=write_png, observations=observations, quality=measured(), template_page=template_page,
+            recovery_readability_policy=recovery_readability_policy,
+            template_source_manifest=template_source_manifest if template_page is not None else None,
+            cache_remeasurement=cache_remeasurement)
+        if inset_repair is not None:
+            return inset_repair
     if (readability_policy is not None and rendered.quality.get("passed") is False
             and not payload.get("local_readability_repair") and not (header_page and header_page.get("applied"))):
         from services.document_canvas_generation import minimal_svg_readability_repair
@@ -1133,11 +1249,16 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
                 job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
                 recovery_readability_policy=None, allow_existing_common_header=False, observations=observations,
-                allow_existing_template=template_page is not None)
+                allow_existing_template=template_page is not None, **({"local_trial": local_trial} if local_trial else {}))
             local["remeasured"] = True
             local["remeasurement_passed"] = bool(payload.get("quality", {}).get("passed")) if result is not RETRY else False
             await checkpoint(job, index, payload=payload)
             return result
+    if local_trial and (rendered.quality.get("passed") is not True or local_trial == _NATIVE_BOUND_TRIAL
+                        and not _native_record_binds(payload, final)):
+        # A local candidate is kept only when every check passes and its native objects
+        # still bind the measured page; its caller restores the page.
+        return LOCAL_TRIAL_FAILED
     if (rendered.quality.get("passed") is False and not payload.get("repair_unavailable")
             and (ordinal == 0 or ordinal == 1 and source_structural_visual_retry(ctx, payload, index=index))):
         repair_cause = static_cause(rendered.quality.get("failures", []))
