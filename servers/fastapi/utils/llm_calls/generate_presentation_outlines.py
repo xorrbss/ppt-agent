@@ -86,6 +86,22 @@ _AUDIENCE_ONLY_RULE = (
     "the slide count. When instructions conflict, settle the conflict yourself and write the slides.\n"
 )
 
+#: What slide content is made of (2026-11-21). Asked for "흐름도와 표로", the outline writer put fenced
+#: Mermaid flowcharts on 8 pages of 3 of 15 benchmark decks whose input had none, and the slide
+#: author copied the edge list onto 6 of those slides as text and table cells (``D -->``,
+#: ``E["승인"]``). The author draws a flow from words, so the outline says the flow in words.
+#: ``utils.outline_diagrams`` rewrites a diagram block that still arrives; a code excerpt is kept
+#: there, which is why the rule allows code the source itself presents. Not revisioned, like the
+#: rules above: an admitted deck pins its outline and never sends this prompt again.
+_PLAIN_CONTENT_RULE = (
+    "Slide content is prose, bullet lists and Markdown tables written for the audience. Never write "
+    "code, markup or diagram-language source (Mermaid, PlantUML, Graphviz DOT, HTML, JSON or similar), "
+    "fenced or not; quote code only when the source itself presents that code as its subject. When a "
+    "flow chart, process or diagram is asked for, describe it in words as numbered steps in order, and "
+    "name every branch or return with its condition (for example: if the check fails, return to step "
+    "2); the slide designer draws it from that text.\n"
+)
+
 
 def is_malformed_provider_json(error: BaseException) -> bool:
     """True when ``error`` or anything it was raised from is a JSON parse failure."""
@@ -253,6 +269,7 @@ def get_system_prompt(
         f"{toc_block}"
         f"{slide_outline_structure}\n"
         "Slide content must not contain any presentation branding/styling information.\n"
+        f"{_PLAIN_CONTENT_RULE}"
         "Title slide must only contain the title, an overview and, only when the user provided them, the presenter name, organisation and date.\n"
         "Only include URLs if they appear in the provided content/context.\n"
         "When source content/context is provided, ground your facts in it and do not contradict or go beyond it. "

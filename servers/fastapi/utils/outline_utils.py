@@ -7,6 +7,7 @@ import dirtyjson
 
 from models.presentation_outline_model import PresentationOutlineModel
 from utils.content_structure_policy import TABLE_REWRITE_RULE
+from utils.outline_diagrams import plain_outline_diagrams
 
 LOGGER = logging.getLogger(__name__)
 
@@ -403,6 +404,11 @@ def parse_outline_response(
     Shared by the SSE outline endpoint and the generation pipeline. Only
     undershooting is fatal: overshooting by a slide or two is common and
     recoverable, so the first ``n_slides_to_generate`` slides are kept.
+
+    Every model answer passes here, so a diagram-language block the model
+    wrote despite the prompt (``utils.outline_diagrams``) is rewritten as
+    plain step text here, before the outline is judged, shown or stored;
+    an outline without one is returned exactly as parsed.
     """
     try:
         payload = dict(dirtyjson.loads(text))
@@ -413,4 +419,4 @@ def parse_outline_response(
         if len(outline.slides) < n_slides_to_generate:
             raise OutlineResponseError(OUTLINE_SLIDE_COUNT_SHORT)
         outline.slides = outline.slides[:n_slides_to_generate]
-    return outline
+    return plain_outline_diagrams(outline)
