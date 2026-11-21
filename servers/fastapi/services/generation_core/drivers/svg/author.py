@@ -195,6 +195,11 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
     # its offered icons; ``None`` everywhere else, which keeps every other prompt's bytes.
     icon_requirement = required_icon_use(ctx.snapshot, offer, index,
                                          icons_optional="icon" in optional_vector_kinds(request, ctx))
+    from services.generation_core.drivers.svg.figure_advice import page_figure_advice
+    # The deck plan's figure for this page, as advice to the author (``drivers/svg/figure_advice``).
+    # Read from the sealed offer receipt, so every attempt of the page (first, repair, rewrite)
+    # gets the same advice; ``None`` for a deck without the pin, which keeps its prompt bytes.
+    figure_advice = page_figure_advice(ctx.snapshot, offer, index)
     local_authored = None
     hint = payload.get("repair_hint")
     from services.svg_authoring_profile import read_quality_recovery_policy
@@ -513,6 +518,7 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                     receipt_attempt_ordinal=receipt_attempt_ordinal,
                     source_images={**offered_images, **vector_icons},
                     **({"required_icon_use": icon_requirement} if icon_requirement else {}),
+                    **({"figure_advice": figure_advice} if figure_advice else {}),
                     before_dispatch=before_dispatch,
                     canonical_source_images=ctx.canonical_assets,
                     **ctx.physical_kwargs,

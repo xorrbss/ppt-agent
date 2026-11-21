@@ -280,7 +280,8 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
                             illustration_parts: Optional[Sequence[str]] = None,
                             template_picture_policy: Optional[dict] = None,
                             projection_revision: str = "svg-asset-projection/v2",
-                            record_figure_archetypes: bool = False) -> AssetOffer:
+                            record_figure_archetypes: bool = False,
+                            record_figure_advice: bool = False) -> AssetOffer:
     """Plan and produce one deck's illustrations and icons; never raises for a provider.
 
     ``icons_only`` is the no-image-provider mode: the same deck plan decides
@@ -305,6 +306,11 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
     ``drivers/svg/icon_use_policy.py``) records each figure page's planned
     archetype in the receipt, which decides whether that page must place one of
     its icons; every other offer keeps its receipt bytes.
+
+    ``record_figure_advice`` (a deck admitted with figure advice,
+    ``drivers/svg/figure_advice.py``) records each figure page's planned figure,
+    takeaway and emphasis in the receipt, which the page author is given as
+    advice; every other offer keeps its receipt bytes.
     """
     from services.generation_core.drivers.svg.icon_flatten import validate_asset_projection_revision
     validate_asset_projection_revision(projection_revision)
@@ -461,6 +467,11 @@ async def build_asset_offer(*, outline, brand, style, roles: Sequence[str], inst
 
         receipt[FIGURE_ARCHETYPES_KEY] = {str(slide.index): slide.archetype for slide in plan.slides
                                           if slide.has_figure and slide.archetype != "scene" and slide.nodes}
+    if record_figure_advice:
+        from services.generation_core.drivers.svg.figure_advice import (
+            RECEIPT_KEY as FIGURE_ADVICE_KEY, plan_figure_advice)
+
+        receipt[FIGURE_ADVICE_KEY] = plan_figure_advice(plan)
     if icons_only:
         receipt.update(planLlmCalls=1, reason="image_generation_unavailable")
     return AssetOffer(slots=slots, receipt=receipt)

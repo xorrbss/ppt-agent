@@ -15,6 +15,9 @@ from llmai.shared import ImageContentPart
 from services.generation_core.drivers.svg.canvas_brief import reference_caveat
 from services.generation_core.drivers.svg.art_direction import GENERIC_ART_DIRECTION_RULES, project_art_direction
 from services.generation_core.drivers.svg.reference_selection import select_reference_role
+from services.generation_core.drivers.svg.figure_advice import (
+    SNAPSHOT_KEY as FIGURE_ADVICE_SNAPSHOT_KEY, figure_advice_prompt,
+)
 from services.generation_core.drivers.svg.native_declarations import (
     declaration_receipt, extract_native_declarations, native_author_rules,
 )
@@ -893,8 +896,9 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         return public({key: value for key, value in legacy.items() if key not in {"references", "diagnostics"}})
     # The pinned author output view and input dedup revision are server-side transport, not
     # design identity: the model learns the compact form from its rules, never from this key.
+    # The figure advice pin, likewise: the advice itself travels in the per-page request.
     excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders",
-                INPUT_DEDUP_SNAPSHOT_KEY}
+                INPUT_DEDUP_SNAPSHOT_KEY, FIGURE_ADVICE_SNAPSHOT_KEY}
     if style_snapshot.get("svg_template") is not None:
         excluded.add("design_pack_template")
     if read_quality_recovery_policy(style_snapshot) is not None:
@@ -1030,7 +1034,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            source_facts: list | None = None,
                            template_chapter: dict | None = None,
                            previous_native_declarations: dict | None = None,
-                           required_icon_use: dict | None = None) -> SvgAuthorResult:
+                           required_icon_use: dict | None = None,
+                           figure_advice: dict | None = None) -> SvgAuthorResult:
     manifest = preflight_svg_source_images(source_images)
     # Offered icons a step or diagram page must place (``drivers/svg/icon_use_policy``); a
     # page without the requirement sends the same prompt bytes as before it existed.
@@ -1038,6 +1043,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if required_icon_use is not None:
         from services.generation_core.drivers.svg.icon_use_policy import icon_use_prompt
         icon_use_block = icon_use_prompt(required_icon_use, manifest, snapshot=style_snapshot)
+    # The deck plan's figure for this page, as advice (``drivers/svg/figure_advice``). Per-page
+    # request text only, never the cached system block; a page without it keeps its bytes.
+    figure_advice_block = ""
+    if figure_advice is not None:
+        figure_advice_block = figure_advice_prompt(figure_advice)
     # The job's pinned source output view (whole-page source authoring only): the model
     # reads and writes the compact form, and its response is restored to the canonical
     # tree right after parsing. ``None`` keeps every prompt and receipt byte as before.
@@ -1141,6 +1151,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         from services.generation_core.drivers.svg.server_chart_data_ref import data_ref_prompt
         prompt += data_ref_prompt(style_snapshot, content)
     prompt += icon_use_block
+    prompt += figure_advice_block
     # Revision nine shares revision eight's rules; only its request layout differs.
     cacheable_layout = uses_cacheable_author_layout(read_authoring_profile(style_snapshot))
     profile = behaviour_profile(read_authoring_profile(style_snapshot))
@@ -1528,6 +1539,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **coverage_receipt,
             **repair_receipt,
             **visual_intent_receipt(visual_intent),
+            **({"figure_advice": dict(figure_advice)} if figure_advice is not None else {}),
             **({"vector_icons_used": sorted(vector_used)} if any(v.get("vector") is not None
                                                                  for v in manifest.values()) else {}),
             **({"output_view": output_view_receipt(view_plan, output_view_inbound)}

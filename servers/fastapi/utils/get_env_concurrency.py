@@ -361,6 +361,18 @@ def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     return value in {"", "on", "true", "1"}
 
 
+def get_svg_author_figure_advice_env(settings: RuntimeSettings | None = None) -> bool:
+    """Give fresh SVG admissions the deck plan's figure advice (``SVG_AUTHOR_FIGURE_ADVICE``); default off.
+
+    ``on`` makes admission pin ``drivers/svg/figure_advice.REVISION``: each figure page's author
+    request then carries the planned figure, takeaway and emphasis as advice. Admission freezes
+    the policy into the style snapshot; existing decks never consult this process setting.
+    """
+    from utils.get_env import get_setting_env
+    value = (get_setting_env("SVG_AUTHOR_FIGURE_ADVICE", settings) or "").strip().lower()
+    return value == "on"
+
+
 def get_svg_template_pictures_env(settings: RuntimeSettings | None = None) -> bool:
     """Enable vector pictures for fresh template-redesign admissions; default off.
 

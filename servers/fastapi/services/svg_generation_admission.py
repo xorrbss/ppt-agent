@@ -386,6 +386,18 @@ def pin_svg_style(request: object) -> dict:
                     SNAPSHOT_KEY as ICON_USE_KEY,
                 )
                 frozen[ICON_USE_KEY] = ICON_USE_REVISION
+                # Figure advice (plan item S1): each figure page's author request carries the deck
+                # plan's figure, takeaway and emphasis as advice. Opt-in (SVG_AUTHOR_FIGURE_ADVICE),
+                # pinned the same way: a deck without the pin keeps its prompt bytes, and a running
+                # or resumed deck never reads the process setting again. Source and raster decks
+                # build no asset offer, so they are never pinned.
+                from utils.get_env import get_svg_author_figure_advice_env
+                if not source_restyle and get_svg_author_figure_advice_env():
+                    from services.generation_core.drivers.svg.figure_advice import (
+                        REVISION as FIGURE_ADVICE_REVISION,
+                        SNAPSHOT_KEY as FIGURE_ADVICE_KEY,
+                    )
+                    frozen[FIGURE_ADVICE_KEY] = FIGURE_ADVICE_REVISION
                 # A requested table drawn with exactly its rows that only the export's paint
                 # projection dropped is a layout failure, and its repair names the drop reason.
                 # Pinned the same way: a stored deck without the pin keeps its verdicts and hints.

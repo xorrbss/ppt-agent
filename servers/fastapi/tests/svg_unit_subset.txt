@@ -235,6 +235,7 @@ tests/unit/test_source_image_registry.py
 tests/unit/test_stream_receipt_retry_class.py
 tests/unit/test_svg_attempt_cause.py
 tests/unit/test_svg_attempt_observability.py
+tests/unit/test_svg_author_figure_advice.py
 tests/unit/test_svg_author_input_dedup.py
 tests/unit/test_svg_author_layered_rules.py
 tests/unit/test_svg_author_prompt_cache.py
