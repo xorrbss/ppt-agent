@@ -7,7 +7,9 @@ model packed two claims into one item, and the schema feedback loop resent the
 whole brief. The floors were enforced by the schema but never stated in the
 prompt. These tests pin that the prompt states the schema's own floors, and
 that every structured schema failure is logged with its stage and errors but
-without the model's text.
+without the model's text. Since 2026-11-22 (owner decision) the brief call
+makes no validation resend at all: a reply below a floor is accepted as it is,
+logged once, and stored and reused by the checkpoint like any other brief.
 """
 
 from __future__ import annotations
@@ -197,3 +199,110 @@ def test_the_final_clamp_also_logs_without_content(monkeypatch, caplog):
     assert "accepted; errors remain after final clamp" in lines[0]
     assert "errors (3)" in lines[0]
     assert all(MODEL_TEXT not in record.getMessage() for record in caplog.records)
+
+
+# -- the brief call accepts its first reply (owner decision 2026-11-22) -------
+
+
+def _fake_brief_provider(monkeypatch, replies: list[dict]) -> list[dict]:
+    calls: list[dict] = []
+
+    async def fake_call(_client, **kwargs):
+        calls.append({"slot": kwargs["semantic_slot"], "messages": list(kwargs["messages"])})
+        return replies.pop(0)
+
+    monkeypatch.setattr(llm_utils, "_generate_structured_content_with_transient_retries", fake_call)
+    monkeypatch.setattr(llm_utils, "get_extra_body", lambda: None)
+    monkeypatch.setattr(brief_module, "get_client", lambda **_kwargs: object())
+    monkeypatch.setattr(brief_module, "get_llm_config", lambda: None)
+    monkeypatch.setattr(brief_module, "get_model", lambda: "fake-model")
+    return calls
+
+
+def test_the_brief_call_never_resends_on_a_schema_failure():
+    assert brief_module.CONTENT_BRIEF_VALIDATION_LOOPS == 1
+
+
+def test_a_below_floor_brief_is_accepted_with_one_provider_call(monkeypatch, caplog):
+    short = _brief([_section(3, 2)] * 4 + [_section(2, 1)])
+    full = _brief([_section(3, 2)] * 5)
+    calls = _fake_brief_provider(monkeypatch, [short, full])
+    caplog.set_level(logging.WARNING, logger="utils.llm_utils")
+
+    async def run():
+        with provider_stage("content_brief"):
+            return await brief_module.generate_content_brief(
+                "내용", "Korean", verbosity="text-heavy"
+            )
+
+    brief = asyncio.run(run())
+
+    assert len(calls) == 1
+    assert calls[0]["slot"] == "structured.initial"
+    assert brief.sections[4].key_points == short["sections"][4]["key_points"]
+    assert len(brief.sections[4].facts_figures) == 1
+    assert "(fact)" in brief.to_prompt_context()
+    lines = _validation_lines(caplog)
+    assert len(lines) == 1
+    assert "stage=content_brief" in lines[0]
+    assert "accepted; errors remain after final clamp" in lines[0]
+    assert "$.sections[4].key_points: minItems=3 (got 2 items)" in lines[0]
+    assert all(MODEL_TEXT not in record.getMessage() for record in caplog.records)
+
+
+def test_a_brief_that_meets_the_floors_logs_nothing(monkeypatch, caplog):
+    calls = _fake_brief_provider(monkeypatch, [_brief([_section(3, 1)] * 3)])
+    caplog.set_level(logging.WARNING, logger="utils.llm_utils")
+
+    brief = asyncio.run(brief_module.generate_content_brief("내용", "Korean", verbosity="standard"))
+
+    assert len(calls) == 1
+    assert len(brief.sections) == 3
+    assert _validation_lines(caplog) == []
+
+
+def test_a_below_floor_brief_flows_through_the_checkpoint_and_is_reused(tmp_path, monkeypatch):
+    from services.authored_content_brief_checkpoint import run_content_brief_with_checkpoint
+    from services.content_brief_policy import (
+        BRIEF_STATUS_APPLIED,
+        BRIEF_STATUS_REUSED,
+        merge_brief_context,
+    )
+    from tests.unit.test_content_brief_checkpoint import (
+        _checkpoint_database,
+        _next_attempt,
+        _running_job,
+    )
+
+    short = _brief([_section(2, 1)] * 2)  # below every standard floor
+    calls = _fake_brief_provider(monkeypatch, [short])
+    inputs = {
+        "content": "내용", "language": "Korean", "additional_context": None,
+        "tone": "default", "verbosity": "standard", "instructions": None,
+        "writing_policy": "ppt-writing-policy/v1",
+    }
+
+    async def scenario():
+        engine, maker = await _checkpoint_database(tmp_path, monkeypatch)
+        try:
+            job = await _running_job(maker)
+            first = await run_content_brief_with_checkpoint(
+                brief_module.generate_content_brief, generation_job=job, **inputs
+            )
+            resumed = await run_content_brief_with_checkpoint(
+                brief_module.generate_content_brief,
+                generation_job=await _next_attempt(job, maker),
+                **inputs,
+            )
+            return first, resumed
+        finally:
+            await engine.dispose()
+
+    first, resumed = asyncio.run(scenario())
+
+    assert len(calls) == 1
+    assert first.status == BRIEF_STATUS_APPLIED
+    assert resumed.status == BRIEF_STATUS_REUSED
+    assert resumed.brief == first.brief
+    assert [len(s.key_points) for s in resumed.brief.sections] == [2, 2]
+    assert MODEL_TEXT in merge_brief_context("source", resumed.brief)

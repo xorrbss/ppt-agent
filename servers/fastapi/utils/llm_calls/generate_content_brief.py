@@ -19,6 +19,16 @@ from utils.structured_call_budget import StructuredProviderCallBudget
 #: checkpoint bootstrap lists the slots it makes under this name.
 BRIEF_RETRY_SLOT_SUFFIX = ".brief-retry"
 
+#: Schema validation rounds of one brief call: the first reply only, never a
+#: resend with validation feedback (owner decision 2026-11-22). The floors are
+#: stated in the prompt, so most first replies meet them; a reply below a floor
+#: is accepted as it is (the structured loop's final clamp, which cannot add
+#: items) and logged there with its stage and errors. The only bounds the brief
+#: schema has are those floors, and ``ContentBrief`` itself enforces none.
+#: A resend rewrote the whole brief for one missing item (22 of 32 bench decks
+#: on 2026-11-21, 3.8% of spend) and could lose sections doing it.
+CONTENT_BRIEF_VALIDATION_LOOPS = 1
+
 
 def _resolve_prompt_language(language: Optional[str]) -> str:
     if language is None:
@@ -170,6 +180,7 @@ async def generate_content_brief(
             json_schema=schema,
             strict=False,
             validate_schema=True,
+            validate_schema_max_loop_count=CONTENT_BRIEF_VALIDATION_LOOPS,
             is_retry=is_retry,
             # The retry runs inside the caller's content_brief usage scope, so
             # it needs its own semantic slot or it would reopen the terminal
