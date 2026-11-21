@@ -379,6 +379,16 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # admissions); both pins are stripped from the header design input. Header measurement and
         # verification are unchanged; stored decks without the pins render as before.
         "sha256:0eac979ea0d16ab4a9f830e9b46194310b5dd425400b4b7cddfc06eb293cb131": "svg-common-header-verifier/1",
+        # 2026-11-21 (audit-fix integration): render.py and utils/slide_capture_worker_client.py.
+        # Render adds three paths that only a snapshot pin selects -- one repair hint listing every
+        # failing defect class (repair_hint_v2, SVG_REPAIR_HINT_V2), a provider-free inset correction
+        # measured as a trial (inset_local_fix, SVG_INSET_LOCAL_FIX), and text-layout integrity v2,
+        # which recognises native groups by their declarations (fresh admissions; v1 decks keep the
+        # id-prefix rule) -- and the pin keys are stripped from the header design input. The capture
+        # client raises typed renderer errors (renderer_worker_failed / renderer_response_unbound)
+        # for failures it already refused. Header measurement and verification are unchanged; stored
+        # decks without the pins render as before.
+        "sha256:627b8f660cb9a3deb8cf88c5394e2577f17524c7ec5dc8dd47f0d6aef04f9fc2": "svg-common-header-verifier/1",
     }),
 )
 
@@ -663,6 +673,15 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
         # their prompts, verdicts and recovery decisions byte for byte.
         "66cfabe1886a9985ff92a3a084423047628b93f37bceeee6f2f9892078877745": "svg-whole-page-verifier/1",
+        # 2026-11-21 (audit-fix integration, seventh state): (1) native_table accepts a closepath
+        # (Z/z) in an orthogonal table grid path, closing to the subpath start, where it used to drop
+        # the table as native_table_path_unsupported; grid paths without Z project byte-identically.
+        # Unpinned: a stored deck whose table was drawn with Z now exports it as a native table instead
+        # of failing or drawing it. (2) native_requirements gives every projection drop reason its own
+        # repair fix text (repair prompts only). (3) author_slide_svg appends the figure-advice block
+        # only for decks pinned to svg-author-figure-advice/v1 (SVG_AUTHOR_FIGURE_ADVICE, default
+        # off); every other request keeps its bytes. Whole-page verification is otherwise unchanged.
+        "00712afed6980024e7cb93905e1a0b1b5497eac16772ee757babf4626a434062": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -1069,6 +1088,22 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
         # their prompts, verdicts and recovery decisions byte for byte.
         "622939df0369047d974170e1a39ddb84a20ad5eb8268d4224a5b273b76af9a50": "svg-partial-recovery-code/1",
+        # 2026-11-21 (seventh state, audit-fix integration): (1) a page render neither inline nor
+        # readable from the checkpoint store is the typed, retryable svg_selected_render_unavailable
+        # (it hashed None before), the renderer's isolation failures are renderer_worker_failed and an
+        # unbound response renderer_response_unbound, and an untyped defect in a deck-level step after
+        # every page was checkpointed becomes the retryable svg_deck_step_failed: paths that failed the
+        # deck before now leave it resumable. (2) Behind frozen pins only (fresh admissions, internal
+        # knobs default off): figure advice in the author request (SVG_AUTHOR_FIGURE_ADVICE), one
+        # repair hint listing every failing defect class (SVG_REPAIR_HINT_V2) and a provider-free
+        # inset correction (SVG_INSET_LOCAL_FIX). (3) text-layout integrity v2 recognises native
+        # tables and charts by their declarations, pinned for fresh admissions through the existing
+        # text_layout_integrity pin; v1 decks keep the id-prefix rule and their verdicts. (4) native
+        # table grid paths accept closepath (unpinned; such tables used to be dropped) and every
+        # projection drop reason has its own repair fix text. Stored and resumed decks without these
+        # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
+        # paths in (1) reach them.
+        "1a71a2fde1fa2fa6df0d834ab18d010a98169d397fb6517c96e63181475e31d5": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1361,6 +1396,22 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
         # their prompts, verdicts and recovery decisions byte for byte.
         "b4f7382c91cb289f9a7e620002bfe872003aa761044c4928e30a1b1383375865": "svg-page-render-code/1",
+        # 2026-11-21 (seventh state, audit-fix integration): (1) a page render neither inline nor
+        # readable from the checkpoint store is the typed, retryable svg_selected_render_unavailable
+        # (it hashed None before), the renderer's isolation failures are renderer_worker_failed and an
+        # unbound response renderer_response_unbound, and an untyped defect in a deck-level step after
+        # every page was checkpointed becomes the retryable svg_deck_step_failed: paths that failed the
+        # deck before now leave it resumable. (2) Behind frozen pins only (fresh admissions, internal
+        # knobs default off): figure advice in the author request (SVG_AUTHOR_FIGURE_ADVICE), one
+        # repair hint listing every failing defect class (SVG_REPAIR_HINT_V2) and a provider-free
+        # inset correction (SVG_INSET_LOCAL_FIX). (3) text-layout integrity v2 recognises native
+        # tables and charts by their declarations, pinned for fresh admissions through the existing
+        # text_layout_integrity pin; v1 decks keep the id-prefix rule and their verdicts. (4) native
+        # table grid paths accept closepath (unpinned; such tables used to be dropped) and every
+        # projection drop reason has its own repair fix text. Stored and resumed decks without these
+        # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
+        # paths in (1) reach them.
+        "78d02a33d318c06700dc37f0b274f7491216beef803b2c98bdbd65a5f07ea3b6": "svg-page-render-code/1",
     }),
 )
 
