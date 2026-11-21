@@ -6,7 +6,7 @@ from llmai.shared import JSONSchemaResponse, Message, SystemMessage, UserMessage
 
 from models.content_brief_model import ContentBrief
 from utils.ppt_writing_prompt import WRITING_POLICY_ID, writing_policy_prompt
-from utils.get_dynamic_models import get_content_brief_model
+from utils.get_dynamic_models import content_brief_floors, get_content_brief_model
 from utils.llm_client_error_handler import handle_llm_client_exceptions
 from utils.llm_config import get_llm_config
 from utils.llm_provider import get_model
@@ -46,11 +46,19 @@ def get_system_prompt(
             else "Produce a comprehensive brief covering the topic's important angles with concrete substance."
         )
     )
+    floors = content_brief_floors(verbosity)
     system = (
         "You are an expert subject-matter researcher. Produce a COMPLETE, in-depth KNOWLEDGE BRIEF on the user's "
         "topic — the raw substance a great presentation will later be built from.\n"
         "This is NOT a set of slides. Ignore slide counts, layouts, and length limits. Capture knowledge, not formatting.\n"
         f"{depth_instruction}\n"
+        # 2026-11-22: the response schema's minItems floors, stated. Unstated, 22 of 32 bench
+        # briefs (2026-11-21) packed two claims into one item, fell one item short in some
+        # section and were written a second time by the schema feedback loop.
+        f"Write at least {floors.sections} sections. Every section needs at least "
+        f"{floors.key_points} key_points and at least {floors.facts_figures} facts_figures. "
+        "Put one claim or one fact in each list item: when an item would hold two separate "
+        "claims or facts, write them as two items.\n"
         "For every section include concrete facts: specific figures, statistics, dates, named examples, and "
         "cause-effect detail. Prefer specific detail over generic claims; never use vague filler.\n"
         "Capture quantitative information as structured data_points (label + value with units + optional context).\n"

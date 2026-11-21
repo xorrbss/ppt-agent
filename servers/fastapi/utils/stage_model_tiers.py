@@ -156,6 +156,11 @@ def provider_stage(stage: str) -> Iterator[None]:
         _ACTIVE_STAGE.reset(token)
 
 
+def active_provider_stage() -> str | None:
+    """The stage named by the innermost ``provider_stage``, or ``None`` outside one."""
+    return _ACTIVE_STAGE.get()
+
+
 def _active_tier(provider_id: object) -> Mapping[str, str] | None:
     tiers = _BOUND_TIERS.get()
     if tiers is None or str(provider_id) != PROVIDER_ID:

@@ -289,21 +289,79 @@ def format_json_path(path: List[Any]) -> str:
     return formatted
 
 
+def _sorted_validation_errors(schema: dict, instance: Any, strict: bool) -> list:
+    prepared_schema = prepare_schema_for_validation(schema, strict=strict)
+    validator_cls = validator_for(prepared_schema)
+    validator_cls.check_schema(prepared_schema)
+    validator = validator_cls(prepared_schema)
+    return sorted(
+        validator.iter_errors(instance),
+        key=lambda error: (format_json_path(list(error.path)), error.message),
+    )
+
+
 def get_schema_validation_errors(
     schema: dict,
     instance: Any,
     strict: bool = False,
 ) -> List[str]:
-    prepared_schema = prepare_schema_for_validation(schema, strict=strict)
-    validator_cls = validator_for(prepared_schema)
-    validator_cls.check_schema(prepared_schema)
-    validator = validator_cls(prepared_schema)
+    """Validation errors in jsonschema's words, which quote the failing value.
 
-    errors = sorted(
-        validator.iter_errors(instance),
-        key=lambda error: (format_json_path(list(error.path)), error.message),
-    )
-
+    For the model's feedback message only; a log line takes
+    ``describe_schema_validation_errors``.
+    """
     return [
-        f"{format_json_path(list(error.path))}: {error.message}" for error in errors
+        f"{format_json_path(list(error.path))}: {error.message}"
+        for error in _sorted_validation_errors(schema, instance, strict)
     ]
+
+
+def _observed_shape(value: Any) -> str:
+    if isinstance(value, list):
+        return f"{len(value)} items"
+    if isinstance(value, str):
+        return f"{len(value)} chars"
+    if isinstance(value, dict):
+        return f"object with {len(value)} keys"
+    return type(value).__name__
+
+
+#: Keywords whose schema bound is printed. Everything else (enum, const, the
+#: combiners) is named without its bound: those bounds can be long or, for an
+#: enum built from source text, carry content.
+_PRINTED_BOUND_KEYWORDS = frozenset({
+    "minItems", "maxItems", "minLength", "maxLength", "minProperties",
+    "maxProperties", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum", "multipleOf", "type", "format", "uniqueItems",
+})
+
+
+def describe_schema_validation_errors(
+    schema: dict,
+    instance: Any,
+    strict: bool = False,
+) -> List[str]:
+    """The same validation errors without any of the instance's content.
+
+    Each names the JSON path, the failed keyword with its schema bound, and the
+    shape of the value found (an item, character or key count, or a type name),
+    e.g. ``$.sections[2].key_points: minItems=3 (got 2 items)``. Safe to log:
+    no text the model wrote appears in it.
+    """
+    described = []
+    for error in _sorted_validation_errors(schema, instance, strict):
+        keyword = str(error.validator)
+        text = f"{format_json_path(list(error.path))}: {keyword}"
+        if keyword == "required" and isinstance(error.instance, dict):
+            missing = [name for name in error.validator_value if name not in error.instance]
+            text += f" (missing {missing})"
+        elif keyword == "additionalProperties" and isinstance(error.instance, dict):
+            allowed = set((error.schema or {}).get("properties") or {})
+            extra = sum(1 for name in error.instance if name not in allowed)
+            text += f" (got {extra} unexpected keys)"
+        else:
+            if keyword in _PRINTED_BOUND_KEYWORDS:
+                text += f"={error.validator_value}"
+            text += f" (got {_observed_shape(error.instance)})"
+        described.append(text)
+    return described

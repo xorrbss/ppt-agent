@@ -27,7 +27,11 @@ from utils.llm_content_extraction import (
     message_content_to_text,  # noqa: F401
     serialize_structured_content,  # noqa: F401
 )
-from utils.schema_utils import get_schema_validation_errors
+from utils.schema_utils import (
+    describe_schema_validation_errors,
+    get_schema_validation_errors,
+)
+from utils.stage_model_tiers import active_provider_stage
 from utils.structured_semantic_slots import (
     structured_semantic_slot,
     transient_attempt_slot,
@@ -104,6 +108,34 @@ def _log_truncated_reply(model: str, semantic_slot: str) -> None:
         "not resending the same request",
         model,
         semantic_slot,
+    )
+
+
+def _log_structured_validation_failure(
+    resolution: str,
+    *,
+    described_errors: list[str],
+    semantic_slot: str,
+    validation_attempt: int,
+    max_validation_loops: int,
+) -> None:
+    """Log why a structured reply failed its schema, and what happens next.
+
+    Names the provider stage, the call's semantic slot and each error's path,
+    keyword and value shape (``describe_schema_validation_errors``); never text
+    the model wrote. Every resend with validation feedback logs this line, so a
+    paid schema retry always leaves its cause in the worker log.
+    """
+    LOGGER.warning(
+        "Structured reply failed schema validation (stage=%s, slot=%s, "
+        "validation_attempt=%s/%s): %s; errors (%s): %s",
+        active_provider_stage() or "-",
+        semantic_slot,
+        validation_attempt + 1,
+        max_validation_loops,
+        resolution,
+        len(described_errors),
+        " | ".join(described_errors),
     )
 
 
@@ -753,7 +785,14 @@ async def generate_structured_with_schema_retries(
         if not validation_errors:
             return content
 
-        formatted_validation_errors = " | ".join(validation_errors)
+        failure_context = {
+            "semantic_slot": semantic_slot,
+            "validation_attempt": validation_attempt,
+            "max_validation_loops": max_validation_loops,
+        }
+        described_errors = describe_schema_validation_errors(
+            json_schema, content, strict=strict
+        )
         compacted = compact_to_schema(content, json_schema, json_schema)
         remaining_after_compaction = get_schema_validation_errors(
             json_schema,
@@ -761,9 +800,10 @@ async def generate_structured_with_schema_retries(
             strict=strict,
         )
         if not remaining_after_compaction:
-            LOGGER.warning(
-                "Validation errors fixed by field-level semantic compaction: %s",
-                formatted_validation_errors,
+            _log_structured_validation_failure(
+                "fixed by field-level compaction",
+                described_errors=described_errors,
+                **failure_context,
             )
             return compacted
 
@@ -774,24 +814,26 @@ async def generate_structured_with_schema_retries(
             # Last resort: clamp over-length strings / over-count arrays to the schema
             # so the response is valid (trimmed) rather than crashing the caller.
             clamped = clamp_to_schema(compacted, json_schema, json_schema)
-            remaining = get_schema_validation_errors(json_schema, clamped, strict=strict)
-            if remaining:
-                LOGGER.warning(
-                    "Validation errors remain after final schema clamp: %s",
-                    " | ".join(remaining),
+            if get_schema_validation_errors(json_schema, clamped, strict=strict):
+                _log_structured_validation_failure(
+                    "accepted; errors remain after final clamp",
+                    described_errors=describe_schema_validation_errors(
+                        json_schema, clamped, strict=strict
+                    ),
+                    **failure_context,
                 )
             else:
-                LOGGER.warning(
-                    "Validation errors fixed by final schema clamp: %s",
-                    formatted_validation_errors,
+                _log_structured_validation_failure(
+                    "fixed by final schema clamp",
+                    described_errors=described_errors,
+                    **failure_context,
                 )
             return clamped
 
-        LOGGER.warning(
-            "Validation error, attempting fix %s/%s: %s",
-            validation_attempt + 1,
-            max_validation_loops - 1,
-            formatted_validation_errors,
+        _log_structured_validation_failure(
+            "resending with validation feedback",
+            described_errors=described_errors,
+            **failure_context,
         )
         working_messages.append(
             structured_validation_feedback_user_message(content, validation_errors)
