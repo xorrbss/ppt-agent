@@ -70,12 +70,26 @@ def table_path_segments(node, attrs):
     if raw[end:].strip() or not tokens:
         raise reject()
     segments, cursor, command, index = [], None, None, 0
+    start = None
     while index < len(tokens):
         if tokens[index].isalpha():
             command = tokens[index]
             index += 1
-        if command not in {"M", "m", "L", "l", "H", "h", "V", "v"}:
+        elif command in {"Z", "z"}:
             raise reject()
+        if command not in {"M", "m", "L", "l", "H", "h", "V", "v", "Z", "z"}:
+            raise reject()
+        if command in {"Z", "z"}:
+            # Closepath is a straight segment back to the current subpath's start; it
+            # must be a horizontal or vertical grid edge like every other segment.
+            if cursor is None or start is None:
+                raise reject()
+            if cursor != start:
+                if cursor[0] != start[0] and cursor[1] != start[1]:
+                    raise reject()
+                segments.append((*cursor, *start))
+            cursor = start
+            continue
         count = 2 if command.upper() in {"M", "L"} else 1
         if index + count > len(tokens) or any(token.isalpha() for token in tokens[index:index + count]):
             raise reject()
@@ -96,7 +110,7 @@ def table_path_segments(node, attrs):
         if not all(math.isfinite(value) for value in point):
             raise reject()
         if command.upper() == "M":
-            cursor = point
+            cursor = start = point
             command = "l" if relative else "L"
             continue
         if point == cursor or (point[0] != x and point[1] != y):

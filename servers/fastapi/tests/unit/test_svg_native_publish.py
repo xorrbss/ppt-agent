@@ -151,7 +151,7 @@ def test_korean_table_is_accepted_with_exact_anchor_and_payload():
         from services.generation_core.drivers.svg.native_table import TABLE_ELEMENTS, table_path_segments
         from services.generation_core.drivers.svg.native_geometry import NativeRejection, collect_primitives, find_group
         for invalid_d, invalid_fill in (('M 0 0 L 10 10', 'none'),
-                ('M 0 0 C 0 1 1 1 1 0', 'none'), ('M 0 0 H 200 Z', 'none'),
+                ('M 0 0 C 0 1 1 1 1 0', 'none'), ('M 0 0 H 200 V 50 Z', 'none'),
                 ('M 0 0 H 200 garbage', 'none'), ('M 0 0 H', 'none'),
                 ('M 0 0 H 200', '#FFFFFF')):
             invalid = ElementTree.fromstring(compound)

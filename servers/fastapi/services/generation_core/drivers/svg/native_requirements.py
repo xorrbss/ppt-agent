@@ -53,6 +53,48 @@ TABLE_PAINT_DROP_REASONS = {
     "native_table_border_invalid": (
         "A table border must have a stroke-width above 0 and at most 20pt."),
 }
+#: Fix text for every other reason the export's projection drops a drawn table (they all
+#: leave the requested table ``native_requested_table_missing``). Kept apart from
+#: :data:`TABLE_PAINT_DROP_REASONS`, whose keys decide the paint verdict.
+TABLE_STRUCTURE_DROP_FIXES = {
+    "native_table_path_unsupported": (
+        "A table grid path may only use M, L, H, V and Z (absolute or relative) with every segment "
+        "horizontal or vertical and the path stroked with fill none, no dash, no marker, and no "
+        "class, style, clip or filter; otherwise draw the grid as separate rect and line elements."),
+    "native_table_grid_undetermined": (
+        "The drawn lines and rects must give exactly columns + 1 distinct x boundaries and rows + 1 "
+        "distinct y boundaries, matching the declared rows and columns: one rule or rect edge per "
+        "boundary, with no extra or missing separators."),
+    "native_table_grid_not_rectangular": (
+        "Every declared row must have the same number of cells; pad a short row with an empty string."),
+    "native_table_json_invalid": (
+        'The table JSON must be exactly {"rows": [[string]], "headerRows": integer}, with non-empty '
+        "rows of string cells and headerRows between 0 and the row count."),
+    "native_table_frame_missing": (
+        "Draw the table's outer frame inside the table group as rects or lines that bound every cell."),
+    "native_table_text_outside_frame": (
+        "Every text of the table group must lie inside the table's outer frame; move or resize the "
+        "frame, or move the stray text out of the group."),
+    "native_table_text_unaccounted": (
+        "The table group may only contain texts that are cells of the declared rows; move titles, "
+        "captions and notes outside the group or add them as declared cells."),
+    "native_table_cell_not_drawn": (
+        "Every non-empty declared cell must be drawn as a text inside the group; draw the missing cell."),
+    "native_table_cell_drawn_twice": (
+        "Draw each declared cell text exactly once inside the group; remove the duplicate text."),
+    "native_table_cell_position_mismatch": (
+        "Each cell text must sit inside the grid cell that its row and column of the declared rows "
+        "name; move the text or fix the declared rows' order."),
+    "native_table_paragraph_pitch_nonuniform": (
+        "Paragraph spacing inside the table's cells must be uniform; use one gap between paragraphs "
+        "of every cell."),
+    "native_group_element_unsupported": (
+        "A table group may only contain g, rect, line, path, text and tspan elements; remove or move "
+        "out every other element."),
+    "native_group_transform_unsupported": (
+        "Inside a table group use only translate/scale transforms, no vector-effect and no "
+        "non-finite values."),
+}
 _NUMBER = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _UNIT = r"(?:%|％|[A-Za-z가-힣][A-Za-z가-힣/²³]*)"
 _UNIT_V3 = r"(?:[%％](?:p|포인트)?|[A-Za-z가-힣][A-Za-z가-힣/²³]*)"
@@ -742,6 +784,7 @@ def native_chart_repair_hint(quality: dict, *, revision: str) -> str | None:
     return json.dumps(hint, ensure_ascii=False, separators=(",", ":"))
 
 
+_TABLE_DROP_FIXES = {**TABLE_PAINT_DROP_REASONS, **TABLE_STRUCTURE_DROP_FIXES}
 _TABLE_FAILURE_KINDS = ("native_requested_table_missing", "native_requested_table_not_editable")
 
 
@@ -765,8 +808,8 @@ def native_table_repair_hint(quality: dict) -> str | None:
     reasons = list(dict.fromkeys(item["reason"] for item in dropped))
     hint = {"kind": "native_table_projection_repair", "dropped": dropped[:4],
             "omittedTables": max(0, len(dropped) - 4),
-            "fixes": {reason: TABLE_PAINT_DROP_REASONS[reason] for reason in reasons
-                      if reason in TABLE_PAINT_DROP_REASONS},
+            "fixes": {reason: _TABLE_DROP_FIXES[reason] for reason in reasons
+                      if reason in _TABLE_DROP_FIXES},
             "instruction": "Each listed table was drawn but its native table was dropped for the given reason. "
                            "Keep every cell's text, row and column exactly; fix that reason in the table's own "
                            "group without deleting content or shrinking fonts."}
