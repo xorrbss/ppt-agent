@@ -222,10 +222,12 @@ def get_llm_config(settings: RuntimeSettings | None = None) -> ClientConfig:
                 raise HTTPException(status_code=400, detail="OpenAI API Key is not set")
             _warn_if_openai_model_lacks_reasoning(snapshot)
             # The platform marker selects ``RepositoryOpenAIClient`` and its
-            # output budget for models llmai has no metadata for.
+            # output budget for models llmai has no metadata for. The
+            # Responses API, unlike Chat Completions, reuses a prompt prefix
+            # for requests that carry images (``utils/openai_platform_client``).
             return OpenAIPlatformClientConfig(
                 api_key=api_key,
-                api_type=OpenAIApiType.COMPLETIONS,
+                api_type=OpenAIApiType.RESPONSES,
             )
         case LLMProvider.GOOGLE:
             api_key = _provider_key(
@@ -509,15 +511,10 @@ def get_extra_body(settings: RuntimeSettings | None = None) -> Optional[dict]:
         # rejects a reasoning parameter outright, so this only ever fires
         # when the operator opted in explicitly.
         if effort in ("minimal", "none", "low", "medium", "high", "xhigh"):
-            # OPENAI always resolves to api_type=COMPLETIONS (chat
-            # completions), not the Responses API CODEX/AZURE use. llmai's
-            # OpenAI client forwards `extra_body` straight into
-            # `self._client.chat.completions.create(...)` (see
-            # llmai/openai/client.py:_generate_completions_once ->
-            # _create_chat_completion), and OpenAI's chat-completions
-            # endpoint takes reasoning effort as the flat `reasoning_effort`
-            # body field on reasoning-capable models, not the nested
-            # `{"reasoning": {"effort": ...}}` object the Responses API
-            # expects.
+            # The repository states OPENAI effort as the flat Chat
+            # Completions field everywhere (this and the svg author's
+            # `_openai_authoring_extra_body`); `RepositoryOpenAIClient`
+            # (utils/openai_platform_client.py) turns it into the nested
+            # `{"reasoning": {"effort": ...}}` the Responses API takes.
             return {"reasoning_effort": effort}
     return None
