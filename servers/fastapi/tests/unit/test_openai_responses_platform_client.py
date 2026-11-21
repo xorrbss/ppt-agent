@@ -312,3 +312,26 @@ def test_a_chat_completions_config_sends_the_flat_effort_unchanged():
     _call(_client(wire, OpenAIApiType.COMPLETIONS), extra_body={"reasoning_effort": "low"})()
     assert wire.requests[0].url.path == "/v1/chat/completions"
     assert wire.body()["reasoning_effort"] == "low" and "store" not in wire.body()
+
+@pytest.mark.parametrize("tool_choice", [None, {"mode": "required"}])
+def test_web_search_is_not_sent_and_is_logged(caplog, tool_choice):
+    """As on Chat Completions, the OpenAI provider does not search the web."""
+
+    from llmai.shared import Tool, WebSearchTool
+    from pydantic import BaseModel
+
+    class Args(BaseModel):
+        query: str
+
+    lookup = Tool(name="lookup", description="d", input_schema=Args, strict=True)
+    wire = _Wire(_stream('{"items": []}', terminal="response.completed"), _response("ok"))
+    with caplog.at_level("INFO", logger="utils.openai_platform_client"):
+        list(_call(_client(wire), stream=True, tools=[WebSearchTool()], tool_choice=tool_choice)())
+        _call(_client(wire), tools=[WebSearchTool(), lookup], tool_choice=tool_choice)()
+    assert "tools" not in wire.body(0) and "tool_choice" not in wire.body(0)
+    assert [tool["name"] for tool in wire.body(1)["tools"]] == ["lookup"]
+    expected_choice = {"type": "function", "name": "lookup"} if tool_choice else None
+    assert wire.body(1).get("tool_choice") == expected_choice
+    assert [r.getMessage() for r in caplog.records].count(
+        "OpenAI request asked for web search; the web_search tool is not sent"
+    ) == 2

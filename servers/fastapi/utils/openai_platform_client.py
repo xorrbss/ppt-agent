@@ -19,7 +19,7 @@ with ``api_type=RESPONSES``: on Chat Completions a request that carries an
 image got no prompt-cache hit unless its whole text matched an earlier
 request's, so no svg author or repair call (they all carry images) reused the
 deck's ~10k-token system prefix; on the Responses API the same requests reuse
-it (measured 2026-11-22). Three request details differ from llmai's defaults:
+it (measured 2026-11-22). Four request details differ from llmai's defaults:
 
 * The repository states reasoning effort as the flat Chat Completions field
   ``extra_body["reasoning_effort"]`` (``utils.llm_config.get_extra_body``,
@@ -29,6 +29,11 @@ it (measured 2026-11-22). Three request details differ from llmai's defaults:
   Completions. A multi-turn history therefore cannot refer to an earlier item
   by id, so a replayed assistant message is sent without its id and a reasoning
   item is sent only when it carries its ``encrypted_content``.
+* llmai drops the hosted ``web_search`` tool on Chat Completions and sends it
+  on the Responses API. The OpenAI provider has never searched the web, so
+  it is dropped here at the same point and in the same way, and a request
+  that asked for it is logged (whether to turn real search on is a separate
+  decision).
 * llmai asks for a reasoning summary (``"summary": "auto"``) on every call that
   states no effort of its own. Chat Completions never produced one; it is
   dropped unless a caller asked for a summary explicitly.
@@ -49,14 +54,24 @@ Chat Completions: only the ``OPENAI`` provider builds
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from llmai.openai.client import OpenAIClient
 from llmai.shared import AssistantMessage, OpenAIClientConfig, OpenAIApiType
+from llmai.shared.tools import (
+    LLMTool,
+    ToolChoice,
+    WebSearchTool,
+    filter_resolved_tools_for_provider,
+    resolve_tools,
+)
 from llmai.shared.generation import GenerationProfile, PreparedGeneration
 from openai import Omit
 
 from utils.anthropic_structured_output import UNKNOWN_MODEL_DEFAULT_MAX_TOKENS
+
+LOGGER = logging.getLogger(__name__)
 
 
 class OpenAIPlatformClientConfig(OpenAIClientConfig):
@@ -146,6 +161,28 @@ class RepositoryOpenAIClient(OpenAIClient):
                 item = {key: value for key, value in item.items() if key != "id"}
             items.append(item)
         return items
+
+    def _get_openai_responses_tools_and_tool_choice_or_omit(
+        self,
+        tools: list[LLMTool] | None,
+        tool_choice: ToolChoice | None,
+    ) -> tuple[list[dict[str, object]] | Omit, object | Omit]:
+        # llmai's Chat Completions mapping filtered with
+        # supports_web_search=False; keep that filter, in Responses tool shape.
+        if any(isinstance(tool, WebSearchTool) for tool in tools or ()):
+            LOGGER.info("OpenAI request asked for web search; the web_search tool is not sent")
+        resolved = filter_resolved_tools_for_provider(
+            resolve_tools(tools, tool_choice),
+            supports_web_search=False,
+        )
+        openai_tools = self._llm_tools_to_openai_responses_tools(resolved.function_tools)
+        if not openai_tools:
+            return Omit(), Omit()
+        if not resolved.requires_tool:
+            return openai_tools, Omit()
+        if len(resolved.function_tools) == 1:
+            return openai_tools, {"type": "function", "name": resolved.function_tools[0].name}
+        return openai_tools, "required"
 
     def _advertised_output_limit(self, model: str) -> int | None:
         advertised = self.get_model_capabilities(model).max_output_tokens.value
