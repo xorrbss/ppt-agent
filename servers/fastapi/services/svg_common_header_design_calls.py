@@ -57,11 +57,13 @@ def _design_prompt_payload(payload):
     # only select body checks; they tell a header designer nothing and would spend its
     # bounded context.
     # The table-paint verdict and terminal-ladder pins (2026-11-21) select body verdicts and
-    # page rescue only, likewise.
+    # page rescue only, likewise; so does the repair-hint pin (SVG_REPAIR_HINT_V2).
     from services.generation_core.drivers.svg.native_requirements import TABLE_PAINT_SNAPSHOT_KEY
+    from services.generation_core.drivers.svg.repair_hint_v2 import SNAPSHOT_KEY as REPAIR_HINT_SNAPSHOT_KEY
     from services.generation_core.drivers.svg.terminal import LADDER_SNAPSHOT_KEY
     for key in ("common_header_design_plan", "quality_recovery_plan", TEXT_LAYOUT_SNAPSHOT_KEY,
-                ICON_USE_SNAPSHOT_KEY, TABLE_PAINT_SNAPSHOT_KEY, LADDER_SNAPSHOT_KEY):
+                ICON_USE_SNAPSHOT_KEY, TABLE_PAINT_SNAPSHOT_KEY, LADDER_SNAPSHOT_KEY,
+                REPAIR_HINT_SNAPSHOT_KEY):
         projected["style"].pop(key, None)
     projected["input_projection"] = {
         "version": DESIGN_INPUT_PROJECTION_VERSION,

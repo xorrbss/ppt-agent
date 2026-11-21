@@ -19,6 +19,7 @@ from services.svg_templates.selection_material import template_package
 from services.authored_checkpoint_errors import AuthoredStageError
 from services.generation_core.drivers.svg.attempt_cause import static_cause
 from services.generation_core.drivers.svg.local_page_repair import remeasure_incomplete
+from services.generation_core.drivers.svg.repair_hint_v2 import repair_hint_v2_policy
 from services.svg_presentation_checkpoint import _required_numeric_claims
 from utils.hashing import sha256_hex
 
@@ -261,13 +262,13 @@ def _apply_common_header_quality(quality, svg, contract, binding, furniture_rece
 _TEMPLATE_REGION_FAILURES = ("svg_template_body_outside_allowed_region", "svg_template_body_intersects_reserved_region")
 
 
-def template_region_hint(quality: dict) -> str | None:
+def template_region_hint(quality: dict, *, limit: int | None = 3000) -> str | None:
     """A template page whose body paint left its region is moved, not rewritten:
     a generic retry dropped required text on the real deck."""
     failures = [failure for failure in quality.get("failures", []) if failure.get("kind") in _TEMPLATE_REGION_FAILURES]
     if not failures:
         return None
-    return json.dumps({"kind": "svg_template_body_region_repair", "failures": failures[:4],
+    text = json.dumps({"kind": "svg_template_body_region_repair", "failures": failures[:4],
         "instruction": "Keep this page's content and composition. Move or inset only the listed elements, and the"
                        " elements aligned with them, until their full painted extent, including half of each"
                        " stroke-width, lies at least 2px inside body_region and clear of forbidden_regions."
@@ -275,7 +276,8 @@ def template_region_hint(quality: dict) -> str | None:
                        " that much plus 4px, or wrap it or widen its column, working its width out with"
                        " template_text_metrics."
                        " Preserve every word, number and item; never delete, hide, clip or shrink text."},
-        ensure_ascii=False, separators=(",", ":"))[:3000]
+        ensure_ascii=False, separators=(",", ":"))
+    return text if limit is None else text[:limit]
 
 
 def text_overlap_witnesses(quality: dict, *, limit: int = 4) -> list[dict]:
@@ -355,7 +357,7 @@ def with_text_overlap_witnesses(hint: str, witnesses: list[dict], *, limit: int 
         + "\n" + hint)[:limit]
 
 
-def _common_header_body_repair_hint(quality, contract):
+def _common_header_body_repair_hint(quality, contract, *, limit=3000):
     """Give the bounded author correction the measured reservation witnesses."""
     failures = quality.get("failures", [])
     qids = list(dict.fromkeys(failure.get("qid") for failure in failures
@@ -370,11 +372,32 @@ def _common_header_body_repair_hint(quality, contract):
         item = metrics.get(qid) or {}
         boxes = [box for box, _basis in comparison_fragments(item)] if item.get("has_owned_text") else [item.get("bbox")]
         witnesses.append({"qid": qid, "tag": item.get("tag"), "measured_boxes": boxes[:4]})
-    return json.dumps({"kind": "svg_common_header_body_repair", "body_box": contract["body_box"],
+    text = json.dumps({"kind": "svg_common_header_body_repair", "body_box": contract["body_box"],
         "failures": failures, "witnesses": witnesses,
         "minimum_body_font_px": quality.get("body_font_floor_px"),
         "instruction": "Repair the failing body elements inside body_box using the original full-canvas coordinates. The witnesses are measured glyph ink or layout boxes, not text anchors; leave clearance for glyph bearings and visible strokes at each edge. Move or reflow the affected elements and related content only. Preserve every word, number, unit, relation, native binding, required image and page count. Keep the frozen header unchanged. Never shrink fonts, clip, hide or delete content, or move or scale the whole body group."},
-        ensure_ascii=False, separators=(",", ":"))[:3000]
+        ensure_ascii=False, separators=(",", ":"))
+    return text if limit is None else text[:limit]
+
+
+def _source_classification_hint(quality: dict, content) -> str:
+    from services.generation_core.drivers.svg.source_classification_association import source_classifications
+
+    classification = quality.get("source_classification_association", {})
+    geometry_failures = [failure for failure in quality.get("failures", [])
+                         if failure.get("kind") != "source_classification_unproven"]
+    floor = quality.get("body_font_floor_px", 0)
+    floor = floor if isinstance(floor, (int, float)) and math.isfinite(floor) and floor > 0 else 0
+    return json.dumps({"kind": "svg_source_classification_missing",
+        "instruction": "Preserve every original entity, relation and sentence. Preserve each required class label literally, including every word, and every member; do not shorten or alias labels. Make membership visible with complete lists, dedicated enclosures, or a solid-color legend matching each member. Keep all required text visible without clipping or shrinking.",
+        "classes": classification.get("unproven_labels", []),
+        "required_classes": source_classifications(content),
+        "geometry": {"failure_counts": {kind: sum(failure.get("kind") == kind for failure in geometry_failures)
+            for kind in sorted({str(failure.get("kind")) for failure in geometry_failures})},
+            "minimum_body_px": floor, "safe_body_px": math.ceil(floor),
+            "sample_qids": list(dict.fromkeys(failure["qid"] for failure in geometry_failures
+                if failure.get("qid")))[:4]},
+        "geometry_instruction": "Resolve all geometry failures; keep body text at least safe_body_px."}, ensure_ascii=False, separators=(",", ":"))
 
 
 def native_table_line_pitch_hint(quality, svg, preservation):
@@ -1133,27 +1156,64 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         text_layout_hint = text_layout_repair_hint(rendered.quality)
         from services.generation_core.drivers.svg.icon_use_policy import icon_use_repair_hint
         icon_use_hint = icon_use_repair_hint(rendered.quality)
-        if paint_occlusion.get("status") in {"occluded", "unproven"}:
+        v2_hint = None
+        if repair_hint_v2_policy(ctx.snapshot):
+            # SVG_REPAIR_HINT_V2, pinned at admission: every failing class in one hint.
+            from services.generation_core.drivers.svg import repair_hint_v2 as v2
+
+            defects = []
+            if paint_occlusion.get("status") in {"occluded", "unproven"}:
+                from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
+
+                defects.append(v2.Defect(v2.PRIORITY_SOURCE_PAINT, "source_paint_occlusion",
+                                         source_paint_repair_hint(measured(), content)))
+            if classification.get("status") == "unproven":
+                defects.append(v2.Defect(v2.PRIORITY_SOURCE_CLASSIFICATION, "source_classification",
+                                         _source_classification_hint(rendered.quality, content)))
+            if timeline_collisions:
+                defects.append(v2.Defect(v2.PRIORITY_TIMELINE, "timeline_caption",
+                                         v2.timeline_hint(timeline_collisions)))
+            defects.append(v2.Defect(v2.PRIORITY_TEMPLATE_REGION, "template_region",
+                                     template_region_hint(rendered.quality, limit=None)))
+            header_v2 = _common_header_body_repair_hint(measured(), ctx.snapshot.get("common_header"), limit=None)
+            defects.append(v2.Defect(v2.PRIORITY_COMMON_HEADER, "common_header", header_v2))
+            defects.append(v2.Defect(v2.PRIORITY_NATIVE_CHART, "native_chart", chart_hint))
+            defects.append(v2.Defect(v2.PRIORITY_UNDECLARED_CHART, "undeclared_chart",
+                                     undeclared_chart_repair_hint(rendered.quality, limit=None)))
+            if table_pitch:
+                defects.append(v2.Defect(v2.PRIORITY_TABLE_PITCH, "native_table_line_pitch", json.dumps(
+                    {"kind": "svg_readability_repair", "native_table_line_pitch": table_pitch},
+                    ensure_ascii=False, separators=(",", ":"))))
+            defects.append(v2.Defect(v2.PRIORITY_TEXT_LAYOUT, "text_layout", text_layout_hint))
+            defects.append(v2.Defect(v2.PRIORITY_ICON_USE, "icon_use", icon_use_hint))
+            if readability_policy is not None:
+                defects.append(v2.Defect(v2.PRIORITY_READABILITY, "readability", v2.readability_hint(
+                    rendered.quality, readability_policy, payload.get("local_readability_repair"))))
+            witnesses_v2 = text_overlap_witnesses(measured())
+            if witnesses_v2:
+                defects.append(v2.Defect(v2.PRIORITY_TEXT_OVERLAP, "text_overlap", json.dumps(
+                    {"kind": "text_overlap_witnesses", "witnesses": witnesses_v2,
+                     "instruction": TEXT_OVERLAP_INSTRUCTION}, ensure_ascii=False, separators=(",", ":"))))
+            from services.generation_core.drivers.svg.native_requirements import (
+                native_table_repair_hint as native_table_repair_hint_v2, table_paint_policy as table_paint_policy_v2)
+            if table_paint_policy_v2(ctx.snapshot):
+                defects.append(v2.Defect(v2.PRIORITY_TABLE_DROP, "native_table_drop",
+                                         native_table_repair_hint_v2(rendered.quality)))
+            defects.append(v2.Defect(v2.PRIORITY_WRITING, "writing_policy", writing_hint))
+            if not any(item.hint for item in defects):
+                defects.append(v2.Defect(v2.PRIORITY_FALLBACK, "quality_failures", v2.fallback_hint(rendered.quality)))
+            v2_hint = v2.compose_repair_hint(defects)
+            top = min((item for item in defects if item.hint), key=lambda item: item.priority)
+            if top.name == "common_header":
+                repair_cause = static_cause(validation_error="svg_common_header_body_intrusion")
+        if v2_hint is not None:
+            hint = v2_hint
+        elif paint_occlusion.get("status") in {"occluded", "unproven"}:
             from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
 
             hint = source_paint_repair_hint(measured(), content)
         elif classification.get("status") == "unproven":
-            from services.generation_core.drivers.svg.source_classification_association import source_classifications
-
-            geometry_failures = [failure for failure in rendered.quality.get("failures", [])
-                                 if failure.get("kind") != "source_classification_unproven"]
-            floor = rendered.quality.get("body_font_floor_px", 0)
-            floor = floor if isinstance(floor, (int, float)) and math.isfinite(floor) and floor > 0 else 0
-            hint = json.dumps({"kind": "svg_source_classification_missing",
-                "instruction": "Preserve every original entity, relation and sentence. Preserve each required class label literally, including every word, and every member; do not shorten or alias labels. Make membership visible with complete lists, dedicated enclosures, or a solid-color legend matching each member. Keep all required text visible without clipping or shrinking.",
-                "classes": classification.get("unproven_labels", []),
-                "required_classes": source_classifications(content),
-                "geometry": {"failure_counts": {kind: sum(failure.get("kind") == kind for failure in geometry_failures)
-                    for kind in sorted({str(failure.get("kind")) for failure in geometry_failures})},
-                    "minimum_body_px": floor, "safe_body_px": math.ceil(floor),
-                    "sample_qids": list(dict.fromkeys(failure["qid"] for failure in geometry_failures
-                        if failure.get("qid")))[:4]},
-                "geometry_instruction": "Resolve all geometry failures; keep body text at least safe_body_px."}, ensure_ascii=False, separators=(",", ":"))
+            hint = _source_classification_hint(rendered.quality, content)
         elif timeline_collisions:
             hint = json.dumps({"kind": "timeline_caption_bar_ink_overlap",
                 "instruction": "Preserve every source date, duration and dependency. Wrap the task caption in its explanation area and adjust the explanation and bars together until all caption glyphs are clear of the bars. Do not hide, clip or shrink required text.",
@@ -1184,18 +1244,19 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         else:
             hint = json.dumps(measured(), ensure_ascii=False)[:3000]
         icon_use_selected = icon_use_hint is not None and hint == icon_use_hint
-        hint = with_text_overlap_witnesses(hint, text_overlap_witnesses(measured()))
-        if writing_hint:
-            hint = (writing_hint + "\n" + hint)[:3000]
-        if icon_use_hint and not icon_use_selected:
-            # Another defect chose the hint; the required icon stays named in the same repair.
-            hint = (icon_use_hint + "\n" + hint)[:3000]
-        from services.generation_core.drivers.svg.native_requirements import (
-            native_table_repair_hint, table_paint_policy)
-        table_hint = native_table_repair_hint(rendered.quality) if table_paint_policy(ctx.snapshot) else None
-        if table_hint:
-            # Whatever defect chose the hint, a dropped table's reason is named in the same repair.
-            hint = (table_hint + "\n" + hint)[:3000]
+        if v2_hint is None:
+            hint = with_text_overlap_witnesses(hint, text_overlap_witnesses(measured()))
+            if writing_hint:
+                hint = (writing_hint + "\n" + hint)[:3000]
+            if icon_use_hint and not icon_use_selected:
+                # Another defect chose the hint; the required icon stays named in the same repair.
+                hint = (icon_use_hint + "\n" + hint)[:3000]
+            from services.generation_core.drivers.svg.native_requirements import (
+                native_table_repair_hint, table_paint_policy)
+            table_hint = native_table_repair_hint(rendered.quality) if table_paint_policy(ctx.snapshot) else None
+            if table_hint:
+                # Whatever defect chose the hint, a dropped table's reason is named in the same repair.
+                hint = (table_hint + "\n" + hint)[:3000]
         payload["repair_hint"] = hint
         payload["svg_content"] = None
         payload["next_attempt_cause"] = repair_cause

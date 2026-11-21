@@ -413,6 +413,13 @@ def pin_svg_style(request: object) -> dict:
                     LADDER_REVISION, LADDER_SNAPSHOT_KEY,
                 )
                 frozen[LADDER_SNAPSHOT_KEY] = LADDER_REVISION
+                # One repair hint listing every failing defect class (SVG_REPAIR_HINT_V2), pinned
+                # only when on: a stored deck without the pin keeps its v1 hint bytes.
+                from utils.get_env_concurrency import get_svg_repair_hint_v2_env
+                if get_svg_repair_hint_v2_env():
+                    from services.generation_core.drivers.svg.repair_hint_v2 import (
+                        REVISION as REPAIR_HINT_REVISION, SNAPSHOT_KEY as REPAIR_HINT_KEY)
+                    frozen[REPAIR_HINT_KEY] = REPAIR_HINT_REVISION
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract

@@ -340,6 +340,7 @@ tests/unit/test_svg_render_dispatch_hook.py
 tests/unit/test_svg_render_font_subset.py
 tests/unit/test_svg_renderer_raster_preview.py
 tests/unit/test_svg_renderer_trusted_font_weights.py
+tests/unit/test_svg_repair_hint_v2.py
 tests/unit/test_svg_required_text_witness.py
 tests/unit/test_svg_rescue_pages_with_header.py
 tests/unit/test_svg_review_cost_admission.py

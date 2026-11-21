@@ -347,6 +347,18 @@ def get_svg_native_chart_integrity_v5_env(settings: RuntimeSettings | None = Non
     return value in {"on", "true", "1"}
 
 
+def get_svg_repair_hint_v2_env(settings: RuntimeSettings | None = None) -> bool:
+    """One repair hint naming every failing defect class, budgeted without cutting JSON
+    (``SVG_REPAIR_HINT_V2``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin the
+    revision into the deck snapshot (``drivers/svg/repair_hint_v2.py``); a deck without the pin
+    keeps the v1 hint bytes. Internal knob, listed in ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    value = (get_setting_env("SVG_REPAIR_HINT_V2", settings) or "").strip().lower()
+    return value in {"on", "true", "1"}
+
+
 def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     """Server-drawn native charts for fresh SVG admissions (``SVG_SERVER_CHARTS``): ``on`` (also when
     unset: the default since 2026-11-09, owner decision after the paid measurement in
