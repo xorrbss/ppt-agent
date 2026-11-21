@@ -260,11 +260,38 @@ def supports_provider_idempotency(client: Any, *, provider_id: str) -> bool:
     """Declare support only for the inspected llmai OpenAI SDK transport."""
 
     raw_client = getattr(client, "_client", None)
+    # Read off the MRO, as the chatgpt check below does: the repository's
+    # OpenAI platform client (``utils/openai_platform_client.py``) subclasses
+    # llmai's and keeps its transport unchanged.
     return bool(
         provider_id in _SUPPORTED_PROVIDER_IDS
-        and type(client).__module__.startswith(_LLMAI_OPENAI_MODULE_PREFIX)
+        and any(
+            cls.__module__.startswith(_LLMAI_OPENAI_MODULE_PREFIX)
+            for cls in type(client).__mro__
+        )
         and callable(getattr(raw_client, "with_options", None))
     )
+
+
+class _ChatCompletionStreamObserver:
+    """Iterate a Chat Completions stream, recording its ``finish_reason``.
+
+    Everything other than iteration is forwarded to the SDK stream unchanged.
+    """
+
+    __slots__ = ("_stream", "_terminal")
+
+    def __init__(self, stream: Any, terminal: ProviderTerminalOutcomeRecorder) -> None:
+        self._stream = stream
+        self._terminal = terminal
+
+    def __iter__(self) -> Any:
+        for chunk in self._stream:
+            self._terminal.observe_chat_completion(chunk)
+            yield chunk
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
 
 
 class _AuthoredRetryReservation:
@@ -475,11 +502,17 @@ def provider_generate_call(
                 max_tokens,
                 model=model,
             )
-            return adapted_self._client.chat.completions.create(
+            completion = adapted_self._client.chat.completions.create(
                 model=model,
                 **chat_kwargs,
                 **token_kwargs,
             )
+            # llmai drops ``finish_reason``; keep it on ``call.terminal_outcome``
+            # so a reply cut at the output-token limit is recognisable.
+            if chat_kwargs.get("stream"):
+                return _ChatCompletionStreamObserver(completion, terminal)
+            terminal.observe_chat_completion(completion)
+            return completion
 
         adapted_client._create_chat_completion = MethodType(
             create_chat_completion_once,
