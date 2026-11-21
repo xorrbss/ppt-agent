@@ -36,6 +36,7 @@ from utils.provider_stream_guard import (
 from utils.provider_terminal_outcome import (
     ProviderTerminalOutcomeRecorder,
 )
+from utils.stage_model_tiers import tiered_generate_kwargs
 
 
 LOGGER = logging.getLogger(__name__)
@@ -402,7 +403,9 @@ def provider_generate_call(
     wall_seconds = (
         None if wall_timeout_seconds is None else max(0.05, float(wall_timeout_seconds))
     )
-    generate_kwargs = dict(kwargs)
+    # The one point a frozen per-stage Codex model tier (SVG_STAGE_MODEL_TIERS) reaches a
+    # request; without a bound tier for this stage the copy is left as it was.
+    generate_kwargs = tiered_generate_kwargs(provider_id, dict(kwargs))
     # ``outcome_scope`` is the only authority for the authored guards.  A
     # pending attempt reservation is not one: the streaming author path omits
     # the scope deliberately (the guard reads a document's text and a stream

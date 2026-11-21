@@ -101,6 +101,7 @@ INTERNAL_ENV_NAMES: MappingProxyType[str, str] = MappingProxyType(
         "SVG_NATIVE_CHART_INTEGRITY_V5": "Chart-integrity policy for fresh SVG admission, selected revision pinned once: on/off (default off).",
         "SVG_REPAIR_HINT_V2": "One repair hint naming every failing defect class, JSON-safe budget, frozen at fresh admission: on/off (default off).",
         "SVG_INSET_LOCAL_FIX": "Provider-free move or enlarge for text a few px inside its box's minimum inset, frozen at fresh admission: on/off (default off).",
+        "SVG_STAGE_MODEL_TIERS": "Per-stage Codex model tiers (outline, content_brief, illustrate, header, vqa), frozen at fresh admission: off/luna/terra/stage=model[@effort],... (default off).",
         "SVG_SERVER_CHARTS": "Server-drawn native charts for fresh SVG admissions, renderer revision frozen at admission: on/off (default on).",
         "SVG_TEMPLATE_CONTENT_SIZING": "Content-sized template bodies, guidance frozen at fresh admission: on/off (default off).",
         "SVG_TEMPLATE_BODY_RENDERS": "Masked template body page renders, made at registration and sent to authors only when on (frozen at admission): on/off.",

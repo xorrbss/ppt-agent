@@ -227,6 +227,30 @@ async def prepare_private_svg_recovery_authority(request: object, session) -> li
     return evidence
 
 
+def _admitted_stage_model_tiers(setting: str) -> dict | None:
+    """Resolve SVG_STAGE_MODEL_TIERS for a fresh admission (Codex only, every tier model priced)."""
+    from utils.llm_provider import get_llm_provider
+    from utils.stage_model_tiers import admitted_stage_model_tiers, parse_stage_model_tiers
+
+    if parse_stage_model_tiers(setting) is None:
+        return None
+    tiers = admitted_stage_model_tiers(setting, provider_id=str(get_llm_provider().value))
+    from services.provider_pricing_admission import _catalog_is_configured
+    from services.provider_pricing_registry import (
+        PublicProviderPricingUnavailable, resolve_public_provider_pricing)
+    from utils.runtime_settings import resolve_runtime_settings
+
+    settings = resolve_runtime_settings()
+    if _catalog_is_configured(settings):
+        for entry in tiers["stages"].values():
+            try:
+                resolve_public_provider_pricing(provider_id=tiers["provider"], model_id=entry["model"],
+                                                settings=settings)
+            except PublicProviderPricingUnavailable as error:
+                raise ValueError("svg_stage_model_tiers_unpriced") from error
+    return tiers
+
+
 def pin_svg_style(request: object) -> dict:
     """Snapshot before durable admission, never reselect on job takeover."""
     from services.authored_canvas import request_canvas_contract
@@ -428,6 +452,16 @@ def pin_svg_style(request: object) -> dict:
                     from services.generation_core.drivers.svg.inset_local_fix import (
                         REVISION as INSET_FIX_REVISION, SNAPSHOT_KEY as INSET_FIX_KEY)
                     frozen[INSET_FIX_KEY] = INSET_FIX_REVISION
+                # Per-stage Codex model tiers (SVG_STAGE_MODEL_TIERS), pinned only when on: the
+                # resolved stage map is frozen here so a running or resumed deck never switches
+                # models; a deck without the pin sends every call to its one model as before.
+                from utils.get_env_concurrency import get_svg_stage_model_tiers_env
+                stage_tiers_setting = get_svg_stage_model_tiers_env()
+                if stage_tiers_setting is not None:
+                    stage_tiers = _admitted_stage_model_tiers(stage_tiers_setting)
+                    if stage_tiers is not None:
+                        from utils.stage_model_tiers import SNAPSHOT_KEY as STAGE_TIERS_KEY
+                        frozen[STAGE_TIERS_KEY] = stage_tiers
                 if getattr(request, "source_mode", None) == "source_content_restyle":
                     frozen["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
                     from services.svg_source_charts import admitted_source_chart_contract
@@ -488,6 +522,8 @@ def pin_svg_style(request: object) -> dict:
         snapshot_output_view(frozen)
         from services.generation_core.authoring.author_input_dedup import snapshot_input_dedup
         snapshot_input_dedup(frozen)
+        from utils.stage_model_tiers import SNAPSHOT_KEY as STAGE_TIERS_KEY, validate_frozen_stage_model_tiers
+        validate_frozen_stage_model_tiers(frozen.get(STAGE_TIERS_KEY))
         from services.svg_source_charts import validate_source_chart_contract
         validate_source_chart_contract(frozen.get("source_chart_contract"))
         if frozen.get("source_chart_contract") and frozen.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}:

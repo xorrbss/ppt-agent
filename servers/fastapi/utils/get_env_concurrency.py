@@ -372,6 +372,18 @@ def get_svg_inset_local_fix_env(settings: RuntimeSettings | None = None) -> bool
     return value in {"on", "true", "1"}
 
 
+def get_svg_stage_model_tiers_env(settings: RuntimeSettings | None = None) -> str | None:
+    """Per-stage Codex model tiers for fresh SVG admissions (``SVG_STAGE_MODEL_TIERS``): ``off``
+    (default), a profile (``luna``, ``terra``) or ``stage=model[@effort],...`` over outline,
+    content_brief, illustrate, header and vqa (``utils/stage_model_tiers.py``). The raw value is
+    returned; fresh admissions parse it and freeze the resolved map into the deck snapshot. Internal
+    knob, listed in ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    return get_setting_env("SVG_STAGE_MODEL_TIERS", settings)
+
+
 def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     """Server-drawn native charts for fresh SVG admissions (``SVG_SERVER_CHARTS``): ``on`` (also when
     unset: the default since 2026-11-09, owner decision after the paid measurement in

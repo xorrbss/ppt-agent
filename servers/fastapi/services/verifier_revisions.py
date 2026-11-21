@@ -1104,6 +1104,13 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
         # paths in (1) reach them.
         "1a71a2fde1fa2fa6df0d834ab18d010a98169d397fb6517c96e63181475e31d5": "svg-partial-recovery-code/1",
+        # 2026-11-21 (eighth state, per-stage Codex model tiers): provider_usage_instrumentation.py.
+        # provider_usage_scope also names its stage for utils/stage_model_tiers.py, and provider call
+        # admission and the usage receipt name the model a deck's frozen stage tier sends the call to.
+        # Tiers exist only behind the frozen snapshot pin stage_model_tiers (SVG_STAGE_MODEL_TIERS,
+        # internal, default off; Codex only; author and repair never tiered). Without the pin every
+        # model, admission, receipt and recovery decision is byte for byte as before.
+        "19d004dc416bb52105e547fc88a8bb62fc14050fab2cf8347db4e855cf4d8805": "svg-partial-recovery-code/1",
     }),
 )
 

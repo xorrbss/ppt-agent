@@ -288,6 +288,7 @@ tests/unit/test_svg_generation_timing_receipt.py
 tests/unit/test_svg_global_source_review_projection.py
 tests/unit/test_svg_header_capacity_policy.py
 tests/unit/test_svg_header_design_parallel_offer.py
+tests/unit/test_svg_header_fallback_nested_state.py
 tests/unit/test_svg_header_flow_body_defects.py
 tests/unit/test_svg_header_optional_stage_fallback.py
 tests/unit/test_svg_header_scoped_eligibility.py
@@ -369,6 +370,7 @@ tests/unit/test_svg_source_pages_memo.py
 tests/unit/test_svg_source_preserving_export.py
 tests/unit/test_svg_source_publication.py
 tests/unit/test_svg_stacked_charts.py
+tests/unit/test_svg_stage_model_tiers.py
 tests/unit/test_svg_stroke_line_contract.py
 tests/unit/test_svg_style_adapter.py
 tests/unit/test_svg_subset_publication.py
