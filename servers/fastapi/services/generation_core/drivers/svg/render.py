@@ -609,6 +609,7 @@ async def _local_text_inset_repair(*, ctx, request, presentation_id, index, cont
     import copy
 
     from services.generation_core.drivers.svg import inset_local_fix as inset
+    from services.generation_core.drivers.svg.text_layout_integrity import native_membership
     from services.svg_presentation_checkpoint import quality_browser_metrics
 
     attempt = payload["attempts"][-1]
@@ -625,7 +626,8 @@ async def _local_text_inset_repair(*, ctx, request, presentation_id, index, cont
         return None
     local = inset.text_inset_repair(svg, quality, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
                                     metrics=quality_browser_metrics(quality),
-                                    native_ids=inset.native_group_ids(payload))
+                                    native_ids=inset.native_group_ids(payload),
+                                    membership=native_membership(ctx.snapshot, payload, svg))
     candidate = local.pop("svg", None)
     if candidate is not None and template_page is not None:
         import xml.etree.ElementTree as ET
@@ -1133,11 +1135,14 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         from services.generation_core.drivers.svg.source_paint_occlusion import apply_source_paint_occlusion
         apply_source_paint_occlusion(rendered.quality, final)
     from services.generation_core.drivers.svg.text_layout_integrity import (
-        apply_text_layout_quality, text_layout_policy)
+        apply_text_layout_quality, native_membership, text_layout_policy)
     if not (ctx.source_reflow or ctx.raster_reconstruction) and text_layout_policy(ctx.snapshot):
         # Composed pages only: verbatim and reconstructed pages keep their source geometry.
+        # Native objects are recognised by the rule of the pinned revision (v2: the
+        # page's bound declarations, whatever the group's id).
         apply_text_layout_quality(rendered.quality, final, width=ctx.canvas.width_px,
-                                  height=ctx.canvas.height_px, readability_policy=readability_policy)
+                                  height=ctx.canvas.height_px, readability_policy=readability_policy,
+                                  membership=native_membership(ctx.snapshot, payload, final))
     writing_hint = None
     if getattr(request, "writing_policy", None) is not None:
         from services.ppt_writing_visible import (

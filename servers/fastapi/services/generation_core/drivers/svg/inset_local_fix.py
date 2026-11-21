@@ -36,7 +36,7 @@ from services.generation_core.drivers.svg.local_page_repair import (
     compose_affine, translate_scale_affine,
 )
 from services.generation_core.drivers.svg.text_layout_integrity import (
-    CONTAINER_INSET_KIND, MIN_CONTAINER_INSET_PX, _container, _measured_items,
+    CONTAINER_INSET_KIND, MIN_CONTAINER_INSET_PX, V1_MEMBERSHIP, NativeMembership, _container, _measured_items,
 )
 from services.svg_text_overlap import comparison_fragments
 
@@ -179,7 +179,8 @@ def _plan_axis(lo: str, hi: str, insets: Mapping[str, float | None]):
 
 
 def text_inset_repair(svg: str, quality: Mapping, *, width: float, height: float,
-                      metrics: Mapping | None = None, native_ids: Iterable[str] = ()) -> dict:
+                      metrics: Mapping | None = None, native_ids: Iterable[str] = (),
+                      membership: NativeMembership = V1_MEMBERSHIP) -> dict:
     """One deterministic candidate for every tight-inset box on the page, or why there is none.
 
     ``quality`` is the page's measurement of ``svg`` (``metrics`` its browser
@@ -202,17 +203,17 @@ def text_inset_repair(svg: str, quality: Mapping, *, width: float, height: float
         return {**refused, "reason": "measurement_binding_unavailable"}
     try:
         return _repair(svg, failures=tight, metrics=metrics, width=width, height=height,
-                       native_ids=frozenset(native_ids))
+                       native_ids=frozenset(native_ids), membership=membership)
     except _Refused as refusal:
         return {**refused, "reason": refusal.reason}
     except ET.ParseError:
         return {**refused, "reason": "measurement_binding_unavailable"}
 
 
-def _repair(svg, *, failures, metrics, width, height, native_ids):
+def _repair(svg, *, failures, metrics, width, height, native_ids, membership):
     from services.svg_contract import source_digest
 
-    texts, containers = _measured_items(svg, metrics)
+    texts, containers = _measured_items(svg, metrics, membership)
     by_container = {container["qid"]: container for container in containers}
     blocks: dict[str, list[dict]] = {}
     for text in texts:

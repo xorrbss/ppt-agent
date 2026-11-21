@@ -2194,7 +2194,7 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
 
         assert snapshot["native_requirements_revision"] == "svg-native-requirements/v4"
         assert snapshot["page_number_ink"] == "svg-page-number-ink/v1"
-        assert snapshot["text_layout_integrity"] == "svg-text-layout-integrity/v1"
+        assert snapshot["text_layout_integrity"] == "svg-text-layout-integrity/v2"
         assert snapshot["icon_use_policy"] == "svg-icon-use/v1"
         assert snapshot["native_table_paint_verdict"] == "svg-native-table-paint/v1"
         assert snapshot["svg_terminal_ladder"] == "svg-terminal-ladder/v2"

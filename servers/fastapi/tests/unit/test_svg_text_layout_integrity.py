@@ -167,6 +167,102 @@ def test_native_table_cells_keep_their_own_geometry_check_but_not_their_type_siz
     assert _kinds(quality) == [layout.PRESENTATION_FONT_KIND]
 
 
+V2 = {layout.SNAPSHOT_KEY: layout.REVISION_V2}
+V1 = {layout.SNAPSHOT_KEY: layout.REVISION_V1}
+# A framed template page: the author's table group is named body-native-table-* and
+# declared; a plain card beside it holds ordinary body text. Synthetic geometry.
+TEMPLATE_TABLE = _svg(
+    '<g id="svg-system-template-body">'
+    '<g id="body-native-table-plan"><rect x="100" y="100" width="200" height="40" fill="#EEE"/>'
+    '<text x="104" y="124" font-size="10">셀</text></g>'
+    '<rect x="600" y="100" width="300" height="100" fill="#EEF2FF"/>'
+    '<text x="620" y="140" font-size="16">카드</text></g>')
+# qids follow root.iter(): svg-0 root, svg-1 body, svg-2 table group, svg-3 cell rect,
+# svg-4 cell text, svg-5 card, svg-6 card text.
+CELL_TIGHT = (_rect("svg-3", 100, 100, 200, 40), _text("svg-4", 102, 112, 60, "가로 2px 셀 글자", font=10))
+CARD_TIGHT = (_rect("svg-5", 600, 100, 300, 100), _text("svg-6", 603, 140, 120, "가로 3px 카드 글자"))
+
+
+def _declared(svg, *objects):
+    from services.generation_core.drivers.svg.native_declarations import bind_native_declarations
+
+    payload: dict = {}
+    bind_native_declarations(payload, svg, {"objects": [{"id": identifier, "kind": kind, "raw": {}}
+                                                        for identifier, kind in objects], "dropped": []})
+    return payload
+
+
+def _layout_kinds(svg, membership, *elements, policy=None):
+    quality = _quality(*elements)
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H, readability_policy=policy,
+                                     membership=membership)
+    return _kinds(quality)
+
+
+def test_v2_skips_declared_body_native_table_cells_but_reads_their_type_size():
+    payload = _declared(TEMPLATE_TABLE, ("body-native-table-plan", "table"))
+    membership = layout.native_membership(V2, payload, TEMPLATE_TABLE)
+    assert membership.basis == "declarations"
+    assert _layout_kinds(TEMPLATE_TABLE, membership, *CELL_TIGHT) == []
+    # The cell's type size is still read, as for every native table cell.
+    assert _layout_kinds(TEMPLATE_TABLE, membership, *CELL_TIGHT, policy=POLICY_16_9) == [layout.PRESENTATION_FONT_KIND]
+
+
+def test_v1_keeps_judging_body_native_table_cells_against_their_cell_rects():
+    payload = _declared(TEMPLATE_TABLE, ("body-native-table-plan", "table"))
+    membership = layout.native_membership(V1, payload, TEMPLATE_TABLE)
+    assert membership is layout.V1_MEMBERSHIP
+    assert _layout_kinds(TEMPLATE_TABLE, membership, *CELL_TIGHT) == [layout.CONTAINER_INSET_KIND]
+    # The default (no membership given) is revision 1's rule.
+    assert _layout_kinds(TEMPLATE_TABLE, layout.V1_MEMBERSHIP, *CELL_TIGHT) == _layout_kinds(
+        TEMPLATE_TABLE, layout.native_membership({}, payload, TEMPLATE_TABLE), *CELL_TIGHT)
+
+
+def test_v2_still_judges_the_authors_text_beside_a_declared_table():
+    payload = _declared(TEMPLATE_TABLE, ("body-native-table-plan", "table"))
+    membership = layout.native_membership(V2, payload, TEMPLATE_TABLE)
+    quality = _quality(*CELL_TIGHT, *CARD_TIGHT)
+    layout.apply_text_layout_quality(quality, TEMPLATE_TABLE, width=W, height=H, membership=membership)
+    [failure] = quality["failures"]
+    assert (failure["kind"], failure["qid"], failure["container_qid"]) == (layout.CONTAINER_INSET_KIND, "svg-6", "svg-5")
+
+
+def test_v2_reads_a_declared_chart_by_its_declaration_not_its_name():
+    svg = _svg('<g id="sales"><rect x="100" y="100" width="200" height="100" fill="#EEE"/>'
+               '<text x="101" y="120" font-size="10">축</text></g>')
+    elements = (_rect("svg-2", 100, 100, 200, 100), _text("svg-3", 101, 110, 50, "축 레이블", font=10))
+    chart = layout.native_membership(V2, _declared(svg, ("sales", "chart")), svg)
+    assert _layout_kinds(svg, chart, *elements, policy=POLICY_16_9) == []
+    assert sorted(_layout_kinds(svg, layout.V1_MEMBERSHIP, *elements, policy=POLICY_16_9)) == sorted(
+        [layout.CONTAINER_INSET_KIND, layout.PRESENTATION_FONT_KIND])
+
+
+def test_v2_judges_an_undeclared_group_whatever_its_name_when_declarations_bind():
+    # The page's record binds and declares no table: a group merely named like one is
+    # the author's own drawing and no native verifier will read it.
+    svg = _svg('<g id="native-table-1"><rect x="100" y="100" width="200" height="40" fill="#EEE"/>'
+               '<text x="101" y="120" font-size="10">셀</text></g>'
+               '<g id="body-native-chart-real"><rect x="400" y="100" width="200" height="100" fill="#EEE"/></g>')
+    payload = _declared(svg, ("body-native-chart-real", "chart"))
+    membership = layout.native_membership(V2, payload, svg)
+    elements = (_rect("svg-2", 100, 100, 200, 40), _text("svg-3", 102, 112, 60, "선언 안 된 표"))
+    assert _layout_kinds(svg, membership, *elements) == [layout.CONTAINER_INSET_KIND]
+    assert _layout_kinds(svg, layout.V1_MEMBERSHIP, *elements) == []
+
+
+@pytest.mark.parametrize("state", ["absent", "stale", "no_payload"])
+def test_v2_falls_back_to_both_id_prefixes_without_bound_declarations(state):
+    payload = {"absent": {}, "stale": _declared(CARD, ("body-native-table-plan", "table")),
+               "no_payload": None}[state]
+    membership = layout.native_membership(V2, payload, TEMPLATE_TABLE)
+    assert membership.basis == "id_prefix_fallback"
+    assert _layout_kinds(TEMPLATE_TABLE, membership, *CELL_TIGHT, *CARD_TIGHT) == [layout.CONTAINER_INSET_KIND]
+    free = _svg('<g id="native-table-1"><rect x="100" y="100" width="200" height="40" fill="#EEE"/>'
+                '<text x="101" y="120" font-size="10">셀</text></g>')
+    elements = (_rect("svg-2", 100, 100, 200, 40), _text("svg-3", 102, 112, 60, "셀 글자"))
+    assert _layout_kinds(free, layout.native_membership(V2, payload, free), *elements) == []
+
+
 def test_presentation_floor_is_eight_points():
     assert layout.presentation_font_floor_px(POLICY_16_9) == pytest.approx(8 / 0.75)
     a4 = svg_readability_policy(document_canvas_for_orientation("landscape"))
@@ -268,6 +364,9 @@ def test_repair_hint_names_the_witnesses_and_the_other_failures():
 
 def test_snapshot_pin_gates_the_check():
     assert layout.text_layout_policy({layout.SNAPSHOT_KEY: layout.REVISION})
+    # A deck admitted with revision 1 keeps running the check (with its own native rule).
+    assert layout.text_layout_policy(V1) and layout.text_layout_revision(V1) == layout.REVISION_V1
+    assert layout.REVISION == layout.REVISION_V2 == "svg-text-layout-integrity/v2"
     assert not layout.text_layout_policy({})
     assert not layout.text_layout_policy({layout.SNAPSHOT_KEY: "svg-text-layout-integrity/v0"})
     assert not layout.text_layout_policy(None)
