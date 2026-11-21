@@ -323,6 +323,7 @@ tests/unit/test_svg_page_publish.py
 tests/unit/test_svg_page_quality.py
 tests/unit/test_svg_page_quality_publication.py
 tests/unit/test_svg_page_remake.py
+tests/unit/test_svg_post_page_failure_resumable.py
 tests/unit/test_svg_powerpoint_activation.py
 tests/unit/test_svg_pptx_font_embedding.py
 tests/unit/test_svg_pptx_font_subset.py

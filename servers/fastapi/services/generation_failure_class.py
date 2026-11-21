@@ -99,6 +99,12 @@ _SERVICE_INTERRUPTED = frozenset(
         # The source pipeline ran without a tenant context; the timeline offers
         # a verified retry once the handoff is repaired.
         "raster_tenant_required",
+        # The isolated renderer crashed, timed out or returned no readable
+        # artifact (utils/renderer_worker_response.RendererIsolationError).
+        "renderer_worker_failed",
+        # A checkpointed page's sealed render file is missing or no longer
+        # matches; a resume measures the saved SVG again (quality_recovery).
+        "svg_selected_render_unavailable",
     }
 )
 
@@ -143,6 +149,11 @@ _EXPLICIT: dict[str, GenerationFailureClass] = {
     "svg_checkpoint_missing": "internal_defect",
     "svg_asset_revision_binding_invalid": "internal_defect",
     "public_generation_transition_invalid": "internal_defect",
+    # The renderer answered with a response that does not bind to its request.
+    "renderer_response_unbound": "internal_defect",
+    # An untyped defect in a deck-level step after every page was checkpointed
+    # (svg collect._resumable_deck_step): a defect, kept resumable.
+    "svg_deck_step_failed": "internal_defect",
     **{code: "provider_unstable" for code in _PROVIDER_UNSTABLE},
     **{code: "quality_not_passed" for code in _QUALITY_NOT_PASSED},
     **{code: "service_interrupted" for code in _SERVICE_INTERRUPTED},

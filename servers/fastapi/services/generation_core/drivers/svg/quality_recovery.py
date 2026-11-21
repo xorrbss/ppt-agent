@@ -641,6 +641,27 @@ async def _prepare_final_selected_source(ctx, job, hooks):
     return evidence
 
 
+def _selected_render(index, payload, png, hooks):
+    """The render a final-selected page shows: inline, else its sealed checkpoint render.
+
+    A source-reflow page carries no inline render by design (``collect._page``
+    returns ``None`` for it), so its render is the sealed one ``read_png``
+    returns after checking it against the page's ``png_sha256``. Every page
+    that reaches this review was rendered (each rescue rung writes its render
+    too), so neither existing means the sealed file is missing or no longer
+    matches, and the review cannot be bound to what the page shows. Every page
+    is checkpointed, and a resumed attempt does not reuse a saved page whose
+    render it cannot read (``collect._page``): it measures the saved SVG again
+    without a provider call. The failure is therefore typed and retryable
+    instead of an untyped defect that discards the finished deck.
+    """
+    render = png if png is not None else hooks.read_png(payload)
+    if not isinstance(render, bytes) or not render:
+        raise AuthoredStageError(slide_index=index, stage="quality",
+                                 code="svg_selected_render_unavailable", retryable=True)
+    return render
+
+
 async def _review_final_selected(ctx, request, pages, job, hooks, run_advisory, execution, seed, persist):
     from services.generation_core.drivers.svg import quality as deck_quality
     from services.svg_final_selected_continuation import build_selected_proof, NAMESPACE
@@ -663,9 +684,7 @@ async def _review_final_selected(ctx, request, pages, job, hooks, run_advisory, 
     if proof is None:
         raise ValueError("svg_final_selected_evidence_unproven")
     for index, (payload, png) in enumerate(pages):
-        # A source-reflow page carries no inline render; its sealed one is read back.
-        png = png if png is not None else hooks.read_png(payload)
-        if sha256_hex(png) != proof["source_pages"][index]["png_digest"]:
+        if sha256_hex(_selected_render(index, payload, png, hooks)) != proof["source_pages"][index]["png_digest"]:
             raise ValueError("svg_final_selected_evidence_unproven")
     marker = execution.get("final_selected_review")
     if marker is not None:
@@ -741,8 +760,9 @@ async def _review_live_final_selected(ctx, pages, job, hooks, run_advisory, exec
             producer_input_digest=gate["inputDigest"], producer_binding=deepcopy(gate["binding"])))
     if not producers:
         raise ValueError("svg_final_selected_evidence_unproven")
-    identity = dict(selected=[dict(svg=sha256_hex(p["svg_content"].encode()), png=sha256_hex(png if png is not None else hooks.read_png(p)),
-                                     input_digest=p.get("input_digest")) for p, png in pages],
+    identity = dict(selected=[dict(svg=sha256_hex(p["svg_content"].encode()),
+                                   png=sha256_hex(_selected_render(index, p, png, hooks)),
+                                   input_digest=p.get("input_digest")) for index, (p, png) in enumerate(pages)],
         producer_proofs=proofs, runtime_binding=ctx.quality_recovery_runtime_binding,
         snapshot_digest=_digest(ctx.snapshot), control=plan["final_selected_review"])
     source_digest = _digest(identity)

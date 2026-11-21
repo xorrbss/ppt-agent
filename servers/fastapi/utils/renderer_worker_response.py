@@ -32,7 +32,31 @@ _SUCCESS_FIELDS = {
 
 
 class RendererIsolationError(RuntimeError):
-    """The isolated authored render boundary failed without a publishable artifact."""
+    """The isolated authored render boundary failed without a publishable artifact.
+
+    The type owns its durable classification (``code`` and ``retryable``),
+    which every generic failure classifier honours
+    (``presentation_generation_attempt_timing._generation_exception_failure``):
+    the worker crashed, timed out, closed its stream or returned no readable
+    artifact. Nothing was published and the next attempt renders the same
+    saved SVG again, so it is retryable. A response that came back but does not
+    bind to its request is :class:`RendererIntegrityError` instead.
+    """
+
+    code = "renderer_worker_failed"
+    retryable = True
+
+
+class RendererIntegrityError(RendererIsolationError):
+    """The renderer answered, but its response does not bind to the request.
+
+    Its fields, schema, ordinal or source/asset identity are not the ones the
+    request fixed. That is fail-closed evidence, not a transient fault, so it
+    is not retried.
+    """
+
+    code = "renderer_response_unbound"
+    retryable = False
 
 
 def source_digest_for(html: str) -> str:
@@ -57,14 +81,14 @@ def decode_worker_response(
     if not isinstance(response, Mapping):
         raise RendererIsolationError("authored renderer returned a non-object response")
     if response.get("schema_version") != RESPONSE_SCHEMA:
-        raise RendererIsolationError("authored renderer response schema is unsupported")
+        raise RendererIntegrityError("authored renderer response schema is unsupported")
     ok = response.get("ok")
     if not isinstance(ok, bool):
         raise RendererIsolationError("authored renderer response is missing status")
     ordinal_field = {"request_ordinal"} if allow_ordinal else set()
     if not ok:
         if not set(response).issubset(_FAILURE_FIELDS | ordinal_field):
-            raise RendererIsolationError("authored renderer failure response has invalid fields")
+            raise RendererIntegrityError("authored renderer failure response has invalid fields")
         message = response.get("error")
         safe_message = (
             str(message).replace("\r", " ").replace("\n", " ")[:256]
@@ -75,7 +99,7 @@ def decode_worker_response(
             raise RendererPolicyError(safe_message)
         raise RendererIsolationError(safe_message)
     if set(response) != _SUCCESS_FIELDS | ordinal_field:
-        raise RendererIsolationError("authored renderer success response has invalid fields")
+        raise RendererIntegrityError("authored renderer success response has invalid fields")
     encoded_png = response.get("png_base64")
     if not isinstance(encoded_png, str):
         raise RendererIsolationError("authored renderer response has no PNG")
@@ -93,11 +117,11 @@ def decode_worker_response(
     digest = response.get("source_digest")
     assets = response.get("asset_digests")
     if not isinstance(digest, str) or not SHA256_DIGEST.fullmatch(digest):
-        raise RendererIsolationError("authored renderer source digest is invalid")
+        raise RendererIntegrityError("authored renderer source digest is invalid")
     if not isinstance(assets, list) or any(
         not isinstance(item, str) or not SHA256_DIGEST.fullmatch(item) for item in assets
     ):
-        raise RendererIsolationError("authored renderer asset digests are invalid")
+        raise RendererIntegrityError("authored renderer asset digests are invalid")
     return png, metrics
 
 
@@ -113,10 +137,11 @@ def assert_response_identity(payload: bytes, html: str) -> None:
 
     expected = source_digest_for(html)
     if json.loads(payload).get("source_digest") != expected:
-        raise RendererIsolationError("authored renderer response identity mismatch")
+        raise RendererIntegrityError("authored renderer response identity mismatch")
 
 
 __all__ = [
+    "RendererIntegrityError",
     "RendererIsolationError",
     "assert_response_identity",
     "decode_worker_response",
