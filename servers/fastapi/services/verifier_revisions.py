@@ -1111,6 +1111,15 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # internal, default off; Codex only; author and repair never tiered). Without the pin every
         # model, admission, receipt and recovery decision is byte for byte as before.
         "19d004dc416bb52105e547fc88a8bb62fc14050fab2cf8347db4e855cf4d8805": "svg-partial-recovery-code/1",
+        # 2026-11-22 (ninth state, in-generation review opt-in): svg_authoring_profile.py, quality.py and
+        # quality_recovery.py. A fresh admission seals plan svg-quality-recovery-plan/v9 (v8 without the
+        # in-generation review: no review round, no review call, no final selected review) only when the
+        # internal knob SVG_IN_GENERATION_REVIEW=opt_in and the request's own vision_qa is not set; the
+        # default (always) keeps sealing v8. recover_deck publishes a v9 deck with a sealed
+        # in_generation_review_not_requested skip instead of reviewing it, and deck_advisory refuses a
+        # v9 snapshot. Stored and resumed v1-v8 decks keep their plans, reviews, repairs and verdicts
+        # byte for byte.
+        "46d014521aa560ffa10d044fff962c3317307805052854f7da3fc6cb9719272e": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -1419,6 +1428,15 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
         # paths in (1) reach them.
         "78d02a33d318c06700dc37f0b274f7491216beef803b2c98bdbd65a5f07ea3b6": "svg-page-render-code/1",
+        # 2026-11-22 (eighth state, in-generation review opt-in): svg_authoring_profile.py, quality.py and
+        # quality_recovery.py. A fresh admission seals plan svg-quality-recovery-plan/v9 (v8 without the
+        # in-generation review: no review round, no review call, no final selected review) only when the
+        # internal knob SVG_IN_GENERATION_REVIEW=opt_in and the request's own vision_qa is not set; the
+        # default (always) keeps sealing v8. recover_deck publishes a v9 deck with a sealed
+        # in_generation_review_not_requested skip instead of reviewing it, and deck_advisory refuses a
+        # v9 snapshot. Stored and resumed v1-v8 decks keep their plans, reviews, repairs and verdicts
+        # byte for byte.
+        "d46891ebd8ca8f6db280d28ed99d8426ae6c1ac670dfe3c303f4c55277f2375b": "svg-page-render-code/1",
     }),
 )
 

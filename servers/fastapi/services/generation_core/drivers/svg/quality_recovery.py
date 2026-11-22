@@ -20,6 +20,9 @@ from services.generation_core.quality.vision_advisory_prompt import (
 )
 from utils.hashing import sha256_hex
 
+#: ``vision.skipped`` of the sealed record a v9 deck publishes in place of a review.
+IN_GENERATION_REVIEW_NOT_REQUESTED = "in_generation_review_not_requested"
+
 
 def _repair_candidate_retainable(error, index, state):
     """Whether a failed redesign of an already-valid page keeps its archived prior.
@@ -375,6 +378,16 @@ async def recover_deck(ctx, request, presentation_id, outline, job, pages, state
         raise ValueError("svg_quality_recovery_plan_missing")
     if plan["slide_count"] != len(pages) or job is None:
         raise ValueError("svg_quality_recovery_plan_conflict")
+    from services.svg_authoring_profile import in_generation_review_admitted
+    if not in_generation_review_admitted(ctx.snapshot):
+        # A v9 plan (SVG_IN_GENERATION_REVIEW=opt_in, the request did not set
+        # vision_qa): no review call, no review repair, no final selected review.
+        # The sealed skip publishes the review as unavailable, so the owner's
+        # saved quality review can still review the deck under this job.
+        from services.generation_core.quality.advisory_record import advisory_record
+        return pages, advisory_record(
+            {"skipped": IN_GENERATION_REVIEW_NOT_REQUESTED},
+            [sha256_hex((payload.get("svg_content") or "").encode()) for payload, _ in pages])
     await ensure_recovery_authority(job, hooks)
     binding = recovery_binding(ctx, request, job)
     if getattr(ctx, "quality_recovery_input_binding", binding) != binding:
