@@ -374,17 +374,17 @@ def get_svg_inset_local_fix_env(settings: RuntimeSettings | None = None) -> bool
 
 def get_svg_in_generation_review_env(settings: RuntimeSettings | None = None) -> str:
     """When a fresh SVG deck runs the in-generation vision review (``SVG_IN_GENERATION_REVIEW``):
-    ``always`` (default; every quality-first deck seals plan v8 and is reviewed and repaired
-    while it generates) or ``opt_in`` (only a request whose own ``vision_qa`` is true seals v8;
-    every other fresh deck seals plan v9, which buys no review and no review repair). Unset or
-    unknown: ``always``. Read once at fresh admission (``services/svg_authoring_profile.py``)
-    and frozen into the plan; stored and resumed decks keep their plan. Internal knob, listed
-    in ``tests/support/internal_env_names.py``.
+    ``opt_in`` (default; only a request whose own ``vision_qa`` is true seals plan v8 and is
+    reviewed and repaired while it generates; every other fresh deck seals plan v9, which buys
+    no review and no review repair) or ``always`` (every quality-first deck seals plan v8).
+    Unset or unknown: ``opt_in`` (owner decision 2026-11-22). Read once at fresh admission
+    (``services/svg_authoring_profile.py``) and frozen into the plan; stored and resumed decks
+    keep their plan. Internal knob, listed in ``tests/support/internal_env_names.py``.
     """
     from utils.get_env import get_setting_env
 
     value = (get_setting_env("SVG_IN_GENERATION_REVIEW", settings) or "").strip().lower()
-    return "opt_in" if value in {"opt_in", "opt-in", "optin"} else "always"
+    return "always" if value == "always" else "opt_in"
 
 
 def get_svg_stage_model_tiers_env(settings: RuntimeSettings | None = None) -> str | None:

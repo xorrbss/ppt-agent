@@ -45,7 +45,8 @@ def _reviewed(monkeypatch, plan, *, axes, issues=()):
     return harness, advisory
 
 
-def test_a_fresh_admission_seals_the_objective_rewrite_plan():
+def test_a_fresh_admission_seals_the_objective_rewrite_plan(monkeypatch):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     # v8 is v7 plus the GLOBAL wire projection; the rewrite trigger is v7's.
     plan = {key: value for key, value in profiles.seal_new_quality_recovery_plan(SimpleNamespace(), 5).items()
             if key != "global_wire_projection"}

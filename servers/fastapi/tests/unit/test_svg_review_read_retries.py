@@ -63,7 +63,8 @@ def _run(harness, provider, **kwargs):
 
 
 @pytest.mark.parametrize("count", [1, 2, 5, 6, 8, 9, 12, 80])
-def test_admission_seals_one_read_retry_for_each_group_and_final_pass(count):
+def test_admission_seals_one_read_retry_for_each_group_and_final_pass(monkeypatch, count):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     request = SimpleNamespace(vision_qa=False)
     plan = profiles.seal_new_quality_recovery_plan(request, count)
     snapshot = dict(authoring_profile=profiles.ART_DIRECTION_PROFILE_V8,

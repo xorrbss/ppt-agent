@@ -48,6 +48,7 @@ def _single_page_recovery(monkeypatch, tmp_path, plan):
 
 
 def test_a_fresh_one_page_deck_repairs_a_reviewed_defect(monkeypatch, tmp_path):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(), 1)
     attempt_loop, pages = _single_page_recovery(monkeypatch, tmp_path, plan)
 
@@ -57,7 +58,8 @@ def test_a_fresh_one_page_deck_repairs_a_reviewed_defect(monkeypatch, tmp_path):
     assert pages[0][0]["quality_recovery"]["reason"] == "svg_source_quality_failed"
 
 
-def test_a_fresh_plan_does_not_depend_on_the_page_count_for_its_review_rounds():
+def test_a_fresh_plan_does_not_depend_on_the_page_count_for_its_review_rounds(monkeypatch):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     limits = {count: profiles.seal_new_quality_recovery_plan(SimpleNamespace(), count)["review_round_limit"]
               for count in (1, 2, 5, 8, 9)}
     assert set(limits.values()) == {2}
@@ -75,7 +77,8 @@ def test_a_stored_one_page_plan_keeps_its_single_review_round(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("count", [1, 2, 8, 9, 12])
-def test_the_fresh_plan_validates_and_forged_round_limits_do_not(count):
+def test_the_fresh_plan_validates_and_forged_round_limits_do_not(monkeypatch, count):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(), count)
     assert plan["schema"] == "svg-quality-recovery-plan/v8"
     assert profiles.read_quality_recovery_plan(_snapshot(plan)) == plan

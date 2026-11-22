@@ -1,8 +1,8 @@
 """SVG_IN_GENERATION_REVIEW=opt_in: a fresh deck is reviewed while it generates only on request.
 
-With the knob at ``always`` (the default) every quality-first deck seals plan v8 as
-before. With ``opt_in`` a fresh deck whose own request does not set ``vision_qa``
-seals plan v9: v8 without the in-generation review. ``recover_deck`` then buys no
+With the knob at ``opt_in`` (the default since 2026-11-22) a fresh deck whose own
+request does not set ``vision_qa`` seals plan v9; with ``always`` every quality-first
+deck seals plan v8 as before. Plan v9 is v8 without the in-generation review. ``recover_deck`` then buys no
 review, no review repair and no final selected review, publication records the
 review as unavailable, and the owner's saved quality review reviews the deck
 later under its generating job. Stored and resumed decks keep their frozen plan.
@@ -54,10 +54,11 @@ def _snapshot(plan):
 
 
 @pytest.mark.parametrize(("value", "expected"), [
-    (None, "always"), ("", "always"), ("always", "always"), ("bogus", "always"),
+    (None, "opt_in"), ("", "opt_in"), ("bogus", "opt_in"),
+    ("always", "always"), ("ALWAYS", "always"),
     ("opt_in", "opt_in"), ("OPT-IN", "opt_in"),
 ])
-def test_the_knob_defaults_to_todays_behaviour(monkeypatch, value, expected):
+def test_the_knob_defaults_to_opt_in(monkeypatch, value, expected):
     if value is None:
         monkeypatch.delenv("SVG_IN_GENERATION_REVIEW", raising=False)
     else:
@@ -67,9 +68,16 @@ def test_the_knob_defaults_to_todays_behaviour(monkeypatch, value, expected):
 
 @pytest.mark.parametrize("vision_qa", [False, True])
 def test_always_keeps_plan_v8_for_every_fresh_deck(monkeypatch, vision_qa):
-    monkeypatch.delenv("SVG_IN_GENERATION_REVIEW", raising=False)
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(vision_qa=vision_qa), 4)
     assert plan == profiles._global_projection_plan(4) and plan["schema"] == V8
+
+
+@pytest.mark.parametrize("vision_qa", [False, True])
+def test_unset_knob_seals_by_the_requests_own_vision_qa(monkeypatch, vision_qa):
+    monkeypatch.delenv("SVG_IN_GENERATION_REVIEW", raising=False)
+    plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(vision_qa=vision_qa), 4)
+    assert plan["schema"] == (V8 if vision_qa else V9)
 
 
 @pytest.mark.parametrize("count", [1, 2, 8, 9, 12])

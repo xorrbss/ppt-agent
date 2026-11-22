@@ -19,7 +19,8 @@ from services.svg_authoring_profile import seal_new_quality_recovery_plan, svg_q
 from tests.unit.test_public_operation_admission import _database
 
 
-def test_80_page_retry_capacity_does_not_charge_the_cost_cap_up_front(tmp_path):
+def test_80_page_retry_capacity_does_not_charge_the_cost_cap_up_front(monkeypatch, tmp_path):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     async def scenario():
         engine, maker = await _database(tmp_path / "review-cost.db")
         try:
