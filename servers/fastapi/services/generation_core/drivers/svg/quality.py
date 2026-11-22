@@ -133,6 +133,10 @@ async def deck_advisory(ctx, pages, *, job, read_png, run_advisory, round_ordina
         digests = [sha256_hex((payload.get("svg_content") or "").encode())
                    for payload, _ in pages]
         return advisory_record({"skipped": "zero_provider_cached_author_recovery"}, digests)
+    from services.svg_authoring_profile import in_generation_review_admitted
+    if not in_generation_review_admitted(getattr(ctx, "snapshot", None)):
+        # recover_deck publishes a v9 deck without calling here; no path may buy a review for it.
+        raise ValueError("svg_in_generation_review_not_admitted")
     if not policy and not getattr(profile, "vision_advisory", False):
         return None
     if policy:

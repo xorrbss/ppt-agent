@@ -25,6 +25,7 @@ from utils.get_env_concurrency import (
     get_authored_job_concurrency_env,
     get_public_export_scheduler_global_cap_env,
     get_svg_author_concurrency_env,
+    get_svg_author_figure_advice_env,
     get_svg_author_concurrency_source_reflow_env,
     get_svg_illustration_budget_env,
     get_svg_illustration_mode_env,

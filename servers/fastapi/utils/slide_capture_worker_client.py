@@ -28,6 +28,7 @@ from utils.renderer_isolation import (
 )
 from utils.renderer_worker_policy import renderer_requires_external_worker
 from utils.renderer_worker_response import (
+    RendererIntegrityError,
     RendererIsolationError,
     decode_worker_response as _decode_worker_response,
     source_digest_for,
@@ -269,7 +270,7 @@ async def _render_html_in_isolated_worker_impl(  # noqa: ASYNC109
         # binds the returned artifact to the exact request across an external launcher.
         response = json.loads(stdout)
         if admitted.source_digest != expected_digest or response.get("source_digest") != expected_digest:
-            raise RendererIsolationError("authored renderer response identity mismatch")
+            raise RendererIntegrityError("authored renderer response identity mismatch")
         if process.returncode != 0:
             raise RendererIsolationError("authored renderer worker failed")
         if fixed_glyph_preview_ref is not None:
@@ -281,7 +282,7 @@ async def _render_html_in_isolated_worker_impl(  # noqa: ASYNC109
                     or fixed.get("fontCssDigest") != fixed_glyph_font_css_digest
                     or fixed.get("authorityDigest") != fixed_glyph_authority_digest
                     or fixed.get("materializerCodeDigest") != fixed_glyph_code_digest):
-                raise RendererIsolationError("svg template glyph renderer identity mismatch")
+                raise RendererIntegrityError("svg template glyph renderer identity mismatch")
         if private_diagnostic_profile is not None:
             from PIL import Image
             import io
@@ -306,7 +307,7 @@ async def _render_html_in_isolated_worker_impl(  # noqa: ASYNC109
                     or diagnostic.get("materializerCodeDigest") != fixed_glyph_code_digest
                     or diagnostic.get("pngDigest") != "sha256:" + hashlib.sha256(png).hexdigest()
                     or raster_size != (2560, 1440)):
-                raise RendererIsolationError("svg template glyph diagnostic raster mismatch")
+                raise RendererIntegrityError("svg template glyph diagnostic raster mismatch")
         if chart_witness_manifest is not None:
             from utils.slide_capture_chart_paint import validate_chart_paint_binding
             validate_chart_paint_binding(

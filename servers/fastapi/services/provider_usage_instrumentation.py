@@ -49,6 +49,7 @@ from services.provider_runtime_job_registration import (
 from services.provider_operation_usage import ProviderOperationUsage
 from utils.get_env_programme import is_authored_local_stage_async_enabled
 from utils.hashing import sha256_hex
+from utils.stage_model_tiers import provider_stage, tiered_model
 
 
 _RECEIPT_OBSERVABILITY = {
@@ -389,7 +390,9 @@ def provider_usage_scope(
             )
         )
     try:
-        yield
+        # The stage also keys a deck's frozen Codex model tier (utils/stage_model_tiers.py).
+        with provider_stage(stage):
+            yield
     finally:
         if token is not None:
             _ACTIVE_SCOPE.reset(token)
@@ -500,6 +503,8 @@ async def provider_call_admission(
 ) -> AsyncIterator[ProviderCallLease | None]:
     """Enforce queue, RPM, budget, cancellation, and breaker before SDK I/O."""
 
+    # Admit and price the model a frozen stage tier actually sends the call to.
+    model = tiered_model(provider, model)
     observation = _DISPATCH_OBSERVATION.get()
     if observation is not None:
         observation.admission_entered = True
@@ -846,6 +851,8 @@ async def record_provider_call(
     scope = _ACTIVE_SCOPE.get()
     if scope is None:
         return
+    # The receipt names the model a frozen stage tier actually sent the call to.
+    model = tiered_model(provider, model)
     _RECEIPT_OBSERVABILITY["attempted"] += 1
     try:
         from services.provider_usage_receipt_service import (

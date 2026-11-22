@@ -98,6 +98,7 @@ def test_invalid_full_review_does_not_manufacture_local_evidence(monkeypatch):
     (9, [("local", [0, 1, 2, 3, 4]), ("local", [5, 6, 7, 8]), ("global", list(range(9)))]),
 ])
 def test_fresh_plan_reviews_up_to_eight_pages_in_one_full_call(monkeypatch, count, expected):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     harness = _fresh(monkeypatch, count, lambda n: profiles.seal_new_quality_recovery_plan(SimpleNamespace(), n))
     assert harness.plan["schema"] == "svg-quality-recovery-plan/v8"
     reviewed = _provider(harness)
@@ -368,7 +369,8 @@ def test_v3_plan_and_completed_gate_replay_unchanged(monkeypatch):
 
 
 @pytest.mark.parametrize("fresh", [False, True])
-def test_continuation_uses_admitted_retry_physical_ordinal(fresh):
+def test_continuation_uses_admitted_retry_physical_ordinal(monkeypatch, fresh):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     # A source-local continuation reuses local groups, so a fresh (v5) plan
     # needs a deck past its full-review page limit to have a second group.
     plan = (profiles.seal_new_quality_recovery_plan(SimpleNamespace(), 12) if fresh

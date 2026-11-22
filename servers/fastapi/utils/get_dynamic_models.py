@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 from pydantic import Field
 from models.content_brief_model import BriefSection, ContentBrief
 from models.presentation_outline_model import (
@@ -61,17 +61,34 @@ def get_presentation_outline_model_with_n_slides(n_slides: int):
     return outline_model(n_slides)
 
 
+class ContentBriefFloors(NamedTuple):
+    """Minimum item counts of one content brief: the schema's minItems and the prompt's counts."""
+
+    sections: int
+    key_points: int
+    facts_figures: int
+
+
+def content_brief_floors(verbosity: Optional[str] = None) -> ContentBriefFloors:
+    """The brief's richness floor for a verbosity.
+
+    The response schema enforces it (``get_content_brief_model``) and the brief
+    prompt states it (``generate_content_brief.get_system_prompt``), so the two
+    cannot drift apart.
+    """
+    if verbosity == "concise":
+        return ContentBriefFloors(sections=2, key_points=2, facts_figures=1)
+    if verbosity == "text-heavy":
+        return ContentBriefFloors(sections=4, key_points=3, facts_figures=2)
+    return ContentBriefFloors(sections=3, key_points=3, facts_figures=1)
+
+
 def get_content_brief_model(verbosity: Optional[str] = None):
     """Stage A richness floor: enforce minimum section/point counts via minItems only.
 
     No maxItems/maxLength caps — the brief stays uncapped; depth is the goal.
     """
-    if verbosity == "concise":
-        min_sections, min_points, min_facts = 2, 2, 1
-    elif verbosity == "text-heavy":
-        min_sections, min_points, min_facts = 4, 3, 2
-    else:
-        min_sections, min_points, min_facts = 3, 3, 1
+    min_sections, min_points, min_facts = content_brief_floors(verbosity)
 
     class BriefSectionWithFloor(BriefSection):
         key_points: List[str] = Field(

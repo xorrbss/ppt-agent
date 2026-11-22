@@ -22,7 +22,7 @@ from __future__ import annotations
 from services.generation_core.quality.review_coverage import review_coverage
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -527,9 +527,65 @@ async def _generate_deck(
             request, presentation_id, outline, language, page_job, ctx, spans,
             stage_plan=stage_plan, review_stage=review_stage)
     timing.enter_deck_stage(request, "publication")
-    with timing.observe_stage(request, "publication"), timing.observe_observation(request, "publication.handoff"):
+    with (_resumable_deck_step("publication"), timing.observe_stage(request, "publication"),
+          timing.observe_observation(request, "publication.handoff")):
         return await _facade._publish(request, presentation_id, outline, language, session, page_job,
             ctx.snapshot, ctx.roles, pages, quality_summary=summary, advisory=advisory)
+
+
+def _resumable_deck_step_error(error, stage):
+    """``error`` as a retryable deck-step failure, or ``None`` to keep its own classification.
+
+    Only an error the durable classifier
+    (``presentation_generation_attempt_timing._generation_exception_failure``)
+    would call a non-retryable ``internal_defect`` is converted: one without a
+    code of its own. Every page is checkpointed by then, so an automatic retry
+    or a later resume reuses the finished pages instead of the failure
+    discarding them. Typed errors (stage errors, control errors, integrity
+    verdicts such as ``ValueError("svg_..._unproven")``), cancellation, lease,
+    fence and provider-runtime controls, ``HTTPException`` and an error whose exhausted-page
+    evidence was lost (``_forbid_automatic_retry``) keep their own decision.
+    """
+    from fastapi import HTTPException
+    from services.presentation_generation_attempt_timing import _generation_exception_failure
+    from services.provider_runtime_primitives import RuntimeControlError
+    from services.public_generation_worker_lifecycle import exhausted_evidence_unrecorded
+    from services.workspace_operation_handler_registry import (
+        WorkspaceOperationCancelled, WorkspaceOperationDeferred,
+        WorkspaceOperationExecutionError, WorkspaceOperationLeaseLost,
+    )
+    if (not isinstance(error, Exception) or isinstance(error, (
+            AuthoredStageError, HTTPException, RuntimeControlError, WorkspaceOperationCancelled,
+            WorkspaceOperationDeferred, WorkspaceOperationExecutionError, WorkspaceOperationLeaseLost))
+            or exhausted_evidence_unrecorded(error)):
+        return None
+    reason = str(error).split(":", 1)[0]
+    if reason.isascii() and reason.isidentifier() and "_" in reason:
+        # A declared reason code (``ValueError("svg_..._changed")``), even one
+        # longer than the classifier's message-code bound, is a verdict.
+        return None
+    failure = _generation_exception_failure(error)
+    if failure["code"] != "internal_defect" or failure["retryable"]:
+        return None
+    return AuthoredStageError(slide_index=None, stage=stage, code="svg_deck_step_failed",
+                              cause=error, retryable=True)
+
+
+@contextmanager
+def _resumable_deck_step(stage):
+    """Keep a deck that fails only in a deck-level step resumable (``_resumable_deck_step_error``)."""
+    try:
+        yield
+    except Exception as error:
+        resumable = _resumable_deck_step_error(error, stage)
+        if resumable is None:
+            raise
+        import logging
+        # The stage error's safe record keeps only the type and a sanitized
+        # message; the traceback is the actionable evidence, so it is logged here.
+        logging.getLogger(__name__).error("[svg] deck step %s failed after every page was checkpointed",
+                                          stage, exc_info=error)
+        raise resumable from error
 
 
 async def _generate_prepared_deck(
@@ -757,7 +813,7 @@ async def _generate_prepared_deck(
         raise
     timing.settle_page_loop(request)
     timing.enter_deck_stage(request, "quality")
-    with timing.observe_stage(request, "quality"):
+    with _resumable_deck_step("quality"), timing.observe_stage(request, "quality"):
         summary = await deck_quality.classify_pages(pages, job=job, checkpoint=checkpoint,
             **({"snapshot": ctx.snapshot} if recovery_policy else {}))
         if recovery_policy:

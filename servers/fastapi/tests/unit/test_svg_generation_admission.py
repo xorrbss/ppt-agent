@@ -1932,7 +1932,8 @@ def test_title_only_terminal_retry_consumes_known_financial_history(monkeypatch)
 
 
 @pytest.mark.parametrize("slide_count", [1, 2, 5, 6, 12, 80])
-def test_restoration_policy_reserves_final_review_without_changing_legacy(slide_count):
+def test_restoration_policy_reserves_final_review_without_changing_legacy(monkeypatch, slide_count):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     from copy import deepcopy
     from services.svg_authoring_profile import (
         ART_DIRECTION_PROFILE_V8, read_quality_recovery_execution_plan,
@@ -2016,7 +2017,8 @@ def test_restoration_policy_reserves_final_review_without_changing_legacy(slide_
         validate_quality_recovery_agreement(current, old_snapshot)
 
 
-def test_restoration_final_review_control_rejects_tampering():
+def test_restoration_final_review_control_rejects_tampering(monkeypatch):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     from copy import deepcopy
     from services.svg_authoring_profile import (
         ART_DIRECTION_PROFILE_V8, global_format_retry_control,
@@ -2194,7 +2196,7 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
 
         assert snapshot["native_requirements_revision"] == "svg-native-requirements/v4"
         assert snapshot["page_number_ink"] == "svg-page-number-ink/v1"
-        assert snapshot["text_layout_integrity"] == "svg-text-layout-integrity/v1"
+        assert snapshot["text_layout_integrity"] == "svg-text-layout-integrity/v2"
         assert snapshot["icon_use_policy"] == "svg-icon-use/v1"
         assert snapshot["native_table_paint_verdict"] == "svg-native-table-paint/v1"
         assert snapshot["svg_terminal_ladder"] == "svg-terminal-ladder/v2"

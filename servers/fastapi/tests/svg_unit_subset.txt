@@ -235,6 +235,7 @@ tests/unit/test_source_image_registry.py
 tests/unit/test_stream_receipt_retry_class.py
 tests/unit/test_svg_attempt_cause.py
 tests/unit/test_svg_attempt_observability.py
+tests/unit/test_svg_author_figure_advice.py
 tests/unit/test_svg_author_input_dedup.py
 tests/unit/test_svg_author_layered_rules.py
 tests/unit/test_svg_author_prompt_cache.py
@@ -287,12 +288,15 @@ tests/unit/test_svg_generation_timing_receipt.py
 tests/unit/test_svg_global_source_review_projection.py
 tests/unit/test_svg_header_capacity_policy.py
 tests/unit/test_svg_header_design_parallel_offer.py
+tests/unit/test_svg_header_fallback_nested_state.py
 tests/unit/test_svg_header_flow_body_defects.py
 tests/unit/test_svg_header_optional_stage_fallback.py
 tests/unit/test_svg_header_scoped_eligibility.py
 tests/unit/test_svg_icon_ink_binding.py
 tests/unit/test_svg_icon_use_policy.py
 tests/unit/test_svg_image_pipeline.py
+tests/unit/test_svg_in_generation_review_opt_in.py
+tests/unit/test_svg_inset_local_fix.py
 tests/unit/test_svg_live4_subset_review_replay.py
 tests/unit/test_svg_local_source_review_projection.py
 tests/unit/test_svg_native_chart_guidance_v4.py
@@ -311,6 +315,7 @@ tests/unit/test_svg_native_objects_end_to_end.py
 tests/unit/test_svg_native_objects_export_scene.py
 tests/unit/test_svg_native_output_mode_migration.py
 tests/unit/test_svg_native_publish.py
+tests/unit/test_svg_native_table_closepath.py
 tests/unit/test_svg_native_table_paint_verdict.py
 tests/unit/test_svg_native_template_tables.py
 tests/unit/test_svg_objective_rewrite_trigger.py
@@ -323,12 +328,14 @@ tests/unit/test_svg_page_publish.py
 tests/unit/test_svg_page_quality.py
 tests/unit/test_svg_page_quality_publication.py
 tests/unit/test_svg_page_remake.py
+tests/unit/test_svg_post_page_failure_resumable.py
 tests/unit/test_svg_powerpoint_activation.py
 tests/unit/test_svg_pptx_font_embedding.py
 tests/unit/test_svg_pptx_font_subset.py
 tests/unit/test_svg_prepare_provenance.py
 tests/unit/test_svg_preview_reader.py
 tests/unit/test_svg_prose_chart_literal.py
+tests/unit/test_svg_provider_failure_classification.py
 tests/unit/test_svg_raster_redesign_publication.py
 tests/unit/test_svg_raster_renumber.py
 tests/unit/test_svg_render_deck_scope.py
@@ -336,6 +343,7 @@ tests/unit/test_svg_render_dispatch_hook.py
 tests/unit/test_svg_render_font_subset.py
 tests/unit/test_svg_renderer_raster_preview.py
 tests/unit/test_svg_renderer_trusted_font_weights.py
+tests/unit/test_svg_repair_hint_v2.py
 tests/unit/test_svg_required_text_witness.py
 tests/unit/test_svg_rescue_pages_with_header.py
 tests/unit/test_svg_review_cost_admission.py
@@ -363,6 +371,7 @@ tests/unit/test_svg_source_pages_memo.py
 tests/unit/test_svg_source_preserving_export.py
 tests/unit/test_svg_source_publication.py
 tests/unit/test_svg_stacked_charts.py
+tests/unit/test_svg_stage_model_tiers.py
 tests/unit/test_svg_stroke_line_contract.py
 tests/unit/test_svg_style_adapter.py
 tests/unit/test_svg_subset_publication.py

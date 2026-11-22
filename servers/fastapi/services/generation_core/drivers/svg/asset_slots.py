@@ -313,6 +313,10 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
     # The figure archetypes decide which pages must place an icon; only a deck admitted
     # with the icon-use policy records them, so every other build keeps its arguments.
     figure_kwargs = {"record_figure_archetypes": True} if icon_use_policy(style_snapshot) else {}
+    from services.generation_core.drivers.svg.figure_advice import figure_advice_policy
+    # The page author's figure advice; only a deck admitted with it records the advice.
+    if figure_advice_policy(style_snapshot):
+        figure_kwargs["record_figure_advice"] = True
     from services.svg_templates.picture_policy import template_picture_policy
     picture_policy = template_picture_policy(request, style_snapshot)
     if picture_policy is not None:
@@ -370,7 +374,7 @@ async def _build(request, outline, roles, job, profile, image_service, *, icons_
                  illustration_mode: str = "off", illustration_parts=None,
                  projection_revision: str = "svg-asset-projection/v1",
                  template_picture_policy: dict | None = None, style_snapshot: dict | None = None,
-                 record_figure_archetypes: bool = False) -> AssetOffer:
+                 record_figure_archetypes: bool = False, record_figure_advice: bool = False) -> AssetOffer:
     from services.generation_core.assets.offer import build_asset_offer
     from services.generation_core.style.build import resolve_brand
     from services.provider_usage_instrumentation import provider_usage_scope
@@ -392,6 +396,8 @@ async def _build(request, outline, roles, job, profile, image_service, *, icons_
         picture_kwargs["template_picture_policy"] = template_picture_policy
     if record_figure_archetypes:
         picture_kwargs["record_figure_archetypes"] = True
+    if record_figure_advice:
+        picture_kwargs["record_figure_advice"] = True
     with provider_usage_scope(job_id=job.id if job else None, operation="authored_generation",
                               stage="illustrate", attempt_number=job.attempt_number if job else 0):
         offer = await build_asset_offer(

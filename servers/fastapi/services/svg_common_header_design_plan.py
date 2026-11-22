@@ -241,11 +241,16 @@ def validate_header_fallback(plan, selection, document, candidate_pages):
     return outcome
 
 
+def _is_unsettled_marker(value):
+    # Nested records (a last-valid-render record carries a state dict) are not outcome markers.
+    return isinstance(value, str) and value in {"unknown", "started", "inflight", "in_flight"}
+
+
 def _unsettled_header_outcome(value):
     if isinstance(value, dict):
         if (value.get("inflight") is not None
-                or value.get("status") in {"unknown", "started", "inflight", "in_flight"}
-                or value.get("state") in {"unknown", "started", "inflight", "in_flight"}):
+                or _is_unsettled_marker(value.get("status"))
+                or _is_unsettled_marker(value.get("state"))):
             return True
         return any(_unsettled_header_outcome(item) for item in value.values())
     if isinstance(value, list):

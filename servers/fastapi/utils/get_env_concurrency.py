@@ -347,6 +347,58 @@ def get_svg_native_chart_integrity_v5_env(settings: RuntimeSettings | None = Non
     return value in {"on", "true", "1"}
 
 
+def get_svg_repair_hint_v2_env(settings: RuntimeSettings | None = None) -> bool:
+    """One repair hint naming every failing defect class, budgeted without cutting JSON
+    (``SVG_REPAIR_HINT_V2``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin the
+    revision into the deck snapshot (``drivers/svg/repair_hint_v2.py``); a deck without the pin
+    keeps the v1 hint bytes. Internal knob, listed in ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    value = (get_setting_env("SVG_REPAIR_HINT_V2", settings) or "").strip().lower()
+    return value in {"on", "true", "1"}
+
+
+def get_svg_inset_local_fix_env(settings: RuntimeSettings | None = None) -> bool:
+    """Provider-free correction of text set closer than the minimum inset to its box edge
+    (``SVG_INSET_LOCAL_FIX``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin
+    the revision into the deck snapshot (``drivers/svg/inset_local_fix.py``); a deck without the
+    pin sends a tight inset to the provider repair as before. Internal knob, listed in
+    ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    value = (get_setting_env("SVG_INSET_LOCAL_FIX", settings) or "").strip().lower()
+    return value in {"on", "true", "1"}
+
+
+def get_svg_in_generation_review_env(settings: RuntimeSettings | None = None) -> str:
+    """When a fresh SVG deck runs the in-generation vision review (``SVG_IN_GENERATION_REVIEW``):
+    ``opt_in`` (default; only a request whose own ``vision_qa`` is true seals plan v8 and is
+    reviewed and repaired while it generates; every other fresh deck seals plan v9, which buys
+    no review and no review repair) or ``always`` (every quality-first deck seals plan v8).
+    Unset or unknown: ``opt_in`` (owner decision 2026-11-22). Read once at fresh admission
+    (``services/svg_authoring_profile.py``) and frozen into the plan; stored and resumed decks
+    keep their plan. Internal knob, listed in ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    value = (get_setting_env("SVG_IN_GENERATION_REVIEW", settings) or "").strip().lower()
+    return "always" if value == "always" else "opt_in"
+
+
+def get_svg_stage_model_tiers_env(settings: RuntimeSettings | None = None) -> str | None:
+    """Per-stage Codex model tiers for fresh SVG admissions (``SVG_STAGE_MODEL_TIERS``): ``off``
+    (default), a profile (``luna``, ``terra``) or ``stage=model[@effort],...`` over outline,
+    content_brief, illustrate, header and vqa (``utils/stage_model_tiers.py``). The raw value is
+    returned; fresh admissions parse it and freeze the resolved map into the deck snapshot. Internal
+    knob, listed in ``tests/support/internal_env_names.py``.
+    """
+    from utils.get_env import get_setting_env
+
+    return get_setting_env("SVG_STAGE_MODEL_TIERS", settings)
+
+
 def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     """Server-drawn native charts for fresh SVG admissions (``SVG_SERVER_CHARTS``): ``on`` (also when
     unset: the default since 2026-11-09, owner decision after the paid measurement in
@@ -359,6 +411,18 @@ def get_svg_server_charts_env(settings: RuntimeSettings | None = None) -> bool:
     from utils.get_env import get_setting_env
     value = (get_setting_env("SVG_SERVER_CHARTS", settings) or "").strip().lower()
     return value in {"", "on", "true", "1"}
+
+
+def get_svg_author_figure_advice_env(settings: RuntimeSettings | None = None) -> bool:
+    """Give fresh SVG admissions the deck plan's figure advice (``SVG_AUTHOR_FIGURE_ADVICE``); default off.
+
+    ``on`` makes admission pin ``drivers/svg/figure_advice.REVISION``: each figure page's author
+    request then carries the planned figure, takeaway and emphasis as advice. Admission freezes
+    the policy into the style snapshot; existing decks never consult this process setting.
+    """
+    from utils.get_env import get_setting_env
+    value = (get_setting_env("SVG_AUTHOR_FIGURE_ADVICE", settings) or "").strip().lower()
+    return value == "on"
 
 
 def get_svg_template_pictures_env(settings: RuntimeSettings | None = None) -> bool:

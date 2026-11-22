@@ -96,7 +96,8 @@ def _snapshot(plan):
 
 
 @pytest.mark.parametrize("count", [1, 5, 35])
-def test_a_fresh_admission_seals_v8_and_v8_is_v7_plus_the_wire_projection(count):
+def test_a_fresh_admission_seals_v8_and_v8_is_v7_plus_the_wire_projection(monkeypatch, count):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     plan = profiles.seal_new_quality_recovery_plan(SimpleNamespace(), count)
     assert plan["schema"] == "svg-quality-recovery-plan/v8"
     assert plan["global_wire_projection"] == profiles.GLOBAL_WIRE_PROJECTION == GLOBAL_SOURCE_PROJECTION_REVISION

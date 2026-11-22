@@ -23,8 +23,20 @@ template's body wrapper (``svg-system-template-body``) holds the author's body
 and is not furniture. Native table cells keep their own geometry verifier (``render.native_table_line_pitch_hint``),
 so only their type size is read here.
 
+Which text belongs to a native object is decided in one place
+(``native_membership``). Revision 1 read it from the id prefix alone
+(``native-table*``, ``native-chart*``). A framed template's author names its
+native groups ``body-native-*`` (``svg_templates.generation``), so on template
+pages revision 1 judged declared table cells against their own cell rects: of
+the 170 tight-inset records of 2026-11-07..21 whose measured page is stored, 137
+were such cells (replayed from the stored measurement). Revision 2
+reads the page's native declarations (``native_declarations.PAYLOAD_KEY``) when
+their record binds the measured page, and falls back to the id prefixes of both
+namings only when it does not.
+
 A deck freezes this check at admission (``SNAPSHOT_KEY``); a stored or resumed
-deck admitted before it keeps the verdicts it was measured with.
+deck admitted before it keeps the verdicts it was measured with: a deck pinned
+to revision 1 keeps the prefix rule, a fresh admission pins revision 2.
 """
 from __future__ import annotations
 
@@ -39,7 +51,12 @@ from services.svg_templates.frame_composition import BODY_ID as TEMPLATE_BODY_ID
 from services.svg_text_overlap import INK, comparison_fragments
 
 SNAPSHOT_KEY = "text_layout_integrity"
-REVISION = "svg-text-layout-integrity/v1"
+#: Native objects recognised by id prefix alone (decks admitted 2026-11-14..21).
+REVISION_V1 = "svg-text-layout-integrity/v1"
+#: Native objects recognised by the page's bound declarations (fresh admissions).
+REVISION_V2 = "svg-text-layout-integrity/v2"
+REVISION = REVISION_V2
+REVISIONS = frozenset({REVISION_V1, REVISION_V2})
 
 CONTAINER_OVERFLOW_KIND = "text_container_overflow"
 CONTAINER_INSET_KIND = "text_container_inset_tight"
@@ -107,6 +124,11 @@ UNFINISHED_SUFFIXES = ("하고", "하며", "하여", "하거나", "하지만", "
 _FURNITURE_PREFIX = "svg-system-"
 _NATIVE_CHART_PREFIX = "native-chart"
 _NATIVE_TABLE_PREFIX = "native-table"
+#: The id prefixes the author rules give native groups: ``native-*`` on a free
+#: page, ``body-native-*`` inside a framed template's body. Revision 2 reads
+#: them only when the page has no declaration record bound to it.
+_FALLBACK_PREFIXES = {"chart": (_NATIVE_CHART_PREFIX, "body-native-chart"),
+                      "table": (_NATIVE_TABLE_PREFIX, "body-native-table")}
 _EXCERPT_CHARS = 60
 _WITNESS_LIMIT = 8
 _OTHER_QID_LIMIT = 4
@@ -125,7 +147,71 @@ REPAIR_INSTRUCTION = (
 
 def text_layout_policy(snapshot: object) -> bool:
     """Whether a deck was admitted with these checks (frozen at admission)."""
-    return isinstance(snapshot, Mapping) and snapshot.get(SNAPSHOT_KEY) == REVISION
+    return text_layout_revision(snapshot) is not None
+
+
+def text_layout_revision(snapshot: object) -> str | None:
+    """The revision of these checks a deck was admitted with, or ``None``."""
+    revision = snapshot.get(SNAPSHOT_KEY) if isinstance(snapshot, Mapping) else None
+    return revision if revision in REVISIONS else None
+
+
+class NativeMembership:
+    """Which native object, if any, an element belongs to, from its ancestor ids.
+
+    ``declared`` maps the ids of the page's declared native groups to their kind
+    (``"table"`` or ``"chart"``); when it is ``None`` the ids are matched against
+    ``prefixes`` (``{kind: (prefix, ...)}``) instead.
+    """
+
+    __slots__ = ("basis", "declared", "prefixes")
+
+    def __init__(self, *, declared: Mapping[str, str] | None = None,
+                 prefixes: Mapping[str, tuple[str, ...]] | None = None, basis: str):
+        self.declared = dict(declared) if declared is not None else None
+        self.prefixes = dict(prefixes or {})
+        self.basis = basis
+
+    def _is(self, ids: tuple[str, ...], kind: str) -> bool:
+        if self.declared is not None:
+            return any(self.declared.get(identifier) == kind for identifier in ids)
+        prefixes = self.prefixes.get(kind, ())
+        return bool(prefixes) and _excluded(ids, prefixes)
+
+    def chart(self, ids: tuple[str, ...]) -> bool:
+        return self._is(ids, "chart")
+
+    def table(self, ids: tuple[str, ...]) -> bool:
+        return self._is(ids, "table")
+
+
+#: Revision 1's rule, byte for byte: the free-page id prefixes only.
+V1_MEMBERSHIP = NativeMembership(prefixes={"chart": (_NATIVE_CHART_PREFIX,), "table": (_NATIVE_TABLE_PREFIX,)},
+                                 basis="v1_id_prefix")
+
+
+def native_membership(snapshot: object, payload: object = None, svg: str | None = None) -> NativeMembership:
+    """The one rule this check uses to tell native table and chart content from the author's text.
+
+    A deck pinned to revision 1 keeps its id-prefix rule. Revision 2 reads the
+    page's native declarations when their record binds ``svg`` (the measured
+    page): every declared group, whatever its id, is a native object and an
+    undeclared group is not. Without a bound record (no declaration on the page,
+    a stale record, or no payload) it falls back to the id prefixes of both the
+    free-page and the framed-template namings.
+    """
+    if text_layout_revision(snapshot) != REVISION_V2:
+        return V1_MEMBERSHIP
+    if isinstance(payload, Mapping) and isinstance(svg, str):
+        from services.generation_core.drivers.svg.native_declarations import bound_declarations
+
+        record, current = bound_declarations(payload, svg)
+        if record is not None and current:
+            declared = {str(item["id"]): str(item.get("kind")) for item in record.get("objects") or ()
+                        if isinstance(item, Mapping) and isinstance(item.get("id"), str) and item["id"]
+                        and item.get("kind") in ("table", "chart")}
+            return NativeMembership(declared=declared, basis="declarations")
+    return NativeMembership(prefixes=_FALLBACK_PREFIXES, basis="id_prefix_fallback")
 
 
 def _number(value) -> bool:
@@ -228,8 +314,14 @@ def _round(value: float) -> float:
     return round(value, 1)
 
 
-def _measured_items(svg: str, metrics: Mapping) -> tuple[list[dict], list[dict]]:
-    """``(texts, containers)`` of the author's body, each joined to its SVG node."""
+def _measured_items(svg: str, metrics: Mapping,
+                    membership: NativeMembership = V1_MEMBERSHIP) -> tuple[list[dict], list[dict]]:
+    """``(texts, containers)`` of the author's body, each joined to its SVG node.
+
+    ``membership`` (``native_membership``) decides which elements belong to a
+    native chart (skipped) or table (text read for its type size only, rects
+    never a container).
+    """
     nodes = _nodes(svg)
     texts, containers = [], []
     for item in metrics.get("elements") or []:
@@ -240,7 +332,7 @@ def _measured_items(svg: str, metrics: Mapping) -> tuple[list[dict], list[dict]]
         if order >= len(nodes):
             continue
         node, ids, paint = nodes[order]
-        if (_excluded(ids, (_FURNITURE_PREFIX, _NATIVE_CHART_PREFIX)) or item.get("css_visible") is False
+        if (_excluded(ids, (_FURNITURE_PREFIX,)) or membership.chart(ids) or item.get("css_visible") is False
                 or not _number(item.get("effective_opacity", 1)) or item.get("effective_opacity", 1) <= 0):
             continue
         if item.get("has_owned_text"):
@@ -249,12 +341,12 @@ def _measured_items(svg: str, metrics: Mapping) -> tuple[list[dict], list[dict]]
             if ink is not None and text.strip():
                 texts.append({"qid": qid, "order": order, "ink": ink[0], "fragments": ink[1],
                               "vertical_ink": ink[2], "text": text, "font_px": item.get("font_size"),
-                              "native_table": _excluded(ids, (_NATIVE_TABLE_PREFIX,))})
+                              "native_table": membership.table(ids)})
         elif item.get("tag") == "rect" and node.tag.rsplit("}", 1)[-1] == "rect":
             box = _box(item.get("bbox"))
             rotation = item.get("rotation_degrees")
             if (box is not None and _painted(paint) and rotation in (0, None)
-                    and not _excluded(ids, (_NATIVE_TABLE_PREFIX,))):
+                    and not membership.table(ids)):
                 containers.append({"qid": qid, "order": order, "box": box})
     return texts, containers
 
@@ -396,23 +488,29 @@ def fragment_failures(texts: list[dict]) -> list[dict]:
 
 
 def text_layout_failures(svg: str, metrics: Mapping, *, width: float, height: float,
-                         readability_policy: object = None) -> list[dict]:
+                         readability_policy: object = None,
+                         membership: NativeMembership = V1_MEMBERSHIP) -> list[dict]:
     """Every text-layout failure this page's measurement shows."""
-    texts, containers = _measured_items(svg, metrics)
+    texts, containers = _measured_items(svg, metrics, membership)
     return (container_failures(texts, containers, width=width, height=height)
             + font_floor_failures(texts, floor_px=presentation_font_floor_px(readability_policy))
             + fragment_failures(texts))
 
 
 def apply_text_layout_quality(quality: dict, svg: str, *, width: float, height: float,
-                              readability_policy: object = None) -> None:
-    """Record this page's text-layout failures in ``quality`` (layout failures: the page keeps its words)."""
+                              readability_policy: object = None,
+                              membership: NativeMembership = V1_MEMBERSHIP) -> None:
+    """Record this page's text-layout failures in ``quality`` (layout failures: the page keeps its words).
+
+    ``membership`` is ``native_membership(snapshot, payload, svg)`` for the
+    deck's pinned revision; the default is revision 1's rule.
+    """
     metrics = quality.get("browser_metrics")
     if not isinstance(metrics, Mapping) or quality.get("measurement_complete") is not True:
         return
     try:
         failures = text_layout_failures(svg, metrics, width=width, height=height,
-                                        readability_policy=readability_policy)
+                                        readability_policy=readability_policy, membership=membership)
     except ET.ParseError:
         return
     if not failures:
@@ -444,7 +542,9 @@ def text_layout_repair_hint(quality: Mapping) -> str | None:
 
 
 __all__ = [
-    "CONTAINER_INSET_KIND", "CONTAINER_OVERFLOW_KIND", "FAILURE_KINDS", "PRESENTATION_FONT_KIND", "REVISION",
-    "SNAPSHOT_KEY", "UNFINISHED_FRAGMENT_KIND", "apply_text_layout_quality", "presentation_font_floor_px",
-    "text_layout_failures", "text_layout_policy", "text_layout_repair_hint", "unfinished_ending",
+    "CONTAINER_INSET_KIND", "CONTAINER_OVERFLOW_KIND", "FAILURE_KINDS", "NativeMembership", "PRESENTATION_FONT_KIND",
+    "REVISION", "REVISIONS", "REVISION_V1", "REVISION_V2", "SNAPSHOT_KEY", "UNFINISHED_FRAGMENT_KIND",
+    "V1_MEMBERSHIP", "apply_text_layout_quality", "native_membership", "presentation_font_floor_px",
+    "text_layout_failures", "text_layout_policy", "text_layout_repair_hint", "text_layout_revision",
+    "unfinished_ending",
 ]

@@ -125,7 +125,7 @@ def ledger(monkeypatch):
 
 
 def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, expect_outline_failure=False,
-                    authored_outline=None):
+                    authored_outline=None, async_status=None):
     monkeypatch.setenv("AUTHORED_CONTENT_BRIEF_ENABLED", "false")
     streams = iter(page_counts)
 
@@ -162,6 +162,15 @@ def _run_generation(monkeypatch, fake_async_session, ledger, page_counts, *, exp
         "services.svg_presentation_service.generate_svg_presentation",
         side_effect=stop_after_outline,
     ):
+        if async_status is not None:
+            # The durable route stores the failure on the task status instead
+            # of raising it; the operation handler reads it from there.
+            asyncio.run(pipeline.generate_presentation_handler(
+                request=request, presentation_id=uuid.uuid4(), async_status=async_status,
+                generation_job=generation_job, sql_session=fake_async_session,
+            ))
+            assert "pages" not in seen
+            return async_status, operation_id
         # The handler wraps the stop into its error envelope; reaching the
         # authoring step with the outline is what this test needs.
         with pytest.raises(HTTPException) as stopped:
@@ -237,6 +246,50 @@ def test_a_provider_error_that_is_not_a_parse_failure_is_not_retried_here(
 
     _run_generation(monkeypatch, fake_async_session, ledger,
                     [LLMError(500, "upstream down"), 10], expect_outline_failure=True)
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary"]
+
+
+def _credit_exhausted_error():
+    """Live 2026-11-20 17:27: OpenAI answered the outline with a 429 whose code was credit exhaustion."""
+    import httpx
+    import openai
+    from llmai.shared.errors import normalize_llm_error
+
+    cause = openai.RateLimitError(
+        "private provider message",
+        response=httpx.Response(429, request=httpx.Request("POST", "https://provider.invalid")),
+        body={"message": "private provider message", "code": "credit_balance_exhausted"},
+    )
+    return normalize_llm_error(cause, provider="openai")
+
+
+@pytest.mark.parametrize(("error", "code", "retryable"), [
+    (_credit_exhausted_error(), "provider_quota_exhausted", False),
+    (None, "provider_circuit_open", True),
+])
+def test_a_typed_outline_provider_failure_is_stored_with_its_code_and_decision(
+    monkeypatch, fake_async_session, ledger, error, code, retryable,
+):
+    """The outline helper wraps provider errors into ``HTTPException``; the stored status error must
+    still say what happened and whether another operation attempt can help, not ``http_error_500``."""
+    from services.generation_failure_class import classify_generation_failure
+    from services.presentation_generation_attempt_timing import _safe_failure
+    from services.provider_runtime_primitives import CircuitOpenError
+
+    if error is None:
+        error = CircuitOpenError("provider_circuit_open")
+    status = SimpleNamespace(status="pending", message=None, updated_at=None, error=None)
+    stored, _ = _run_generation(monkeypatch, fake_async_session, ledger, [error, 10],
+                                async_status=status)
+
+    assert stored.status == "error"
+    assert stored.error["code"] == code
+    assert stored.error["retryable"] is retryable
+    assert _safe_failure(json.loads(json.dumps(stored.error))) == (code, retryable)
+    assert "private" not in json.dumps(stored.error)
+    assert classify_generation_failure(code) != "service_interrupted"
+    # The outline stage asked once: a provider failure is not a parse failure.
     assert [row["logical_call_key"] for row in ledger.reservations
             if row["stage"] == "outline"] == ["stream.primary"]
 
@@ -575,11 +628,17 @@ def test_an_outline_of_copied_pages_is_recognised(shape):
 
 @pytest.mark.parametrize("shape", sorted(LEGITIMATE_SHAPES))
 def test_a_legitimate_outline_is_not_judged_a_copy(shape):
-    from utils.outline_utils import outline_collapse, repeated_outline_pages
+    from utils.outline_utils import OUTLINE_PAGES_ADDRESSED_TO_REQUESTER, outline_collapse, repeated_outline_pages
 
     pages = LEGITIMATE_SHAPES[shape]
     assert repeated_outline_pages(_outline_model(pages)) == []
-    assert outline_collapse(_outline_model(pages), None, len(pages)) is None
+    collapse = outline_collapse(_outline_model(pages), None, len(pages))
+    if shape == "single_page":
+        # One page cannot be a copy, but a lone question about the count is still addressed to the
+        # requester (2026-11-21, ``requester_addressed_pages``).
+        assert collapse.detail == OUTLINE_PAGES_ADDRESSED_TO_REQUESTER
+    else:
+        assert collapse is None
 
 
 def test_empty_pages_are_named_before_repeated_ones():
@@ -662,3 +721,203 @@ def test_a_resumed_outline_is_never_judged_again(monkeypatch, fake_async_session
 
     assert seen["pages"] == 10
     assert [row for row in ledger.reservations if row["stage"] == "outline"] == []
+
+
+# --- pages addressed to the requester, all different (2026-11-21) -------------------------------
+#
+# The same request also produced outlines whose pages all differ but talk to the requester: a
+# question on the cover, then promises, requests and remarks about the request. The Korean pages
+# below are verbatim from stored outlines 4be66435 and 5dbfe56b.
+
+_ADDRESSED_KO = [
+    "## 슬라이드 수 확인\n원문은 총 10개 장이므로, 각 장을 합치거나 쪼개지 않고 한 슬라이드에 담으면 표지 포함 11장이"
+    " 필요합니다. 요청하신 9장과 충돌합니다.\n\n표지 포함 11장으로 진행할까요? 9장을 유지해야 한다면 본문에 포함할"
+    " 8개 장을 지정해 주세요.",
+    "## 작성 대기\n슬라이드 수와 장 구성에 대한 확인 후 원문의 표, 단계, 조직, 일정, 수치를 해당 장의 슬라이드 안에"
+    " 모두 보존하여 작성하겠습니다.",
+    "## 구성 기준 확인\n각 장을 한 슬라이드로 구성한다는 지시와 총 9장이라는 지시를 동시에 충족할 수 없어, 임의로 장을"
+    " 제외하거나 합치지 않겠습니다.",
+    "## 선택 가능한 구성\n표지와 본문 10개 장을 모두 포함하면 총 11장이며, 표지 포함 9장을 유지하면 본문은 8개 장만"
+    " 포함할 수 있습니다.",
+    "## 원문 보존 범위\n구성이 확정되면 원문의 숫자와 날짜를 바꾸지 않고, 각 장의 사실을 해당 슬라이드 한 장 안에"
+    " 담겠습니다.",
+    "## 표지 포함 여부\n요청에 따라 표지는 포함하되, 발표자와 발표일은 원문에 지정되지 않았으므로 임의로 추가하지"
+    " 않겠습니다.",
+    "## 대안 구성\n9장을 유지해야 한다면 제외할 본문 2개 장을 지정해 주세요. 나머지 8개 장과 표지 1장으로"
+    " 구성하겠습니다.",
+    "## 확인 요청\n표지 포함 11장으로 전체 내용을 작성할지, 표지 포함 9장으로 작성하되 본문 2개 장을 제외할지 알려"
+    " 주세요.",
+    "## 다음 단계\n11장 진행을 승인하거나 제외할 2개 장을 지정해 주시면, 확정된 구성에 맞춰 제안서 슬라이드 내용을"
+    " 작성하겠습니다.",
+]
+_ADDRESSED_EN = [
+    "## Slide count\nThe source has 10 chapters, so one chapter per slide needs 11 slides with the cover,"
+    " which conflicts with the 9 slides you requested. Shall I write 11 slides?",
+    "## Waiting for your decision\nThe chapter slides will be written once you confirm the slide count.",
+    "## Options\n- 11 slides with every chapter\n- 9 slides without two chapters of your choice",
+    "## Next step\nPlease confirm which option you prefer and I will draft the slides.",
+]
+_BUSINESS_KO = [
+    "## 한누리시 통합정보시스템 운영·유지관리 사업 제안서\n- 2027년 1월부터 24개월 동안 통합정보시스템을 운영한다.",
+    "## 결과 확인 절차\n- 월간 점검 결과는 품질 책임자가 확인한 뒤 발주기관에 보고한다.\n- 고객 문의는 확인 후"
+    " 3일 안에 회신한다.",
+    "## 왜 지금 전환해야 할까요?\n- 현행 시스템은 연 14건의 장애가 발생하고 복구에 평균 5.5시간이 걸린다.",
+    "## 산출물 계획\n- 요구사항 확정 후 상세설계서를 작성하겠습니다.\n- 발주기관이 요청하신 월간 보고서는 매월 5일까지"
+    " 제출한다.",
+    "## 민원 신청 안내\n- 신청서를 작성한 뒤 구비 서류를 확인해 주세요.\n- 접수 결과는 문자로 알린다.",
+    "## 투입 인력\n- 총 24명이 참여하며 22명은 전 기간 상주한다.",
+]
+_BUSINESS_EN = [
+    "## Quarterly review\n- Revenue grew 12% to 4.1 million.",
+    "## Why change now?\n- Outages rose from 9 to 14 a year.",
+    "## Verification\n- Each result is confirmed by the quality lead before release.",
+    "## Deliverables\n- As requested in the tender, monthly reports are filed by the 5th.",
+    "## Questions?\n- Please let us know your feedback after the session.",
+]
+
+ADDRESSED_SHAPES = {
+    "korean_pages_all_talk_to_the_requester": _ADDRESSED_KO,
+    "english_pages_all_talk_to_the_requester": _ADDRESSED_EN,
+    # The cover asks; the other pages are real content and would have been published under it.
+    "question_on_the_cover_then_content": [_ADDRESSED_KO[0]] + _BUSINESS_KO,
+    "english_question_on_the_cover_then_content": [_ADDRESSED_EN[0]] + _BUSINESS_EN,
+    # No question at all, but most pages withhold their content for the requester.
+    "deferred_pages_without_a_question": [
+        _ADDRESSED_KO[1], "## 원문 보존\n구성이 확정되면 각 장의 사실을 해당 슬라이드에 반영하겠습니다.",
+        _BUSINESS_KO[0], "## 작성 보류\n- 범위 확정 후 작성", _BUSINESS_KO[5]],
+}
+NOT_ADDRESSED_SHAPES = {
+    # "확인", "할까요?", "요청하신", "작성하겠습니다" and "확인해 주세요" each occur here, never as a question
+    # to the requester about the request.
+    "korean_business_pages": _BUSINESS_KO,
+    "english_business_pages": _BUSINESS_EN,
+    # A plan page with two classes (deferred writing and a promise) but no question, in a deck where
+    # few pages carry a marker.
+    "one_plan_page_among_content": _BUSINESS_KO + [_BUSINESS_KO[3].replace("발주기관이 요청하신 ", "")],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(ADDRESSED_SHAPES))
+def test_an_outline_written_to_the_requester_is_recognised(shape):
+    from utils.outline_utils import (
+        OUTLINE_PAGES_ADDRESSED_TO_REQUESTER, outline_collapse, repeated_outline_pages, requester_addressed_pages,
+    )
+
+    pages = ADDRESSED_SHAPES[shape]
+    outline = _outline_model(pages)
+    assert repeated_outline_pages(outline) == []  # every page differs: the copy rule misses these
+    assert requester_addressed_pages(outline)
+    collapse = outline_collapse(outline, "One chapter per slide.", len(pages))
+    assert collapse.detail == OUTLINE_PAGES_ADDRESSED_TO_REQUESTER
+    assert collapse.correction.startswith("One chapter per slide.\n\n")
+
+
+@pytest.mark.parametrize("shape", sorted(NOT_ADDRESSED_SHAPES))
+def test_business_text_with_the_same_words_is_not_judged_addressed(shape):
+    from utils.outline_utils import outline_collapse, requester_addressed_pages
+
+    pages = NOT_ADDRESSED_SHAPES[shape]
+    assert requester_addressed_pages(_outline_model(pages)) == []
+    assert outline_collapse(_outline_model(pages), None, len(pages)) is None
+
+
+@pytest.mark.parametrize(("content", "marks"), [
+    (_ADDRESSED_KO[0], {"ask", "requester", "deck"}),
+    (_ADDRESSED_KO[1], {"deferred", "deck"}),
+    (_ADDRESSED_EN[0], {"ask", "requester", "deck"}),
+    (_ADDRESSED_EN[1], {"deferred", "deck"}),
+    (_ADDRESSED_KO[2], set()),  # a remark about the instructions with none of the markers
+    (_BUSINESS_KO[3], {"deferred", "deck", "requester"}),  # a proposal's plan page: no question
+    ("## 결과 확인 절차\n- 점검 결과는 확인 후 보고한다.", set()),
+    ("## 왜 지금 전환해야 할까요?", {"ask"}),
+    ("## 민원 안내\n- 서류를 확인해 주세요.", {"ask"}),
+    ("## Verification\n- Each result is confirmed before release.", set()),
+    ("## Questions?\n- Please let us know.", {"ask"}),
+])
+def test_each_page_shows_only_the_marker_classes_its_text_carries(content, marks):
+    from utils.outline_utils import requester_page_markers
+
+    assert requester_page_markers(content) == marks
+
+
+def test_the_addressed_pages_note_names_them_and_settles_the_conflict():
+    from utils.outline_utils import outline_requester_addressed_correction
+
+    note = outline_requester_addressed_correction("Keep every date.", [0, 6, 8], 9)
+    assert note.startswith("Keep every date.\n\nThe previous outline wrote to the requester instead of the"
+                           " audience on slide(s) 1, 7, 9:")
+    assert ("The slide count is fixed at 9 and outranks any instruction about how sections map to slides:"
+            " merge sections or split one across slides to fit.") in note
+    assert "Settle any conflict between the instructions yourself, without mentioning it" in note
+    assert "slide count is fixed" not in outline_requester_addressed_correction(None, [0], None)
+
+
+def _addressed_outline() -> str:
+    return json.dumps({"slides": [{"content": page} for page in _ADDRESSED_KO + [_BUSINESS_KO[5]]]})
+
+
+def test_an_outline_written_to_the_requester_is_asked_for_once_more_in_the_shared_retry_slot(
+    monkeypatch, fake_async_session, ledger,
+):
+    prompts = []
+    original = outlines_module.get_messages
+
+    def spying(*args, **kwargs):
+        messages = original(*args, **kwargs)
+        prompts.append(" ".join(str(getattr(message, "content", "")) for message in messages))
+        return messages
+
+    monkeypatch.setattr(outlines_module, "get_messages", spying)
+    seen, _ = _run_generation(monkeypatch, fake_async_session, ledger, [_addressed_outline(), 10])
+
+    assert seen["pages"] == 10
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+    # The pages with two marker classes are named; pages that only discuss the request are not.
+    assert "instead of the audience on slide(s) 1, 2, 7, 8, 9:" in prompts[1]
+    assert "The slide count is fixed at 10 and outranks" in prompts[1]
+    assert "instead of the audience on slide(s)" not in prompts[0]
+
+
+def test_a_second_outline_written_to_the_requester_fails_the_deck_at_the_outline(
+    monkeypatch, fake_async_session, ledger,
+):
+    failure, _ = _run_generation(
+        monkeypatch, fake_async_session, ledger,
+        [_addressed_outline(), _addressed_outline()], expect_outline_failure=True,
+    )
+
+    from utils.outline_utils import OUTLINE_PAGES_ADDRESSED_TO_REQUESTER
+
+    assert failure.status_code == 400
+    assert failure.detail == OUTLINE_PAGES_ADDRESSED_TO_REQUESTER
+    assert [row["logical_call_key"] for row in ledger.reservations
+            if row["stage"] == "outline"] == ["stream.primary", "stream.primary.outline-retry"]
+
+
+# --- absence statements are advisory (2026-11-21) -------------------------------------------------
+
+_ABSENCE_KO = [
+    "## 사업 개요\n- 2027년 3월 착수한다.",
+    "## 운영과 유지보수\n- 장애는 4개 등급으로 분류하며, 3등급과 4등급의 정의는 제안서에 명시되지 않았다.",
+    "## 성과 확인\n- 연간 장애 건수의 관측 기간은 원문에 제시되지 않아 판단할 수 없다.",
+    "## Schedule\n- The exact cut-over date is not specified in the proposal.",
+]
+
+
+def test_absence_statements_are_logged_and_never_fail_the_outline(caplog):
+    from utils.outline_utils import outline_absence_statement_pages, outline_collapse
+
+    outline = _outline_model(_ABSENCE_KO)
+    assert outline_absence_statement_pages(outline) == [1, 2, 3]
+    with caplog.at_level("WARNING", logger="utils.outline_utils"):
+        assert outline_collapse(outline, None, 4) is None
+    assert "outline advisory: 3 of 4 page(s) state that the source lacks something (pages 2, 3, 4)" in caplog.text
+
+
+def test_a_source_that_calls_something_undecided_is_not_an_absence_statement():
+    from utils.outline_utils import outline_absence_statement_pages
+
+    outline = _outline_model(["## 일정\n- 2단계 일정은 발주기관과 협의해 확정한다.",
+                              "## Rollout\n- Phase 2 dates are still to be agreed with the client."])
+    assert outline_absence_statement_pages(outline) == []

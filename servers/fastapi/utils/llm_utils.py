@@ -27,7 +27,11 @@ from utils.llm_content_extraction import (
     message_content_to_text,  # noqa: F401
     serialize_structured_content,  # noqa: F401
 )
-from utils.schema_utils import get_schema_validation_errors
+from utils.schema_utils import (
+    describe_schema_validation_errors,
+    get_schema_validation_errors,
+)
+from utils.stage_model_tiers import active_provider_stage
 from utils.structured_semantic_slots import (
     structured_semantic_slot,
     transient_attempt_slot,
@@ -67,6 +71,72 @@ TextChunkCallback = Callable[[str], Awaitable[None]]
 class _StructuredGenerationResult:
     content: Optional[dict]
     response: object | None
+    #: The provider reported the reply cut at the output-token limit
+    #: (``finish_reason == "length"`` on the bounded call's terminal outcome).
+    output_truncated: bool = False
+
+
+class StructuredOutputTruncatedError(HTTPException):
+    """A structured reply the provider cut at the output-token limit.
+
+    Resending the identical request would only be cut again at the same
+    limit, so the parse retry does not resend it: the attempt fails at once.
+    Still an ``HTTPException`` (400) so every caller's existing handling --
+    the content brief's optional fallback among them -- is unchanged.
+    """
+
+    code = "structured_output_truncated"
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=400,
+            detail=(
+                "structured_output_truncated: the LLM reply was cut at the "
+                "output-token limit before it formed valid JSON"
+            ),
+        )
+
+
+def _bounded_call_output_truncated(generate_call: Any) -> bool:
+    outcome = getattr(generate_call, "terminal_outcome", None)
+    return getattr(outcome, "output_truncated", False) is True
+
+
+def _log_truncated_reply(model: str, semantic_slot: str) -> None:
+    LOGGER.warning(
+        "Structured LLM reply cut at the output-token limit (model=%s, slot=%s); "
+        "not resending the same request",
+        model,
+        semantic_slot,
+    )
+
+
+def _log_structured_validation_failure(
+    resolution: str,
+    *,
+    described_errors: list[str],
+    semantic_slot: str,
+    validation_attempt: int,
+    max_validation_loops: int,
+) -> None:
+    """Log why a structured reply failed its schema, and what happens next.
+
+    Names the provider stage, the call's semantic slot and each error's path,
+    keyword and value shape (``describe_schema_validation_errors``); never text
+    the model wrote. Every resend with validation feedback logs this line, so a
+    paid schema retry always leaves its cause in the worker log.
+    """
+    LOGGER.warning(
+        "Structured reply failed schema validation (stage=%s, slot=%s, "
+        "validation_attempt=%s/%s): %s; errors (%s): %s",
+        active_provider_stage() or "-",
+        semantic_slot,
+        validation_attempt + 1,
+        max_validation_loops,
+        resolution,
+        len(described_errors),
+        " | ".join(described_errors),
+    )
 
 
 #: Kept under its historical private name for the helpers below.
@@ -136,8 +206,14 @@ async def _generate_structured_content(
     disconnect_checker: Optional[DisconnectChecker],
     text_chunk_callback: Optional[TextChunkCallback] = None,
     call_timeout_seconds: Optional[float] = None,
+    on_call: Optional[Callable[[Any], None]] = None,
     **kwargs: Any,
 ) -> _StructuredGenerationResult:
+    """One structured provider request.
+
+    ``on_call`` receives each bounded provider call before it runs, so a
+    caller can still read its terminal outcome when the request raises.
+    """
     generate_call = provider_generate_call(
         client,
         provider_id=_provider_receipt_identity(),
@@ -146,18 +222,29 @@ async def _generate_structured_content(
         timeout_seconds=call_timeout_seconds,
     )
     if disconnect_checker is None and text_chunk_callback is None:
+        if on_call is not None:
+            on_call(generate_call)
         response = await _await_provider_call(generate_call)
         return _StructuredGenerationResult(
             content=extract_structured_content(response.content),
             response=response,
+            output_truncated=_bounded_call_output_truncated(generate_call),
         )
 
     completion_content: Any = None
     completion: object | None = None
     streamed_text: list[str] = []
+    stream_calls: list[Any] = []
+
+    def remember_stream_call(call: Any) -> None:
+        stream_calls.append(call)
+        if on_call is not None:
+            on_call(call)
+
     async for event in _stream_generate_events_unadmitted(
         client,
         disconnect_checker=disconnect_checker,
+        on_call=remember_stream_call,
         **{**kwargs, "stream": True},
     ):
         if isinstance(event, ResponseStreamCompletionChunk):
@@ -170,16 +257,20 @@ async def _generate_structured_content(
                 if text_chunk_callback is not None:
                     await text_chunk_callback(chunk)
 
+    output_truncated = any(_bounded_call_output_truncated(call) for call in stream_calls)
     content = extract_structured_content(completion_content)
     if content is not None:
         if text_chunk_callback is not None and not streamed_text:
             serialized = serialize_structured_content(completion_content)
             if serialized:
                 await text_chunk_callback(serialized)
-        return _StructuredGenerationResult(content=content, response=completion)
+        return _StructuredGenerationResult(
+            content=content, response=completion, output_truncated=output_truncated
+        )
     return _StructuredGenerationResult(
         content=extract_structured_content("".join(streamed_text)),
         response=completion,
+        output_truncated=output_truncated,
     )
 
 
@@ -203,9 +294,15 @@ async def _generate_structured_content_with_transient_retries(
     semantic_slot: str,
     call_budget: _StructuredProviderCallBudget,
     call_timeout_seconds: Optional[float] = None,
+    fail_on_truncated_reply: bool = False,
     **kwargs: Any,
 ) -> Optional[dict]:
-    """Retry only transient provider failures, then expose a retryable 503."""
+    """Retry only transient provider failures, then expose a retryable 503.
+
+    With ``fail_on_truncated_reply`` an unparseable reply the provider cut at
+    the output-token limit raises :class:`StructuredOutputTruncatedError`
+    instead of returning ``None`` for the caller's parse retry.
+    """
     max_attempts = min(TRANSIENT_LLM_MAX_ATTEMPTS, call_budget.remaining)
     for attempt in range(1, max_attempts + 1):
         await _raise_if_client_disconnected(disconnect_checker)
@@ -217,6 +314,7 @@ async def _generate_structured_content_with_transient_retries(
         entered_provider_boundary = False
         outcome = "succeeded"
         result: _StructuredGenerationResult | None = None
+        bounded_calls: list[Any] = []
         try:
             try:
                 async with provider_call_admission(
@@ -233,6 +331,7 @@ async def _generate_structured_content_with_transient_retries(
                         client,
                         disconnect_checker=disconnect_checker,
                         call_timeout_seconds=call_timeout_seconds,
+                        on_call=bounded_calls.append,
                         **kwargs,
                     )
             except BaseException as call_error:
@@ -259,8 +358,28 @@ async def _generate_structured_content_with_transient_retries(
                     )
             if result is None:
                 raise RuntimeError("structured_provider_result_missing")
+            if (
+                fail_on_truncated_reply
+                and result.content is None
+                and getattr(result, "output_truncated", False) is True
+            ):
+                # The provider stopped at the output-token limit (here with no
+                # usable text, e.g. reasoning spent the budget). The parse
+                # retry would resend these same messages under the same limit
+                # and be cut again, so end the attempt here instead.
+                _log_truncated_reply(model, physical_semantic_slot)
+                raise StructuredOutputTruncatedError()
             return result.content
+        except StructuredOutputTruncatedError:
+            raise
         except Exception as error:
+            if fail_on_truncated_reply and any(
+                _bounded_call_output_truncated(call) for call in bounded_calls
+            ):
+                # llmai raises when it cannot JSON-decode the cut text; that
+                # surfaces as a synthetic 500 the transient retry would resend.
+                _log_truncated_reply(model, physical_semantic_slot)
+                raise StructuredOutputTruncatedError() from error
             status_code = _exception_status_code(error)
             is_transient = status_code in TRANSIENT_LLM_STATUS_CODES
             if not is_transient:
@@ -629,6 +748,9 @@ async def generate_structured_with_schema_retries(
                 semantic_slot=semantic_slot,
                 call_budget=call_budget,
                 call_timeout_seconds=call_timeout_seconds,
+                # A reply cut at the output-token limit is not resent as is:
+                # the same messages under the same limit would be cut again.
+                fail_on_truncated_reply=True,
                 text_chunk_callback=(
                     text_chunk_callback
                     if validation_attempt == 0 and parse_attempt == 0
@@ -663,7 +785,14 @@ async def generate_structured_with_schema_retries(
         if not validation_errors:
             return content
 
-        formatted_validation_errors = " | ".join(validation_errors)
+        failure_context = {
+            "semantic_slot": semantic_slot,
+            "validation_attempt": validation_attempt,
+            "max_validation_loops": max_validation_loops,
+        }
+        described_errors = describe_schema_validation_errors(
+            json_schema, content, strict=strict
+        )
         compacted = compact_to_schema(content, json_schema, json_schema)
         remaining_after_compaction = get_schema_validation_errors(
             json_schema,
@@ -671,9 +800,10 @@ async def generate_structured_with_schema_retries(
             strict=strict,
         )
         if not remaining_after_compaction:
-            LOGGER.warning(
-                "Validation errors fixed by field-level semantic compaction: %s",
-                formatted_validation_errors,
+            _log_structured_validation_failure(
+                "fixed by field-level compaction",
+                described_errors=described_errors,
+                **failure_context,
             )
             return compacted
 
@@ -684,24 +814,26 @@ async def generate_structured_with_schema_retries(
             # Last resort: clamp over-length strings / over-count arrays to the schema
             # so the response is valid (trimmed) rather than crashing the caller.
             clamped = clamp_to_schema(compacted, json_schema, json_schema)
-            remaining = get_schema_validation_errors(json_schema, clamped, strict=strict)
-            if remaining:
-                LOGGER.warning(
-                    "Validation errors remain after final schema clamp: %s",
-                    " | ".join(remaining),
+            if get_schema_validation_errors(json_schema, clamped, strict=strict):
+                _log_structured_validation_failure(
+                    "accepted; errors remain after final clamp",
+                    described_errors=describe_schema_validation_errors(
+                        json_schema, clamped, strict=strict
+                    ),
+                    **failure_context,
                 )
             else:
-                LOGGER.warning(
-                    "Validation errors fixed by final schema clamp: %s",
-                    formatted_validation_errors,
+                _log_structured_validation_failure(
+                    "fixed by final schema clamp",
+                    described_errors=described_errors,
+                    **failure_context,
                 )
             return clamped
 
-        LOGGER.warning(
-            "Validation error, attempting fix %s/%s: %s",
-            validation_attempt + 1,
-            max_validation_loops - 1,
-            formatted_validation_errors,
+        _log_structured_validation_failure(
+            "resending with validation feedback",
+            described_errors=described_errors,
+            **failure_context,
         )
         working_messages.append(
             structured_validation_feedback_user_message(content, validation_errors)
@@ -715,6 +847,7 @@ async def _stream_generate_events_unadmitted(
     *,
     disconnect_checker: Optional[DisconnectChecker] = None,
     inactivity_timeout_seconds: Optional[float] = None,
+    on_call: Optional[Callable[[Any], None]] = None,
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
     generate_call = provider_generate_call(
@@ -723,6 +856,9 @@ async def _stream_generate_events_unadmitted(
         kwargs=kwargs,
         idempotency_key=current_provider_idempotency_key(),
     )
+    if on_call is not None:
+        # Hands the bounded call to a caller that reads its terminal outcome.
+        on_call(generate_call)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Any] = asyncio.Queue()
     sentinel = object()

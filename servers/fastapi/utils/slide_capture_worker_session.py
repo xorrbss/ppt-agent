@@ -35,6 +35,7 @@ from utils.renderer_frame_codec import (
 from utils.renderer_isolation import MAX_RESPONSE_BYTES
 from utils.renderer_worker_policy import build_worker_environment, worker_command
 from utils.renderer_worker_response import (
+    RendererIntegrityError,
     RendererIsolationError,
     assert_response_identity,
     decode_worker_response,
@@ -178,10 +179,10 @@ class RendererWorkerSession:
         try:
             png, metrics = decode_worker_response(payload, allow_ordinal=True)
             if response_ordinal(payload) != expected_ordinal:
-                raise RendererIsolationError("authored renderer response ordinal mismatch")
+                raise RendererIntegrityError("authored renderer response ordinal mismatch")
             assert_response_identity(payload, html)
             if admitted.source_digest != source_digest_for(html):
-                raise RendererIsolationError("authored renderer response identity mismatch")
+                raise RendererIntegrityError("authored renderer response identity mismatch")
         except BaseException:
             await self.close()
             raise

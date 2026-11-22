@@ -62,6 +62,47 @@ OUTLINE_RETRY_SLOT_SUFFIX = ".outline-retry"
 OUTLINE_MALFORMED_JSON_DETAIL = "outline_provider_json_malformed"
 
 
+#: How the grounding rule above it is applied (2026-11-21). "Do not go beyond the source" reached
+#: slides as an analyst's remark about the source: "... 제안서에 명시되지 않았다" or "판단할 수 없다" on
+#: 9 of 10 pages of one deck, and on half or more of the pages of 23 of 659 stored outlines. The
+#: rule is for the writer, so an unsupported item is left out instead of reported missing; what the
+#: source itself says is undecided stays, as the writing policy's uncertainty rule requires.
+_SILENT_GROUNDING_RULE = (
+    "Apply these grounding rules silently: when the material does not support an item (a figure, date, "
+    "definition, method or responsibility), leave that item out. Never write on a slide that something "
+    "is not stated, not given or cannot be determined, unless the source itself says it is undecided.\n"
+)
+
+#: Who a slide speaks to (2026-11-21). An outline call cannot ask anything: with instructions that
+#: conflicted with the slide count, 34 stored outlines of one request were questions, promises of
+#: later writing ("확인 후 ... 작성하겠습니다") and remarks about the request instead of slides, and
+#: they were published. ``utils.outline_utils.requester_addressed_pages`` checks the answer.
+#: Not revisioned, like the fixed slide-count line of :func:`get_user_prompt`: an admitted deck
+#: pins its outline after this call and never sends the outline prompt again.
+_AUDIENCE_ONLY_RULE = (
+    "Every slide speaks to the presentation's audience, never to the person who requested it: never "
+    "write a question or request to the requester, a request for confirmation, a promise of what will be "
+    "written later, or a remark about the request, the instructions, the source documents, the scope or "
+    "the slide count. When instructions conflict, settle the conflict yourself and write the slides.\n"
+)
+
+#: What slide content is made of (2026-11-21). Asked for "흐름도와 표로", the outline writer put fenced
+#: Mermaid flowcharts on 8 pages of 3 of 15 benchmark decks whose input had none, and the slide
+#: author copied the edge list onto 6 of those slides as text and table cells (``D -->``,
+#: ``E["승인"]``). The author draws a flow from words, so the outline says the flow in words.
+#: ``utils.outline_diagrams`` rewrites a diagram block that still arrives; a code excerpt is kept
+#: there, which is why the rule allows code the source itself presents. Not revisioned, like the
+#: rules above: an admitted deck pins its outline and never sends this prompt again.
+_PLAIN_CONTENT_RULE = (
+    "Slide content is prose, bullet lists and Markdown tables written for the audience. Never write "
+    "code, markup or diagram-language source (Mermaid, PlantUML, Graphviz DOT, HTML, JSON or similar), "
+    "fenced or not; quote code only when the source itself presents that code as its subject. When a "
+    "flow chart, process or diagram is asked for, describe it in words as numbered steps in order, and "
+    "name every branch or return with its condition (for example: if the check fails, return to step "
+    "2); the slide designer draws it from that text.\n"
+)
+
+
 def is_malformed_provider_json(error: BaseException) -> bool:
     """True when ``error`` or anything it was raised from is a JSON parse failure."""
     seen: set[int] = set()
@@ -228,10 +269,13 @@ def get_system_prompt(
         f"{toc_block}"
         f"{slide_outline_structure}\n"
         "Slide content must not contain any presentation branding/styling information.\n"
+        f"{_PLAIN_CONTENT_RULE}"
         "Title slide must only contain the title, an overview and, only when the user provided them, the presenter name, organisation and date.\n"
         "Only include URLs if they appear in the provided content/context.\n"
         "When source content/context is provided, ground your facts in it and do not contradict or go beyond it. "
         "When only a topic is given without source material, draw on your own well-established domain knowledge to add specific, accurate facts, figures, and examples — but never fabricate precise statistics, quotes, or sources you are not confident about.\n"
+        f"{_SILENT_GROUNDING_RULE}"
+        f"{_AUDIENCE_ONLY_RULE}"
         "Make sure data is consistent across all slides."
         "Use the web search tool when the user request requires current, factual, or external information.\n"
         "If the answer may be outdated or uncertain, prefer using the web search tool.\n"
@@ -311,13 +355,16 @@ def get_user_prompt(
     # count to use, and that question was published as every slide of the deck. An outline call
     # cannot ask the user anything, so the conflict is settled here. Not revisioned: an admitted
     # deck pins its outline after this call (``authored_outline``) and never sends it again, and
-    # the user prompt already carries today's date, so no deck depends on these bytes.
+    # the user prompt already carries today's date, so no deck depends on these bytes. The same
+    # day the line also names the other direction (fewer sections than slides) and splitting:
+    # whichever way the structure the instructions imply differs, the count wins, silently. That
+    # no slide may be a question or a remark to the requester is the system prompt's audience
+    # rule (``_AUDIENCE_ONLY_RULE``), which holds with or without a requested count.
     fixed_count_instruction = (
-        f"The number of slides is fixed at {n_slides}. If the instructions or the source call for a "
-        "different number (for example one slide per chapter with more chapters than slides), "
-        f"still return exactly {n_slides} slides of presentation content, combining or shortening "
-        "the least essential parts to fit. Never answer with a question, a request for "
-        "confirmation or a note about the slide count in place of slide content.\n"
+        f"The number of slides is fixed at {n_slides}. If the instructions or the source imply a "
+        "different structure (for example one slide per chapter with more or fewer chapters than "
+        f"slides), the slide count wins: still return exactly {n_slides} slides of presentation "
+        "content, merging sections or splitting one across slides to fit, without mentioning it.\n"
         if n_slides is not None
         else ""
     )
