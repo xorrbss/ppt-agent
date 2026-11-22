@@ -151,7 +151,7 @@ def test_invalid_cluster_limit_falls_back_to_existing_job_limit(monkeypatch):
     assert get_authored_cluster_job_concurrency_env() == 3
     monkeypatch.delenv("AUTHORED_CLUSTER_JOB_CONCURRENCY")
     monkeypatch.delenv("AUTHORED_JOB_CONCURRENCY")
-    assert get_authored_cluster_job_concurrency_env() == 1
+    assert get_authored_cluster_job_concurrency_env() == 2
 
 
 def test_capacity_wait_is_cancellable_before_an_attempt_is_claimed(monkeypatch):

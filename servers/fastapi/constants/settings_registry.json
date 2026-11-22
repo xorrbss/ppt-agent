@@ -902,7 +902,7 @@
     {
       "key": "AUTHORED_JOB_CONCURRENCY",
       "type": "integer",
-      "default": 1,
+      "default": 2,
       "secret": false,
       "targets": ["fastapi.runtime"],
       "group": "authored.throughput",
@@ -911,7 +911,7 @@
     {
       "key": "AUTHORED_CLUSTER_JOB_CONCURRENCY",
       "type": "integer",
-      "default": 1,
+      "default": 2,
       "secret": false,
       "targets": ["fastapi.runtime"],
       "group": "authored.throughput",

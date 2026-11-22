@@ -401,10 +401,29 @@ def test_fresh_admission_pins_the_correction_only_when_on(monkeypatch, on):
     if on:
         monkeypatch.setenv("SVG_INSET_LOCAL_FIX", "on")
     else:
-        monkeypatch.delenv("SVG_INSET_LOCAL_FIX", raising=False)
+        monkeypatch.setenv("SVG_INSET_LOCAL_FIX", "off")
     snapshot = pin_svg_style(GeneratePresentationRequest(content="deck", strategy="svg"))
     assert inset.inset_fix_policy(snapshot) is on
     assert (inset.SNAPSHOT_KEY in snapshot) is on
+
+
+@pytest.mark.parametrize("raw", [None, "", "bogus", "on"])
+def test_default_is_on_and_only_an_explicit_off_disables(monkeypatch, raw):
+    from utils.get_env_concurrency import get_svg_inset_local_fix_env
+
+    if raw is None:
+        monkeypatch.delenv("SVG_INSET_LOCAL_FIX", raising=False)
+    else:
+        monkeypatch.setenv("SVG_INSET_LOCAL_FIX", raw)
+    assert get_svg_inset_local_fix_env() is True
+
+
+@pytest.mark.parametrize("raw", ["off", "false", "0"])
+def test_explicit_off_disables(monkeypatch, raw):
+    from utils.get_env_concurrency import get_svg_inset_local_fix_env
+
+    monkeypatch.setenv("SVG_INSET_LOCAL_FIX", raw)
+    assert get_svg_inset_local_fix_env() is False
 
 
 def test_tight_card_is_corrected_in_the_real_renderer():

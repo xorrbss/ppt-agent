@@ -88,11 +88,11 @@ def test_global_active_is_clamped_by_the_knobs_when_no_profile_is_selected(
 
 
 def test_knob_defaults_and_a_wider_knob_never_raise_the_row(monkeypatch) -> None:
-    # Unset knobs fall back to their code defaults (1 job, 4 export slots).
+    # Unset knobs fall back to their code defaults (2 jobs, 4 export slots).
     policy = _policy(global_active_generation=4, global_active_export=8)
     assert _effective_runtime_quota_limits(
         policy, scope_type="global", operation_kind="generation"
-    ) == (1, 8)
+    ) == (2, 8)
     assert _effective_runtime_quota_limits(
         policy, scope_type="global", operation_kind="export"
     ) == (4, 8)

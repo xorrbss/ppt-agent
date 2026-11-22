@@ -2185,7 +2185,8 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
     new_contract_keys = ({"readability_policy", "common_header_design_plan", "native_requirements_revision",
                           "page_number_ink", "asset_projection_revision",
                           "server_chart_render", "server_chart_data_ref", "text_layout_integrity",
-                          "icon_use_policy", "native_table_paint_verdict", "svg_terminal_ladder"}
+                          "icon_use_policy", "native_table_paint_verdict", "svg_terminal_ladder",
+                          "inset_local_fix"}
                          if profile_id is None else set())
     if profile_id is None:
         # Server charts are on by default for fresh admissions (2026-11-09).
@@ -2200,6 +2201,8 @@ def test_authoring_profile_staging_preserves_legacy_and_frozen_new_identity(monk
         assert snapshot["icon_use_policy"] == "svg-icon-use/v1"
         assert snapshot["native_table_paint_verdict"] == "svg-native-table-paint/v1"
         assert snapshot["svg_terminal_ladder"] == "svg-terminal-ladder/v2"
+        # SVG_INSET_LOCAL_FIX defaults on (owner decision 2026-11-23).
+        assert snapshot["inset_local_fix"] == "svg-inset-local-fix/v1"
 
         assert validate_svg_readability_policy(snapshot["readability_policy"])["minimum_font_pt"] == 9
         assert validate_header_design_plan(snapshot["common_header_design_plan"])["schema"] == "svg-common-header-design-plan/v3"

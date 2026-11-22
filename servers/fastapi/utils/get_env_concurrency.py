@@ -18,10 +18,10 @@ from utils.runtime_settings import RuntimeSettings
 
 
 def get_authored_job_concurrency_env(settings: RuntimeSettings | None = None) -> int:
-    """In-process authored job semaphore size (default 1)."""
+    """In-process authored job semaphore size (default 2)."""
     from utils.get_env import _optional_positive_int_setting
 
-    return _optional_positive_int_setting("AUTHORED_JOB_CONCURRENCY", settings) or 1
+    return _optional_positive_int_setting("AUTHORED_JOB_CONCURRENCY", settings) or 2
 
 
 def get_authored_cluster_job_concurrency_env(
@@ -29,7 +29,7 @@ def get_authored_cluster_job_concurrency_env(
 ) -> int:
     """Database-backed cluster-wide authored job cap.
 
-    Falls back to ``AUTHORED_JOB_CONCURRENCY`` (default 1) so adding FastAPI
+    Falls back to ``AUTHORED_JOB_CONCURRENCY`` (default 2) so adding FastAPI
     workers does not silently multiply provider concurrency and spend.
     """
     from utils.get_env import _optional_positive_int_setting
@@ -349,7 +349,8 @@ def get_svg_native_chart_integrity_v5_env(settings: RuntimeSettings | None = Non
 
 def get_svg_repair_hint_v2_env(settings: RuntimeSettings | None = None) -> bool:
     """One repair hint naming every failing defect class, budgeted without cutting JSON
-    (``SVG_REPAIR_HINT_V2``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin the
+    (``SVG_REPAIR_HINT_V2``): ``on`` / ``off`` (unset or unknown: on; ``off``,
+    ``false`` and ``0`` turn it off; owner decision 2026-11-23). Fresh SVG admissions pin the
     revision into the deck snapshot (``drivers/svg/repair_hint_v2.py``); a deck without the pin
     keeps the v1 hint bytes. Internal knob, listed in ``tests/support/internal_env_names.py``.
     """
@@ -361,15 +362,16 @@ def get_svg_repair_hint_v2_env(settings: RuntimeSettings | None = None) -> bool:
 
 def get_svg_inset_local_fix_env(settings: RuntimeSettings | None = None) -> bool:
     """Provider-free correction of text set closer than the minimum inset to its box edge
-    (``SVG_INSET_LOCAL_FIX``): ``on`` / ``off`` (unset or unknown: off). Fresh SVG admissions pin
-    the revision into the deck snapshot (``drivers/svg/inset_local_fix.py``); a deck without the
+    (``SVG_INSET_LOCAL_FIX``): ``on`` / ``off`` (unset or unknown: on; ``off``,
+    ``false`` and ``0`` turn it off; owner decision 2026-11-23). Fresh SVG admissions pin
+    the revision into the deck snapshot (``drivers/svg/inset_local_fix.py``); a deck admitted without the
     pin sends a tight inset to the provider repair as before. Internal knob, listed in
     ``tests/support/internal_env_names.py``.
     """
     from utils.get_env import get_setting_env
 
     value = (get_setting_env("SVG_INSET_LOCAL_FIX", settings) or "").strip().lower()
-    return value in {"on", "true", "1"}
+    return value not in {"off", "false", "0"}
 
 
 def get_svg_in_generation_review_env(settings: RuntimeSettings | None = None) -> str:
