@@ -28,6 +28,11 @@ def test_svg_quality_status_public_projection_keeps_closed_states_and_no_source(
             "measured": {"status": "passed", "currentPages": [0, 1, True, -1]},
             "semanticCurrent": {"status": "partial", "currentPages": [0]},
             "designFindings": {"status": "flagged", "flaggedPages": [0]},
+            "deliveryPages": {
+                "missingBodyPlaceholders": {"pageCount": 1, "pageIndices": [0, True, -1], "source": "private"},
+                "unverifiedPages": {"pageCount": True, "pageIndices": [1]},
+                "raw": "private-answer",
+            },
             "totalPages": 2, "reviewedPages": [0], "advisoryOnly": True,
             "raw_response": "private-answer", "pageDigests": ["private-digest"],
         },
@@ -35,6 +40,8 @@ def test_svg_quality_status_public_projection_keeps_closed_states_and_no_source(
     assert result["source_format"] == "svg" and result["mode"] == "analyze_only"
     assert result["qualityStatus"]["measured"] == {"status": "passed", "currentPages": [0, 1]}
     assert result["qualityStatus"]["semanticCurrent"]["status"] == "partial"
+    assert result["qualityStatus"]["deliveryPages"] == {
+        "missingBodyPlaceholders": {"pageCount": 1, "pageIndices": [0]}}
     assert "private" not in str(result)
     assert sanitize_workspace_event_payload({"qualityStatus": {"artifact": {"status": []}}},
         operation_kind="quality.review") == {"qualityStatus": {}}
@@ -114,7 +121,7 @@ def test_legacy_svg_only_review_cannot_prove_current_png_or_unreviewed_subset():
     assert status["reviewedPages"] == [0]
 
 
-def test_incomplete_matching_measurement_is_never_reported_as_passed():
+def test_incomplete_matching_measurement_and_delivery_evidence_stay_unverified():
     from services.svg_export_visual_review import svg_quality_status
 
     slide = _review_slide()
@@ -122,6 +129,38 @@ def test_incomplete_matching_measurement_is_never_reported_as_passed():
     status = svg_quality_status([slide], None)
     assert status["measured"]["status"] == "unmeasured"
     assert status["measured"]["currentPages"] == []
+    assert status["deliveryPages"]["unverifiedPages"]["pageIndices"] == [0]
+
+    slides = [_review_slide(str(index)) for index in range(11)]
+    receipts = [item.content["svgReceipt"] for item in slides]
+    for index, outcome in ((1, "verbatim_flag_only"), (2, "verbatim_flag_only"),
+                           (3, "svg_fallback_page"), (4, "svg_failure_placeholder"),
+                           (5, "unknown_outcome"), (6, "svg_source_fallback_page"),
+                           (8, "svg_template_fallback_page"), (9, "svg_failure_placeholder")):
+        receipts[index]["terminal"] = {"remakeOutcome": outcome}
+        receipts[index]["quality"]["verified"] = False
+    for index in (1, 2):
+        receipts[index]["quality"].update(passed=False, failures=[{"kind": "text_overlap"}])
+    receipts[1]["source_preservation"] = {
+        "contract_version": "svg-source-preservation/v1",
+        "svg_digest": receipts[1]["quality"]["source_digest"], "rendering_verified": True,
+        "bindings": [{"kind": "text"}], "checks": dict.fromkeys(
+            ("source_ids_exact", "text_exact", "table_structure_exact", "image_occurrences_exact"), True)}
+    receipts[7]["quality"]["verified"] = False  # A review flag is not proof of source preservation.
+    slides[8].svg_content += "changed"  # Stale fallback cannot establish today's body.
+    receipts[9]["quality"]["measurement_complete"] = False
+    receipts[10]["terminal"] = {}  # A missing outcome does not identify a content-preserving rescue.
+    from services.workspace_quality_review_payload import sanitize_svg_quality_status
+    delivery = sanitize_svg_quality_status(svg_quality_status(slides, None))["deliveryPages"]
+    assert delivery == {
+        "cleanPages": {"pageCount": 1, "pageIndices": [0]},
+        "sourcePreservedWarnings": {"pageCount": 1, "pageIndices": [1]},
+        "layoutWarnings": {"pageCount": 1, "pageIndices": [2]},
+        "reviewWarnings": {"pageCount": 1, "pageIndices": [7]},
+        "fullContentFallbacks": {"pageCount": 1, "pageIndices": [3]},
+        "missingBodyPlaceholders": {"pageCount": 1, "pageIndices": [4]},
+        "unverifiedPages": {"pageCount": 5, "pageIndices": [5, 6, 8, 9, 10]},
+    }
 
 
 def test_svg_review_request_rejects_repair_mode_and_boolean_indices():
