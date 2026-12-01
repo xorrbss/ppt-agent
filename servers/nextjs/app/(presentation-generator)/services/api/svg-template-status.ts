@@ -2,6 +2,9 @@ import type { SvgTemplateDraft, SvgTemplateFontSubstitution, SvgTemplateFrame, S
 
 export function templateReason(value: string | null | undefined): string {
   const code = value ?? "";
+  if (code === "svg_template_header_format_invalid") return "헤더 표시 형식에는 지원되는 중괄호 항목을 넣고 줄바꿈·변환 지정은 제거해 주세요. 원본의 기호와 접두어는 유지하세요.";
+  if ((code.includes("header") && (code.includes("unsupported") || code.includes("transform"))) || (code.includes("group") && code.includes("transform")) || code === "svg_template_glyph_dynamic_text_unsupported") return "이 헤더의 효과나 그룹 변환 때문에 동적 텍스트를 보존할 수 없습니다. 원본 PPTX에서 효과를 제거하거나 그룹을 풀어 편집 가능한 텍스트로 만든 뒤 다시 분석해 주세요. 동적 텍스트는 그림으로 대체하여 등록할 수 없습니다.";
+  if (code === "svg_template_review_unsupported_fixed_element") return "선택한 원본 요소를 양식으로 보존할 수 없습니다. 원본의 효과·그룹 변환을 정리하거나 해당 요소를 제외한 뒤 다시 분석해 주세요. 동적 헤더는 편집 가능한 텍스트로 유지해야 합니다.";
   if (code === "svg_template_powerpoint_busy") return "서버의 PowerPoint가 사용 중입니다. 잠시 후 분석을 다시 확인해 주세요.";
   // Review-required states before approval: the person's next step, not a failure.
   if (code === "source_render_review_required") return "원본과 보존할 양식의 미리보기를 비교해 확인해 주세요.";
@@ -29,7 +32,7 @@ export function templateReason(value: string | null | undefined): string {
 }
 export const templateIssueText = (issue: string | SvgTemplateIssue) => templateReason(typeof issue === "string" ? issue : issue.reason_code ?? issue.code);
 export const templateFontText = (state: string) => state === "ready" ? "준비 완료" : state === "legacy-profile" ? "기본 제공 글꼴" : "준비 필요";
-export const templateRoleText = (role?: string) => role === "cover" ? "표지" : role === "section" ? "구분 장표" : role === "body" ? "본문" : "양식";
+export const templateRoleText = (role?: string) => role === "cover" ? "표지" : role === "contents" ? "목차" : role === "section" ? "구분 장표" : role === "body" ? "본문" : role === "ending" ? "마무리" : "양식";
 const operationLabels: Record<string, string> = { queued: "대기 중", pending: "대기 중", running: "준비 중", succeeded: "완료", completed: "완료", failed: "준비 실패", cancelled: "취소됨", unknown: "상태 확인 필요" };
 export const templateOperationText = (state: string) => operationLabels[state] ?? "상태 확인 필요";
 export const templateActionText = (action: string | null) => action === "prepare-canvas" ? "크기 준비를 실행한 뒤 다시 확인해 주세요." : action === "review-template" ? "템플릿 분석 결과와 설정을 확인해 주세요." : "";
