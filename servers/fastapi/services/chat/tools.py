@@ -24,6 +24,7 @@ from services.chat.schemas import (
     SlideUIToolInput,
     SvgSlideBodyEditInput,
     SvgSlideBodyReadInput,
+    SvgSlideTextReplaceInput,
 )
 from services.chat.deck_header_tool import (
     deck_header_tool,
@@ -85,6 +86,7 @@ class ChatTools:
             self._tool_handlers.update({
                 "getSvgSlideBody": self._get_svg_slide_body,
                 "updateSvgSlideBody": self._update_svg_slide_body,
+                "replaceSvgSlideText": self._replace_svg_slide_text,
             })
 
     @staticmethod
@@ -120,6 +122,40 @@ class ChatTools:
         except SvgBodyEditValidationError as error:
             return {"saved": False, "index": payload.index, "error_code": error.code,
                     "validation": error.feedback}
+
+    async def _replace_svg_slide_text(self, args: dict[str, Any]) -> dict[str, Any]:
+        from services.svg_chat_body_edit import _load
+        from services.page_remake_core import authored_page_source_digest
+        from services.svg_exact_text_edit import ExactSvgTextEditError, exact_svg_text_replacement
+        from services.svg_templates.frame_composition import strip_template_furniture
+        try:
+            payload = SvgSlideTextReplaceInput.model_validate(args)
+        except ValueError:
+            raise ValueError("svg_chat_body_edit_input_invalid") from None
+        _, _, _, target, _, context, _ = await _load(self._sql_session, index=payload.index,
+                                                    **self._svg_operation_context())
+        if authored_page_source_digest(target) != payload.expected_source_digest:
+            raise ValueError("svg_body_edit_source_digest_mismatch")
+        content = target.content
+        native_summary = (content.get("svgReceipt") or {}).get("nativeObjects")
+        empty_native_summary = (isinstance(native_summary, dict)
+            and set(native_summary) == {"declared", "accepted", "dropped"}
+            and type(native_summary["declared"]) is int and native_summary["declared"] == 0
+            and type(native_summary["accepted"]) is int and native_summary["accepted"] == 0
+            and native_summary["dropped"] == [])
+        if (content.get("nativeObjects") is not None
+                or (native_summary is not None and not empty_native_summary)):
+            return {"saved": False, "index": payload.index,
+                    "error_code": "svg_exact_text_edit_native_slide_unsupported"}
+        try:
+            source, candidate = exact_svg_text_replacement(source=content["source"],
+                svg=strip_template_furniture(target.svg_content) if context else target.svg_content,
+                old_text=payload.old_text, new_text=payload.new_text)
+        except ExactSvgTextEditError as error:
+            return {"saved": False, "index": payload.index, "error_code": str(error)}
+        return await self._update_svg_slide_body({"index": payload.index,
+            "expectedSourceDigest": payload.expected_source_digest,
+            "proposedSource": source, "candidateSvg": candidate})
 
     def get_tool_definitions(self) -> list[Tool]:
         tools = [
@@ -292,6 +328,15 @@ class ChatTools:
                     "The server measures and validates the candidate before its fenced publication. "
                     "saved:true means an actual changed candidate is prepared for this operation's atomic commit."),
                     schema=SvgSlideBodyEditInput, strict=True),
+                Tool(name="replaceSvgSlideText", description=(
+                    "Replace one exact body label after getSvgSlideBody, using its expectedSourceDigest, "
+                    "oldText and newText only. Prefer this for explicit single-label substitutions; "
+                    "do not generate a complete SVG. The old label must occur exactly once in authoritative "
+                    "source and as one whole SVG text run. Frozen titles, furniture and slides with native objects "
+                    "are excluded. The ordinary body-edit quality, asset and fenced publication gates apply. "
+                    "saved:false means no candidate was prepared; use updateSvgSlideBody when a full edit is needed. "
+                    "saved:true prepares the change for this operation's atomic commit."),
+                    schema=SvgSlideTextReplaceInput, strict=True),
             ])
         return tools
 
