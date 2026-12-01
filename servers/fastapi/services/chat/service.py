@@ -76,6 +76,38 @@ def _tool_call_payload(tool_result: object) -> Mapping[str, Any] | None:
     return payload if isinstance(payload, Mapping) else None
 
 
+def sanitize_svg_tool_failure_diagnostic(tool_name: str, value: object) -> dict[str, object] | None:
+    """Persist only closed SVG failure codes/stages and bounded integer counts."""
+    try:
+        if tool_name not in {"updateSvgSlideBody", "replaceSvgSlideText"} or not isinstance(value, Mapping):
+            return None
+        from services.svg_chat_body_edit import _QUALITY_CODES, _QUALITY_REASONS
+
+        code = value.get("code")
+        if not isinstance(code, str):
+            return None
+        if tool_name == "replaceSvgSlideText" and code in {
+            "svg_exact_text_edit_input_invalid", "svg_exact_text_edit_source_ambiguous",
+            "svg_exact_text_edit_frozen_title", "svg_exact_text_edit_svg_invalid",
+            "svg_exact_text_edit_label_ambiguous", "svg_exact_text_edit_protected_label",
+            "svg_exact_text_edit_native_slide_unsupported",
+        }:
+            return {"code": code, "stage": "exact_text", "count": 1}
+        stage, counts = value.get("stage"), value.get("reason_counts")
+        if (code not in _QUALITY_CODES or stage not in {"source_quality", "measured_quality"}
+                or not isinstance(counts, Mapping)):
+            return None
+        reasons = {}
+        for reason in sorted(_QUALITY_REASONS | {"other_quality_failure"}):
+            count = counts.get(reason)
+            if type(count) is int and count > 0:
+                reasons[reason] = min(count, 999)
+        return {"code": code, "stage": stage, "reason_counts": reasons} if reasons else None
+    except Exception:
+        # Diagnostics must not replace the tool's result or control flow.
+        return None
+
+
 class PresentationChatService:
     def __init__(
         self,
@@ -434,6 +466,7 @@ class PresentationChatService:
                         status="completed" if succeeded else "failed",
                         summary=summary,
                         round=round_index + 1,
+                        diagnostic=self._runtime_tool_diagnostic(tool_call.name, tool_result) if not succeeded else None,
                     )
                 )
                 if succeeded:
@@ -468,6 +501,16 @@ class PresentationChatService:
             tool_summaries,
             mutations,
         )
+
+    @staticmethod
+    def _runtime_tool_diagnostic(tool_name: str, tool_result: Mapping[str, Any]) -> dict[str, object] | None:
+        payload = _tool_call_payload(tool_result) or {}
+        validation = payload.get("validation")
+        validation = validation if isinstance(validation, Mapping) else {}
+        return sanitize_svg_tool_failure_diagnostic(tool_name, {
+            "code": payload.get("error_code"), "stage": validation.get("stage"),
+            "reason_counts": validation.get("reason_counts"),
+        })
 
     @staticmethod
     def _runtime_tool_succeeded(tool_result: Mapping[str, Any]) -> bool:

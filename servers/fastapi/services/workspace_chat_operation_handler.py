@@ -35,7 +35,7 @@ from services.agent_runtime import (
     RunViewport,
 )
 from services.chat import PresentationChatService
-from services.chat.service import ChatTurnResult
+from services.chat.service import ChatTurnResult, sanitize_svg_tool_failure_diagnostic
 from services.chat_operation_timing import (
     attach_chat_timing,
     chat_operation_timing_scope,
@@ -129,6 +129,8 @@ def chat_turn_result_payload(turn: ChatTurnResult | AgentRunResult, replacements
                 "tool": summary.name,
                 "status": summary.status,
                 "summary": summary.summary,
+                **({"diagnostic": diagnostic} if summary.status == "failed" and (
+                    diagnostic := sanitize_svg_tool_failure_diagnostic(summary.name, summary.diagnostic)) else {}),
             }
             for summary in turn.tool_summaries
         ]
