@@ -25,6 +25,7 @@ from models.conversation import (
 )
 from models.sql.presentation import (
     PRESENTATION_LIFECYCLE_DELETED,
+    PRESENTATION_LIFECYCLE_PUBLISHED,
     PresentationModel,
 )
 from models.sql.workspace import (
@@ -79,7 +80,10 @@ def derive_presentation_capability(
         generation_mode=profile.generation_mode,
         presentation_mode=presentation_mode,
         tool_profile=profile.driver_id,
-        can_edit=(profile.driver_id != "svg-v1" and presentation.lifecycle_status != PRESENTATION_LIFECYCLE_DELETED),
+        can_edit=(presentation.lifecycle_status != PRESENTATION_LIFECYCLE_DELETED
+            and (profile.driver_id != "svg-v1"
+                or (presentation.lifecycle_status == PRESENTATION_LIFECYCLE_PUBLISHED
+                    and capabilities.agent_tool_capability == "svg-v1"))),
     )
 
 
