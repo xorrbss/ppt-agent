@@ -814,7 +814,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 raise ValueError("svg_template_frame_review_field_invalid")
             header_fields = {
                 key if "#" in key else slide_part + "#" + key: SvgTemplateHeaderField.model_validate(
-                    {"hide_when_missing": value.get("key") != "fixed", **value})
+                    {"hide_when_missing": value.get("key") != "fixed",
+                     "fit_policy": "shrink-wrap/v1" if value.get("key") != "fixed" else None, **value})
                 for key, value in review.get("header_fields", {}).items()
             }
             text_shapes = {part + "#" + shape_id(shape): shape for part in ancestry

@@ -1,5 +1,5 @@
 import re
-from typing import List
+from typing import List, Literal
 from pydantic import BaseModel, field_validator, model_serializer
 
 #: Zero-width and invisible format characters. A constrained decoder that must
@@ -22,13 +22,14 @@ class SlideOutlineModel(BaseModel):
     common_header: dict | None = None
     #: The page's chapter in a template with chapter tabs: {"number", "title"}.
     chapter: dict | None = None
+    page_role: Literal["cover", "contents", "section", "body", "ending"] | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_optional_header(self, handler):
         # Old outlines must retain their original JSON/digest when no header
         # metadata was supplied, including through nested presentation dumps.
         result = handler(self)
-        for key in ("title", "title_source_digest", "common_header", "page_id", "chapter"):
+        for key in ("title", "title_source_digest", "common_header", "page_id", "chapter", "page_role"):
             if result.get(key) is None:
                 result.pop(key, None)
         return result

@@ -112,12 +112,15 @@ class SvgTemplateHeaderField(FrameModel):
                  "breadcrumb", "breadcrumb_number", "requirement_id"]
     text_template: str | None = Field(default=None, max_length=500)
     hide_when_missing: bool = False
+    fit_policy: Literal["shrink-wrap/v1"] | None = None
 
     @model_serializer(mode="wrap")
     def serialize_missing_policy(self, handler):
         value = handler(self)
         if not self.hide_when_missing:
             value.pop("hide_when_missing", None)
+        if self.fit_policy is None:
+            value.pop("fit_policy", None)
         return value
 
     @model_validator(mode="after")
@@ -373,7 +376,7 @@ class SvgTemplateFrame(FrameModel):
     source_page: int = Field(ge=0)
     source_digest: str
     source_canvas: DocumentCanvasMetadata
-    role: Literal["cover", "section", "body"] = "body"
+    role: Literal["cover", "contents", "section", "body", "ending"] = "body"
     elements: tuple[SvgTemplateFrameElement, ...]
     body_region: FrameRect
     forbidden_regions: tuple[FrameRect, ...] = ()
