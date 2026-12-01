@@ -42,6 +42,7 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
   const busy = useRef(false);
   const requestId = useRef(0);
   const retryKeys = useRef(new Map<string, string>());
+  const operationRetrySignatures = useRef(new Map<string, string>());
   const saved = useRef(onSaved);
   useEffect(() => { saved.current = onSaved; }, [onSaved]);
   const mutating = pending === "apply" || pending === "rollback";
@@ -85,6 +86,7 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
         const timeline = await getWorkspaceTimeline(presentationId, { limit: 100, signal: controller.signal });
         const operation = timeline.items.find((item): item is WorkspaceOperationAnchor => item.anchorType === "operation" && item.operationId === operationId);
         if (operation && ["completed", "succeeded"].includes(operation.status)) {
+          operationRetrySignatures.current.delete(operationId);
           let refreshed = true;
           try { await saved.current?.(); }
           catch { refreshed = false; if (!controller.signal.aborted) setNotice(t("templateHeaderSavedRefreshFailed")); }
@@ -95,6 +97,9 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
           return;
         }
         if (operation && ["failed", "cancelled", "rejected", "blocked", "dead_letter", "deadline_exceeded"].includes(operation.status)) {
+          const signature = operationRetrySignatures.current.get(operationId);
+          if (signature) retryKeys.current.delete(signature);
+          operationRetrySignatures.current.delete(operationId);
           setError(messageFor(operation.error, true)); setPreview(null);
           setPending(null); setOperationId(null); busy.current = false;
           return;
@@ -165,6 +170,7 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
         ? await TemplateHeaderApi.rollback(presentationId, { expectedRevision: state.currentRevision, idempotencyKey })
         : await TemplateHeaderApi.apply(presentationId, { ...preview!.selection, previewDigest: preview!.result.previewDigest, idempotencyKey });
       if (!receipt.operationId) throw new Error("operation_required");
+      operationRetrySignatures.current.set(receipt.operationId, signature);
       setOperationId(receipt.operationId);
     } catch (failure) {
       setError(messageFor(failure)); setPending(null); busy.current = false;
