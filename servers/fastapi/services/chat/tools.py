@@ -275,7 +275,8 @@ class ChatTools:
             tools.extend([
                 Tool(name="getSvgSlideBody", description=(
                     "Read a current slide's editable SVG, authoritative source, full saved-page source digest, "
-                    "svg_scope, and safe template context. For template_body, SVG contains body only on the "
+                    "svg_scope, safe template context, and image_assets policies for retained image slots. "
+                    "For template_body, SVG contains body only on the "
                     "full page canvas; the server owns the frozen frame. Read before editing; indexes are zero-based."),
                     schema=SvgSlideBodyReadInput, strict=True),
                 Tool(name="updateSvgSlideBody", description=(
@@ -283,6 +284,8 @@ class ChatTools:
                     "Provide complete proposed authoritative source and a candidate SVG matching the getter's svg_scope. "
                     "For template_body submit only body SVG on the unchanged full canvas/viewBox; never include "
                     "template header/footer/logo images, base64 decoration, or system furniture IDs. "
+                    "Retain existing body image slot hrefs and counts; geometry may change within the body. "
+                    "Do not introduce image URLs, embedded bytes, or new slots. "
                     "The server centrally composes the frozen frame. "
                     "Apply only user-requested source additions, replacements, removals, or rewrites; "
                     "preserve the existing title, chapter, page number, registered header, branding and style. "
