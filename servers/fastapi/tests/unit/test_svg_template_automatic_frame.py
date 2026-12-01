@@ -129,7 +129,7 @@ def test_historical_page_contexts_remain_usable_without_changing_their_proof(mon
 
     region = FrameRect(x=20, y=30, width=900, height=500)
     fixed = FrameRect(x=10, y=10, width=5, height=5)
-    frame = SimpleNamespace(frame_id="old-frame", digest="frame-digest", dynamic_fields=(),
+    frame = SimpleNamespace(frame_id="old-frame", digest="frame-digest", dynamic_fields=(), elements=(),
                             body_region=region, forbidden_regions=(fixed,), source_page=0,
                             font_manifest=SimpleNamespace(assets=[]))
     selection = {"mode": "template-redesign", "frame_map": {}}
@@ -188,3 +188,97 @@ def test_a_move_is_checked_against_the_template_frame_at_both_positions(monkeypa
     assert generation.same_frame_after_move({}, 3, 6, 4, 6)
     assert not generation.same_frame_after_move({}, 3, 6, 0, 6)  # body page to the cover position
     assert not generation.same_frame_after_move({}, 0, 6, 2, 6)  # cover page into the body
+
+
+def _role_snapshot(*, revision=3, frame_map=None, prefix="source"):
+    from models.svg_template_frame import FrameRect, SvgTemplateFrame
+    from services.document_canvas import document_canvas_for_orientation
+    from services.svg_templates.frame_composition import adapt_frame
+    from services.svg_templates.frame_fonts import artifact_digest, build_font_manifest
+    from utils.hashing import canonical_json_digest
+
+    canvas = document_canvas_for_orientation("landscape")
+    fonts = build_font_manifest(())
+    frames = []
+    for index, role in enumerate(("cover", "contents", "section", "body", "ending")):
+        value = SvgTemplateFrame(
+            frame_id=f"{prefix}-{role}", source_page=index, source_digest="sha256:" + "a" * 64,
+            source_canvas=canvas, role=role, elements=(),
+            body_region=FrameRect(x=60, y=60, width=1068, height=720), font_manifest=fonts, digest="")
+        frames.append(value.model_copy(update={"digest": artifact_digest(value)}))
+    selection = {
+        "schema_version": "svg-template-selection/v1", "mode": "template-redesign",
+        "page_context_revision": revision, "frame_map": frame_map or {},
+        "package": {"frames": [value.model_dump(mode="json") for value in frames],
+                    "font_manifest": fonts.model_dump(mode="json"), "body_evidence": []},
+        "adaptations": {value.frame_id: adapt_frame(value, canvas).model_dump(mode="json") for value in frames},
+    }
+    selection["digest"] = canonical_json_digest(selection)
+    return {"svg_template": selection}
+
+
+@pytest.mark.parametrize("role", ["cover", "contents", "section", "body", "ending"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_mapped_roles_survive_preflight_context_and_template_replacement(role, index):
+    """Fixed markdown has no role marker; mapping must establish a durable page role."""
+    from models.presentation_outline_model import PresentationOutlineModel, SlideOutlineModel
+    from services.svg_templates.generation import preflight_template_outline, template_page_context
+
+    snapshot = _role_snapshot(frame_map={str(index + 1): f"source-{role}"})
+    outline = PresentationOutlineModel(slides=[SlideOutlineModel(content="## Project details\nFixed source")
+                                               for _ in range(3)])
+    preflight_template_outline(snapshot, outline)
+    slide = outline.slides[index]
+    assert slide.page_role == role
+    direct = template_page_context(snapshot, index, 3, slide.content)
+    prepared = template_page_context(snapshot, index, 3, slide.content, role=slide.page_role)
+    assert direct == prepared
+    assert prepared["role"] == role and prepared["frame_id"] == f"source-{role}"
+    # Replacement clears source frame IDs but retains the page's established role.
+    replacement = _role_snapshot(prefix="replacement")
+    context = template_page_context(replacement, index, 3, slide.content, saved_context=prepared)
+    assert context["role"] == role and context["frame_id"] == f"replacement-{role}"
+
+
+def test_explicit_and_saved_roles_take_precedence_over_mapped_role():
+    from models.presentation_outline_model import PresentationOutlineModel, SlideOutlineModel
+    from services.svg_templates.generation import preflight_template_outline, template_page_context
+
+    source = "## Project details\nFixed source"
+    snapshot = _role_snapshot(frame_map={"2": "source-section"})
+    outline = PresentationOutlineModel(slides=[SlideOutlineModel(content=source),
+                                               SlideOutlineModel(content=source, page_role="ending")])
+    preflight_template_outline(snapshot, outline)
+    assert outline.slides[1].page_role == "ending"
+    saved = template_page_context(snapshot, 1, 2, source, role="body")
+    assert saved["role"] == "body" and saved["frame_id"] == "source-section"
+    assert template_page_context(snapshot, 1, 2, source, saved_context=saved) == saved
+    explicit = template_page_context(snapshot, 1, 2, source, role="ending", saved_context=saved)
+    assert explicit["role"] == "ending" and explicit["frame_id"] == "source-section"
+
+
+@pytest.mark.parametrize("revision", [1, 2])
+def test_legacy_mapped_pages_keep_their_role_free_context(revision):
+    from models.presentation_outline_model import PresentationOutlineModel, SlideOutlineModel
+    from services.svg_templates.generation import preflight_template_outline, template_page_context
+
+    snapshot = _role_snapshot(revision=revision, frame_map={"1": "source-section"})
+    outline = PresentationOutlineModel(slides=[SlideOutlineModel(content="## Project details")])
+    preflight_template_outline(snapshot, outline)
+    assert outline.slides[0].page_role is None
+    context = template_page_context(snapshot, 0, 1, outline.slides[0].content)
+    assert context["schema_version"] == f"svg-template-page/v{revision}"
+    assert context["frame_id"] == "source-section" and "role" not in context
+    assert template_page_context(snapshot, 0, 1, outline.slides[0].content, saved_context=context) == context
+
+
+@pytest.mark.parametrize("include_title_slide,expected", [(True, "cover"), (False, "body")])
+def test_unmapped_preflight_keeps_existing_title_and_content_inference(include_title_slide, expected):
+    from models.presentation_outline_model import PresentationOutlineModel, SlideOutlineModel
+    from services.svg_templates.generation import preflight_template_outline
+
+    outline = PresentationOutlineModel(slides=[SlideOutlineModel(content="## Project details"),
+                                               SlideOutlineModel(content="## Contents"),
+                                               SlideOutlineModel(content="## Thank you")])
+    preflight_template_outline(_role_snapshot(), outline, include_title_slide=include_title_slide)
+    assert [slide.page_role for slide in outline.slides] == [expected, "contents", "ending"]

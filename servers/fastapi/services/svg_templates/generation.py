@@ -335,6 +335,19 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
         adaptations[selected_id], package)).frame
 
 
+def _resolved_template_page_role(snapshot: dict, selection: dict, index: int, count: int, content: str,
+                                 *, role: str | None = None, saved_context: dict | None = None,
+                                 include_title_slide: bool | None = None) -> str:
+    """Resolve v3 page identity before automatic frame or outline inference."""
+    if role is None:
+        role = (saved_context or {}).get("role")
+    if role is None and str(index + 1) in selection["frame_map"]:
+        role = page_frame(snapshot, index, count).role
+    if role is None and include_title_slide is not None:
+        role = "cover" if index == 0 and include_title_slide else "content"
+    return template_page_role(role, index, count, content)
+
+
 def same_frame_after_move(snapshot: dict, old_index: int, old_count: int, new_index: int, new_count: int,
                           role: str | None = None, chapter: dict | None = None) -> bool:
     """Whether the template chooses the same frame for a page at its new position.
@@ -399,7 +412,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     if saved_context is not None and saved_context.get("schema_version") != schema:
         raise ValueError("svg_template_page_context_invalid")
     if revision >= 3:
-        role = template_page_role(role or (saved_context or {}).get("role"), index, count, content)
+        role = _resolved_template_page_role(snapshot, selection, index, count, content,
+                                            role=role, saved_context=saved_context)
     frame = (context_frame(snapshot, {**saved_context, "page_index": index, "page_count": count})
              if saved_context is not None and revision == 1
              else page_frame(snapshot, index, count, role, chapter=chapter))
@@ -770,8 +784,8 @@ def preflight_template_outline(snapshot: dict, outline, *, include_title_slide: 
         raise ValueError("svg_template_frame_map_invalid")
     for index, slide in enumerate(outline.slides):
         if selection.get("page_context_revision", 1) >= 3 and getattr(slide, "page_role", None) is None:
-            slide.page_role = template_page_role(
-                "cover" if index == 0 and include_title_slide else "content", index, count, slide.content)
+            slide.page_role = _resolved_template_page_role(
+                snapshot, selection, index, count, slide.content, include_title_slide=include_title_slide)
         template_page_context(snapshot, index, count, slide.content, role=getattr(slide, "page_role", None),
                               chapter=getattr(slide, "chapter", None))
 
