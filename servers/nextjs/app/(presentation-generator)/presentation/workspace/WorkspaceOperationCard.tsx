@@ -7,6 +7,7 @@ import { canResumeGenerationFailure, generationFailureKey } from "./generationFa
 import { operationFailureMessage, operationProgressEvidence, type WorkspaceOperationObservation } from "./WorkspaceOperationPresentation";
 import { useLocale, useTranslations } from "next-intl";
 import SvgQualityStatusSummary from "./SvgQualityStatusSummary";
+import { finalPptxReviewArtifactId } from "./workspaceChatPanelReviewStatus";
 import { WorkspacePartialRecovery } from "./WorkspacePartialRecovery";
 
 import { translateBackendMessage } from "@/lib/backend-messages-intl";
@@ -474,6 +475,7 @@ export function WorkspaceOperationCard({
   const artifactId = isExport
     ? stringValue(result.artifact_id, result.artifactId)
     : undefined;
+  const publicArtifactId = isExport ? finalPptxReviewArtifactId(result) : undefined;
   const artifactFormat = stringValue(
     result.format,
     result.artifact_kind,
@@ -557,14 +559,14 @@ export function WorkspaceOperationCard({
   };
 
   const finalPptxReviewVisible =
-    isSvgDeck && isPptxExport && operation.status === "succeeded" && Boolean(artifactId);
+    isSvgDeck && isPptxExport && operation.status === "succeeded" && Boolean(publicArtifactId);
   const handleFinalPptxReview = async () => {
-    if (!artifactId || !onFinalPptxReview || pendingAction ||
+    if (!publicArtifactId || !onFinalPptxReview || pendingAction ||
       finalPptxReviewStatus === "running" || finalPptxReviewStatus === "deferred") return;
     setPendingAction("final-pptx-review");
     setActionError(undefined);
     try {
-      await onFinalPptxReview(artifactId);
+      await onFinalPptxReview(publicArtifactId);
     } catch (error) {
       setActionError(safeRequestError(error, tOperation("actionFailed")));
     } finally {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { finalPptxReviewStatusFor } from "./workspaceChatPanelReviewStatus.ts";
+import { finalPptxReviewArtifactId, finalPptxReviewStatusFor } from "./workspaceChatPanelReviewStatus.ts";
 import { normalizeTimelinePage } from "./timelineProjection.ts";
 
 const artifactId = "00000000-0000-0000-0000-000000000123";
@@ -55,4 +55,27 @@ test("matches running final PPTX review from normalized target context", () => {
     ),
     "running",
   );
+});
+
+test("uses the public artifact for final review and retains its failed fidelity verdict", () => {
+  const workspaceId = "00000000-0000-0000-0000-000000000789";
+  const result = { artifact_id: workspaceId, public_artifact_id: artifactId };
+  const reviewId = finalPptxReviewArtifactId(result);
+  assert.equal(reviewId, artifactId);
+  assert.equal(result.artifact_id, workspaceId);
+  assert.equal(finalPptxReviewArtifactId({ artifactId: workspaceId, publicArtifactId: artifactId }), artifactId);
+  const reviews = normalizedOperation({
+    status: "succeeded",
+    result: { qualityStatus: { currentArtifactFidelity: { artifactId, status: "failed" } } },
+  });
+  assert.equal(finalPptxReviewStatusFor(reviews, reviewId), "failed");
+  assert.equal(finalPptxReviewStatusFor(reviews, workspaceId), undefined);
+});
+
+test("does not substitute a workspace artifact when the public artifact is unavailable", () => {
+  for (const publicId of [undefined, null, "", "  ", 1, true]) {
+    const reviewId = finalPptxReviewArtifactId({ artifact_id: artifactId, public_artifact_id: publicId });
+    assert.equal(reviewId, undefined);
+    assert.equal(finalPptxReviewStatusFor(normalizedOperation(), reviewId), undefined);
+  }
 });
