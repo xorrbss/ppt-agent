@@ -26,6 +26,64 @@ from utils.datetime_utils import get_current_utc_datetime
 from test_authored_checkpoint_service import _checkpoint_database, _linked_operation, _running_authored_job
 
 
+@pytest.mark.parametrize("unknown_kind", [False, True])
+def test_direct_uploaded_image_enters_strict_source_manifest_without_changing_bytes(tmp_path, monkeypatch, unknown_kind):
+    from copy import deepcopy
+    from dataclasses import replace
+    from PIL import Image
+    from pydantic import ValidationError
+    from services import svg_generation_assets as assets
+    from services.source_images import registry
+    from services.source_images.models import SourceImageCandidate
+    from services.svg_asset_manifest import ArtifactPointer, RasterDerivative
+    from utils.authored_image_slots import source_slot_id_for_asset
+    from utils.hashing import sha256_hex
+
+    path = tmp_path / "source.png"
+    Image.new("RGB", (320, 180), (20, 70, 120)).save(path)
+    original = path.read_bytes()
+    raw = registry._with_upload_context(registry._probe_uploaded_image(path),
+        {str(path): {"original_name": path.name, "workspace_asset_id": str(uuid.uuid4())}}, include_document_images=True)
+    assert raw.source_locator["extractionKind"] == "uploaded_raster"
+    candidate = SourceImageCandidate(asset_id=str(uuid.uuid4()), path=path, mime_type=raw.mime_type,
+        width=raw.width, height=raw.height, digest=raw.digest, source_locator=raw.source_locator)
+    if unknown_kind:
+        candidate = replace(candidate, source_locator={**candidate.source_locator, "extractionKind": "unknown_raster"})
+    provenance = deepcopy(candidate.source_locator)
+    previews = []
+
+    async def persist_derivative(_session, _service, *, preview, **kwargs):
+        previews.append(preview)
+        return RasterDerivative(ref=uuid.uuid4(), sha256=preview.sha256, width=preview.width, height=preview.height,
+            media_type=preview.media_type, byte_size=len(preview.payload), recipe_digest=preview.recipe_digest)
+
+    pointer = ArtifactPointer(ref=uuid.uuid4(), sha256="a" * 64)
+    persist_manifest = AsyncMock(return_value=pointer)
+    monkeypatch.setattr(assets, "persist_derivative_if_current", persist_derivative)
+    monkeypatch.setattr(assets, "persist_manifest_if_current", persist_manifest)
+    slot_id = source_slot_id_for_asset(candidate.asset_id)
+    pending = assets.prepare_source_manifest(None, None, context=object(), revision=1,
+        presentation_id=uuid.uuid4(), planned=[{slot_id: candidate}], source_preservation_required=True)
+    if unknown_kind:
+        with pytest.raises(ValidationError) as caught:
+            asyncio.run(pending)
+        assert any(item["type"] == "literal_error" and item["loc"] == ("slots", 0, "extractionKind")
+                   for item in caught.value.errors())
+        persist_manifest.assert_not_awaited()
+    else:
+        manifest, saved = asyncio.run(pending)
+        slot = manifest.slots[0]
+        assert slot.extraction_kind == "direct_image" and slot.source_locator.source_format == "image"
+        assert slot.source_locator.object_id == "direct-upload"
+        assert slot.source_asset_id == uuid.UUID(candidate.asset_id) and slot.source_sha256 == sha256_hex(original)
+        assert (slot.source_width, slot.source_height) == (320, 180)
+        assert slot.policy.required and manifest.offered_pages[0].slot_ids == (slot_id,)
+        assert saved == pointer.model_dump(mode="json", by_alias=True)
+        persist_manifest.assert_awaited_once()
+    assert previews[0].source_sha256 == sha256_hex(original)
+    assert candidate.source_locator == provenance and path.read_bytes() == original
+
+
 @pytest.fixture(params=[None, "3"], ids=["default-profile", "explicit-profile"])
 def prepared_generation(request, tmp_path, monkeypatch):
     if request.param is None:

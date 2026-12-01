@@ -92,6 +92,10 @@ async def prepare_source_manifest(session, service, *, context, revision, presen
             raise ValueError("svg_asset_publication_fence_lost")
         original_locator = candidate.source_locator or {}
         source_format = original_locator.get("sourceFormat", "image")
+        extraction_kind = original_locator.get(
+            "extractionKind", "direct_image" if not candidate.source_locator else "embedded_raster")
+        if source_format == "image" and extraction_kind == "uploaded_raster":
+            extraction_kind = "direct_image"
         locator = dict(sourceFormat=source_format,
             coordinateSpace=original_locator.get("coordinateSpace") or
                 ("document-order" if source_format == "docx"
@@ -108,8 +112,7 @@ async def prepare_source_manifest(session, service, *, context, revision, presen
             sourceSha256=candidate.digest.removeprefix("sha256:"),
             sourceWidth=candidate.width, sourceHeight=candidate.height,
             semanticDescription=candidate.semantic_description or candidate.source_heading or "Source image",
-            sourceLocator=locator, extractionKind=original_locator.get(
-                "extractionKind", "direct_image" if not candidate.source_locator else "embedded_raster"),
+            sourceLocator=locator, extractionKind=extraction_kind,
             sourceAppearanceSha256=preview.source_appearance_sha256, preservationClass="supporting",
             # A planned illustration/icon (AssetOffer) is never a source to preserve.
             policy=decide_preservation_policy(selected=True, preservation_class="supporting",
