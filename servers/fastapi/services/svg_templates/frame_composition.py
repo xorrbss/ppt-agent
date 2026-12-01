@@ -414,13 +414,17 @@ def _element_node(element, frame, values, *, require_dynamic):
                 return svg_node("g", id=node.get("id"))
             if not any(str(values[field]).strip() for field in fields):
                 return svg_node("g", id=node.get("id"))
-            format_values = values
-            if any(field == "page_number" and spec for _, field, spec, _ in pattern_parts):
-                try:
-                    format_values = {**values, "page_number": int(values["page_number"])}
-                except (TypeError, ValueError) as error:
-                    raise ValueError("svg_template_dynamic_value_invalid") from error
-            value = pattern.format_map(format_values)
+
+            class ReviewedHeaderFormatter(Formatter):
+                def format_field(self, field_value, format_spec):
+                    if format_spec:
+                        try:
+                            field_value = int(field_value)
+                        except (TypeError, ValueError) as error:
+                            raise ValueError("svg_template_dynamic_value_invalid") from error
+                    return super().format_field(field_value, format_spec)
+
+            value = ReviewedHeaderFormatter().vformat(pattern, (), values)
         if not value.strip() or len(value) > 2000 or "\n" in value:
             raise ValueError("svg_template_dynamic_value_invalid")
         asset = font_asset_for(frame.font_manifest, text.get("font-family"), int(text.get("font-weight", "400")))
