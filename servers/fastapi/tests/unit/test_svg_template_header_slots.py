@@ -270,6 +270,12 @@ def test_reviewed_page_number_padding_is_bounded_and_keeps_legacy_values(tmp_pat
     legacy = render_frame_svg(legacy_package.frames[1], dynamic_values={"page_number": "2"})
     assert ">2</text>" in legacy
 
+    mixed_package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {str(shape.shape_id): {
+            "key": "page_number", "text_template": "{page_number} / {page_number:02d}"}}}})
+    mixed = render_frame_svg(mixed_package.frames[1], dynamic_values={"page_number": "007"})
+    assert ">007 / 07</text>" in mixed
+
     for spec in ("02d", "03d", "04d", "05d", "06d"):
         field = SvgTemplateHeaderField(key="page_number", text_template="{page_number:" + spec + "}")
         assert field.key == "page_number"
