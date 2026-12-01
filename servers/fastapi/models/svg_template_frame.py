@@ -127,6 +127,7 @@ class SvgTemplateHeaderField(FrameModel):
     def validate_template(self):
         from string import Formatter
         allowed = HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}
+        page_number_specs = {"02d", "03d", "04d", "05d", "06d"}
         if self.text_template is not None:
             if self.key == "fixed" or "\n" in self.text_template or not self.text_template.strip():
                 raise ValueError("svg_template_header_format_invalid")
@@ -135,7 +136,9 @@ class SvgTemplateHeaderField(FrameModel):
             except ValueError as error:
                 raise ValueError("svg_template_header_format_invalid") from error
             if not any(field is not None for _, field, _, _ in parts) or any(
-                field is not None and (field not in allowed or spec or conversion)
+                field is not None and (field not in allowed or
+                                       (spec and not (field == "page_number" and spec in page_number_specs)) or
+                                       conversion)
                 for _, field, spec, conversion in parts
             ):
                 raise ValueError("svg_template_header_format_invalid")
