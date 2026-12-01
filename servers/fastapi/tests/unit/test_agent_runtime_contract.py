@@ -24,6 +24,11 @@ from services.agent_runtime import (
 )
 from services.chat.memory_layer import PresentationChatMemoryLayer
 from services.chat.service import PresentationChatService
+from services.chat_operation_timing import (
+    attach_chat_timing,
+    chat_operation_timing_scope,
+    observe_chat_timing,
+)
 from services.conversation_event_contract import (
     ConversationEventType,
     EventDurability,
@@ -360,13 +365,17 @@ def test_conversation_models_enforce_state_revision_and_typed_command_rules():
         )
 
 
+@pytest.mark.parametrize("with_tool", [False, True])
 def test_production_runtime_forwards_stream_chunks_to_event_sink(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, with_tool: bool
 ):
     async def scenario() -> None:
         class Tools:
             def get_tool_definitions(self):
                 return []
+
+            async def execute_tool_call(self, _call):
+                return {"ok": True, "result": {"saved": True, "index": 2}}
 
         class Sink:
             def __init__(self):
@@ -387,7 +396,15 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
             async def finalize(self, assistant_output):
                 return None
 
+        rounds = 0
+
         async def events(_client, **_kwargs):
+            nonlocal rounds
+            rounds += 1
+            if with_tool and rounds == 1:
+                yield SimpleNamespace(type="completion", content=[], messages=[], tool_calls=[
+                    SimpleNamespace(id="call-1", name="replaceSvgSlideText", arguments="{}")])
+                return
             yield SimpleNamespace(type="content", chunk="Hel")
             yield SimpleNamespace(type="content", chunk="lo")
             yield SimpleNamespace(
@@ -426,12 +443,23 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
         )
         sink = Sink()
 
-        result = await service._run_agent_with_tools(
-            [], context=context, event_sink=sink
-        )
+        payload = {}
+        with chat_operation_timing_scope():
+            result = await service._run_agent_with_tools(
+                [], context=context, event_sink=sink
+            )
+            attach_chat_timing(payload)
 
         assert result[0] == "Hello"
         assert sink.deltas == ["Hel", "lo"]
+        stages = payload["metrics"]["chatTiming"]["stages"]
+        assert stages["providerRoundWallMillis"]["count"] == (2 if with_tool else 1)
+        assert ("toolWallMillis" in stages) == with_tool
+        if with_tool:
+            assert stages["toolWallMillis"]["count"] == 1
+            assert result[3][0].kind == "slide.update"
+            assert result[3][0].tool == "replaceSvgSlideText"
+            assert result[3][0].slide_index == 2
 
     asyncio.run(scenario())
 
@@ -487,12 +515,136 @@ def test_production_runtime_drops_thinking_and_sanitizes_provider_failures(
             artifact_scope=OperationArtifactScope(tmp_path),
         )
 
-        with pytest.raises(HTTPException) as caught:
-            await service._run_agent_with_tools(
-                [], context=context, event_sink=Sink()
-            )
+        payload = {}
+        with chat_operation_timing_scope():
+            with pytest.raises(HTTPException) as caught:
+                await service._run_agent_with_tools(
+                    [], context=context, event_sink=Sink()
+                )
+            attach_chat_timing(payload)
         assert caught.value.status_code == 503
         assert caught.value.detail == {"code": "presentation_edit_failed"}
         assert "secret" not in str(caught.value).lower()
+        assert payload["metrics"]["chatTiming"]["stages"]["providerRoundWallMillis"]["count"] == 1
+        assert "secret" not in str(payload)
+
+    asyncio.run(scenario())
+
+
+def test_chat_timing_isolated_and_reset_on_cancel():
+    async def scenario():
+        async def operation(stage):
+            payload = {}
+            with chat_operation_timing_scope():
+                with observe_chat_timing(stage):
+                    await asyncio.sleep(0)
+                attach_chat_timing(payload)
+            return payload
+
+        first, second = await asyncio.gather(
+            operation("providerRoundWallMillis"), operation("toolWallMillis"))
+        assert set(first["metrics"]["chatTiming"]["stages"]) == {"providerRoundWallMillis"}
+        assert set(second["metrics"]["chatTiming"]["stages"]) == {"toolWallMillis"}
+        with pytest.raises(asyncio.CancelledError):
+            with chat_operation_timing_scope(), observe_chat_timing("runtimeWallMillis"):
+                raise asyncio.CancelledError()
+        outside = {}
+        attach_chat_timing(outside)
+        assert outside == {}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["start", "finish", "create", "snapshot"])
+def test_chat_timing_diagnostic_failures_preserve_results(monkeypatch, failure):
+    from services import chat_operation_timing as timing
+
+    def fail():
+        raise RuntimeError("diagnostic failure")
+
+    if failure == "create":
+        monkeypatch.setattr(timing, "ChatOperationTiming", fail)
+    elif failure == "snapshot":
+        monkeypatch.setattr(timing.ChatOperationTiming, "snapshot", lambda _self: fail())
+    else:
+        clocks = iter([10.0])
+        clock = fail if failure == "start" else lambda: next(clocks)
+        monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=clock))
+    payload = {"summary": "unchanged", "metrics": {"existing": 7}}
+    with chat_operation_timing_scope():
+        with observe_chat_timing("toolWallMillis"):
+            result = "done"
+        attach_chat_timing(payload)
+    assert result == "done"
+    assert payload == {"summary": "unchanged", "metrics": {"existing": 7}}
+
+
+def test_chat_timing_projection_preserves_existing_result_policy(monkeypatch):
+    from services import chat_operation_timing as timing
+    from services.workspace_operation_runner import sanitize_workspace_event_payload
+
+    ticks = iter([10.0, 10.25])
+    monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    original = {"conversation_id": "conversation", "summary": "private answer",
+                "tool_calls": ["replaceSvgSlideText"], "mutations": ["slide.update"],
+                "tool_summaries": [], "assistant_message_id": "message"}
+    payload = {**original, "metrics": {"existing": 7}}
+    with chat_operation_timing_scope():
+        with observe_chat_timing("toolWallMillis"):
+            pass
+        attach_chat_timing(payload)
+    assert payload["metrics"]["existing"] == 7
+    expected = {"schemaVersion": "chat-operation-timing/v1", "truncated": False,
+                "stages": {"toolWallMillis": {"count": 1, "sum": 250, "max": 250}}}
+    assert payload["metrics"]["chatTiming"] == expected
+    assert sanitize_workspace_event_payload(payload, operation_kind="presentation.edit") == {
+        **sanitize_workspace_event_payload(original), "metrics": {"chatTiming": expected}}
+    assert sanitize_workspace_event_payload(payload, operation_kind="export.pptx") == (
+        sanitize_workspace_event_payload(original, operation_kind="export.pptx"))
+    for bad in (float("nan"), float("inf"), -1, True, "private text"):
+        payload["metrics"]["chatTiming"]["stages"]["toolWallMillis"]["sum"] = bad
+        assert "metrics" not in sanitize_workspace_event_payload(
+            payload, operation_kind="presentation.edit")
+
+
+def test_chat_timing_handler_persists_snapshot_and_terminal_event(tmp_path, monkeypatch):
+    from sqlalchemy import select
+    from models.sql.workspace import WorkspaceOperation, WorkspaceOperationEvent
+    from services.workspace_chat_operation_handler import PresentationChatOperationHandler
+    from services.workspace_operation_runner import sanitize_workspace_event_payload
+    from tests.unit.test_workspace_chat_operation_handler import _database, _seed, _Context
+    from tests.unit.test_chat_question_turn_revision import _service_factory
+
+    # Reuse the transaction fixture; its retired deck's admission is outside
+    # this test of the unchanged publication/CAS/result persistence boundary.
+    monkeypatch.setattr(
+        "services.workspace_chat_operation_handler.require_svg_mutation_evidence", AsyncMock())
+
+    async def scenario():
+        engine, maker = await _database(tmp_path / "chat-timing.db")
+        try:
+            _deck, operation_id, claim = await _seed(maker, presentation_revision=5, expected_revision=5)
+            handler = PresentationChatOperationHandler(
+                session_factory=maker, service_factory=_service_factory(edits=False))
+            result = await handler.execute(_Context(claim))
+            assert result.result_revision == 5
+            expected = result.payload["metrics"]["chatTiming"]
+            assert set(expected["stages"]) == {"runtimeWallMillis", "publicationPreparationWallMillis"}
+            assert all(value["count"] == 1 for value in expected["stages"].values())
+            async with maker() as session:
+                operation = await session.get(WorkspaceOperation, operation_id)
+                terminal = (await session.scalars(select(WorkspaceOperationEvent).where(
+                    WorkspaceOperationEvent.operation_id == operation_id,
+                    WorkspaceOperationEvent.event_type == "operation.result"))).one()
+                assert operation.state == "succeeded"
+                assert operation.result["metrics"]["chatTiming"] == expected
+                assert terminal.payload["metrics"]["chatTiming"] == expected
+                assert sanitize_workspace_event_payload(result.payload, operation_kind=claim.kind)["metrics"] == {
+                    "chatTiming": expected}
+            outside = {}
+            attach_chat_timing(outside)
+            assert outside == {}
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())

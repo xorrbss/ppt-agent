@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from constants.user_messages import UserMessageLike, message_fields
 from services.workspace_batch_payload import BATCH_KIND, BATCH_RESULT_KEYS, sanitize_batch_value
+from services.chat_operation_timing import chat_timing_result_projection
 from services.workspace_attempt_timing import (
     ATTEMPT_TIMING_KEY, attempt_timing, sanitize_attempt_timing, with_attempt_timing,
 )
@@ -617,6 +618,8 @@ def sanitize_workspace_event_payload(
     safe: dict[str, Any] = {}
     if operation_kind == "presentation.generate":
         safe.update(sanitize_generation_timing_result(payload))
+    elif operation_kind == "presentation.edit":
+        safe.update(chat_timing_result_projection(payload))
     # Public text comes only from registered keys; the raw ``message`` stays dropped.
     message_key, message_params = sanitize_progress_message(
         payload.get("message_key"), payload.get("message_params")

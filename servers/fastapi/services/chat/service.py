@@ -37,6 +37,7 @@ from services.chat.presentation_context_store import PresentationContextStore
 from services.chat.prompts import build_system_prompt
 from services.chat.llm_tools import build_chat_llm_tools
 from services.chat.tools import ChatTools
+from services.chat_operation_timing import observe_chat_timing
 from models.presentation_profiles import resolve_presentation_profile
 from services.workspace_operation_handler_registry import WorkspaceOperationCancelled
 from utils.llm_client_error_handler import handle_llm_client_exceptions
@@ -341,25 +342,26 @@ class PresentationChatService:
                 # across tool rounds are therefore safe. If a scope is ever
                 # added around chat, pass semantic_slot_suffix=f".round-{n}"
                 # (without double-suffixing public_logical_call_key) per round.
-                async for event in stream_generate_events(
-                    client,
-                    **get_generate_kwargs(
-                        model=model,
-                        messages=messages,
-                        tools=tools,
-                        stream=True,
-                    ),
-                ):
-                    await context.raise_if_cancelled()
-                    event_type = getattr(event, "type", None)
-                    if event_type == "content":
-                        chunk = getattr(event, "chunk", None)
-                        if isinstance(chunk, str) and chunk:
-                            content_chunks.append(chunk)
-                            await event_sink.assistant_delta(chunk)
-                    elif event_type == "completion":
-                        completion = event
-                    # thinking/provider trace events are discarded.
+                with observe_chat_timing("providerRoundWallMillis"):
+                    async for event in stream_generate_events(
+                        client,
+                        **get_generate_kwargs(
+                            model=model,
+                            messages=messages,
+                            tools=tools,
+                            stream=True,
+                        ),
+                    ):
+                        await context.raise_if_cancelled()
+                        event_type = getattr(event, "type", None)
+                        if event_type == "content":
+                            chunk = getattr(event, "chunk", None)
+                            if isinstance(chunk, str) and chunk:
+                                content_chunks.append(chunk)
+                                await event_sink.assistant_delta(chunk)
+                        elif event_type == "completion":
+                            completion = event
+                        # thinking/provider trace events are discarded.
             except (RuntimeEventFenceLost, WorkspaceOperationCancelled):
                 raise
             except Exception as exc:
@@ -415,7 +417,8 @@ class PresentationChatService:
                     tool=tool_call.name,
                     summary=self._tool_start_message(tool_call.name),
                 )
-                tool_result = await self._tools.execute_tool_call(tool_call)
+                with observe_chat_timing("toolWallMillis"):
+                    tool_result = await self._tools.execute_tool_call(tool_call)
                 await context.raise_if_cancelled()
                 last_tool_results.append(tool_result)
                 succeeded = self._runtime_tool_succeeded(tool_result)
@@ -493,6 +496,7 @@ class PresentationChatService:
         mutation_kinds = {
             "saveSlide": "slide.update",
             "updateSvgSlideBody": "slide.update",
+            "replaceSvgSlideText": "slide.update",
             "deleteSlide": "slide.delete",
             "setPresentationTheme": "presentation.theme.update",
             "addOutline": "outline.create",
@@ -554,13 +558,14 @@ class PresentationChatService:
         public_safe_failure: bool = False,
     ) -> str | None:
         try:
-            response = await asyncio.to_thread(
-                client.generate,
-                **get_generate_kwargs(
-                    model=model,
-                    messages=messages,
-                ),
-            )
+            with observe_chat_timing("providerRoundWallMillis"):
+                response = await asyncio.to_thread(
+                    client.generate,
+                    **get_generate_kwargs(
+                        model=model,
+                        messages=messages,
+                    ),
+                )
         except Exception as error:
             if public_safe_failure:
                 LOGGER.warning(
