@@ -57,7 +57,7 @@ class WorkspaceTemplateHeaderOperationHandler:
                     require_whole_deck(slides, request.slide_ids)
                     target = await target_snapshot(session, old, request.template_revision, request.template_id)
                 else:
-                    target = await previous_snapshot(session, deck)
+                    target = await previous_snapshot(session, deck, slides)
                 candidates = await preview_pages(session, deck, slides, old, target)
                 if action == "apply" and not hmac.compare_digest(candidates["previewDigest"], request.preview_digest):
                     raise ValueError("svg_template_header_preview_stale")

@@ -269,24 +269,114 @@ def test_template_header_resolves_exact_owned_target_and_keeps_body_fonts(monkey
         reset_current_owner_id(owner_token)
 
 
-def test_template_header_rollback_restores_prior_template_identity(monkeypatch):
+def _template_rollback_fixture(monkeypatch):
+    from copy import deepcopy
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+    from models.svg_template_frame import FrameRect, SvgTemplateFrame
+    from services.document_canvas import document_canvas_for_orientation
+    from services.svg_templates.frame_composition import adapt_frame
+    from services.svg_templates.frame_fonts import artifact_digest, build_font_manifest
     import services.svg_templates.presentation_apply as apply
     from utils.hashing import canonical_json_digest
 
+    canvas = document_canvas_for_orientation("landscape")
+    fonts = build_font_manifest(())
+    frames = []
+    for index, role in enumerate(("section", "body")):
+        frame = SvgTemplateFrame(frame_id=f"frame-{role}", source_page=index, source_digest="source",
+            source_canvas=canvas, role=role, elements=(), body_region=FrameRect(x=60, y=60, width=1068, height=720),
+            font_manifest=fonts, digest="")
+        frames.append(frame.model_copy(update={"digest": artifact_digest(frame)}))
     old_id = str(uuid.uuid4())
     snapshot = apply._sealed({"svg_template": apply._sealed({"schema_version": "svg-template-selection/v1",
-        "mode": "template-redesign", "template_pin": {"templateId": old_id, "revision": 5, "digest": "old"}})})
+        "mode": "template-redesign", "template_pin": {"templateId": old_id, "revision": 5, "digest": "old"},
+        "page_context_revision": 3, "frame_map": {str(i + 1): frame.frame_id for i, frame in enumerate(frames)},
+        "package": {"frames": [frame.model_dump(mode="json") for frame in frames], "body_evidence": [],
+                    "font_manifest": fonts.model_dump(mode="json")},
+        "adaptations": {frame.frame_id: adapt_frame(frame, canvas).model_dump(mode="json") for frame in frames}})})
+    slides = []
+    for index, frame in enumerate(frames):
+        source = f"# {frame.role} page\nCurrent body"
+        context = apply.template_page_context(snapshot, index, len(frames), source, role=frame.role)
+        slides.append(SimpleNamespace(id=uuid.uuid4(), index=index, svg_content=f"unchanged-{frame.role}",
+            content={"source": source, "svgReceipt": {"svg_template_page": context}}))
+    historical = [{"id": str(slide.id), "index": slide.index, "content": deepcopy(slide.content)} for slide in slides]
+    historical[0][apply.SNAPSHOT_KEY] = deepcopy(snapshot)
+    current = deepcopy(snapshot)
+    current["svg_template"]["template_pin"]["revision"] = 6
+    current["svg_template"] = apply._sealed(current["svg_template"])
+    current = apply._sealed(current)
     deck = SimpleNamespace(id=uuid.uuid4(), theme={"svg": {apply.HISTORY_KEY: {
-        "versionId": str(uuid.uuid4()), "snapshotDigest": canonical_json_digest(snapshot)}}})
-    session = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(slides=[{apply.SNAPSHOT_KEY: snapshot}])))
+        "versionId": str(uuid.uuid4()), "snapshotDigest": canonical_json_digest(snapshot)}, "styleSnapshot": current}},
+        outlines={"slides": [{"content": slide.content["source"]} for slide in slides]})
+    session = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(slides=historical)))
     get_template = AsyncMock()
     monkeypatch.setattr(apply, "get_template", get_template)
     monkeypatch.setattr(apply, "ensure_snapshot_material", AsyncMock())
-    restored = asyncio.run(apply.previous_snapshot(session, deck))
+    return apply, session, deck, slides, historical, snapshot, get_template
+
+
+def test_template_header_rollback_restores_prior_template_identity(monkeypatch):
+    apply, session, deck, slides, _historical, snapshot, get_template = _template_rollback_fixture(monkeypatch)
+    restored = asyncio.run(apply.previous_snapshot(session, deck, slides))
     assert restored == snapshot and restored is not snapshot
-    get_template.assert_awaited_once_with(session, old_id)
+    get_template.assert_awaited_once_with(session, snapshot["svg_template"]["template_pin"]["templateId"])
+
+
+@pytest.mark.parametrize("action", ["reorder", "add", "duplicate", "delete"])
+def test_template_header_rollback_rebinds_checkpoint_frames_by_stable_page_identity(monkeypatch, action):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    apply, session, deck, slides, historical, snapshot, _lookup = _template_rollback_fixture(monkeypatch)
+    expected = {slide.id: slide.content["svgReceipt"]["svg_template_page"]["frame_id"] for slide in slides}
+    if action == "reorder":
+        slides.reverse()
+    elif action == "delete":
+        slides.pop(0)
+    else:
+        added = deepcopy(slides[1]) if action == "duplicate" else SimpleNamespace(
+            svg_content="new body", content={"source": "# Added body", "svgReceipt": {
+                "svg_template_page": {"role": "body", "frame_id": "frame-body"}}})
+        added.id = uuid.uuid4()
+        slides.insert(0, added)
+        expected[added.id] = "frame-body"
+    # The apply has checkpointed v5; lifecycle operations update only the live
+    # v6 positional map and page contexts, preserving the immutable checkpoint.
+    current = deck.theme["svg"]["styleSnapshot"]
+    current["svg_template"]["frame_map"] = {
+        str(i + 1): slide.content["svgReceipt"]["svg_template_page"]["frame_id"] for i, slide in enumerate(slides)}
+    current["svg_template"] = apply._sealed(current["svg_template"])
+    deck.theme["svg"]["styleSnapshot"] = current = apply._sealed(current)
+    for index, slide in enumerate(slides):
+        slide.index = index
+        slide.content["svgReceipt"]["svg_template_page"] = apply.template_page_context(
+            current, index, len(slides), slide.content["source"],
+            role=slide.content["svgReceipt"]["svg_template_page"]["role"])
+    deck.outlines = {"slides": [{"content": slide.content["source"]} for slide in slides]}
+    before = deepcopy((historical, deck.theme, [vars(slide) for slide in slides]))
+    restored = asyncio.run(apply.previous_snapshot(session, deck, slides))
+    assert restored["svg_template"]["template_pin"] == snapshot["svg_template"]["template_pin"]
+    assert restored["svg_template"]["frame_map"] == {str(i + 1): expected[slide.id] for i, slide in enumerate(slides)}
+    for index, slide in enumerate(slides):
+        page = apply.template_page_context(restored, index, len(slides), slide.content["source"],
+            role=slide.content["svgReceipt"]["svg_template_page"]["role"])
+        assert page["frame_id"] == expected[slide.id]
+    assert (historical, deck.theme, [vars(slide) for slide in slides]) == before
+
+
+@pytest.mark.parametrize("role", [None, "ending"])
+def test_template_header_rollback_rejects_a_new_page_without_a_valid_target_role_frame(monkeypatch, role):
+    from copy import deepcopy
+
+    apply, session, deck, slides, _historical, _snapshot, _lookup = _template_rollback_fixture(monkeypatch)
+    added = deepcopy(slides[-1])
+    added.id = uuid.uuid4()
+    added.content["svgReceipt"]["svg_template_page"]["role"] = role
+    added.content["svgReceipt"]["svg_template_page"] = apply._sealed(added.content["svgReceipt"]["svg_template_page"])
+    with pytest.raises(ValueError, match="svg_template_header_rollback_unavailable"):
+        asyncio.run(apply.previous_snapshot(session, deck, [*slides, added]))
 
 
 def test_template_header_preview_keeps_breadcrumb_only_outline_chapter(monkeypatch):

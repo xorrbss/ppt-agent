@@ -15,7 +15,8 @@ from models.sql.slide import SlideModel
 from models.sql.svg_template import SvgTemplateVersion
 from services.svg_templates.catalog import get_template, resolve_template_selection, scoped
 from services.svg_templates.generation import (
-    apply_template_body_quality, compose_template_page, template_page_context, template_selection,
+    apply_template_body_quality, automatic_frame_id, compose_template_page, context_frame,
+    template_page_context, template_selection,
 )
 from services.svg_templates.selection_material import compact_selection, ensure_snapshot_material, template_package
 from utils.hashing import canonical_json_digest
@@ -77,7 +78,53 @@ async def load_deck(session, presentation_id, expected_revision=None):
     return deck, slides, snapshot
 
 
-async def previous_snapshot(session, deck):
+def _rollback_snapshot(deck, slides, snapshot, historical_slides):
+    from services.svg_template_page_lifecycle import saved_template_page_chapter
+
+    try:
+        historical = {str(item["id"]): item for item in historical_slides}
+        if (not slides or len(historical) != len(historical_slides)
+                or len({slide.id for slide in slides}) != len(slides)):
+            raise ValueError
+        result = deepcopy(snapshot)
+        selection = template_selection(result)
+        package = template_package(selection)
+        frames = {frame["frame_id"]: frame for frame in package["frames"]}
+        mapped = {}
+        for index, slide in enumerate(slides):
+            saved = historical.get(str(slide.id))
+            content = saved["content"] if saved is not None else slide.content
+            context = content["svgReceipt"]["svg_template_page"]
+            if (context.get("digest") != _sealed(context)["digest"]
+                    or context.get("content_digest") != canonical_json_digest({"content": content["source"]})
+                    or context.get("page_index") != (saved["index"] if saved is not None else index)
+                    or context.get("page_count") != (len(historical_slides) if saved is not None else len(slides))):
+                raise ValueError
+            if saved is not None:
+                frame = context_frame(snapshot, context)
+                if (frame.frame_id not in frames or frame.frame_id != context.get("frame_id")
+                        or frame.digest != context.get("frame_digest")):
+                    raise ValueError
+                chosen = frame.frame_id
+            else:
+                role = context.get("role")
+                if role not in {"cover", "contents", "section", "body", "ending"} or not any(
+                        frame["role"] == role for frame in frames.values()):
+                    raise ValueError
+                chosen = automatic_frame_id(list(frames.values()), index,
+                    saved_template_page_chapter(deck, slide, context),
+                    shared_body_frame_id=package.get("shared_body_frame_id"), role=role)
+            if chosen not in frames:
+                raise ValueError
+            mapped[str(index + 1)] = chosen
+        selection["frame_map"] = mapped
+        result["svg_template"] = _sealed(selection)
+        return _sealed(result)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("svg_template_header_rollback_unavailable") from None
+
+
+async def previous_snapshot(session, deck, slides):
     history = ((deck.theme or {}).get("svg") or {}).get(HISTORY_KEY) or {}
     try:
         version_id = uuid.UUID(history["versionId"])
@@ -92,7 +139,7 @@ async def previous_snapshot(session, deck):
         raise ValueError("svg_template_header_snapshot_invalid")
     await get_template(session, template_selection(snapshot)["template_pin"]["templateId"])
     await ensure_snapshot_material(session, snapshot)
-    return deepcopy(snapshot)
+    return _rollback_snapshot(deck, slides, snapshot, version.slides)
 
 
 async def header_state(session, presentation_id, template_id=None):
@@ -103,7 +150,7 @@ async def header_state(session, presentation_id, template_id=None):
         SvgTemplateVersion.template_id == template.id, *scoped(SvgTemplateVersion))
         .order_by(SvgTemplateVersion.revision.desc())))
     try:
-        previous = await previous_snapshot(session, deck)
+        previous = await previous_snapshot(session, deck, slides)
         rollback_pin = template_selection(previous)["template_pin"]
     except ValueError:
         rollback_pin = None
