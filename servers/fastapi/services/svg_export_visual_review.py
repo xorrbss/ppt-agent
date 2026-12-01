@@ -53,13 +53,17 @@ PAGE_ADVISORY_SCHEMA = "svg-page-vision-advisory/v1"
 
 
 def _receipt(slide):
-    return (slide.content or {}).get("svgReceipt") or {}
+    content = slide.content if isinstance(slide.content, Mapping) else {}
+    receipt = content.get("svgReceipt")
+    return receipt if isinstance(receipt, Mapping) else {}
 
 
 def page_measurement_current(slide) -> bool:
     """Bind the completed measurement to both the saved SVG and render."""
     receipt = _receipt(slide)
-    quality = receipt.get("quality") or {}
+    quality = receipt.get("quality")
+    if not isinstance(quality, Mapping):
+        return False
     png = receipt.get("png_sha256")
     return (isinstance(png, str) and len(png) == 64
             and all(c in "0123456789abcdef" for c in png)
@@ -175,7 +179,10 @@ def _delivery_pages(slides) -> dict:
     source_checks = ("source_ids_exact", "text_exact", "table_structure_exact", "image_occurrences_exact")
     for index, slide in enumerate(slides):
         receipt = _receipt(slide)
-        quality = receipt.get("quality") or {}
+        quality = receipt.get("quality")
+        if not isinstance(quality, Mapping):
+            groups["unverifiedPages"].append(index)
+            continue
         terminal = receipt.get("terminal")
         outcome = terminal.get("remakeOutcome") if isinstance(terminal, Mapping) else None
         key = "unverifiedPages"
@@ -211,7 +218,9 @@ def svg_quality_status(slides, advisory, *, page_advisories=None) -> dict:
     count = len(slides)
     measured, stale, failed = [], [], []
     for index, slide in enumerate(slides):
-        quality = _receipt(slide).get("quality") or {}
+        quality = _receipt(slide).get("quality")
+        if not isinstance(quality, Mapping):
+            continue
         if quality.get("source_digest") != source_digest(slide.svg_content or ""):
             if quality.get("source_digest"):
                 stale.append(index)

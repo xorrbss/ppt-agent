@@ -161,6 +161,22 @@ def test_incomplete_matching_measurement_and_delivery_evidence_stay_unverified()
         "missingBodyPlaceholders": {"pageCount": 1, "pageIndices": [4]},
         "unverifiedPages": {"pageCount": 5, "pageIndices": [5, 6, 8, 9, 10]},
     }
+    from services.svg_export_visual_review import page_measurement_current
+    for field in ("quality", "receipt", "content"):
+        for malformed in (["malformed"], "malformed", 1, True):
+            malformed_slide = _review_slide()
+            if field == "quality":
+                malformed_slide.content["svgReceipt"]["quality"] = malformed
+            elif field == "receipt":
+                malformed_slide.content["svgReceipt"] = malformed
+            else:
+                malformed_slide.content = malformed
+            assert page_measurement_current(malformed_slide) is False, (field, malformed)
+            status = svg_quality_status([malformed_slide], None)
+            assert status["measured"]["status"] == "unmeasured", (field, malformed)
+            assert status["deliveryPages"]["unverifiedPages"] == {
+                "pageCount": 1, "pageIndices": [0]}, (field, malformed)
+            assert status["deliveryPages"]["cleanPages"]["pageCount"] == 0
 
 
 def test_svg_review_request_rejects_repair_mode_and_boolean_indices():
