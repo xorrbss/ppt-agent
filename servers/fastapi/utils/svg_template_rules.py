@@ -36,7 +36,7 @@ def resolve_source_template_style(style_id: str):
     return style
 
 
-def reference_template_snapshot(style_spec: dict, width: int, height: int) -> dict:
+def reference_template_snapshot(style_spec: dict, width: int, height: int, chrome: dict | None = None) -> dict:
     """Pin source-restyle identity without introducing output slot topology.
 
     ``template_snapshot`` remains the replay contract for historical solver
@@ -112,6 +112,9 @@ def reference_template_snapshot(style_spec: dict, width: int, height: int) -> di
     furniture = style_spec.get("master_template", {}).get("system_furniture")
     if furniture:
         result["system_furniture"] = furniture
+    if chrome:
+        # The style's declared header grammar; the verbatim source fallback page draws its band.
+        result["chrome"] = dict(chrome)
     result["digest"] = _digest(result)
     return result
 

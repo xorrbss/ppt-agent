@@ -659,6 +659,27 @@ def template_fallback_body_svg(*, content: str, width: int, height: int, body_re
     return ET.tostring(root, encoding="unicode")
 
 
+def template_placeholder_body_svg(*, title: str, width: int, height: int, body_region: Mapping,
+                                  title_face: Mapping, body_face: Mapping, style_snapshot: dict | None,
+                                  body_background: Mapping | None = None, body_photo: bool = False,
+                                  minimum_font_px: float | None = None) -> str:
+    """The template deck's last-resort body: the slide's title (or "—") alone.
+
+    The template counterpart of :func:`placeholder_page_svg`, drawn like
+    :func:`template_fallback_body_svg` inside ``body_region`` with the frame's
+    faces. The title is drawn in the body even when the frame shows it too:
+    it is the page's only body content. The flag on the page, not its bytes,
+    tells the reader what is missing.
+    """
+
+    lines = _lines(title)
+    return template_fallback_body_svg(
+        content=lines[0] if lines else _EMPTY_TITLE_PLACEHOLDER, width=width, height=height,
+        body_region=body_region, title_in_frame=False, title_face=title_face, body_face=body_face,
+        style_snapshot=style_snapshot, body_background=body_background, role="", body_photo=body_photo,
+        minimum_font_px=minimum_font_px)
+
+
 _SCRIM_PAD_PX = 20
 _SCRIM_OPACITY_FOR_LIGHT_TEXT = 0.62
 _SCRIM_OPACITY_FOR_DARK_TEXT = 0.72

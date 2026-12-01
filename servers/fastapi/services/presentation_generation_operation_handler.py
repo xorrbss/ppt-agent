@@ -539,7 +539,21 @@ class PresentationGenerationOperationHandler:
                 if isinstance(linked_job.request_payload, Mapping)
                 else None
             )
-            with generation_model_context(preset):
+            # A deck admitted with per-stage Codex model tiers runs every attempt, resume
+            # included, with the map frozen in its snapshot, never the current process setting.
+            from utils.stage_model_tiers import SNAPSHOT_KEY as STAGE_TIERS_KEY, bind_stage_model_tiers
+
+            admitted_snapshot = (
+                linked_job.request_payload.get("_internal_svg_style_snapshot")
+                if isinstance(linked_job.request_payload, Mapping)
+                else None
+            )
+            stage_tiers = (
+                admitted_snapshot.get(STAGE_TIERS_KEY)
+                if isinstance(admitted_snapshot, Mapping)
+                else None
+            )
+            with generation_model_context(preset), bind_stage_model_tiers(stage_tiers):
                 result = await self._pipeline(job_id, task_id, export_cookie_header, context)
             return result
         except asyncio.CancelledError:

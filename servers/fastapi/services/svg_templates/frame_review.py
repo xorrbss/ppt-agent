@@ -151,6 +151,8 @@ def select_reviewed_package(package: SvgTemplatePackage | dict, selected_frame_i
     selected = set(selected_frame_ids)
     if not selected or len(selected) != len(selected_frame_ids) or not selected <= {frame.frame_id for frame in package.frames}:
         raise ValueError("svg_template_review_selection_invalid")
+    if package.shared_body_frame_id is not None and package.shared_body_frame_id not in selected:
+        raise ValueError("svg_template_shared_body_frame_unselected")
     frames = tuple(frame for frame in package.frames if frame.frame_id in selected)
     fonts = {asset.asset_id: asset for frame in frames for asset in frame.font_manifest.assets}
     required = tuple({family for frame in frames for family in frame.font_manifest.required_families})

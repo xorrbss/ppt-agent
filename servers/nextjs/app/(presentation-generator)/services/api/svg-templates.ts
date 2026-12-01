@@ -31,11 +31,17 @@ export interface SvgTemplateFontSubstitution { sourceFamily: string; targetFamil
 export interface SvgTemplateUnavailableFont { source_family: string; source_weight: number; suggested_family: string; suggested_weight: number }
 export interface SvgTemplateFrameReview {
   frameId: string; fixedShapeIds: string[]; bodyRegion: { x: number; y: number; width: number; height: number }; role: "cover" | "section" | "body";
+  headerFields?: Record<string, SvgTemplateHeaderField>; sharedBodyHeader?: boolean;
+}
+export interface SvgTemplateHeaderField {
+  key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id";
+  text_template?: string | null;
+  hide_when_missing?: boolean;
 }
 export interface SvgTemplateFrame {
   issues?: SvgTemplateIssue[];
   frame_id: string; source_page?: number; role?: "cover" | "section" | "body"; dynamic_fields?: string[];
-  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation }>;
+  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
   source_canvas?: import("@/lib/document-canvas").DocumentCanvas;
   preview_url?: string; body_region?: { x: number; y: number; width: number; height: number };
 }
@@ -45,7 +51,7 @@ export interface SvgTemplateDraft {
   source_previews?: Record<string, string>;
   reviewEvidence?: SvgTemplateReviewEvidence;
   review_evidence?: SvgTemplateReviewEvidence;
-  package: { digest?: string; frames: SvgTemplateFrame[]; body_evidence?: Array<{ source_page: number; body_shape_ids: string[]; body_bounds?: Array<{ x: number; y: number; width: number; height: number }>; body_kinds?: string[] }>; issues?: Array<string | SvgTemplateIssue>; font_manifest?: unknown;
+  package: { digest?: string; frames: SvgTemplateFrame[]; shared_body_frame_id?: string; body_evidence?: Array<{ source_page: number; body_shape_ids: string[]; body_bounds?: Array<{ x: number; y: number; width: number; height: number }>; body_kinds?: string[] }>; issues?: Array<string | SvgTemplateIssue>; font_manifest?: unknown;
     unavailable_fonts?: SvgTemplateUnavailableFont[]; font_substitutions?: Array<{ source_family: string; target_family: string; target_weight: number }> } | null;
 }
 const base = "/api/v1/ppt/svg-templates/v1";

@@ -27,7 +27,7 @@ from utils.llm_calls import select_deck_icons as selection
 def test_vendored_families_match_their_manifests(family_id, version, count, licence):
     directory = families.FAMILIES_DIRECTORY / family_id
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    assert sha256_hex((directory / manifest["file"]).read_bytes()) == manifest["sha256"]
+    assert sha256_hex(families._canonical_bytes((directory / manifest["file"]).read_bytes())) == manifest["sha256"]
     family = families.load_family(family_id)
     assert (family.version, len(family.names), manifest["icons"]) == (version, count, count)
     assert (directory / "LICENSE").read_text(encoding="utf-8").startswith(licence)

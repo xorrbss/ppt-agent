@@ -124,7 +124,7 @@ def apply_undeclared_chart_quality(quality: dict, svg: str) -> None:
         for item in found)
 
 
-def undeclared_chart_repair_hint(quality: dict) -> str | None:
+def undeclared_chart_repair_hint(quality: dict, *, limit: int | None = 3000) -> str | None:
     """The correction instruction when a page drew a chart without declaring it."""
     import json
 
@@ -133,9 +133,11 @@ def undeclared_chart_repair_hint(quality: dict) -> str | None:
     if not undeclared:
         return None
     others = [item for item in failures if item.get("kind") != UNDECLARED_KIND]
-    return json.dumps({"kind": UNDECLARED_KIND, "instruction": REPAIR_INSTRUCTION,
+    text = json.dumps({"kind": UNDECLARED_KIND, "instruction": REPAIR_INSTRUCTION,
                        "boxes": [item["box"] for item in undeclared], "other_failures": others[:8]},
-                      ensure_ascii=False)[:3000]
+                      ensure_ascii=False)
+    # ``limit=None`` (the v2 repair hint) keeps the JSON whole; its composer owns the budget.
+    return text if limit is None else text[:limit]
 
 
 __all__ = ["REPAIR_INSTRUCTION", "UNDECLARED_KIND", "apply_undeclared_chart_quality", "undeclared_bar_charts",

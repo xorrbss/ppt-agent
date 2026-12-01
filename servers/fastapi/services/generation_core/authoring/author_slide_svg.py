@@ -15,6 +15,9 @@ from llmai.shared import ImageContentPart
 from services.generation_core.drivers.svg.canvas_brief import reference_caveat
 from services.generation_core.drivers.svg.art_direction import GENERIC_ART_DIRECTION_RULES, project_art_direction
 from services.generation_core.drivers.svg.reference_selection import select_reference_role
+from services.generation_core.drivers.svg.figure_advice import (
+    SNAPSHOT_KEY as FIGURE_ADVICE_SNAPSHOT_KEY, figure_advice_prompt,
+)
 from services.generation_core.drivers.svg.native_declarations import (
     declaration_receipt, extract_native_declarations, native_author_rules,
 )
@@ -47,9 +50,13 @@ from utils.llm_calls.author_prompt_split import BLOCK_SEPARATOR, author_messages
 from utils.llm_calls.author_slide_effort import svg_author_call_timeout_seconds
 from services.generation_core.authoring.author_call_runtime import (
     _AUTHOR_EXECUTOR, _apply_anthropic_authoring_reasoning, _authoring_extra_body,
-    _authoring_output_profile, _wait_for_author_rate_slot,
+    _authoring_output_profile, _wait_for_author_rate_slot, log_author_request_sizes,
 )
 from services.generation_core.authoring.reference_images import REFERENCE_IMAGE_MAX_BYTES, reference_parts
+from services.generation_core.authoring.author_input_dedup import (
+    INPUT_DEDUP_RULES, SNAPSHOT_KEY as INPUT_DEDUP_SNAPSHOT_KEY, dedup_design_examples, dedup_source_content,
+    dedup_visual_intent, snapshot_input_dedup,
+)
 from utils.llm_config import enforce_llm_egress_policy, get_client, get_llm_config
 from utils.llm_provider import get_llm_provider, get_model
 from utils.llm_utils import extract_text, get_generate_kwargs
@@ -857,6 +864,16 @@ def svg_design_text(style_snapshot: dict) -> str:
 
 def svg_prompt_design(style_snapshot: dict) -> dict:
     """Expose frozen design identity while retaining master assets server-side."""
+    private_template_fields = set()
+    free_body_style = False
+    if style_snapshot.get("template_body_style_revision") is not None:
+        from services.svg_templates.generation import snapshot_has_free_body_style
+
+        free_body_style = snapshot_has_free_body_style(style_snapshot)
+        if free_body_style:
+            # Apply before every return, including the revision-seven recipe.
+            # Durable snapshots keep the full material; only its model view changes.
+            private_template_fields = {"svg_template", "design_pack_template", "template_body_renders"}
     # This is the same projection used by the whole-page author and both
     # source wrappers. Recovery pools and live permission witnesses stay
     # server-side at every nesting depth; a selected candidate is supplied
@@ -872,7 +889,7 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
     def public(value):
         if isinstance(value, dict):
             return {key: public(item) for key, item in value.items()
-                    if key not in {"data_url", "dataUrl"} | private_recovery_fields
+                    if key not in {"data_url", "dataUrl"} | private_recovery_fields | private_template_fields
                     and key.replace("_", "").lower() not in {"owner", "ownerid", "owneruuid"}}
         if isinstance(value, (list, tuple)):
             return [public(item) for item in value]
@@ -883,13 +900,15 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         # Only the model's style view returns to the legacy recipe. Durable
         # selection, frozen bytes and input receipts retain revision seven.
         legacy = {key: value for key, value in style_snapshot.items()
-                  if key not in {"authoring_profile", "source_output_view"}}
+                  if key not in {"authoring_profile", "source_output_view", INPUT_DEDUP_SNAPSHOT_KEY}}
         legacy["digest"] = canonical_json_digest({key: value for key, value in legacy.items() if key != "digest"},
                                                 allow_nan=True)
         return public({key: value for key, value in legacy.items() if key not in {"references", "diagnostics"}})
-    # The pinned author output view is server-side transport, not design identity:
-    # the model learns the compact form from its rules, never from this key.
-    excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders"}
+    # The pinned author output view and input dedup revision are server-side transport, not
+    # design identity: the model learns the compact form from its rules, never from this key.
+    # The figure advice pin, likewise: the advice itself travels in the per-page request.
+    excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders",
+                INPUT_DEDUP_SNAPSHOT_KEY, FIGURE_ADVICE_SNAPSHOT_KEY}
     if style_snapshot.get("svg_template") is not None:
         excluded.add("design_pack_template")
     if read_quality_recovery_policy(style_snapshot) is not None:
@@ -899,7 +918,26 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         excluded.add("validated_recovery_candidates")
     design = public({k: v for k, v in style_snapshot.items() if k not in excluded})
     if profile is not None:
-        return project_art_direction(design)
+        design = project_art_direction(design)
+        if free_body_style and isinstance(design.get("art_direction"), dict):
+            direction = design["art_direction"]
+            direction["composition_authority"] = (
+                "Model-authored body inside the server-owned template regions. Inherit appearance only;"
+                " choose the layout freely from this page's content. Never reuse source body slots or object arrangements."
+            )
+            direction["guidance_semantics"] = (
+                "Inherit palette, typography, stroke, spacing and component, table, chart and icon treatment"
+                " as visual language only. Template examples supply no factual authority or body layout."
+                " Preserve system headers, symbols, branding and authoritative body boundaries."
+                " Choose positions, sizes, counts, grouping and reading order from the current page's content."
+            )
+            direction["design_priorities"] = (
+                "Compose from the current page's facts, relationships and image groups, using the template's"
+                " visual language with content-led hierarchy, grouping and whitespace. Preserve every required"
+                " fact, number, relationship, image group, page count and readable font floor. Honor content,"
+                " security, native table/chart and export constraints. Never invent template-derived facts,"
+                " reuse source body slots or copy source object arrangements."
+            )
     return design
 
 
@@ -1025,14 +1063,20 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            source_facts: list | None = None,
                            template_chapter: dict | None = None,
                            previous_native_declarations: dict | None = None,
-                           required_icon_use: dict | None = None) -> SvgAuthorResult:
+                           required_icon_use: dict | None = None,
+                           figure_advice: dict | None = None) -> SvgAuthorResult:
     manifest = preflight_svg_source_images(source_images)
     # Offered icons a step or diagram page must place (``drivers/svg/icon_use_policy``); a
     # page without the requirement sends the same prompt bytes as before it existed.
     icon_use_block = ""
     if required_icon_use is not None:
         from services.generation_core.drivers.svg.icon_use_policy import icon_use_prompt
-        icon_use_block = icon_use_prompt(required_icon_use, manifest)
+        icon_use_block = icon_use_prompt(required_icon_use, manifest, snapshot=style_snapshot)
+    # The deck plan's figure for this page, as advice (``drivers/svg/figure_advice``). Per-page
+    # request text only, never the cached system block; a page without it keeps its bytes.
+    figure_advice_block = ""
+    if figure_advice is not None:
+        figure_advice_block = figure_advice_prompt(figure_advice)
     # The job's pinned source output view (whole-page source authoring only): the model
     # reads and writes the compact form, and its response is restored to the canonical
     # tree right after parsing. ``None`` keeps every prompt and receipt byte as before.
@@ -1104,8 +1148,17 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     # Local prompt value only: header binding, visual intent and native data above/below read ``content``.
     prompt_source, dedup_receipt = (_llm_source_content_view(content) if source_preserved
                                     else (content, {}))
+    # Exact-duplicate removal, pinned per deck (author_input_dedup); unpinned decks keep their bytes.
+    input_dedup = snapshot_input_dedup(style_snapshot) if source_preserved else None
+    input_dedup_counts = {}
+    if input_dedup is not None:
+        prompt_source, input_dedup_counts["source_copy_bytes"] = dedup_source_content(prompt_source)
     # Output view: aliased fact ids, and the one point where any correction text enters.
     prompt_source = outbound_source_content(prompt_source, view_plan)
+    prompt_visual_intent = visual_intent
+    if input_dedup is not None and visual_intent is not None:
+        prompt_visual_intent, input_dedup_counts["evidence_text_bytes"] = dedup_visual_intent(
+            visual_intent, prompt_source)
     prompt = design + "\n\n" + json.dumps({"role": role, "index": index, "slide_count": n,
                                            "instructions": instructions or "", "source_content": prompt_source,
                                            "correction": outbound_correction_hint(correction_hint, view_plan) or "",
@@ -1117,7 +1170,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                                    "content_top_px", style_snapshot["common_header"]["body_box"]["y"]),
                                                "shared_style": style_snapshot["common_header"].get("shared_style", {})}}
                                               if header_page is not None and header_page.get("applied") else {}),
-                                           **({"visual_intent": visual_intent} if visual_intent is not None else {})},
+                                           **({"visual_intent": prompt_visual_intent}
+                                              if visual_intent is not None else {})},
                                           ensure_ascii=False)
     requested_data = format_requested_native_data(content, requirements_revision(style_snapshot))
     if requested_data:
@@ -1126,6 +1180,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         from services.generation_core.drivers.svg.server_chart_data_ref import data_ref_prompt
         prompt += data_ref_prompt(style_snapshot, content)
     prompt += icon_use_block
+    prompt += figure_advice_block
     # Revision nine shares revision eight's rules; only its request layout differs.
     cacheable_layout = uses_cacheable_author_layout(read_authoring_profile(style_snapshot))
     profile = behaviour_profile(read_authoring_profile(style_snapshot))
@@ -1199,8 +1254,12 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 header, data = item["data_url"].split(",", 1)
                 images.append(ImageContentPart(data=base64.b64decode(data), mime_type=header[5:].split(";")[0]))
     if quality_policy is not None:
+        prompt_example_inputs = example_inputs
+        if input_dedup is not None:
+            prompt_example_inputs, input_dedup_counts["advice_copy_bytes"] = dedup_design_examples(
+                selection["expression_advice"], example_inputs)
         prompt += "\n\nDESIGN EXAMPLE EVIDENCE (not current source content):\n" + json.dumps({
-            "expression_advice": selection["expression_advice"], "reference_images": example_inputs,
+            "expression_advice": selection["expression_advice"], "reference_images": prompt_example_inputs,
             "explicit_reference_images": bool(reference_images),
             "semantics": selection["semantics"],
             "availability": "image_examples_available" if images else "style_prose_only_no_image_example",
@@ -1335,6 +1394,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 "In a local correction, keep previous SVG text outside explicitly authorized "
                 "copy changes.\n"
             )
+    if input_dedup is not None:
+        # Deck-stable: every page of a pinned deck sends it, whatever its own copies were.
+        stable_rules.append(INPUT_DEDUP_RULES)
+        dedup_receipt = {**dedup_receipt, "input_assembly_version": input_dedup,
+                         "input_dedup_v2": input_dedup_counts}
     rules = "".join(stable_rules)
     if header_applied:
         rules = _common_header_author_rules(rules, style_snapshot, header_page)
@@ -1357,6 +1421,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     budget, effort = _authoring_output_profile(role=role, reference_mode="style_reference", structured_context=None,
                                                correction_hint=correction_hint)
     kwargs = get_generate_kwargs(model=model, messages=messages, max_tokens=budget)
+    log_author_request_sizes(messages, role=role, index=index)
     extra = _authoring_extra_body(reasoning_effort or effort, model=model)
     if extra:
         kwargs["extra_body"] = extra
@@ -1454,14 +1519,22 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 vector_used = replace_vector_icon_images(root, vectors,
                                                          id_prefix=vector_icon_id_prefix(style_snapshot))
                 used |= vector_used
+            unknown_slots = []
             for node in root.iter():
                 if node.tag == "{http://www.w3.org/2000/svg}image":
                     slot = node.get("href")
                     if slot not in manifest:
-                        raise ValueError("svg_source_image_unknown_slot")
+                        unknown_slots.append(slot)
+                        continue
                     used.add(slot)
                     if not canonical_source_images:
                         node.set("href", manifest[slot]["data_url"])
+            if unknown_slots:
+                # The bare code for every deck but one pinned to picture-use v2, which also names
+                # the unknown hrefs and the unplaced offered slots for the retry's correction.
+                from services.generation_core.drivers.svg.icon_use_policy import unknown_slot_error
+                raise ValueError(unknown_slot_error(style_snapshot, unknown_slots, offered=manifest, used=used,
+                                                    requirement=required_icon_use))
             if any((v.get("required") or v.get("allowOmit") is False) and k not in used for k, v in manifest.items()):
                 raise ValueError("svg_required_source_image_missing")
             svg = ET.tostring(root, encoding="unicode")
@@ -1495,6 +1568,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **coverage_receipt,
             **repair_receipt,
             **visual_intent_receipt(visual_intent),
+            **({"figure_advice": dict(figure_advice)} if figure_advice is not None else {}),
             **({"vector_icons_used": sorted(vector_used)} if any(v.get("vector") is not None
                                                                  for v in manifest.values()) else {}),
             **({"output_view": output_view_receipt(view_plan, output_view_inbound)}

@@ -164,6 +164,23 @@ def _content_box(snapshot, page_index, count, width, height, header_page) -> _Bo
     return box
 
 
+#: The style's own header band is drawn only for the ``tab-band`` chrome a style
+#: declares (``utils/authored_style_chrome.py``); a style without it keeps the plain page.
+_BAND_HEIGHT_SHARE = 0.14
+_BAND_TITLE_PX = 30
+_BAND_PADDING_PX = 18
+
+
+def _header_band(snapshot):
+    """``(fill, title ink)`` of the style's header band, or ``None`` without one."""
+
+    chrome = (snapshot.get("source_template") or {}).get("chrome") or {}
+    fill = chrome.get("header_fill")
+    if chrome.get("header_style") != "tab-band" or not (isinstance(fill, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", fill)):
+        return None
+    return fill.upper(), _ink_on(fill.upper(), "#FFFFFF")
+
+
 def _node(parent, name, **attrs):
     return ET.SubElement(parent, f"{{{SVG_NS}}}{name}",
                          {key.replace("_", "-"): _number(value) for key, value in attrs.items()})
@@ -393,6 +410,25 @@ def _place(root, items, box, font_px, columns, family, background):
         y = round(y) + image_height + gap
 
 
+def _draw_band(root, band, title_item, width, height, family, box):
+    """The style's header band with the page's own title in it; returns its bottom edge."""
+
+    fill, ink = band
+    left, right = box.left, box.right
+    lines = 0
+    if title_item is not None:
+        text = title_item[1].payload["text"]
+        slices = line_slices(text, max(1.0, (right - left) / _BAND_TITLE_PX))
+        lines = len(slices)
+    band_height = max(round(height * _BAND_HEIGHT_SHARE),
+                      2 * _BAND_PADDING_PX + lines * _BAND_TITLE_PX * _LINE_HEIGHT)
+    _node(root, "rect", x=0, y=0, width=width, height=band_height, fill=fill)
+    if title_item is not None:
+        _text(root, title_item[2]["element_id"], text, x=left, y=_BAND_PADDING_PX, width=right - left,
+              font_px=_BAND_TITLE_PX, family=family, fill=ink, weight="700")
+    return band_height
+
+
 def source_page_title(page) -> str:
     """The page's title text (title-role block, else its first text), or ``""``."""
 
@@ -423,6 +459,7 @@ def source_fallback_page(manifest, page_index, snapshot, *, image_slots, width, 
     facts = {fact["source_id"]: fact for fact in _whole_page_facts(page, image_slots)}
     family = _font_family(snapshot)
     box = _content_box(snapshot, page_index, len(pages), width, height, header_page)
+    band = _header_band(snapshot) if not (isinstance(header_page, dict) and header_page.get("applied")) else None
 
     root = ET.Element(f"{{{SVG_NS}}}svg", {"width": str(width), "height": str(height),
                                            "viewBox": f"0 0 {width} {height}"})
@@ -443,6 +480,14 @@ def source_fallback_page(manifest, page_index, snapshot, *, image_slots, width, 
                    scale_y=height / max(1, source_height), fallback_box=box)
     items = [(block.kind, block, facts[block.source_block_id]) for block in blocks
              if block.kind in {"text", "table", "image"}]
+    if band is not None:
+        title_item = next((item for item in items if item[0] == "text" and item[1].semantic_role in _TITLE_ROLES), None)
+        if title_item is not None:
+            items.remove(title_item)
+        band_bottom = _draw_band(root, band, title_item, width, height, family, box)
+        box = _Box(box.left, max(box.top, band_bottom + _BAND_PADDING_PX), box.right, box.bottom)
+        if box.height <= 0:
+            raise ValueError("svg_source_fallback_no_body_space")
     font_px, columns = _choose(items, box, minimum_font_px)
     _place(root, items, box, font_px, columns, family, background)
     svg = ET.tostring(root, encoding="unicode")

@@ -6,7 +6,7 @@ from llmai.shared import JSONSchemaResponse, Message, SystemMessage, UserMessage
 
 from models.content_brief_model import ContentBrief
 from utils.ppt_writing_prompt import WRITING_POLICY_ID, writing_policy_prompt
-from utils.get_dynamic_models import get_content_brief_model
+from utils.get_dynamic_models import content_brief_floors, get_content_brief_model
 from utils.llm_client_error_handler import handle_llm_client_exceptions
 from utils.llm_config import get_llm_config
 from utils.llm_provider import get_model
@@ -14,6 +14,20 @@ from utils.llm_utils import generate_structured_with_schema_retries
 from utils.prompt_safety import format_untrusted_source_documents
 from utils.schema_utils import prepare_schema_for_validation
 from utils.structured_call_budget import StructuredProviderCallBudget
+
+#: Semantic-slot suffix of the content brief asked for a second time (after a timeout). The svg
+#: checkpoint bootstrap lists the slots it makes under this name.
+BRIEF_RETRY_SLOT_SUFFIX = ".brief-retry"
+
+#: Schema validation rounds of one brief call: the first reply only, never a
+#: resend with validation feedback (owner decision 2026-11-22). The floors are
+#: stated in the prompt, so most first replies meet them; a reply below a floor
+#: is accepted as it is (the structured loop's final clamp, which cannot add
+#: items) and logged there with its stage and errors. The only bounds the brief
+#: schema has are those floors, and ``ContentBrief`` itself enforces none.
+#: A resend rewrote the whole brief for one missing item (22 of 32 bench decks
+#: on 2026-11-21, 3.8% of spend) and could lose sections doing it.
+CONTENT_BRIEF_VALIDATION_LOOPS = 1
 
 
 def _resolve_prompt_language(language: Optional[str]) -> str:
@@ -42,11 +56,19 @@ def get_system_prompt(
             else "Produce a comprehensive brief covering the topic's important angles with concrete substance."
         )
     )
+    floors = content_brief_floors(verbosity)
     system = (
         "You are an expert subject-matter researcher. Produce a COMPLETE, in-depth KNOWLEDGE BRIEF on the user's "
         "topic — the raw substance a great presentation will later be built from.\n"
         "This is NOT a set of slides. Ignore slide counts, layouts, and length limits. Capture knowledge, not formatting.\n"
         f"{depth_instruction}\n"
+        # 2026-11-22: the response schema's minItems floors, stated. Unstated, 22 of 32 bench
+        # briefs (2026-11-21) packed two claims into one item, fell one item short in some
+        # section and were written a second time by the schema feedback loop.
+        f"Write at least {floors.sections} sections. Every section needs at least "
+        f"{floors.key_points} key_points and at least {floors.facts_figures} facts_figures. "
+        "Put one claim or one fact in each list item: when an item would hold two separate "
+        "claims or facts, write them as two items.\n"
         "For every section include concrete facts: specific figures, statistics, dates, named examples, and "
         "cause-effect detail. Prefer specific detail over generic claims; never use vague filler.\n"
         "Capture quantitative information as structured data_points (label + value with units + optional context).\n"
@@ -54,6 +76,11 @@ def get_system_prompt(
         "When only a topic is given without source material, draw on your own well-established domain knowledge to "
         "add specific, accurate facts and examples — but never fabricate precise statistics, quotes, or sources you "
         "are not confident about.\n"
+        # 2026-11-21: the brief is context for the outline, so a remark of its own about what the
+        # source lacks, or about the request, can reach slides through it. Same rule as the
+        # outline prompt's silent grounding and audience rules.
+        "Leave out what the sources do not support instead of noting that it is missing, and never "
+        "address the requester or comment on the request or the instructions: the brief holds knowledge only.\n"
         "Maintain factual accuracy and a clear, professional, logical structure.\n"
         "Output plain text only: no markdown headings, no bold/italic, no emojis, no $schema fields.\n"
         "Follow the user's language; if 'auto-detect', infer it from the content/context.\n"
@@ -153,11 +180,12 @@ async def generate_content_brief(
             json_schema=schema,
             strict=False,
             validate_schema=True,
+            validate_schema_max_loop_count=CONTENT_BRIEF_VALIDATION_LOOPS,
             is_retry=is_retry,
             # The retry runs inside the caller's content_brief usage scope, so
             # it needs its own semantic slot or it would reopen the terminal
             # provider row the timed-out first attempt left behind.
-            semantic_slot_suffix=".brief-retry" if is_retry else "",
+            semantic_slot_suffix=BRIEF_RETRY_SLOT_SUFFIX if is_retry else "",
             call_budget=call_budget,
             call_timeout_seconds=call_timeout_seconds,
         )

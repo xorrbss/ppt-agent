@@ -1397,6 +1397,11 @@ def test_the_advisory_request_has_the_same_message_shape_as_the_critique_call(qu
             assert resumed['final_selected_review']['groups'] == records
             assert resume_ctx.quality_review_principles_version == prompt_mod.DESIGN_PRINCIPLES_VERSION
             assert resume_calls == [] and old_execution['final_selected_review']['status'] == 'review_inflight'
+            # A source-reflow page carries no inline render; its sealed one is read back, not hashed as None.
+            unrendered = deepcopy(old_execution)
+            _run(recovery._review_live_final_selected(resume_ctx, [(page_payload, None) for page_payload, _ in valid_pages], job,
+                SimpleNamespace(read_png=lambda _: png), forbid_resume_provider, unrendered, persist_resume))
+            assert unrendered['final_selected_review']['status'] == 'completed'
             unknown = deepcopy(old_execution)
             unknown['final_selected_review']['groups']['0']['status'] = 'review_inflight'
             before_unknown_groups = deepcopy(unknown['final_selected_review']['groups'])
@@ -1662,7 +1667,16 @@ def test_the_advisory_request_has_the_same_message_shape_as_the_critique_call(qu
         local_messages = prompt_mod.build_advisory_messages(b"", slide_count=5, required=True,
             pngs=full_images[:5], design_context=local_full)
         local_sent = json.loads(local_messages[1].content[0].text)
-        assert [page["content"] for page in local_sent["pages"]] == [page["content"] for page in large_global["pages"][:5]]
+        # A LOCAL request carries each raw unit's review projection; the group
+        # context, and so every review digest, keeps the raw unit JSON.
+        from services.generation_core.quality import source_review_projection
+        assert [page["content"] for page in local_full["pages"]] == [
+            page["content"] for page in large_global["pages"][:5]]
+        assert [page["content"] for page in local_sent["pages"]] == [
+            source_review_projection.project_source_unit(page["content"]) for page in large_global["pages"][:5]]
+        assert local_sent["sourceContentProjection"] == source_review_projection.LOCAL_SOURCE_PROJECTION_REVISION
+        assert local_sent["pages"][0]["content"]["blocks"][0]["payload"]["paragraphs"] == [
+            {"text": text, "bulletKind": "autoNum", "level": 1}]
         assert [part.data for part in local_messages[1].content if type(part).__name__ == "ImageContentPart"] == full_images[:5]
         for unknown in ({**source_unit, "future_schema": {"keep": "every fact"}},
                         {**source_unit, "blocks": [{**source_unit["blocks"][0], "kind": "future-kind"}]}):

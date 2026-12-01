@@ -1,3 +1,5 @@
+import re
+
 import aiohttp
 from google import genai
 
@@ -62,6 +64,54 @@ async def list_together_models(url: str, api_key: str) -> list[str]:
     return _model_ids_from_openai_compatible_payload(data)
 
 
+_OPENAI_TEXT_MODEL_PATTERN = re.compile(r"^(gpt-|chatgpt-|o\d)")
+_OPENAI_NON_TEXT_MARKERS = (
+    "image",
+    "audio",
+    "realtime",
+    "transcribe",
+    "tts",
+    "whisper",
+    "embedding",
+    "moderation",
+    "search",
+    "instruct",
+    "codex",
+    "computer-use",
+    "deep-research",
+    "dall-e",
+    "sora",
+)
+_OPENAI_DATED_SNAPSHOT_PATTERN = re.compile(r"-\d{4}-\d{2}-\d{2}$|-\d{4}$")
+
+
+def is_official_openai_base_url(url: str) -> bool:
+    return "api.openai.com" in normalize_openai_compatible_base_url(url).lower()
+
+
+def select_openai_text_models(data: object) -> list[str]:
+    """Keep chat-capable OpenAI models only, newest first, dated snapshots last."""
+    items = data.get("data", []) if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+
+    candidates: list[tuple[bool, int, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not _OPENAI_TEXT_MODEL_PATTERN.match(model_id):
+            continue
+        if any(marker in model_id for marker in _OPENAI_NON_TEXT_MARKERS):
+            continue
+        created = item.get("created")
+        created_ts = created if isinstance(created, int) else 0
+        is_snapshot = bool(_OPENAI_DATED_SNAPSHOT_PATTERN.search(model_id))
+        candidates.append((is_snapshot, -created_ts, model_id))
+    candidates.sort()
+    return [model_id for _, _, model_id in candidates]
+
+
 async def list_available_openai_compatible_models(url: str, api_key: str) -> list[str]:
     url = normalize_openai_compatible_base_url(url)
     if is_together_api_base_url(url):
@@ -76,7 +126,11 @@ async def list_available_openai_compatible_models(url: str, api_key: str) -> lis
             if 300 <= response.status < 400:
                 raise RuntimeError("provider_model_list_redirect_denied")
             response.raise_for_status()
-            return _model_ids_from_openai_compatible_payload(await response.json())
+            payload = await response.json()
+
+    if is_official_openai_base_url(url):
+        return select_openai_text_models(payload)
+    return _model_ids_from_openai_compatible_payload(payload)
 
 
 async def list_available_anthropic_models(api_key: str) -> list[str]:

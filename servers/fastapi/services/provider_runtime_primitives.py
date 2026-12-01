@@ -15,19 +15,34 @@ SNAPSHOT_VERSION = 1
 
 
 class RuntimeControlError(RuntimeError):
-    """Base class for safe, payload-free admission failures."""
+    """Base class for safe, payload-free admission failures.
+
+    A subclass whose meaning is a provider failure declares it with
+    ``provider_failure_code``/``provider_failure_retryable``, which
+    ``utils.provider_failure.classify_provider_failure`` reads; they are
+    deliberately not ``code``/``retryable``, so no other reader changes.
+    """
 
 
 class BackpressureError(RuntimeControlError):
     """Raised when the bounded waiting queue is full."""
 
+    provider_failure_code = "provider_backpressure"
+    provider_failure_retryable = True
+
 
 class CircuitOpenError(RuntimeControlError):
     """Raised while the provider circuit is open."""
 
+    provider_failure_code = "provider_circuit_open"
+    provider_failure_retryable = True
+
 
 class BudgetExceededError(RuntimeControlError):
     """Raised when a per-job estimated or actual ceiling is crossed."""
+
+    provider_failure_code = "provider_budget_exceeded"
+    provider_failure_retryable = False
 
     def __init__(self, *, kind: str, limit: int, observed: int) -> None:
         self.kind = kind

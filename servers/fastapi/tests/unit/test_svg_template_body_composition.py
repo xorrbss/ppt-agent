@@ -105,6 +105,41 @@ def package(tmp_path_factory):
     return extract_template_package(_deck(tmp_path_factory.mktemp("deck") / "deck.pptx"))
 
 
+def test_style_exemplars_ignore_source_layout_counts_and_reading_order(package):
+    stored = package.body_composition.model_dump(mode="json")
+    stored["exemplars"] = stored["exemplars"][:1]
+    baseline = composition.page_style_exemplars(stored, "Compare service attributes in a table")
+    legacy = composition.page_exemplars(stored, "Compare service attributes in a table")
+    changed = json.loads(json.dumps(stored))
+    exemplar = changed["exemplars"][0]
+    exemplar.update(source_page=987, region_width=9999, region_height=8888, sections=7, text_items=654)
+    exemplar["items"].reverse()
+    for item in exemplar["items"]:
+        item.update(x=1234, y=2345, w=3456, h=4567)
+        if item.get("rows"):
+            item.update(rows=99, cols=53)
+        for field in ("text", "header_text"):
+            if item.get(field):
+                item[field].update(chars=5678, paragraphs=45, numbered=True, lead_number=True)
+    exemplar["items"].extend(json.loads(json.dumps(exemplar["items"])))
+    assert baseline and baseline == composition.page_style_exemplars(changed, "Compare service attributes in a table")
+    assert legacy != composition.page_exemplars(changed, "Compare service attributes in a table")
+    rendered = "\n".join(baseline)
+    assert not any(word in rendered for word in SECRET_WORDS)
+    assert not re.search(r"\d+,\d+ \d+x\d+|\d+ch|\d+p\b", rendered)
+
+
+def test_style_exemplars_preserve_paint_table_typography_and_floor(package):
+    stored = package.body_composition.model_dump(mode="json")
+    rendered = "\n".join(composition.page_style_exemplars(stored, "Compare service attributes in a table", floor=20))
+    assert "fill #005ED0" in rendered
+    assert "stroke #D5DBE1" in rendered
+    assert "header fill #1F2A5C" in rendered
+    assert "header text 20px" in rendered and "cell text 20px" in rendered
+    assert "color #FFFFFF" in rendered and "weight 700" in rendered
+    assert composition.page_style_exemplars(None, "An original page") == []
+
+
 def test_grammar_measures_how_the_body_pages_are_composed(package):
     stored = package.body_composition
     assert stored is not None
@@ -262,3 +297,40 @@ def test_rules_keep_the_layout_free_and_raise_sizes(package):
     assert sizes and min(sizes) >= 18.5
     assert composition.composition_rules(None) == ""
     assert SvgTemplateBodyComposition.model_validate(package.body_composition.model_dump(mode="json"))
+
+
+def test_new_body_style_is_frozen_and_excludes_source_arrangements(package, monkeypatch):
+    _stub_selection(monkeypatch, package)
+    snapshot = {"template_body_style_revision": generation.TEMPLATE_BODY_STYLE_REVISION,
+                "composition_guidance": generation.template_composition_guidance(free_body=True)}
+    context = {"page_index": 1, "page_count": 3}
+    content = "## New content\n1. a\n2. b\n3. c"
+    outputs = []
+    for flag in ("off", "on"):
+        monkeypatch.setenv("SVG_TEMPLATE_BODY_EXEMPLARS", flag)
+        monkeypatch.setenv("SVG_TEMPLATE_COMPONENT_STYLE", flag)
+        rules = generation.body_author_rules("do not copy their arrangement or substitute their content.",
+                                             snapshot, body_floor=14)
+        facts = generation.template_exemplar_facts(snapshot, context, content, body_floor=14)
+        outputs.append((rules, facts))
+        assert "TEMPLATE PAGE COMPOSITION" not in rules
+        assert "reuse successful source arrangements" not in rules
+        assert "template_exemplars" not in facts
+        assert facts.get("template_style_examples")
+        assert all(word not in json.dumps(facts) for word in SECRET_WORDS)
+    assert outputs[0] == outputs[1]
+
+
+def test_new_model_context_hides_source_geometry_without_mutating_page_proof(monkeypatch):
+    from copy import deepcopy
+    context = {"source_body_evidence": [{"body_bounds": [{"x": 123, "y": 456}]}],
+               "digest": "unchanged-proof", "body_region": {"x": 1, "y": 2, "width": 3, "height": 4}}
+    before = deepcopy(context)
+    monkeypatch.setattr(generation, "template_body_edges", lambda value: {})
+    monkeypatch.setattr(generation, "template_text_metrics", lambda snapshot, value: {})
+    new_snapshot = {"template_body_style_revision": generation.TEMPLATE_BODY_STYLE_REVISION}
+    facts = generation.template_prompt_facts(context, "", source_preserved=True, snapshot=new_snapshot)
+    assert "source_body_evidence" not in facts["template_page"]
+    assert facts["template_page"]["digest"] == "unchanged-proof" and context == before
+    legacy = generation.template_prompt_facts(context, "", source_preserved=True, snapshot={})
+    assert legacy["template_page"] == before

@@ -19,10 +19,21 @@ from services.svg_templates.selection_material import template_package
 from services.authored_checkpoint_errors import AuthoredStageError
 from services.generation_core.drivers.svg.attempt_cause import static_cause
 from services.generation_core.drivers.svg.local_page_repair import remeasure_incomplete
+from services.generation_core.drivers.svg.repair_hint_v2 import repair_hint_v2_policy
 from services.svg_presentation_checkpoint import _required_numeric_claims
 from utils.hashing import sha256_hex
 
 RETRY = object()
+#: Returned by a trial measurement (``local_trial=True``) whose candidate did not pass every
+#: check: the caller restores the page as it was and continues its own path.
+LOCAL_TRIAL_FAILED = object()
+_NATIVE_BOUND_TRIAL = "native_bound"
+
+
+def _native_record_binds(payload, svg) -> bool:
+    from services.generation_core.drivers.svg.native_declarations import bound_declarations
+
+    return bound_declarations(payload, svg)[1]
 
 
 def _native_source_content(request, index, count, content):
@@ -261,13 +272,13 @@ def _apply_common_header_quality(quality, svg, contract, binding, furniture_rece
 _TEMPLATE_REGION_FAILURES = ("svg_template_body_outside_allowed_region", "svg_template_body_intersects_reserved_region")
 
 
-def template_region_hint(quality: dict) -> str | None:
+def template_region_hint(quality: dict, *, limit: int | None = 3000) -> str | None:
     """A template page whose body paint left its region is moved, not rewritten:
     a generic retry dropped required text on the real deck."""
     failures = [failure for failure in quality.get("failures", []) if failure.get("kind") in _TEMPLATE_REGION_FAILURES]
     if not failures:
         return None
-    return json.dumps({"kind": "svg_template_body_region_repair", "failures": failures[:4],
+    text = json.dumps({"kind": "svg_template_body_region_repair", "failures": failures[:4],
         "instruction": "Keep this page's content and composition. Move or inset only the listed elements, and the"
                        " elements aligned with them, until their full painted extent, including half of each"
                        " stroke-width, lies at least 2px inside body_region and clear of forbidden_regions."
@@ -275,7 +286,8 @@ def template_region_hint(quality: dict) -> str | None:
                        " that much plus 4px, or wrap it or widen its column, working its width out with"
                        " template_text_metrics."
                        " Preserve every word, number and item; never delete, hide, clip or shrink text."},
-        ensure_ascii=False, separators=(",", ":"))[:3000]
+        ensure_ascii=False, separators=(",", ":"))
+    return text if limit is None else text[:limit]
 
 
 def text_overlap_witnesses(quality: dict, *, limit: int = 4) -> list[dict]:
@@ -355,7 +367,7 @@ def with_text_overlap_witnesses(hint: str, witnesses: list[dict], *, limit: int 
         + "\n" + hint)[:limit]
 
 
-def _common_header_body_repair_hint(quality, contract):
+def _common_header_body_repair_hint(quality, contract, *, limit=3000):
     """Give the bounded author correction the measured reservation witnesses."""
     failures = quality.get("failures", [])
     qids = list(dict.fromkeys(failure.get("qid") for failure in failures
@@ -370,11 +382,32 @@ def _common_header_body_repair_hint(quality, contract):
         item = metrics.get(qid) or {}
         boxes = [box for box, _basis in comparison_fragments(item)] if item.get("has_owned_text") else [item.get("bbox")]
         witnesses.append({"qid": qid, "tag": item.get("tag"), "measured_boxes": boxes[:4]})
-    return json.dumps({"kind": "svg_common_header_body_repair", "body_box": contract["body_box"],
+    text = json.dumps({"kind": "svg_common_header_body_repair", "body_box": contract["body_box"],
         "failures": failures, "witnesses": witnesses,
         "minimum_body_font_px": quality.get("body_font_floor_px"),
         "instruction": "Repair the failing body elements inside body_box using the original full-canvas coordinates. The witnesses are measured glyph ink or layout boxes, not text anchors; leave clearance for glyph bearings and visible strokes at each edge. Move or reflow the affected elements and related content only. Preserve every word, number, unit, relation, native binding, required image and page count. Keep the frozen header unchanged. Never shrink fonts, clip, hide or delete content, or move or scale the whole body group."},
-        ensure_ascii=False, separators=(",", ":"))[:3000]
+        ensure_ascii=False, separators=(",", ":"))
+    return text if limit is None else text[:limit]
+
+
+def _source_classification_hint(quality: dict, content) -> str:
+    from services.generation_core.drivers.svg.source_classification_association import source_classifications
+
+    classification = quality.get("source_classification_association", {})
+    geometry_failures = [failure for failure in quality.get("failures", [])
+                         if failure.get("kind") != "source_classification_unproven"]
+    floor = quality.get("body_font_floor_px", 0)
+    floor = floor if isinstance(floor, (int, float)) and math.isfinite(floor) and floor > 0 else 0
+    return json.dumps({"kind": "svg_source_classification_missing",
+        "instruction": "Preserve every original entity, relation and sentence. Preserve each required class label literally, including every word, and every member; do not shorten or alias labels. Make membership visible with complete lists, dedicated enclosures, or a solid-color legend matching each member. Keep all required text visible without clipping or shrinking.",
+        "classes": classification.get("unproven_labels", []),
+        "required_classes": source_classifications(content),
+        "geometry": {"failure_counts": {kind: sum(failure.get("kind") == kind for failure in geometry_failures)
+            for kind in sorted({str(failure.get("kind")) for failure in geometry_failures})},
+            "minimum_body_px": floor, "safe_body_px": math.ceil(floor),
+            "sample_qids": list(dict.fromkeys(failure["qid"] for failure in geometry_failures
+                if failure.get("qid")))[:4]},
+        "geometry_instruction": "Resolve all geometry failures; keep body text at least safe_body_px."}, ensure_ascii=False, separators=(",", ":"))
 
 
 def native_table_line_pitch_hint(quality, svg, preservation):
@@ -501,7 +534,7 @@ def native_table_line_pitch_hint(quality, svg, preservation):
 async def _local_text_clip_repair(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
                                   job, checkpoint, async_session_maker, write_png, observations, quality,
                                   recovery_readability_policy, template_page, template_source_manifest,
-                                  cache_remeasurement):
+                                  cache_remeasurement, local_trial=False):
     """One provider-free repair of clipped text per author attempt, measured again.
 
     Returns the re-measured attempt's result, or ``None`` when the page has no
@@ -548,9 +581,103 @@ async def _local_text_clip_repair(*, ctx, request, presentation_id, index, conte
             index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
             job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
             recovery_readability_policy=recovery_readability_policy, allow_existing_common_header=True,
-            observations=observations, allow_existing_template=template_page is not None)
+            observations=observations, allow_existing_template=template_page is not None,
+            **({"local_trial": local_trial} if local_trial else {}))
     finally:
         local.update(remeasured=True, still_clipped=still_clipped(attempt.get("quality")))
+    if initial_quality is not None:
+        payload["initial_quality"] = initial_quality  # the author's first response, not the repair
+    await checkpoint(job, index, payload=payload)
+    return result
+
+
+async def _local_text_inset_repair(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
+                                   job, checkpoint, async_session_maker, write_png, observations, quality,
+                                   recovery_readability_policy, template_page, template_source_manifest,
+                                   cache_remeasurement):
+    """One provider-free correction of tight text insets per author attempt (``SVG_INSET_LOCAL_FIX``).
+
+    Runs only for a deck admitted with the pin, on a page whose remaining
+    failures are ``text_container_inset_tight`` and kinds the local path answers
+    (``inset_local_fix.LOCALLY_REPAIRABLE_KINDS``). The candidate is measured as a
+    trial: it is kept only when every check passes. Otherwise the page is restored
+    exactly as measured and ``None`` is returned, so the caller continues on its
+    own path (the provider repair) with the original measurement. Pages with native
+    objects take part: their declarations follow the edit when no declared group
+    changed, and an edit touching a declared group is refused.
+    """
+    import copy
+
+    from services.generation_core.drivers.svg import inset_local_fix as inset
+    from services.generation_core.drivers.svg.text_layout_integrity import native_membership
+    from services.svg_presentation_checkpoint import quality_browser_metrics
+
+    attempt = payload["attempts"][-1]
+    if (not inset.inset_fix_policy(ctx.snapshot) or quality.get("passed") is not False
+            or inset.ATTEMPT_KEY in attempt):
+        return None
+    refused = {"status": "not_repairable", "provider_calls": 0}
+    if not any(isinstance(item, dict) and item.get("kind") == inset.CONTAINER_INSET_KIND
+               for item in quality.get("failures") or []):
+        return None
+    if (ctx.source_reflow or ctx.raster_reconstruction or cache_remeasurement
+            or payload.get("cached_author_render")):
+        attempt[inset.ATTEMPT_KEY] = {**refused, "reason": "verbatim_page_protected"}
+        return None
+    local = inset.text_inset_repair(svg, quality, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
+                                    metrics=quality_browser_metrics(quality),
+                                    native_ids=inset.native_group_ids(payload),
+                                    membership=native_membership(ctx.snapshot, payload, svg))
+    candidate = local.pop("svg", None)
+    if candidate is not None and template_page is not None:
+        import xml.etree.ElementTree as ET
+        from services.svg_templates.generation import compose_template_page
+        try:
+            compose_template_page(ctx.snapshot, candidate, template_page, allow_existing=True,
+                                  source_manifest=template_source_manifest)
+        except (ValueError, ET.ParseError):
+            candidate = None
+            local = {**refused, "reason": "template_fixed_frame_protected"}
+    if candidate is None:
+        attempt[inset.ATTEMPT_KEY] = local
+        return None
+    saved = copy.deepcopy(payload)
+    carried = inset.follow_geometry_edit(payload, svg, candidate)
+    if carried is False:
+        attempt[inset.ATTEMPT_KEY] = {**refused, "reason": "native_object_member"}
+        return None
+    attempt[inset.ATTEMPT_KEY] = local
+    initial_quality = payload.get("initial_quality")
+    live_quality = attempt.get("quality")  # the caller's own quality dict, kept by identity
+    payload["svg_content"] = candidate
+    await checkpoint(job, index, payload=payload)
+    try:
+        result = await _attempt_render(ctx=ctx, request=request, presentation_id=presentation_id,
+            index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
+            job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
+            recovery_readability_policy=recovery_readability_policy, allow_existing_common_header=True,
+            observations=observations, allow_existing_template=template_page is not None,
+            # A carried native record must still bind the page the trial measured.
+            local_trial=_NATIVE_BOUND_TRIAL if carried else True)
+    except AuthoredStageError as error:
+        # The candidate, not the author's page, met a terminal render condition.
+        result, local["trial_error"] = LOCAL_TRIAL_FAILED, error.code
+    if result is LOCAL_TRIAL_FAILED:
+        remeasured = payload["attempts"][-1].get("quality")
+        local.update(remeasured=True, remeasurement_passed=False)
+        if isinstance(remeasured, dict) and remeasured is not live_quality:
+            local["remaining_failure_kinds"] = sorted({str(item.get("kind")) for item in remeasured.get("failures") or []
+                                                       if isinstance(item, dict)})
+        # The page continues exactly as it was measured: the provider repair sees the
+        # author's page and its own measurement, never the refused candidate's.
+        payload.clear()
+        payload.update(saved)
+        if live_quality is not None:
+            payload["attempts"][-1]["quality"] = live_quality
+        payload["attempts"][-1][inset.ATTEMPT_KEY] = local
+        await checkpoint(job, index, payload=payload)
+        return None
+    local.update(remeasured=True, remeasurement_passed=True)
     if initial_quality is not None:
         payload["initial_quality"] = initial_quality  # the author's first response, not the repair
     await checkpoint(job, index, payload=payload)
@@ -583,7 +710,7 @@ async def attempt_render(*, ctx, request, presentation_id, index, content, paylo
 async def _attempt_render(*, ctx, request, presentation_id, index, content, payload, svg, ordinal,
                          job, checkpoint, async_session_maker, write_png,
                          recovery_readability_policy, allow_existing_common_header, observations,
-                         dispatch_hook=None, allow_existing_template=False):
+                         dispatch_hook=None, allow_existing_template=False, local_trial=False):
     from services.svg_contract import finalize_svg
     from services.svg_renderer import render_svg_with_metrics
     from services.svg_source_layout import verify_source_receipt
@@ -900,6 +1027,9 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                     code="svg_chart_capture_unproven", retryable=False) from error
             raise
     except ValueError as error:
+        if local_trial:
+            # A local candidate that fails validation is refused; its caller restores the page.
+            return LOCAL_TRIAL_FAILED
         hint = str(error)[:600]
         payload["next_attempt_cause"] = static_cause(validation_error=hint)
         payload["repair_hint"] = hint
@@ -951,11 +1081,11 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         from services.authored_canvas import request_canvas_metadata
         from services.generation_core.drivers.svg.native_publish import canvas_point_per_px
         from services.generation_core.drivers.svg.native_requirements import (
-            REQUIREMENTS_VERSION_V5, apply_requested_native_quality, requirements_revision)
+            REQUIREMENTS_VERSION_V5, apply_requested_native_quality, requirements_revision, table_paint_policy)
         native_source = _native_source_content(request, index, ctx.count, content)
         apply_requested_native_quality(rendered.quality, payload, final, native_source,
             pt_per_px=canvas_point_per_px(request_canvas_metadata(request)),
-            revision=requirements_revision(ctx.snapshot),
+            revision=requirements_revision(ctx.snapshot), table_paint=table_paint_policy(ctx.snapshot),
             **({"render_capture": rendered, "post_render": True, "paint_deferred": True}
                if requirements_revision(ctx.snapshot) == REQUIREMENTS_VERSION_V5 else {}))
         from services.generation_core.drivers.svg.server_chart import (
@@ -1005,11 +1135,14 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         from services.generation_core.drivers.svg.source_paint_occlusion import apply_source_paint_occlusion
         apply_source_paint_occlusion(rendered.quality, final)
     from services.generation_core.drivers.svg.text_layout_integrity import (
-        apply_text_layout_quality, text_layout_policy)
+        apply_text_layout_quality, native_membership, text_layout_policy)
     if not (ctx.source_reflow or ctx.raster_reconstruction) and text_layout_policy(ctx.snapshot):
         # Composed pages only: verbatim and reconstructed pages keep their source geometry.
+        # Native objects are recognised by the rule of the pinned revision (v2: the
+        # page's bound declarations, whatever the group's id).
         apply_text_layout_quality(rendered.quality, final, width=ctx.canvas.width_px,
-                                  height=ctx.canvas.height_px, readability_policy=readability_policy)
+                                  height=ctx.canvas.height_px, readability_policy=readability_policy,
+                                  membership=native_membership(ctx.snapshot, payload, final))
     writing_hint = None
     if getattr(request, "writing_policy", None) is not None:
         from services.ppt_writing_visible import (
@@ -1061,15 +1194,29 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
             **rendered.quality, "stage": "first_response",
         }
     payload["last_valid_svg"] = final
+    from services.generation_core.drivers.svg.terminal import record_last_valid_render
+    # A no-op without the terminal-ladder pin: the attempt state this render was measured with.
+    record_last_valid_render(ctx.snapshot, payload, final)
     clip_repair = await _local_text_clip_repair(ctx=ctx, request=request, presentation_id=presentation_id,
         index=index, content=content, payload=payload, svg=final, ordinal=ordinal, job=job,
         checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
         observations=observations, quality=measured(), template_page=template_page,
         recovery_readability_policy=recovery_readability_policy,
         template_source_manifest=template_source_manifest if template_page is not None else None,
-        cache_remeasurement=cache_remeasurement)
+        cache_remeasurement=cache_remeasurement, **({"local_trial": local_trial} if local_trial else {}))
     if clip_repair is not None:
         return clip_repair
+    if not local_trial:
+        # SVG_INSET_LOCAL_FIX (pinned at admission): a no-op for a deck admitted without it.
+        inset_repair = await _local_text_inset_repair(ctx=ctx, request=request,
+            presentation_id=presentation_id, index=index, content=content, payload=payload, svg=final,
+            ordinal=ordinal, job=job, checkpoint=checkpoint, async_session_maker=async_session_maker,
+            write_png=write_png, observations=observations, quality=measured(), template_page=template_page,
+            recovery_readability_policy=recovery_readability_policy,
+            template_source_manifest=template_source_manifest if template_page is not None else None,
+            cache_remeasurement=cache_remeasurement)
+        if inset_repair is not None:
+            return inset_repair
     if (readability_policy is not None and rendered.quality.get("passed") is False
             and not payload.get("local_readability_repair") and not (header_page and header_page.get("applied"))):
         from services.document_canvas_generation import minimal_svg_readability_repair
@@ -1107,11 +1254,16 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 index=index, content=content, payload=payload, svg=candidate, ordinal=ordinal,
                 job=job, checkpoint=checkpoint, async_session_maker=async_session_maker, write_png=write_png,
                 recovery_readability_policy=None, allow_existing_common_header=False, observations=observations,
-                allow_existing_template=template_page is not None)
+                allow_existing_template=template_page is not None, **({"local_trial": local_trial} if local_trial else {}))
             local["remeasured"] = True
             local["remeasurement_passed"] = bool(payload.get("quality", {}).get("passed")) if result is not RETRY else False
             await checkpoint(job, index, payload=payload)
             return result
+    if local_trial and (rendered.quality.get("passed") is not True or local_trial == _NATIVE_BOUND_TRIAL
+                        and not _native_record_binds(payload, final)):
+        # A local candidate is kept only when every check passes and its native objects
+        # still bind the measured page; its caller restores the page.
+        return LOCAL_TRIAL_FAILED
     if (rendered.quality.get("passed") is False and not payload.get("repair_unavailable")
             and (ordinal == 0 or ordinal == 1 and source_structural_visual_retry(ctx, payload, index=index))):
         repair_cause = static_cause(rendered.quality.get("failures", []))
@@ -1130,27 +1282,64 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         text_layout_hint = text_layout_repair_hint(rendered.quality)
         from services.generation_core.drivers.svg.icon_use_policy import icon_use_repair_hint
         icon_use_hint = icon_use_repair_hint(rendered.quality)
-        if paint_occlusion.get("status") in {"occluded", "unproven"}:
+        v2_hint = None
+        if repair_hint_v2_policy(ctx.snapshot):
+            # SVG_REPAIR_HINT_V2, pinned at admission: every failing class in one hint.
+            from services.generation_core.drivers.svg import repair_hint_v2 as v2
+
+            defects = []
+            if paint_occlusion.get("status") in {"occluded", "unproven"}:
+                from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
+
+                defects.append(v2.Defect(v2.PRIORITY_SOURCE_PAINT, "source_paint_occlusion",
+                                         source_paint_repair_hint(measured(), content)))
+            if classification.get("status") == "unproven":
+                defects.append(v2.Defect(v2.PRIORITY_SOURCE_CLASSIFICATION, "source_classification",
+                                         _source_classification_hint(rendered.quality, content)))
+            if timeline_collisions:
+                defects.append(v2.Defect(v2.PRIORITY_TIMELINE, "timeline_caption",
+                                         v2.timeline_hint(timeline_collisions)))
+            defects.append(v2.Defect(v2.PRIORITY_TEMPLATE_REGION, "template_region",
+                                     template_region_hint(rendered.quality, limit=None)))
+            header_v2 = _common_header_body_repair_hint(measured(), ctx.snapshot.get("common_header"), limit=None)
+            defects.append(v2.Defect(v2.PRIORITY_COMMON_HEADER, "common_header", header_v2))
+            defects.append(v2.Defect(v2.PRIORITY_NATIVE_CHART, "native_chart", chart_hint))
+            defects.append(v2.Defect(v2.PRIORITY_UNDECLARED_CHART, "undeclared_chart",
+                                     undeclared_chart_repair_hint(rendered.quality, limit=None)))
+            if table_pitch:
+                defects.append(v2.Defect(v2.PRIORITY_TABLE_PITCH, "native_table_line_pitch", json.dumps(
+                    {"kind": "svg_readability_repair", "native_table_line_pitch": table_pitch},
+                    ensure_ascii=False, separators=(",", ":"))))
+            defects.append(v2.Defect(v2.PRIORITY_TEXT_LAYOUT, "text_layout", text_layout_hint))
+            defects.append(v2.Defect(v2.PRIORITY_ICON_USE, "icon_use", icon_use_hint))
+            if readability_policy is not None:
+                defects.append(v2.Defect(v2.PRIORITY_READABILITY, "readability", v2.readability_hint(
+                    rendered.quality, readability_policy, payload.get("local_readability_repair"))))
+            witnesses_v2 = text_overlap_witnesses(measured())
+            if witnesses_v2:
+                defects.append(v2.Defect(v2.PRIORITY_TEXT_OVERLAP, "text_overlap", json.dumps(
+                    {"kind": "text_overlap_witnesses", "witnesses": witnesses_v2,
+                     "instruction": TEXT_OVERLAP_INSTRUCTION}, ensure_ascii=False, separators=(",", ":"))))
+            from services.generation_core.drivers.svg.native_requirements import (
+                native_table_repair_hint as native_table_repair_hint_v2, table_paint_policy as table_paint_policy_v2)
+            if table_paint_policy_v2(ctx.snapshot):
+                defects.append(v2.Defect(v2.PRIORITY_TABLE_DROP, "native_table_drop",
+                                         native_table_repair_hint_v2(rendered.quality)))
+            defects.append(v2.Defect(v2.PRIORITY_WRITING, "writing_policy", writing_hint))
+            if not any(item.hint for item in defects):
+                defects.append(v2.Defect(v2.PRIORITY_FALLBACK, "quality_failures", v2.fallback_hint(rendered.quality)))
+            v2_hint = v2.compose_repair_hint(defects)
+            top = min((item for item in defects if item.hint), key=lambda item: item.priority)
+            if top.name == "common_header":
+                repair_cause = static_cause(validation_error="svg_common_header_body_intrusion")
+        if v2_hint is not None:
+            hint = v2_hint
+        elif paint_occlusion.get("status") in {"occluded", "unproven"}:
             from services.generation_core.drivers.svg.source_paint_occlusion import source_paint_repair_hint
 
             hint = source_paint_repair_hint(measured(), content)
         elif classification.get("status") == "unproven":
-            from services.generation_core.drivers.svg.source_classification_association import source_classifications
-
-            geometry_failures = [failure for failure in rendered.quality.get("failures", [])
-                                 if failure.get("kind") != "source_classification_unproven"]
-            floor = rendered.quality.get("body_font_floor_px", 0)
-            floor = floor if isinstance(floor, (int, float)) and math.isfinite(floor) and floor > 0 else 0
-            hint = json.dumps({"kind": "svg_source_classification_missing",
-                "instruction": "Preserve every original entity, relation and sentence. Preserve each required class label literally, including every word, and every member; do not shorten or alias labels. Make membership visible with complete lists, dedicated enclosures, or a solid-color legend matching each member. Keep all required text visible without clipping or shrinking.",
-                "classes": classification.get("unproven_labels", []),
-                "required_classes": source_classifications(content),
-                "geometry": {"failure_counts": {kind: sum(failure.get("kind") == kind for failure in geometry_failures)
-                    for kind in sorted({str(failure.get("kind")) for failure in geometry_failures})},
-                    "minimum_body_px": floor, "safe_body_px": math.ceil(floor),
-                    "sample_qids": list(dict.fromkeys(failure["qid"] for failure in geometry_failures
-                        if failure.get("qid")))[:4]},
-                "geometry_instruction": "Resolve all geometry failures; keep body text at least safe_body_px."}, ensure_ascii=False, separators=(",", ":"))
+            hint = _source_classification_hint(rendered.quality, content)
         elif timeline_collisions:
             hint = json.dumps({"kind": "timeline_caption_bar_ink_overlap",
                 "instruction": "Preserve every source date, duration and dependency. Wrap the task caption in its explanation area and adjust the explanation and bars together until all caption glyphs are clear of the bars. Do not hide, clip or shrink required text.",
@@ -1181,12 +1370,19 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         else:
             hint = json.dumps(measured(), ensure_ascii=False)[:3000]
         icon_use_selected = icon_use_hint is not None and hint == icon_use_hint
-        hint = with_text_overlap_witnesses(hint, text_overlap_witnesses(measured()))
-        if writing_hint:
-            hint = (writing_hint + "\n" + hint)[:3000]
-        if icon_use_hint and not icon_use_selected:
-            # Another defect chose the hint; the required icon stays named in the same repair.
-            hint = (icon_use_hint + "\n" + hint)[:3000]
+        if v2_hint is None:
+            hint = with_text_overlap_witnesses(hint, text_overlap_witnesses(measured()))
+            if writing_hint:
+                hint = (writing_hint + "\n" + hint)[:3000]
+            if icon_use_hint and not icon_use_selected:
+                # Another defect chose the hint; the required icon stays named in the same repair.
+                hint = (icon_use_hint + "\n" + hint)[:3000]
+            from services.generation_core.drivers.svg.native_requirements import (
+                native_table_repair_hint, table_paint_policy)
+            table_hint = native_table_repair_hint(rendered.quality) if table_paint_policy(ctx.snapshot) else None
+            if table_hint:
+                # Whatever defect chose the hint, a dropped table's reason is named in the same repair.
+                hint = (table_hint + "\n" + hint)[:3000]
         payload["repair_hint"] = hint
         payload["svg_content"] = None
         payload["next_attempt_cause"] = repair_cause

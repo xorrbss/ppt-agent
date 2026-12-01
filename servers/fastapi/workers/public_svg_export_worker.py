@@ -194,7 +194,7 @@ async def execute_svg_export(job, store, *, bundle=None):
     v2 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V2
     v3 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V3
     v4 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V4
-    expected_keys = _BUNDLE_KEYS | ({"nativeObjects", "fontManifest"} & set(value))
+    expected_keys = _BUNDLE_KEYS | ({"nativeObjects", "fontManifest", "fontManifestRef"} & set(value))
     if v2 or v3 or v4:
         expected_keys |= {"presentationId", "sourceRevision"}
         if v4:
@@ -216,7 +216,11 @@ async def execute_svg_export(job, store, *, bundle=None):
     font_embedding = value["fontEmbedding"]
     if type(font_embedding) is not bool or (font_embedding and fmt != "pptx"):
         raise PublicWorkerExecutionError("svg_export_font_embedding_invalid")
-    font_manifest = value.get("fontManifest")
+    from services.svg_export_font_manifest import load_font_manifest
+    try:
+        font_manifest = load_font_manifest(value, job, store)
+    except ValueError as error:
+        raise PublicWorkerExecutionError("svg_export_font_manifest_invalid") from error
     if font_manifest is not None:
         if (fmt == "pptx" and not font_embedding) or v3 or v4:
             raise PublicWorkerExecutionError("svg_template_font_export_unsupported")

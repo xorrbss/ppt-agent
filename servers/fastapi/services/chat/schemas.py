@@ -29,6 +29,19 @@ class NoArgsInput(StrictSchemaModel):
     pass
 
 
+class SvgSlideBodyReadInput(StrictSchemaModel):
+    index: int = Field(ge=0, le=1000)
+
+
+class SvgSlideBodyEditInput(StrictSchemaModel):
+    index: int = Field(ge=0, le=1000)
+    expected_source_digest: str = Field(alias="expectedSourceDigest", pattern=r"^sha256:[a-f0-9]{64}$")
+    proposed_source: str = Field(alias="proposedSource", min_length=1, max_length=200_000)
+    candidate_svg: str = Field(alias="candidateSvg", min_length=1, max_length=2 * 1024 * 1024)
+
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
+
+
 class GetSlideAtIndexInput(StrictSchemaModel):
     index: int = Field(ge=0, le=1000)
     include_full_content: bool = Field(alias="includeFullContent")

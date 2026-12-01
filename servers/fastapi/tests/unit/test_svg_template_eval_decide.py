@@ -271,3 +271,16 @@ def test_a_retry_that_fails_again_does_not_recover_the_slot():
     b["runs"][1].update(completed=False, attempt_id="failed-attempt")
     b["runs"][2].update(completed=False, attempt_id="retry-attempt", retry_of="failed-attempt")
     assert decide_mod.decide(a, b)["_comparison"]["status"] == "completion regressed"
+
+
+def test_a_gap_in_the_receipt_counts_is_shown_but_does_not_withhold_the_decision():
+    old = _result("a", {"x": [{"fallback_pages": 1}], "y": [{"fallback_pages": 1}]})
+    new = _result("b", {"x": [{"fallback_pages": 1, "drawn_pictures_required": 5, "drawn_pictures_placed": 5}],
+                        "y": [{"fallback_pages": 1, "drawn_pictures_required": 5, "drawn_pictures_placed": 4}]})
+    report = decide_mod.decide(old, new)
+    assert report["drawn_pictures_placed"]["verdict"] == "not comparable"
+    assert report["_comparison"]["blocked_metrics"] == []
+    assert report["_comparison"]["decision"] == "eligible for descriptive review"
+    # Any other metric missing from one arm still withholds it.
+    gap = _result("c", {"x": [{"fallback_pages": 1, "tables": 2}], "y": [{"fallback_pages": 1, "tables": 2}]})
+    assert decide_mod.decide(old, gap)["_comparison"]["decision"] == "withheld"

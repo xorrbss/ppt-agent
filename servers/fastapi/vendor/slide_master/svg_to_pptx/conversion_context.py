@@ -6,11 +6,12 @@ Nonlegacy calls are deliberately serial until child propagation is supported.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from inspect import signature
+from types import MappingProxyType
 
 #: ``(text, font_size, font_weight, font_family) -> advance`` in canvas units,
 #: or ``None`` when that family, weight or any glyph cannot be measured exactly.
@@ -29,8 +30,14 @@ class ConversionContext:
     text_advance: TextAdvance | None = field(default=None, compare=False)
     # Trusted invocation-local source-layout adapter; SVG attributes cannot enable it.
     native_fixed_text: Callable | None = field(default=None, compare=False)
+    # Verified caller-owned font bytes, intersected across admitted faces.
+    declared_font_coverage: Mapping[str, frozenset[int]] = field(default_factory=dict, compare=False)
 
     def __post_init__(self):
+        object.__setattr__(self, "declared_font_coverage", MappingProxyType({
+            family.casefold(): frozenset(codepoints)
+            for family, codepoints in self.declared_font_coverage.items()
+        }))
         values = (self.width_units, self.height_units, self.width_emu, self.height_emu)
         if any(type(value) is not int or value <= 0 for value in values):
             raise ValueError("svg_conversion_context_invalid")

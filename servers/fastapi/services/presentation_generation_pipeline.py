@@ -187,6 +187,7 @@ from services.content_brief_policy import (
 from services.authored_content_brief_checkpoint import run_content_brief_with_checkpoint
 from utils.llm_calls.generate_content_brief import generate_content_brief
 from utils.llm_calls.generate_presentation_outlines import (
+    OUTLINE_MALFORMED_JSON_DETAIL,
     generate_ppt_outline,
     get_messages as get_outline_messages,
 )
@@ -196,6 +197,7 @@ from utils.outline_citations import strip_outline_citations
 from utils.outline_utils import (
     OUTLINE_SLIDE_COUNT_SHORT,
     OutlineResponseError,
+    outline_collapse,
     outline_count_correction,
     get_no_of_outlines_to_generate_for_n_slides,
     parse_outline_response,
@@ -1086,6 +1088,7 @@ async def generate_presentation_handler(
                 )
 
             outline_instructions = request.instructions
+            outline_json_retry = False
             for outline_attempt in range(2):
                 presentation_outlines_text = ""
                 outline_started = time.monotonic()
@@ -1123,6 +1126,11 @@ async def generate_presentation_handler(
                     ):
 
                         if isinstance(chunk, HTTPException):
+                            if outline_attempt == 0 and chunk.detail == OUTLINE_MALFORMED_JSON_DETAIL:
+                                # The reply was not valid JSON: ask once more, in the
+                                # retry slot the page-count retry already uses.
+                                outline_json_retry = True
+                                break
                             raise chunk
 
                         if not presentation_outlines_text:
@@ -1131,6 +1139,9 @@ async def generate_presentation_handler(
                                 (time.monotonic() - outline_started) * 1000,
                             )
                         presentation_outlines_text += chunk
+                if outline_json_retry:
+                    outline_json_retry = False
+                    continue
                 outline_spans.set(
                     "outline_total", (time.monotonic() - outline_started) * 1000
                 )
@@ -1140,7 +1151,6 @@ async def generate_presentation_handler(
                     presentation_outlines = parse_outline_response(
                         presentation_outlines_text, n_slides_to_generate
                     )
-                    break
                 except OutlineResponseError as error:
                     if error.cause is not None:
                         traceback.print_exc()
@@ -1151,6 +1161,16 @@ async def generate_presentation_handler(
                             request.instructions, n_slides_to_generate, presentation_outlines_text)
                         continue
                     raise HTTPException(status_code=400, detail=error.detail) from None
+                collapse = outline_collapse(
+                    presentation_outlines, request.instructions, n_slides_to_generate)
+                if collapse is not None:
+                    # A collapsed answer (empty pages, or most pages copies of one text): ask once
+                    # more, naming the pages, in the retry slot the count and JSON retries share.
+                    if outline_attempt == 0:
+                        outline_instructions = collapse.correction
+                        continue
+                    raise HTTPException(status_code=400, detail=collapse.detail)
+                break
 
             if template_outline_sections(request):
                 # Sub-sections written as ## would leave the page without a single title.

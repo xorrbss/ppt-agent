@@ -138,7 +138,7 @@ def _anchor(table: Mapping[str, tuple[str, str | None]]) -> Mapping[str, AnchorF
 
 #: ``workers/public_svg_pptx_convert.converter_digest()``: the vendored slide-master
 #: converter (manifest-verified on every call) plus the ten export adapter files.
-CONVERTER_EXECUTION_REVISION = "svg-pptx-converter/1"
+CONVERTER_EXECUTION_REVISION = "svg-pptx-converter/4"
 CONVERTER_LEDGER = VerifierRevisionLedger(
     name="svg-pptx-converter",
     current=CONVERTER_EXECUTION_REVISION,
@@ -205,6 +205,14 @@ CONVERTER_LEDGER = VerifierRevisionLedger(
         # v1/v2/v3 server chart and every stored deck -- project byte-identically (pinned by
         # tests/unit/test_svg_server_chart_native_style.py). No stored deck carries a v4 chart.
         "42f4194893fe360b9271a2838da8ae799f4f6965ed83ab0b0fd3ae8d79e7325c": "svg-pptx-converter/1",
+        # Verified manifest glyph coverage now preserves declared East Asian
+        # faces for native runs; earlier revision identities remain retired.
+        "17a608b13c9abcb0161db2ff06214ffce498078bb972d0595ab89708515a8a44": "svg-pptx-converter/2",
+        # Verified font nameID1 binds actual Office faces without changing font
+        # bytes, style bits or source authority; bounded manifest transport is covered.
+        "f0d2e1599f8dccf4e2f4ecd384439e347603b805e072087e480ebc962cb50175": "svg-pptx-converter/3",
+        # Verified chart cache glyph coverage keeps native East Asian labels in their declared face.
+        "aa8f0389607be0f92e451b8fa054a7192f2c5411a22357ea05b0bf8efb999085": "svg-pptx-converter/4",
     }),
 )
 
@@ -373,6 +381,22 @@ COMMON_HEADER_VERIFIER_LEDGER = VerifierRevisionLedger(
         # icon_use_policy (fresh admissions) record. Header measurement and verification
         # are unchanged; stored decks without the pin render as before.
         "sha256:7fa04414be781be502740b22282db1c422dbc8df004cb1555514c641a5659834": "svg-common-header-verifier/1",
+        # 2026-11-21: render classifies a requested table that only the paint projection dropped as a
+        # layout failure with a repair hint naming the drop reason, and keeps a re-measured last valid
+        # render, only for snapshots pinned to native_table_paint_verdict / svg_terminal_ladder (fresh
+        # admissions); both pins are stripped from the header design input. Header measurement and
+        # verification are unchanged; stored decks without the pins render as before.
+        "sha256:0eac979ea0d16ab4a9f830e9b46194310b5dd425400b4b7cddfc06eb293cb131": "svg-common-header-verifier/1",
+        # 2026-11-21 (audit-fix integration): render.py and utils/slide_capture_worker_client.py.
+        # Render adds three paths that only a snapshot pin selects -- one repair hint listing every
+        # failing defect class (repair_hint_v2, SVG_REPAIR_HINT_V2), a provider-free inset correction
+        # measured as a trial (inset_local_fix, SVG_INSET_LOCAL_FIX), and text-layout integrity v2,
+        # which recognises native groups by their declarations (fresh admissions; v1 decks keep the
+        # id-prefix rule) -- and the pin keys are stripped from the header design input. The capture
+        # client raises typed renderer errors (renderer_worker_failed / renderer_response_unbound)
+        # for failures it already refused. Header measurement and verification are unchanged; stored
+        # decks without the pins render as before.
+        "sha256:627b8f660cb9a3deb8cf88c5394e2577f17524c7ec5dc8dd47f0d6aef04f9fc2": "svg-common-header-verifier/1",
     }),
 )
 
@@ -425,6 +449,10 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         "workers/public_svg_pptx_render.py": ("f3431c93330bc418cf67df1a8b2bf603272cc450c409f250f47d3cef548039c4", "7e3210fcac8c6c7eb5c39ee0e1fca86786d05ce3d017e818965cfaec7f646651"),
     }),
     reviewed=MappingProxyType({
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
+        # literal coordinates with unused guides. It only accepts input that was refused before: every
+        # page that rendered or verified before is byte-identical.
+        "9dffa0ae16e9f53aca73966a6d7487ecefe906b5beaf7d520e2ed5b3f1e27f0d": "svg-whole-page-verifier/1",
         # 49e529d6b: the anchor state itself.
         "aa559f555120a1600b4a011ec2e0e00b013074649adad43703d5d649e2cb2469": "svg-whole-page-verifier/1",
         # Migration commit: the digest now resolves through this ledger; no export
@@ -600,6 +628,68 @@ WHOLE_PAGE_VERIFIER_LEDGER = VerifierRevisionLedger(
         # icon_use_policy (fresh admissions) does. Every other prompt, the SVG transform,
         # validation and receipts are byte-identical; whole-page verification is unchanged.
         "6c1eaa02fb332340e944ca98065e75a673e4c0d031050dd13039f85afe7f9585": "svg-whole-page-verifier/1",
+        # 2026-11-17 source content: embedded font parts (ppt/fonts/*.fntdata, the /font
+        # relationship of the presentation part) are classified source_decorative instead of
+        # unclassified, so a PPTX that embeds fonts is no longer refused as
+        # source_content_manifest_invalid. Inputs without fonts, the SVG transform,
+        # validation, receipts and whole-page verification are unchanged.
+        "94235a193e64db66f2d1645ebba48cbc589b927b335673246df5dac06f24d416": "svg-whole-page-verifier/1",
+        # 2026-11-17 diagnostics only: the design review request builder logs the sizes of
+        # its parts (counts and character totals, never content). Prompts, schemas, images,
+        # receipts and verdicts are byte-identical.
+        "72772096da1f99aff693dece69717b6c8c2d23c6e10171912f8d639961468523": "svg-whole-page-verifier/1",
+        # 2026-11-17 diagnostics only (moved to the review request entry point): the size
+        # log now covers every review path. Prompts, schemas, images, receipts and verdicts
+        # are byte-identical.
+        "de04d716794af77aa1af5b80c4e50734976c81ee1963978412f53b3e0ae8214c": "svg-whole-page-verifier/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "95f6f9d0b3fc337169c8c6f1c7a056acfdd58698e772ae2654c5b942b6e3ec91": "svg-whole-page-verifier/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "007533326b1636f8a88a6c705e647f54c6c56a9a7df6e70be9ac72a5deaa18d0": "svg-whole-page-verifier/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "96935870e87457d84a44b4fbc119d4addf07154b1429d15b4a72da8dfafbdf41": "svg-whole-page-verifier/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "ecf643e004f6edd1e913986651c6cbf0f65cde56377a41d193c635fea3db3d9f": "svg-whole-page-verifier/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "66cfabe1886a9985ff92a3a084423047628b93f37bceeee6f2f9892078877745": "svg-whole-page-verifier/1",
+        # 2026-11-21 (audit-fix integration, seventh state): (1) native_table accepts a closepath
+        # (Z/z) in an orthogonal table grid path, closing to the subpath start, where it used to drop
+        # the table as native_table_path_unsupported; grid paths without Z project byte-identically.
+        # Unpinned: a stored deck whose table was drawn with Z now exports it as a native table instead
+        # of failing or drawing it. (2) native_requirements gives every projection drop reason its own
+        # repair fix text (repair prompts only). (3) author_slide_svg appends the figure-advice block
+        # only for decks pinned to svg-author-figure-advice/v1 (SVG_AUTHOR_FIGURE_ADVICE, default
+        # off); every other request keeps its bytes. Whole-page verification is otherwise unchanged.
+        "00712afed6980024e7cb93905e1a0b1b5497eac16772ee757babf4626a434062": "svg-whole-page-verifier/1",
     }),
 )
 
@@ -683,6 +773,16 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
     # Stored before the migration as 91280a73...de1a on an LF checkout.
     anchor_files=_PARTIAL_RECOVERY_ANCHOR,
     reviewed=MappingProxyType({
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes and a custom path of
+        # literal coordinates with unused guides. It only accepts input that was refused before: every
+        # page that rendered or verified before is byte-identical.
+        # Final-selected review identity reads a source-reflow page's sealed render when it carries no inline
+        # one (it raised TypeError before); pages identified before hash identically.
+        "1c452cb230c90ff08709adee53ef1b16615de7acb60582dc81e434720cfd06a5": "svg-partial-recovery-code/1",
+        # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
+        # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
+        "64a4687fd8a60f8c8b9f0e6ef4799826052893e33d6066e05f5c2d6d288060d3": "svg-partial-recovery-code/1",
+        "e2ae0fb54c7cd4ad4be150895054f1cd179a70afc2455f5d2748c56280299c8b": "svg-partial-recovery-code/1",
         # 49e529d6b: the anchor state itself.
         "91280a73f656aa9b0d49d8701f159aa8474d6228d4fa63e40171a7b6fe5ade1a": "svg-partial-recovery-code/1",
         # Migration commit: _code_digest() and _page_render_code_digest() resolve
@@ -924,6 +1024,110 @@ PARTIAL_RECOVERY_CODE_LEDGER = VerifierRevisionLedger(
         # immediately for svg and the key was never written for svg, so svg behaviour and
         # output are unchanged.
         "9bdc6aa2df622724cf6fd63aa939fe1f71eadff3dc38084802fc385b1d7997c2": "svg-partial-recovery-code/1",
+        # 2026-11-17 diagnostics only: the design review request builder logs the sizes of
+        # its parts (counts and character totals, never content). Prompts, schemas, images,
+        # receipts and verdicts are byte-identical.
+        "a71990a7d82f0fbe7c2b5317b686e6c2df1b6e8c91712512166330968c465b6c": "svg-partial-recovery-code/1",
+        # 2026-11-17 diagnostics only (moved to the review request entry point): the size
+        # log now covers every review path. Prompts, schemas, images, receipts and verdicts
+        # are byte-identical.
+        "2cfb186a8b4f9cd2cbdc90e0fbee84171f6ff53aeb8f2ad722a982d8d86e0d82": "svg-partial-recovery-code/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "02051c050e6ab2d4b9c2f82c4fccb87881c67f0d9ed91e7dd3664412de1b9662": "svg-partial-recovery-code/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "858ac0190cfa186983ccc0e99917759f35d7fa38a52e924831edd18fb98a2ed4": "svg-partial-recovery-code/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "7b7941bb14a66791c428a794c0b5c20daae466dbb49fd84780596c9d04310715": "svg-partial-recovery-code/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "843a5b4338d429eacb33f233e59adfd5956387fdf32802174d08654d482ad02c": "svg-partial-recovery-code/1",
+        # 2026-11-19: the setup bootstrap accounts for a retried attempt's earlier setup calls (including a
+        # failed one the provider reported no usage for), the outline asked for a second time retries once
+        # when the reply is not valid JSON, and the outline/brief retry slots are listed. These only decide
+        # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
+        # recovery decision changes, so stored decks recover byte-identically.
+        "65707758c8a67a1c70b8a4ff79efe07998add2d2dea868b457230230eb8c1ff3": "svg-partial-recovery-code/1",
+        # 2026-11-19 (same edit, second state): a failed setup call is also accepted when the stage asked again
+        # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
+        # page render or a stored recovery decision changes.
+        "9ade9d962a65dc530c4b03f05794a9b965f652c8af333819fcbfe41b7cffab75": "svg-partial-recovery-code/1",
+        # 2026-11-19 (third state): a call that failed or was cancelled after the SDK boundary writes its
+        # receipt under a key built from its own request id (it used a per-scope sequence that repeated
+        # across scopes), and the setup bootstrap accepts cancelled calls like failed ones. Only receipts
+        # written from now on are keyed differently; stored receipts, rendered pages and recovery
+        # decisions are untouched, so stored decks recover byte-identically.
+        "23fc58904c9fac87d3155b3c2a343eaed85fd539b1bbe6747ab73b512c2ffad3": "svg-partial-recovery-code/1",
+        # 2026-11-19 (fourth state): an outline with pages that hold no text at all (only heading marks)
+        # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
+        # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
+        "8a4cf5bbd8eb3a55f84abc68934aa13930a02ec0a529d604753c016e8f1f1e45": "svg-partial-recovery-code/1",
+        # 2026-11-20 (fifth state): a template-redesign deck admitted with SVG_TEMPLATE_PICTURES freezes
+        # `template_picture_use` and must place every model-drawn picture its page was offered (the
+        # author left them all out while they were optional). Only a deck carrying that pin reads the
+        # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
+        "f4d2fe9742e2d69cd423ea335a320371fc86805db3a8f91dc9d9aeb48a2f166a": "svg-partial-recovery-code/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "622939df0369047d974170e1a39ddb84a20ad5eb8268d4224a5b273b76af9a50": "svg-partial-recovery-code/1",
+        # 2026-11-21 (seventh state, audit-fix integration): (1) a page render neither inline nor
+        # readable from the checkpoint store is the typed, retryable svg_selected_render_unavailable
+        # (it hashed None before), the renderer's isolation failures are renderer_worker_failed and an
+        # unbound response renderer_response_unbound, and an untyped defect in a deck-level step after
+        # every page was checkpointed becomes the retryable svg_deck_step_failed: paths that failed the
+        # deck before now leave it resumable. (2) Behind frozen pins only (fresh admissions, internal
+        # knobs default off): figure advice in the author request (SVG_AUTHOR_FIGURE_ADVICE), one
+        # repair hint listing every failing defect class (SVG_REPAIR_HINT_V2) and a provider-free
+        # inset correction (SVG_INSET_LOCAL_FIX). (3) text-layout integrity v2 recognises native
+        # tables and charts by their declarations, pinned for fresh admissions through the existing
+        # text_layout_integrity pin; v1 decks keep the id-prefix rule and their verdicts. (4) native
+        # table grid paths accept closepath (unpinned; such tables used to be dropped) and every
+        # projection drop reason has its own repair fix text. Stored and resumed decks without these
+        # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
+        # paths in (1) reach them.
+        "1a71a2fde1fa2fa6df0d834ab18d010a98169d397fb6517c96e63181475e31d5": "svg-partial-recovery-code/1",
+        # 2026-11-21 (eighth state, per-stage Codex model tiers): provider_usage_instrumentation.py.
+        # provider_usage_scope also names its stage for utils/stage_model_tiers.py, and provider call
+        # admission and the usage receipt name the model a deck's frozen stage tier sends the call to.
+        # Tiers exist only behind the frozen snapshot pin stage_model_tiers (SVG_STAGE_MODEL_TIERS,
+        # internal, default off; Codex only; author and repair never tiered). Without the pin every
+        # model, admission, receipt and recovery decision is byte for byte as before.
+        "19d004dc416bb52105e547fc88a8bb62fc14050fab2cf8347db4e855cf4d8805": "svg-partial-recovery-code/1",
+        # 2026-11-22 (ninth state, in-generation review opt-in): svg_authoring_profile.py, quality.py and
+        # quality_recovery.py. A fresh admission seals plan svg-quality-recovery-plan/v9 (v8 without the
+        # in-generation review: no review round, no review call, no final selected review) only when the
+        # internal knob SVG_IN_GENERATION_REVIEW=opt_in and the request's own vision_qa is not set; the
+        # default (always) keeps sealing v8. recover_deck publishes a v9 deck with a sealed
+        # in_generation_review_not_requested skip instead of reviewing it, and deck_advisory refuses a
+        # v9 snapshot. Stored and resumed v1-v8 decks keep their plans, reviews, repairs and verdicts
+        # byte for byte.
+        "46d014521aa560ffa10d044fff962c3317307805052854f7da3fc6cb9719272e": "svg-partial-recovery-code/1",
     }),
 )
 
@@ -941,6 +1145,17 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # 49e529d6b: the anchor state itself. The migration commit edits only
         # svg_partial_recovery.py, which this identity excludes, so it keeps this key.
         "80cbd150c5d4f35086749c0faefadcd15181f3a74019c5cf43247bbb70b8ce36": "svg-page-render-code/1",
+        # Source restyle admits quarter-turn rotation and flips of text-free shapes (their geometry is
+        # transformed about the placed box centre; other angles, images and connectors stay refused),
+        # and a custom path of literal coordinates with unused guides. It only accepts input that was
+        # refused before: every page that rendered before renders byte-identically.
+        # Final-selected review identity reads a source-reflow page's sealed render when it carries no inline
+        # one (it raised TypeError before); pages identified before hash identically.
+        "1b2ff5d48b36354df4908bb5b0b0d6318b7cc031cda12a5d99c38b54d04bf8b3": "svg-page-render-code/1",
+        # Writing policy keeps the trimmed lines of a source text block protected: a node holds one line, the block
+        # its line breaks. Only a false symbol failure on a source line goes away; passing pages are unchanged.
+        "b64f8a483c41d0eaa76cf9196a9a13140e29713e7a46c1c3d4948c0efeae59c8": "svg-page-render-code/1",
+        "2c20eef811a756e0cf33a810a38cb3b7612e58fa775a1b209cd29d4df39d14f9": "svg-page-render-code/1",
         # Cached-author-render deletion (same edit as the code ledger entry): no page
         # rendering or measurement behaviour changed.
         "8e9cd3ad649183f3635bf02e53d7f2efa86646b5823729d3511b82491ea4e921": "svg-page-render-code/1",
@@ -1141,6 +1356,95 @@ PAGE_RENDER_CODE_LEDGER = VerifierRevisionLedger(
         # immediately for svg and the key was never written for svg, so svg behaviour and
         # output are unchanged.
         "efe622331af9620a7dbe349c8409ac3ce80aa56c2b2b5190f54262b6e189108f": "svg-page-render-code/1",
+        # 2026-11-18 review cost: (1) plan v7 (objective-defect rewrite trigger) is sealed only for
+        # new admissions - decks admitted under v3-v6 keep their behaviour, receipts and digests
+        # byte for byte; (2) LOCAL design review requests carry a review projection of each source
+        # unit instead of the raw dump (request bytes only; group digests, checkpoints and the
+        # global/full review scopes are unchanged); (3) counts-only size logs. Source preservation,
+        # clipping/legibility gates and whole-page verification are unchanged.
+        "0e88bf08188c6403c01431e47a00d86e315d73985263287024917006e0e08e1b": "svg-page-render-code/1",
+        # 2026-11-18 author input cost: SVG_AUTHOR_INPUT_DEDUP_VERSION pins author_input_dedup
+        # (svg-author-input-dedup/v2) only on fresh source-restyle admissions; under it the author
+        # request omits exact duplicate copies (paragraph-repeated runs/runStyles, one-run paragraph
+        # runs, geometry sourceBlockId/sources, evidence text at its source_path, design-example
+        # advice copies) and the system rules state how each is rebuilt. Snapshots without the pin
+        # send byte-identical requests and receipts; binding, restoration, checkpoints and
+        # whole-page verification read the canonical facts and are unchanged.
+        "6385f44567835218cedb0c3c5102fcbd480a4913c4ca096d6a9b28a874584b60": "svg-page-render-code/1",
+        # 2026-11-18 global review cost: plan v8 (v7 plus global_wire_projection) is sealed only
+        # for new admissions; under it the GLOBAL deck-flow request carries each source unit in
+        # the LOCAL review projection and drops per-page render contracts, fixed authoring
+        # guidance and digests (source-relations/v4, request bytes only). Decks admitted under
+        # v3-v7 keep the source-relations/v3 request, digests and receipts byte for byte; the
+        # size log now sizes the projected GLOBAL context. Source preservation, clipping and
+        # legibility gates and whole-page verification are unchanged.
+        "3fbde4316172ab94757f7a2c0cac26d193a7981e5b77006d2ea17df4ae2b4591": "svg-page-render-code/1",
+        # 2026-11-18: the GLOBAL review projection (plan v8) and the author input dedup above, together.
+        # Each is pinned for fresh admissions only; stored decks keep their bytes.
+        "458ccbc6a8555aaec89948940b92fe82478f6b2d2e675e31cfd94733445a637d": "svg-page-render-code/1",
+        # 2026-11-19: the setup bootstrap accounts for a retried attempt's earlier setup calls (including a
+        # failed one the provider reported no usage for), the outline asked for a second time retries once
+        # when the reply is not valid JSON, and the outline/brief retry slots are listed. These only decide
+        # fresh-setup attempts that were refused before; no page render, no checkpointed page and no stored
+        # recovery decision changes, so stored decks recover byte-identically.
+        "10f686a33595a8d427c74056cc5859dd67fb7ab874ee1b4c5fff1f7ec221ac04": "svg-page-render-code/1",
+        # 2026-11-19 (same edit, second state): a failed setup call is also accepted when the stage asked again
+        # inside the same attempt, not only in an earlier one. Same scope as the entry above; nothing about a
+        # page render or a stored recovery decision changes.
+        "df2a93c302dcf08b747903bf8f24da9ace55f220f15269c22f371103374e3c78": "svg-page-render-code/1",
+        # 2026-11-19 (third state): a call that failed or was cancelled after the SDK boundary writes its
+        # receipt under a key built from its own request id (it used a per-scope sequence that repeated
+        # across scopes), and the setup bootstrap accepts cancelled calls like failed ones. Only receipts
+        # written from now on are keyed differently; stored receipts, rendered pages and recovery
+        # decisions are untouched, so stored decks recover byte-identically.
+        "f13cc92be74a4319c94f7204ca75a329bd893ca15eff6476b36e46af3f88df0b": "svg-page-render-code/1",
+        # 2026-11-19 (fourth state): an outline with pages that hold no text at all (only heading marks)
+        # is asked for once more in the retry slot, or fails at the outline with a clear code. It only
+        # decides a fresh outline; a stored or resumed outline, its pages and recovery are untouched.
+        "c7c2b71cba6bf4fd7100ce654d32add0e1674f08771427978848cb17b68adad3": "svg-page-render-code/1",
+        # 2026-11-20 (fifth state): a template-redesign deck admitted with SVG_TEMPLATE_PICTURES freezes
+        # `template_picture_use` and must place every model-drawn picture its page was offered (the
+        # author left them all out while they were optional). Only a deck carrying that pin reads the
+        # rule; every other deck, a stored or resumed one included, keeps its prompts and verdicts.
+        "6b12f2929d4f2b142100e1aeeaf8e33b5bd5afda14f4ba8e5acaefc248ea44bb": "svg-page-render-code/1",
+        # 2026-11-21 (sixth state): changes that only a deck admitted from now on reads, each behind its
+        # own frozen pin or on a path that failed the deck before. (1) picture-use v2: an unknown image
+        # slot is named with the valid offered slots on the retry, and drawn pictures are asked smaller
+        # with an 8px inset. (2) `native_table_paint_verdict`: a requested table whose rows match but
+        # which only the paint projection dropped is a layout failure, and the repair hint names the
+        # drop reason. (3) `svg_terminal_ladder` v2: the last valid render is re-measured after a
+        # validation failure and a template deck gets the title-only placeholder rung. (4) an outline
+        # whose pages repeat one text is asked for once more. (5) setup-call receipts carry the retry
+        # class the ledger reserved, and the transient-retry slots of structured setup calls are
+        # listed, so a later operation attempt and a retried brief pass the bootstrap verification
+        # (ledgers stored before this stay refused). Stored and resumed decks without these pins keep
+        # their prompts, verdicts and recovery decisions byte for byte.
+        "b4f7382c91cb289f9a7e620002bfe872003aa761044c4928e30a1b1383375865": "svg-page-render-code/1",
+        # 2026-11-21 (seventh state, audit-fix integration): (1) a page render neither inline nor
+        # readable from the checkpoint store is the typed, retryable svg_selected_render_unavailable
+        # (it hashed None before), the renderer's isolation failures are renderer_worker_failed and an
+        # unbound response renderer_response_unbound, and an untyped defect in a deck-level step after
+        # every page was checkpointed becomes the retryable svg_deck_step_failed: paths that failed the
+        # deck before now leave it resumable. (2) Behind frozen pins only (fresh admissions, internal
+        # knobs default off): figure advice in the author request (SVG_AUTHOR_FIGURE_ADVICE), one
+        # repair hint listing every failing defect class (SVG_REPAIR_HINT_V2) and a provider-free
+        # inset correction (SVG_INSET_LOCAL_FIX). (3) text-layout integrity v2 recognises native
+        # tables and charts by their declarations, pinned for fresh admissions through the existing
+        # text_layout_integrity pin; v1 decks keep the id-prefix rule and their verdicts. (4) native
+        # table grid paths accept closepath (unpinned; such tables used to be dropped) and every
+        # projection drop reason has its own repair fix text. Stored and resumed decks without these
+        # pins keep their prompts and verdicts; only the closepath acceptance and the formerly fatal
+        # paths in (1) reach them.
+        "78d02a33d318c06700dc37f0b274f7491216beef803b2c98bdbd65a5f07ea3b6": "svg-page-render-code/1",
+        # 2026-11-22 (eighth state, in-generation review opt-in): svg_authoring_profile.py, quality.py and
+        # quality_recovery.py. A fresh admission seals plan svg-quality-recovery-plan/v9 (v8 without the
+        # in-generation review: no review round, no review call, no final selected review) only when the
+        # internal knob SVG_IN_GENERATION_REVIEW=opt_in and the request's own vision_qa is not set; the
+        # default (always) keeps sealing v8. recover_deck publishes a v9 deck with a sealed
+        # in_generation_review_not_requested skip instead of reviewing it, and deck_advisory refuses a
+        # v9 snapshot. Stored and resumed v1-v8 decks keep their plans, reviews, repairs and verdicts
+        # byte for byte.
+        "d46891ebd8ca8f6db280d28ed99d8426ae6c1ac670dfe3c303f4c55277f2375b": "svg-page-render-code/1",
     }),
 )
 

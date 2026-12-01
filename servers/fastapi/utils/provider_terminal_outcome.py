@@ -12,6 +12,11 @@ iterates the raw SDK events, so this module gives it one recorder to hand the
 terminal event to. The recorded outcome is transport-neutral: a normalised
 ``finish_reason`` plus the terminal response's own usage, exposed on the
 bounded call for the authored stream reader to act on.
+
+The Chat Completions transport (the OpenAI provider) reports the same verdict
+as ``choices[0].finish_reason``; ``observe_chat_completion`` normalises it into
+the same outcome so the structured-call loop can tell a reply cut at the
+output-token limit from one the model simply got wrong.
 """
 
 from __future__ import annotations
@@ -92,6 +97,20 @@ class ProviderTerminalOutcomeRecorder:
         if status in {"completed", "incomplete"}:
             self.outcome = terminal_outcome_from_response(response)
 
+    def observe_chat_completion(self, completion: Any) -> None:
+        """Record the ``finish_reason`` of a Chat Completions reply or stream chunk.
+
+        llmai's chat-completions path drops ``choices[0].finish_reason``, so a
+        reply the provider cut at the output-token limit (``"length"``) is
+        otherwise indistinguishable from a model that wrote broken JSON. Only
+        the outcome is recorded: chat usage is already on llmai's response,
+        and the diagnostics stay reserved for failure events.
+        """
+
+        outcome = terminal_outcome_from_chat_completion(completion)
+        if outcome is not None:
+            self.outcome = outcome
+
     def _record_diagnostics(self, response: Any, event_type: str, event: Any = None) -> None:
         from utils.provider_overload import safe_provider_diagnostics
 
@@ -128,6 +147,37 @@ def terminal_outcome_from_response(response: Any) -> ProviderTerminalOutcome:
         raw_reason=raw,
         usage=_usage(_get(response, "usage")),
     )
+
+
+#: Chat Completions ``finish_reason`` values that mean the reply ended normally.
+_CHAT_STOP_REASONS = frozenset({"stop", "tool_calls", "function_call"})
+_CHAT_FINISH_REASONS = {
+    "length": FINISH_LENGTH,
+    "content_filter": FINISH_CONTENT_FILTER,
+}
+
+
+def terminal_outcome_from_chat_completion(completion: Any) -> ProviderTerminalOutcome | None:
+    """Normalise ``choices[0].finish_reason``; ``None`` while it is not set yet.
+
+    Takes a ``ChatCompletion`` or a streamed ``ChatCompletionChunk`` (only the
+    last content chunk of a stream carries the reason).
+    """
+
+    choices = _get(completion, "choices")
+    if not choices:
+        return None
+    try:
+        first = choices[0]
+    except (IndexError, KeyError, TypeError):
+        return None
+    reason = _get(first, "finish_reason")
+    if reason is None:
+        return None
+    raw = str(reason)
+    if raw in _CHAT_STOP_REASONS:
+        return ProviderTerminalOutcome(FINISH_STOP)
+    return ProviderTerminalOutcome(_CHAT_FINISH_REASONS.get(raw, raw), raw_reason=raw)
 
 
 def _usage(usage: Any) -> ProviderTerminalUsage | None:
@@ -176,5 +226,6 @@ __all__ = [
     "ProviderTerminalOutcome",
     "ProviderTerminalOutcomeRecorder",
     "ProviderTerminalUsage",
+    "terminal_outcome_from_chat_completion",
     "terminal_outcome_from_response",
 ]

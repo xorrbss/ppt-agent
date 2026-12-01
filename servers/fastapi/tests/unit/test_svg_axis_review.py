@@ -22,7 +22,7 @@ def _fresh(monkeypatch, count=7, plan=profiles._axis_review_plan):
 
     v4 reviews a deck of more than five pages as local groups plus one global
     call, which these local/global tests exercise; stored v4 operations keep it.
-    A fresh admission seals v6 (``profiles._full_review_plan``).
+    A fresh admission seals v8 (``profiles._global_projection_plan``).
     """
     harness = _harness(monkeypatch, count)
     harness.snapshot["quality_recovery_plan"] = plan(count)
@@ -98,8 +98,9 @@ def test_invalid_full_review_does_not_manufacture_local_evidence(monkeypatch):
     (9, [("local", [0, 1, 2, 3, 4]), ("local", [5, 6, 7, 8]), ("global", list(range(9)))]),
 ])
 def test_fresh_plan_reviews_up_to_eight_pages_in_one_full_call(monkeypatch, count, expected):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     harness = _fresh(monkeypatch, count, lambda n: profiles.seal_new_quality_recovery_plan(SimpleNamespace(), n))
-    assert harness.plan["schema"] == "svg-quality-recovery-plan/v6"
+    assert harness.plan["schema"] == "svg-quality-recovery-plan/v8"
     reviewed = _provider(harness)
     calls = []
 
@@ -368,7 +369,8 @@ def test_v3_plan_and_completed_gate_replay_unchanged(monkeypatch):
 
 
 @pytest.mark.parametrize("fresh", [False, True])
-def test_continuation_uses_admitted_retry_physical_ordinal(fresh):
+def test_continuation_uses_admitted_retry_physical_ordinal(monkeypatch, fresh):
+    monkeypatch.setenv("SVG_IN_GENERATION_REVIEW", "always")
     # A source-local continuation reuses local groups, so a fresh (v5) plan
     # needs a deck past its full-review page limit to have a second group.
     plan = (profiles.seal_new_quality_recovery_plan(SimpleNamespace(), 12) if fresh

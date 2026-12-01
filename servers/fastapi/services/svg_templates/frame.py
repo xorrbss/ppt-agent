@@ -11,7 +11,7 @@ from lxml import etree
 
 from models.svg_template_frame import (
     FrameIssue, FrameRect, SvgTemplateBodyEvidence, SvgTemplateFrame,
-    SvgTemplateFrameElement, SvgTemplatePackage, SvgTemplateUnavailableFont,
+    SvgTemplateFrameElement, SvgTemplatePackage, SvgTemplateUnavailableFont, SvgTemplateHeaderField,
 )
 from services.document_canvas import document_canvas_from_source_slide_size
 from services.source_content.pptx_extraction_constants import NS, R_NS
@@ -404,6 +404,17 @@ def _background(context, ancestry, frame_id):
             placeholder = context.color(next(iter(reference), None), part)
             color = context.color(fill, part, placeholder=placeholder)
         else:
+            picture = properties.find("a:blipFill", NS)
+            if picture is not None and properties.find("a:solidFill", NS) is None and not any(
+                    etree.QName(child).localname not in {"blipFill", "effectLst"} or
+                    (etree.QName(child).localname == "effectLst" and len(child)) for child in properties):
+                element_id = frame_id + "-background"
+                svg = context.background_image(picture, part, element_id)
+                bounds = FrameRect(x=0, y=0, width=context.canvas.width_px, height=context.canvas.height_px)
+                return SvgTemplateFrameElement(element_id=element_id, source_part=part,
+                    source_shape_id="background", source_xml_digest=xml_digest(node), kind="image",
+                    layer="background", bounds=bounds, svg=etree.tostring(svg, encoding="unicode"),
+                    size_policy="span-between-anchors")
             fill = properties.find("a:solidFill", NS)
             if fill is None or any(etree.QName(child).localname not in {"solidFill", "effectLst"} or
                                    (etree.QName(child).localname == "effectLst" and len(child)) for child in properties):
@@ -456,8 +467,9 @@ def _overlaps(a, b) -> bool:
 class _RasterRuns:
     """Consecutive raster candidates of one frame, in paint order."""
 
-    def __init__(self, *, enabled: bool):
+    def __init__(self, *, enabled: bool, dynamic_shape_refs=()):
         self.enabled = enabled
+        self.dynamic_shape_refs = set(dynamic_shape_refs)
         self.runs: list[dict] = []
         self.open: dict | None = None
 
@@ -473,9 +485,15 @@ class _RasterRuns:
         return True
 
     def add(self, elements, part, shape, reason, *, bounds=None, emu=None, hide_text=False,
-            background=False) -> bool:
+            background=False, dynamic_key=None) -> bool:
         from services.svg_templates.raster_preservation import RasterShape
         if not self.enabled or reason not in RASTERIZABLE:
+            return False
+        if not hide_text and (dynamic_key is not None or any(
+                part + "#" + shape_id(item) in self.dynamic_shape_refs
+                for item in (shape, *shape.findall(".//p:sp", NS)))):
+            # A raster may preserve fixed paint, but must never freeze a title,
+            # requirement ID or another per-page header value into source pixels.
             return False
         layer = "background" if background else "foreground"
         # Separate images keep paint order exactly, so consecutive decoration
@@ -502,11 +520,12 @@ class _RasterRuns:
         return True
 
 
-def _emit_fixed(context, runs, elements, issues, frame_id, part, shape, bounds, *, emu, dynamic_key=None):
+def _emit_fixed(context, runs, elements, issues, frame_id, part, shape, bounds, *, emu, dynamic_key=None,
+                header_text=False):
     """Convert one fixed shape. With a renderer, paint the converter cannot draw
     becomes an image and any text the shape carries stays vector text above it."""
     try:
-        elements.append(context.emit(shape, part, bounds=bounds, dynamic_key=dynamic_key,
+        elements.append(context.emit(shape, part, bounds=bounds, dynamic_key=dynamic_key, header_text=header_text,
                                      element_id=f"svg-system-template-{frame_id}-fixed-{len(elements)}"))
         runs.close()
         return
@@ -529,13 +548,15 @@ def _emit_fixed(context, runs, elements, issues, frame_id, part, shape, bounds, 
                 return
         try:
             elements.append(context.emit(shape, part, bounds=bounds, dynamic_key=dynamic_key, text_only=True,
+                                         header_text=header_text,
                                          element_id=f"svg-system-template-{frame_id}-fixed-{len(elements)}"))
             runs.close()
         except ValueError as text_error:
             issues.append(FrameIssue(reason_code=str(text_error), severity="blocked",
                                      source_part=part, shape_id=shape_id(shape)))
         return
-    if not runs.add(elements, part, shape, reason, bounds=bounds, emu=emu):
+    if not runs.add(elements, part, shape, reason, bounds=bounds, emu=emu,
+                    dynamic_key=dynamic_key):
         issues.append(FrameIssue(reason_code=reason, severity="blocked", source_part=part, shape_id=shape_id(shape)))
 
 
@@ -789,8 +810,22 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             frame_id = f"frame-{page_index + 1}"
             ancestry = context.ancestry(slide_part)
             review = (frame_reviews or {}).get(frame_id, {})
-            if set(review) - {"fixed_shape_ids", "body_region", "role"}:
+            if set(review) - {"fixed_shape_ids", "body_region", "role", "header_fields", "shared_body_header"}:
                 raise ValueError("svg_template_frame_review_field_invalid")
+            header_fields = {
+                key if "#" in key else slide_part + "#" + key: SvgTemplateHeaderField.model_validate(
+                    {"hide_when_missing": value.get("key") != "fixed", **value})
+                for key, value in review.get("header_fields", {}).items()
+            }
+            text_shapes = {part + "#" + shape_id(shape): shape for part in ancestry
+                           for shape in context.root(part).findall(".//p:sp", NS)
+                           if shape.find("p:txBody/a:p/a:r/a:t", NS) is not None}
+            if not header_fields.keys() <= text_shapes.keys():
+                raise ValueError("svg_template_header_shape_invalid")
+            header_owners = {part + "#" + shape_id(leaf): part + "#" + shape_id(shape)
+                             for part in ancestry for shape in _children(context.root(part))
+                             for leaf in (shape, *shape.findall(".//p:sp", NS))}
+            explicit_header_holders = {header_owners[key] for key in header_fields}
             selected = review.get("fixed_shape_ids")
             selected = {key if "#" in key else slide_part + "#" + key for key in selected} if selected is not None else None
             available = {part + "#" + shape_id(shape) for part in ancestry for shape in _children(context.root(part))}
@@ -817,7 +852,9 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                     issues.append(FrameIssue(reason_code=font_discovery_diagnostics.get((family, weight),
                         "svg_template_font_unavailable"), severity="blocked", source_part=slide_part))
             elements, fixed_bounds, body_ids, body_bounds, body_kinds = [], [], [], [], []
-            runs = _RasterRuns(enabled=raster_renderer is not None)
+            runs = _RasterRuns(enabled=raster_renderer is not None,
+                               dynamic_shape_refs=(key for key, field in header_fields.items()
+                                                   if field.key != "fixed"))
             try:
                 elements.append(_background(context, ancestry, "svg-system-template-" + frame_id))
             except ValueError as error:
@@ -838,6 +875,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             header_roles, header_holders = _header_text_slots(
                 context, typography, package, slide_part, canvas, variable_slots, repeats,
                 len(all_slides), path_places)
+            runs.dynamic_shape_refs.update(slide_part + "#" + key for key in header_roles
+                                           if slide_part + "#" + key not in header_fields)
             for part in reversed(ancestry):
                 root = context.root(part)
                 slide_root = context.root(slide_part)
@@ -902,6 +941,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                         fixed = True  # a header title or path: its text is filled per page
                     if selected is not None:
                         fixed = part + "#" + shape_id(shape) in selected
+                    if part + "#" + shape_id(shape) in explicit_header_holders:
+                        fixed = True
                     if not fixed:
                         if part == slide_part:
                             body_ids.append(part + "#" + shape_id(shape))
@@ -935,9 +976,23 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                         # A group is flattened: each leaf is converted at its
                         # slide position, so text inside it stays text.
                         for leaf, leaf_bounds, failure in group_leaves(shape, context.scale):
+                            binding = header_fields.get(part + "#" + shape_id(leaf))
+                            if (part + "#" + shape_id(shape) in explicit_header_holders
+                                    and binding is None and leaf.find("p:txBody//a:t", NS) is not None):
+                                # An explicit group review owns only its mapped text.
+                                # Sibling facts are not reusable template furniture.
+                                continue
                             if leaf_bounds is not None:
                                 fixed_bounds.append(leaf_bounds)
                             if failure is not None:
+                                if (etree.QName(leaf).localname == "grpSp" and any(
+                                        part + "#" + shape_id(child) in header_fields
+                                        for child in leaf.findall(".//p:sp", NS))):
+                                    # A failed group transform cannot apply the reviewed
+                                    # text selection. Neither omit it nor rasterise siblings.
+                                    issues.append(FrameIssue(reason_code=failure, severity="blocked",
+                                                             source_part=part, shape_id=shape_id(leaf)))
+                                    continue
                                 if not runs.add(elements, part, leaf, failure, bounds=leaf_bounds,
                                                 emu=_emu(leaf_bounds, context)):
                                     issues.append(FrameIssue(reason_code=failure, severity="blocked",
@@ -947,19 +1002,27 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                                         if "/slideLayouts/" in part and _simple_text(leaf) is not None else None)
                             if part == slide_part and shape_id(shape) in header_holders:
                                 leaf_key = header_roles.get(shape_id(leaf))
-                                if leaf_key is None and leaf.find(".//a:t", NS) is not None:
+                                if (leaf_key is None and leaf.find(".//a:t", NS) is not None
+                                        and part + "#" + shape_id(shape) not in explicit_header_holders):
                                     continue  # other varying header text stays page content
+                            if binding is not None:
+                                leaf_key = None if binding.key == "fixed" else binding.key
                             _emit_fixed(context, runs, elements, issues, frame_id, part, leaf, leaf_bounds,
-                                        emu=_emu(leaf_bounds, context), dynamic_key=leaf_key)
+                                        emu=_emu(leaf_bounds, context), dynamic_key=leaf_key,
+                                        header_text=binding is not None and binding.key != "fixed")
                         continue
                     dynamic_key = _DYNAMIC.get(ph.type) if ph else None
                     if dynamic_key is None and "/slideLayouts/" in part and _simple_text(shape) is not None:
                         dynamic_key = chapter_slot(bounds)
                     if dynamic_key is None and part == slide_part:
                         dynamic_key = header_roles.get(shape_id(shape))
+                    binding = header_fields.get(part + "#" + shape_id(shape))
+                    if binding is not None:
+                        dynamic_key = None if binding.key == "fixed" else binding.key
                     try:
                         element = context.emit(shape, part, element_id=f"svg-system-template-{frame_id}-fixed-{len(elements)}",
-                                               dynamic_key=dynamic_key)
+                                               dynamic_key=dynamic_key,
+                                               header_text=binding is not None and binding.key != "fixed")
                         if (element.kind == "rect" and bounds is not None and abs(bounds.x) <= 1 and abs(bounds.y) <= 1
                                 and abs(bounds.width - canvas.width_px) <= 1 and abs(bounds.height - canvas.height_px) <= 1):
                             paint = etree.fromstring(element.svg.encode()).get("fill", "none")
@@ -975,10 +1038,15 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                         if str(error) == "svg_template_text_shape_paint_unsupported" and runs.enabled:
                             _emit_fixed(context, runs, elements, issues, frame_id, part, shape, bounds,
                                         emu=None if own_transform else _emu(bounds, context),
-                                        dynamic_key=dynamic_key)
+                                        dynamic_key=dynamic_key,
+                                        header_text=binding is not None and binding.key != "fixed")
                         elif not runs.add(elements, part, shape, str(error), bounds=bounds,
-                                          emu=None if own_transform else _emu(bounds, context)):
+                                          emu=None if own_transform else _emu(bounds, context),
+                                          dynamic_key=dynamic_key):
                             issues.append(FrameIssue(reason_code=str(error), severity="blocked", source_part=part, shape_id=shape_id(shape)))
+            elements[:] = [element.model_copy(update={"header_field": header_fields[ref]})
+                           if (ref := element.source_part + "#" + element.source_shape_id) in header_fields
+                           else element for element in elements]
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,
@@ -1056,6 +1124,10 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         raise ValueError("svg_template_frames_missing")
     if set(frame_reviews or {}) - {frame.frame_id for frame in frames}:
         raise ValueError("svg_template_frame_review_unknown")
+    shared = [frame.frame_id for frame in frames
+              if (frame_reviews or {}).get(frame.frame_id, {}).get("shared_body_header") is True]
+    if len(shared) > 1 or any(frame.role != "body" for frame in frames if frame.frame_id in shared):
+        raise ValueError("svg_template_shared_body_frame_invalid")
     applied = tuple(record for key, record in substitutions.items() if key in context.substituted_families)
     result = SvgTemplatePackage(schema_version="svg-template-package/v2" if native_fixed_text_layout else "svg-template-package/v1",
         font_substitutions=applied,
@@ -1066,6 +1138,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         compiler_version="ooxml-frame/2" if native_fixed_text_layout else "ooxml-frame/1",
         source_digest=source_digest, source_canvas=canvas, frames=tuple(frames),
         body_evidence=tuple(evidence), assets=assets, font_manifest=font_manifest,
+        shared_body_frame_id=shared[0] if shared else None,
         component_style=component_style, body_composition=body_composition,
         issues=tuple(package_issues), registration_state="review-required", digest="")
     total_bytes = 0

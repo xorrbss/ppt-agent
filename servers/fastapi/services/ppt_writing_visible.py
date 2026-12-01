@@ -260,6 +260,17 @@ def literal_source_values(source_text: str | None = None, native: Mapping | None
             value = binding.get("text")
             if isinstance(value, str) and value.strip():
                 values.add(value)
+                # A source block keeps its line breaks, but a drawn text node holds one
+                # trimmed line; the bare lines carrying a symbol stay protected too
+                # (a code line such as ``if __name__ == "__main__":``).
+                for line in value.splitlines():
+                    line = line.strip()
+                    if line and line != value and any(
+                            item.category not in _AMBIGUOUS for item in scan_visible_text(line).violations):
+                        values.add(line)
+                if value.strip() != value and any(
+                        item.category not in _AMBIGUOUS for item in scan_visible_text(value.strip()).violations):
+                    values.add(value.strip())
     if raster_ledger:
         for entry in raster_ledger.get("entries", ()):
             for token in entry.get("tokens", ()):

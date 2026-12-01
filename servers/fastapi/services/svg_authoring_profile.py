@@ -105,13 +105,65 @@ def _full_review_plan_v5(slide_count: int) -> dict:
 def _full_review_plan(slide_count: int) -> dict:
     """v5 whose review round limit is two for every page count, a one-page deck included.
 
-    A fresh admission seals this plan, so a reviewed defect on a single page is
-    repaired and re-reviewed like a defect on a page of a larger deck.
+    A reviewed defect on a single page is repaired and re-reviewed like a defect on
+    a page of a larger deck. Fresh admissions sealed it until v7 (``_objective_rewrite_plan``).
     """
     return {**_read_only_review_plan(slide_count, full_review_page_limit=FULL_REVIEW_PAGE_LIMIT,
                                      single_page_rounds=2),
             "schema": "svg-quality-recovery-plan/v6", "review_contract_version": REVIEW_CONTRACT_VERSION,
             "full_review_page_limit": FULL_REVIEW_PAGE_LIMIT}
+
+
+#: ``rewrite_trigger`` of a v7 plan: the first review buys a page rewrite only for
+#: an objective defect (``quality.quality_recovery_decisions``).
+OBJECTIVE_REWRITE_TRIGGER = "objective-defect/v1"
+
+
+def _objective_rewrite_plan(slide_count: int) -> dict:
+    """v6 whose page rewrites are bought only for objective review defects.
+
+    A page the first review failed only on taste axes (density, hierarchy, brand,
+    deck flow) keeps its verdict as advisory evidence and is neither rewritten nor
+    reviewed again for it. Budgets and review shape are v6's. Fresh admissions sealed
+    it until v8 (``_global_projection_plan``); stored v3-v6 plans keep rewriting every
+    failed axis.
+    """
+    return {**_full_review_plan(slide_count), "schema": "svg-quality-recovery-plan/v7",
+            "rewrite_trigger": OBJECTIVE_REWRITE_TRIGGER}
+
+
+#: ``global_wire_projection`` of a v8 plan: the GLOBAL deck-flow review carries each
+#: source unit in the LOCAL review projection and drops the per-page render contracts,
+#: authoring guidance and digests (``quality/source_review_projection``).
+GLOBAL_WIRE_PROJECTION = "source-relations/v4"
+
+
+def _global_projection_plan(slide_count: int) -> dict:
+    """v7 whose GLOBAL review request carries the review projection of each source page.
+
+    Only the GLOBAL request text changes; budgets, review shape, rewrite trigger,
+    local reviews and every gate are v7's. A fresh admission seals this plan, and a
+    stored v3-v7 plan keeps the ``source-relations/v3`` transport byte for byte.
+    """
+    return {**_objective_rewrite_plan(slide_count), "schema": "svg-quality-recovery-plan/v8",
+            "global_wire_projection": GLOBAL_WIRE_PROJECTION}
+
+
+def _post_generation_review_plan(slide_count: int) -> dict:
+    """v8 without the in-generation vision review (``SVG_IN_GENERATION_REVIEW=opt_in``).
+
+    The deck buys no review call, no review-driven page rewrite and no final
+    selected review: ``recover_deck`` publishes it with the review recorded as
+    unavailable, and the owner's saved quality review (``quality.review``) can
+    review it later under its generating job. Everything outside the review --
+    source-grounded author inputs, the numeric-claim check, validated adaptation
+    and rescue (``page_attempt_limit``), composition observation -- is v8's, and
+    the saved review reads v8's review contract and wire projection.
+    """
+    plan = {**_global_projection_plan(slide_count), "schema": "svg-quality-recovery-plan/v9",
+            "in_generation_review": False, "review_round_limit": 0, "review_call_limit": 0}
+    plan.pop("final_selected_review_control", None)
+    return plan
 
 
 #: Each sealed retry-plan schema and the builder its stored bytes must equal.
@@ -120,7 +172,43 @@ _RETRY_PLAN_BUILDERS = {
     "svg-quality-recovery-plan/v4": _axis_review_plan,
     "svg-quality-recovery-plan/v5": _full_review_plan_v5,
     "svg-quality-recovery-plan/v6": _full_review_plan,
+    "svg-quality-recovery-plan/v7": _objective_rewrite_plan,
+    "svg-quality-recovery-plan/v8": _global_projection_plan,
+    "svg-quality-recovery-plan/v9": _post_generation_review_plan,
 }
+
+
+def in_generation_review_admitted(snapshot: Mapping | None) -> bool:
+    """Whether the deck's frozen plan admits an in-generation vision review.
+
+    False for anything claiming to be a v9 plan, before (and whether or not)
+    its bytes verify, so the answer fails closed; every stored v1-v8 plan, and a
+    deck without the quality-first policy, keeps what it was admitted with.
+    """
+    plan = snapshot.get("quality_recovery_plan") if isinstance(snapshot, Mapping) else None
+    return not (isinstance(plan, Mapping)
+                and (plan.get("schema") == "svg-quality-recovery-plan/v9"
+                     or plan.get("in_generation_review") is False))
+
+
+def _user_requested_in_generation_review(request: object) -> bool:
+    """The request's own ``vision_qa``, never the flag a source reflow forces internally.
+
+    ``prepare_source_content_authored_reflow`` sets ``vision_qa`` (with
+    ``_source_content_authored_reflow``) after admission; a source-content request
+    cannot carry the user's flag at all (``source_content_generation_option_conflict``).
+    """
+    return (getattr(request, "vision_qa", False) is True
+            and not getattr(request, "_source_content_authored_reflow", False))
+
+
+def _fresh_review_plan(request: object, slide_count: int) -> dict:
+    from utils.get_env_concurrency import get_svg_in_generation_review_env
+
+    if (get_svg_in_generation_review_env() == "opt_in"
+            and not _user_requested_in_generation_review(request)):
+        return _post_generation_review_plan(slide_count)
+    return _global_projection_plan(slide_count)
 
 
 def validate_quality_recovery_policy(value: object) -> dict | None:
@@ -177,7 +265,7 @@ def seal_new_quality_recovery_plan(request: object, slide_count: int) -> dict | 
     single_page = slide_count == 1
     policy = request_quality_recovery_policy(request) or dict(QUALITY_RECOVERY_POLICY_V2)
     if policy["version"] == 2:
-        plan = _full_review_plan(slide_count)
+        plan = _fresh_review_plan(request, slide_count)
         request._svg_quality_recovery_plan = plan
         request._svg_quality_recovery_policy = policy
         return plan
@@ -285,7 +373,9 @@ def read_quality_recovery_execution_plan(snapshot: Mapping, *, manifest=None) ->
         return None
     result = dict(plan)
     result["global_format_retry_limit"] = 0
-    result["phase_group_limit"] = plan["review_call_limit"] // plan["review_round_limit"]
+    # A v9 plan admits no review round (``_post_generation_review_plan``).
+    result["phase_group_limit"] = (plan["review_call_limit"] // plan["review_round_limit"]
+                                   if plan["review_round_limit"] else 0)
     if plan.get("review_retry_limit") is not None:
         final_control = plan.get("final_selected_review_control")
         if isinstance(manifest, Mapping):

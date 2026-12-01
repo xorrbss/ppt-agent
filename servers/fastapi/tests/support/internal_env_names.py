@@ -99,6 +99,10 @@ INTERNAL_ENV_NAMES: MappingProxyType[str, str] = MappingProxyType(
         "SVG_TEMPLATE_STEP_PICTURES": "Model-drawn step pictures (vector spots) for template-redesign decks while SVG_ILLUSTRATION_MODE is off: on/off.",
         "SVG_TEMPLATE_PICTURES": "Vector pictures for fresh template-redesign decks, policy frozen at admission: on/off (default off).",
         "SVG_NATIVE_CHART_INTEGRITY_V5": "Chart-integrity policy for fresh SVG admission, selected revision pinned once: on/off (default off).",
+        "SVG_REPAIR_HINT_V2": "One repair hint naming every failing defect class, JSON-safe budget, frozen at fresh admission: on/off (default off).",
+        "SVG_IN_GENERATION_REVIEW": "In-generation vision review of fresh SVG decks, plan frozen at admission: always (default, plan v8) or opt_in (v9 unless the request sets vision_qa).",
+        "SVG_INSET_LOCAL_FIX": "Provider-free move or enlarge for text a few px inside its box's minimum inset, frozen at fresh admission: on/off (default off).",
+        "SVG_STAGE_MODEL_TIERS": "Per-stage Codex model tiers (outline, content_brief, illustrate, header, vqa), frozen at fresh admission: off/luna/terra/stage=model[@effort],... (default off).",
         "SVG_SERVER_CHARTS": "Server-drawn native charts for fresh SVG admissions, renderer revision frozen at admission: on/off (default on).",
         "SVG_TEMPLATE_CONTENT_SIZING": "Content-sized template bodies, guidance frozen at fresh admission: on/off (default off).",
         "SVG_TEMPLATE_BODY_RENDERS": "Masked template body page renders, made at registration and sent to authors only when on (frozen at admission): on/off.",
@@ -106,6 +110,7 @@ INTERNAL_ENV_NAMES: MappingProxyType[str, str] = MappingProxyType(
         "SVG_ILLUSTRATION_PARTS": "Model-drawn picture kinds in vector mode: cover,scene,spots,pairs,pictograph.",
         "SVG_ILLUSTRATION_TIMEOUT_SECONDS": "Per-illustration timeout for the SVG asset stage.",
         "SVG_SOURCE_OUTPUT_VIEW": "Source-restyle author output view pinned at admission (off, v1, stage list).",
+        "SVG_AUTHOR_INPUT_DEDUP_VERSION": "Source-restyle author request exact-duplicate removal pinned at admission (v2 default; v1/off).",
         # --- document decomposition / liteparse / external tools ---------------------------
         "DOCUMENT_DECOMPOSE_JOB_MAX_CONCURRENCY": "Concurrent document decomposition jobs (1-8).",
         "DOCUMENT_DECOMPOSE_JOB_MAX_PENDING": "Queued decomposition jobs before capacity errors (1-512).",

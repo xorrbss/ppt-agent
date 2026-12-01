@@ -43,6 +43,60 @@ LOGGER = logging.getLogger(__name__)
 
 PREVIEW_KIND = "authored_page_remake_preview"
 
+
+def _preview_failure_diagnostics(error: Exception) -> dict[str, Any]:
+    """Keep only closed failure codes and trusted source locations."""
+    stages = {
+        ("services.svg_page_remake", "preview_svg"): "preview_preparation",
+        ("services.svg_page_remake", "_template_context"): "template_context",
+        ("services.svg_page_remake", "_common_header_page"): "header_binding",
+        ("services.svg_templates.selection_material", "ensure_snapshot_material"): "template_material",
+        ("services.svg_templates.selection_material", "ensure_selection_material"): "template_material",
+        ("services.svg_document_mutations", "read_svg_slide_assets"): "source_assets",
+        ("services.authored_canvas", "presentation_canvas_contract"): "canvas",
+        ("services.document_canvas", "parse_canvas_metadata"): "canvas",
+        ("services.svg_authoring_profile", "read_quality_recovery_policy"): "authoring_policy",
+        ("services.svg_authoring_profile", "read_authoring_profile"): "authoring_policy",
+        (__name__, "authored_page_source_digest"): "source_snapshot",
+        (__name__, "_set_task"): "task_state",
+        (__name__, "_load_deck"): "source_validation",
+    }
+    codes = {
+        "svg_page_remake_mode_invalid", "svg_page_remake_source_changed",
+        "svg_template_page_context_missing", "svg_template_page_context_changed",
+        "svg_template_material_mismatch", "svg_template_material_not_loaded",
+        "svg_template_material_reference_invalid", "svg_template_material_scope_mismatch",
+        "svg_template_material_unavailable", "svg_template_material_invalid",
+        "svg_common_header_binding_incomplete", "svg_common_header_source_mismatch",
+        "svg_asset_principal_required", "svg_asset_revision_metadata_invalid",
+        "svg_asset_revision_binding_invalid", "svg_authoring_profile_snapshot_digest_mismatch",
+        "svg_quality_recovery_profile_invalid",
+    }
+    stage, location, preview_line = "unknown", {}, None
+    trace = error.__traceback__
+    while trace is not None:
+        module = trace.tb_frame.f_globals.get("__name__")
+        function = trace.tb_frame.f_code.co_name
+        key = (module, function)
+        if key in stages:
+            stage = stages[key]
+            location = {"module": module, "function": function, "line": trace.tb_lineno}
+        if key == ("services.svg_page_remake", "preview_svg"):
+            preview_line = trace.tb_lineno
+        trace = trace.tb_next
+    code = error.args[0] if error.args and isinstance(error.args[0], str) else None
+    exception_class = type(error).__name__
+    if exception_class not in {"ValueError", "TypeError", "RuntimeError", "HTTPException", "AttributeError"}:
+        exception_class = "Other"
+    return {
+        "schema_version": "svg-page-remake-failure/v1",
+        "stage": stage,
+        "reason_code": code if code in codes else f"svg_page_remake_{stage}_failed",
+        "exception_class": exception_class,
+        "location": location,
+        **({"preview_line": preview_line} if preview_line is not None else {}),
+    }
+
 #: One mutex per deck. Page-remake publication and batch publication rewrite
 #: the same slides, so they take turns. Preview generation deliberately does
 #: NOT take it -- see the note there. Moved unchanged from the deleted
@@ -217,9 +271,10 @@ async def _run_preview_background(
                 },
             )
         except Exception as error:  # noqa: BLE001 - background task boundary
+            diagnostics = _preview_failure_diagnostics(error)
             LOGGER.warning(
-                "Authored page remake preview failed (%s)",
-                type(error).__name__,
+                "Authored page remake preview failed (%s) diagnostics=%s",
+                diagnostics["exception_class"], diagnostics,
             )
             await session.rollback()
             await _set_task(
@@ -232,6 +287,7 @@ async def _run_preview_background(
                     "detail": "authored_page_remake_failed",
                     "stage": "unknown",
                     "retryable": True,
+                    "diagnostics": diagnostics,
                 },
             )
 

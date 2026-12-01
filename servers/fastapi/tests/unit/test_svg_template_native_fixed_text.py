@@ -73,7 +73,7 @@ def _portable_source(path, family):
 
 
 def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
-          package_transform=None, composed_check=None):
+          package_transform=None, composed_check=None, expected_fixed_family=None):
     before = source_path.read_bytes()
     package = extract_template_package(source_path, font_assets=assets, native_fixed_text_layout=True,
                                        frame_reviews=frame_reviews)
@@ -180,6 +180,10 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
     assert result["genericNativeCoverageOoxml"]["passed"] is True
     with ZipFile(BytesIO(before)) as archive:
         original = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    if expected_fixed_family is not None:
+        for face in original.iter():
+            if face.tag in {f"{{{A}}}{script}" for script in ("latin", "ea", "cs")}:
+                face.set("typeface", expected_fixed_family)
     with ZipFile(target) as archive:
         native = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
     verifier = NativeFixedTextExport([source], [receipt], frame.source_canvas, frame.font_manifest)
@@ -190,7 +194,7 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
             if shape.find("p:nvSpPr/p:cNvPr", NS).get("id") == element.source_shape_id)
         text = "".join(original_shape.find("p:txBody", NS).itertext()).strip()
         # Full native XML equality includes original EMU box/insets/anchor,
-        # paragraph/run styling, exact original face aliases and text.
+        # paragraph/run styling and text, with only the expected physical face projection.
         matches = [shape for shape in native.iter(f"{{{P}}}sp")
                    if shape.find("p:txBody", NS) is not None
                    and _structure(shape.find("p:txBody", NS)) == _structure(original_shape.find("p:txBody", NS))]
@@ -198,6 +202,16 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
         assert _structure(matches[0].find("p:spPr", NS)) == _structure(original_shape.find("p:spPr", NS))
         verifier.emitted[(0, element.native_fixed_text.svg_text_id)] = int(matches[0].find("p:nvSpPr/p:cNvPr", NS).get("id"))
         first_native = first_native if first_native is not None else matches[0]
+    if expected_fixed_family is not None:
+        face = first_native.find("p:txBody/a:p/a:r/a:rPr/a:ea", NS)
+        face.set("typeface", "Unverified Office Face")
+        wrong_face = output / "font-tampered.pptx"
+        with ZipFile(target) as original_archive, ZipFile(wrong_face, "w") as changed_archive:
+            for member in original_archive.infolist():
+                changed_archive.writestr(member, etree.tostring(native) if member.filename == "ppt/slides/slide1.xml" else original_archive.read(member))
+        with pytest.raises(ValueError, match="native_fixed_text"):
+            verifier.verify(wrong_face)
+        face.set("typeface", expected_fixed_family)
     group = next(first_native.iterancestors(f"{{{P}}}grpSp"))
     offset = group.find("p:grpSpPr/a:xfrm/a:off", NS)
     offset.set("x", str(int(offset.get("x")) + 1))
@@ -241,6 +255,186 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
             "canonical_product_artifact": False, "office_visual_acceptance": False}
 
 
+def _declared_font_export_contract(tmp_path):
+    """Read native runs back: verified custom aliases keep Hangul in their face."""
+    from fontTools.ttLib import TTFont
+    from services.document_canvas import document_canvas_for_orientation
+    from services.svg_templates.frame_fonts import (
+        build_font_manifest, font_asset_from_bytes, verify_font_asset,
+    )
+    from workers.public_svg_pptx_convert import VENDOR_ROOT, converter_digest, converter_source_state
+    from services.verifier_revisions import CONVERTER_LEDGER
+
+    family, alias = "Declared Korean Family", "Declared Korean 4 Regular"
+    bold_alias = "Declared Korean 7 Bold"
+    assets = []
+    for asset in bundled_font_assets():
+        if asset.weight not in {400, 700}:
+            continue
+        with TTFont(BytesIO(verify_font_asset(asset))) as font:
+            for record in font["name"].names:
+                if record.nameID in {1, 16}:
+                    legacy = bold_alias if asset.weight == 700 else alias
+                    record.string = (family if record.nameID == 16 else legacy).encode(record.getEncoding())
+            assert ord("한") in font.getBestCmap() and ord("글") in font.getBestCmap()
+            assert ord("🧬") not in font.getBestCmap()
+            if asset.weight == 700:
+                for table in font["cmap"].tables:
+                    if table.isUnicode():
+                        table.cmap.pop(ord("글"), None)
+            content = BytesIO()
+            font.save(content)
+        assets.append(font_asset_from_bytes(content.getvalue()))
+    assert {asset.weight for asset in assets} == {400, 700}
+    regular = build_font_manifest(tuple(asset for asset in assets if asset.weight == 400))
+    incomplete = build_font_manifest(tuple(assets))
+    canvas = document_canvas_for_orientation("landscape")
+    cases = [(family, "한글 ABC"), (alias.lower(), "한글 ABC"),
+             (family, "한글 ABC🧬"), (family, "한 ABC")]
+    source = tmp_path / "declared-font.svg"
+    source.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" '
+        f'height="{canvas.height_px}" viewBox="0 0 {canvas.width_px} {canvas.height_px}">'
+        + "".join(f'<text x="80" y="{100 + index * 70}" font-family="{name}" '
+                  f'font-size="24">{text}</text>' for index, (name, text) in enumerate(cases))
+        + '</svg>', encoding="utf-8")
+    for label, manifest, expected in (
+        ("declared", regular, [alias, alias, "Microsoft YaHei", alias]),
+        ("partial", incomplete, ["Microsoft YaHei", alias, "Microsoft YaHei", alias]),
+        ("unregistered", None, ["Microsoft YaHei"] * 4),
+    ):
+        target = tmp_path / f"{label}.pptx"
+        convert_pptx([source], target, [""], canvas, font_manifest=manifest)
+        with ZipFile(target) as archive:
+            slide = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        runs = slide.findall(".//a:r", NS)
+        assert [run.find("a:t", NS).text for run in runs] == [text for _, text in cases]
+        assert [run.find("a:rPr/a:latin", NS).get("typeface") for run in runs] == (
+            [name for name, _ in cases] if manifest is None else [alias] * len(cases))
+        assert [run.find("a:rPr/a:ea", NS).get("typeface") for run in runs] == expected
+
+    # Native chart defaults own cached category/series text, not DrawingML runs.
+    from svg_to_pptx.conversion_context import ConversionContext, scoped_conversion_context
+    from svg_to_pptx.native_objects.chart_data import _chart_data
+    from svg_to_pptx.native_objects.chart_xml import _chart_xml
+    from svg_to_pptx.native_objects.chart_style import _resolve_declared_chart_fonts
+    from workers.public_svg_pptx_convert import _declared_font_coverage
+    from xml.etree import ElementTree as StdET
+
+    @scoped_conversion_context
+    def chart_xml(payload, *, conversion_context=None):
+        return _chart_xml(StdET.fromstring('<g/>'), payload, chart_rels_id='rId1',
+                          chart_data=_chart_data(payload))
+
+    chart_payload = dict(type='column', categories=['한', 'ABC'],
+        series=[dict(name='ABC', values=[1, 2])], title='한 ABC', font_family=family,
+        data_labels=dict(show_value=True, bold=True), plot_layout=dict(x=.1, y=.2, w=.8, h=.6))
+    chart_context = ConversionContext(declared_font_coverage=_declared_font_coverage(incomplete))
+    original_chart = etree.fromstring(chart_xml(chart_payload))
+    declared_chart = etree.fromstring(chart_xml(chart_payload, conversion_context=chart_context))
+    chart_props = declared_chart.xpath('//a:rPr[a:latin]|//a:defRPr[a:latin]', namespaces=NS)
+    assert any(node.get('b') == '1' for node in chart_props)
+    assert any(node.get('b') != '1' for node in chart_props)
+    assert {node.find('a:ea', NS).get('typeface') for node in chart_props} == {family}
+    # Only EA typefaces change: chart geometry, caches, text and bold flags are exact.
+    normalized_chart = deepcopy(declared_chart)
+    for node in normalized_chart.findall('.//a:ea', NS):
+        node.set('typeface', 'Microsoft YaHei')
+    assert etree.tostring(normalized_chart, method='c14n') == etree.tostring(original_chart, method='c14n')
+    for missing in ('한글', '한🧬'):
+        insufficient = {**chart_payload, 'categories': [missing, 'ABC']}
+        assert chart_xml(insufficient, conversion_context=chart_context) == chart_xml(insufficient)
+    @scoped_conversion_context
+    def empty_chart(*, conversion_context=None):
+        return _resolve_declared_chart_fonts(b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>')
+    assert empty_chart(conversion_context=chart_context) == empty_chart()
+
+    # Actual embedded bytes and regular/bold slots retain their original identities.
+    from services.svg_pptx_font_embedding import embed_trusted_fonts
+    embedded = tmp_path / "declared-native-table.pptx"
+    _portable_source(embedded, family)
+    deck = Presentation(embedded)
+    table = deck.slides[0].shapes.add_table(1, 2, 457200, 914400, 7315200, 457200).table
+    for index in range(2):
+        run = table.cell(0, index).text_frame.paragraphs[0].add_run()
+        run.text, run.font.name, run.font.bold = "한 ABC", family, bool(index)
+        for script in ("ea", "cs"):
+            etree.SubElement(run._r.get_or_add_rPr(), f"{{{A}}}{script}", typeface=family)
+    # A run without its own b flag must use the paragraph's explicit default.
+    paragraph = table.cell(0, 1).text_frame.paragraphs[0]
+    default = etree.SubElement(paragraph._p.get_or_add_pPr(), f"{{{A}}}defRPr", b="1")
+    for script in ("latin", "ea", "cs"):
+        etree.SubElement(default, f"{{{A}}}{script}", typeface=family)
+    paragraph.runs[0]._r.get_or_add_rPr().attrib.pop("b")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    native_chart_data = CategoryChartData()
+    native_chart_data.categories = chart_payload['categories']
+    native_chart_data.add_series('ABC', [1, 2])
+    native_chart = deck.slides[0].shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,
+        457200, 1828800, 4572000, 2743200, native_chart_data)
+    native_chart.chart.part._element = declared_chart
+    deck.save(embedded)
+    with ZipFile(embedded) as archive:
+        original_slide = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+    identity = {}
+    digests = embed_trusted_fonts(embedded, font_manifest=incomplete, font_usage={family: {400, 700}},
+                                 subset=False, font_identity_readback=identity)
+    assert set(digests) == {asset.digest for asset in assets}
+    assert identity["fontManifestDigest"] == incomplete.digest
+    with ZipFile(embedded) as archive:
+        mapped_slide = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        mapped_chart = etree.fromstring(archive.read('ppt/charts/chart1.xml'))
+        mapped_props = mapped_chart.xpath('//a:rPr[a:latin]|//a:defRPr[a:latin]', namespaces=NS)
+        for props in mapped_props:
+            expected_face = bold_alias if props.get('b') == '1' else alias
+            assert props.find('a:latin', NS).get('typeface') == expected_face
+            assert props.find('a:ea', NS).get('typeface') == expected_face
+        presentation = etree.fromstring(archive.read("ppt/presentation.xml"))
+        embedded_fonts = presentation.findall("p:embeddedFontLst/p:embeddedFont", NS)
+        assert {(font.find("p:font", NS).get("typeface"), etree.QName(font[1]).localname)
+                for font in embedded_fonts} == {(alias, "regular"), (bold_alias, "bold")}
+        assert {archive.read(name) for name in archive.namelist() if name.startswith("ppt/fonts/")} == {
+            verify_font_asset(asset) for asset in assets}
+    original_nodes, mapped_nodes = list(original_slide.iter()), list(mapped_slide.iter())
+    assert len(original_nodes) == len(mapped_nodes)
+    for old, new in zip(original_nodes, mapped_nodes, strict=True):
+        assert old.tag == new.tag and old.text == new.text
+        if "typeface" in old.attrib:
+            assert new.get("typeface") in {alias, bold_alias}
+            old.set("typeface", new.get("typeface"))
+        assert dict(old.attrib) == dict(new.attrib)
+    table_runs = mapped_slide.findall(".//a:tbl//a:r", NS)
+    assert [run.find("a:rPr/a:latin", NS).get("typeface") for run in table_runs] == [alias, bold_alias]
+    assert mapped_slide.find(".//a:tbl//a:defRPr/a:ea", NS).get("typeface") == bold_alias
+    fixed_source = tmp_path / "declared-fixed-source.pptx"
+    _portable_source(fixed_source, family)
+    _case(fixed_source, regular.assets, tmp_path / "declared-fixed", expected_fixed_family=alias)
+
+    from svg_to_pptx.conversion_context import ConversionContext
+    from svg_to_pptx.drawingml.utils import parse_font_family, resolve_text_run_fonts
+    supplied = {family: {ord("한")}}
+    context = ConversionContext(declared_font_coverage=supplied)
+    supplied[family].clear()
+    assert context.declared_font_coverage[family.casefold()] == frozenset({ord("한")})
+    with pytest.raises(TypeError):
+        context.declared_font_coverage[family.casefold()] = frozenset()
+    assert resolve_text_run_fonts("한", parse_font_family(family))["ea"] == "Microsoft YaHei"
+    invalid = regular.model_copy(update={"digest": "sha256:" + "0" * 64})
+    with pytest.raises(ValueError, match="font_manifest_digest_mismatch"):
+        convert_pptx([source], tmp_path / "invalid.pptx", [""], canvas, font_manifest=invalid)
+
+    state = converter_source_state()  # Includes every manifest-covered executed byte.
+    assert CONVERTER_LEDGER.current == "svg-pptx-converter/4"
+    assert CONVERTER_LEDGER.revision_of(state) == CONVERTER_LEDGER.current
+    assert converter_digest() == CONVERTER_LEDGER.derived_identity(CONVERTER_LEDGER.current)
+    manifest = json.loads((VENDOR_ROOT / "MANIFEST.json").read_text())
+    patch = Path(__file__).parents[4] / "compatibility/slide-master/patches/declared-font-coverage-1.patch"
+    assert hashlib.sha256(patch.read_bytes()).hexdigest() == manifest["patches"][patch.name]
+    chart_patch = patch.with_name('declared-chart-font-coverage-1.patch')
+    assert hashlib.sha256(chart_patch.read_bytes()).hexdigest() == manifest['patches'][chart_patch.name]
+
+
 def test_native_fixed_text_versioned_contract(tmp_path):
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()
@@ -251,6 +445,7 @@ def test_native_fixed_text_versioned_contract(tmp_path):
     source = tmp_path / "source.pptx"
     _portable_source(source, assets[0].family)
     with font_validation_scope():
+        _declared_font_export_contract(tmp_path)
         results = {"portable": _case(source, assets, tmp_path / "portable")}
         baseline_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_BASELINE")
         source_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_SOURCE")

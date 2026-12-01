@@ -28,6 +28,7 @@ _PROJECTION_ADAPTER_FILES = tuple(
         "services/svg_common_header_export_evidence.py",
         "services/svg_pptx_font_embedding.py",
         "services/svg_pptx_font_subset.py",
+        "services/svg_export_font_manifest.py",
         "services/svg_templates/frame_native_text.py",
     )
 )
@@ -76,6 +77,24 @@ def converter_identity(hashes):
         "adapterSha256": {key: value for key, value in hashes.items() if key != _VENDOR_MANIFEST_KEY},
     }
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _declared_font_coverage(font_manifest):
+    """Use only manifest-verified bytes; every admitted face must cover a run."""
+    if font_manifest is None:
+        return {}
+    from io import BytesIO
+    from fontTools.ttLib import TTFont
+    from services.svg_templates.frame_fonts import resolve_font_manifest
+
+    coverage = {}
+    for asset, content in resolve_font_manifest(font_manifest):
+        with TTFont(BytesIO(content), fontNumber=asset.collection_index) as font:
+            codepoints = frozenset((font.getBestCmap() or {}).keys())
+        for family in (asset.family, *asset.family_aliases):
+            key = family.casefold()
+            coverage[key] = coverage.get(key, codepoints) & codepoints
+    return coverage
 
 
 def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
@@ -129,6 +148,7 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
             canvas.width_px, canvas.height_px, width_emu, height_emu,
             legacy=isinstance(canvas, AuthoredCanvasMetadata), text_advance=text_advance,
             native_fixed_text=fixed_text.convert if fixed_text is not None else None,
+            declared_font_coverage=_declared_font_coverage(font_manifest),
         )
         from svg_to_pptx.drawingml import converter as drawing_converter
         header_export.install(drawing_converter)
@@ -198,12 +218,19 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
             # Embed the trusted faces the slides actually use (ordinary decks
             # use Noto Sans KR), falling back to the historical Pretendard set.
             font_usage = ooxml_trusted_font_usage(target) or None
-        digests = embed_trusted_fonts(target, font_manifest=font_manifest, font_usage=font_usage)
+        font_identity = {} if font_manifest is not None else None
+        digests = embed_trusted_fonts(target, font_manifest=font_manifest, font_usage=font_usage,
+                                     font_identity_readback=font_identity)
+        if font_identity is not None:
+            readback["officeFontIdentity"] = font_identity
         families = (sorted(font_usage) if font_usage is not None and font_manifest is None
                     else [FONT_FAMILY] if font_manifest is None else None)
         readback["fontEmbedding"] = {"embedded": True,
                                      "family": FONT_FAMILY if font_manifest is None and font_usage is None else None,
                                      "families": families, "faceDigests": list(digests)}
+    elif font_manifest is not None:
+        from services.svg_pptx_font_embedding import bind_manifest_office_fonts
+        readback["officeFontIdentity"] = bind_manifest_office_fonts(target, font_manifest)
     if fixed_text is not None:
         fixed_text.verify(target)
     if capture is not None:

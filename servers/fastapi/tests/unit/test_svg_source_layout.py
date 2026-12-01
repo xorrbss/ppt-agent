@@ -143,7 +143,7 @@ def test_merged_table_cells_keep_values_structure_and_reading_order():
 
 @pytest.mark.parametrize("kind,payload", [("chart", {}), ("shape", {"preset": "unknownPreset"}),
     ("shape", {"preset": "diamond", "geometry": {"rotationDegrees": 45}}),
-    ("shape", {"preset": "diamond", "geometry": {"flipH": True}}),
+    ("image", {"geometry": {"flipH": True}}),
     ("image", {"crop": {"left": .1}}), ("image", {"geometry": {"rotationDegrees": 90}})])
 def test_unsupported_content_fails_preflight(kind, payload):
     with pytest.raises(ValueError, match="unsupported"):
@@ -932,3 +932,58 @@ def test_legacy_source_layout_matches_selected_baseline(source_layout_baseline, 
     assert receipt_bytes(current.receipt) == receipt_bytes(previous.receipt)
     assert source_layout_baseline.verify_source_receipt(previous.svg_content, previous.receipt, manifest, 0)
     assert verify_source_receipt(previous.svg_content, previous.receipt, manifest, 0)
+
+
+def _shape_svg(preset, geometry, placement=None):
+    manifest = manifest_for([("text", {"text": "Title"}), ("shape", {"preset": preset, "geometry": geometry})])
+    plan = plan_for(manifest)
+    plan["placements"][1].update(placement or dict(x=100, y=300, width=80, height=40))
+    result = assemble(manifest, plan)
+    assert verify_source_receipt(result.svg_content, result.receipt, manifest, 0)
+    shape_id = next(b["element_id"] for b in result.receipt["bindings"] if b["kind"] == "shape")
+    return next(n for n in ET.fromstring(result.svg_content) if n.get("id") == shape_id)
+
+
+def test_quarter_turn_rect_swaps_its_box_about_the_centre():
+    node = _shape_svg("rect", {"rotationDegrees": 90.0})
+    assert (float(node.get("width")), float(node.get("height"))) == (40, 80)
+    assert (float(node.get("x")), float(node.get("y"))) == (120, 280)
+
+
+def test_half_turn_with_both_flips_leaves_a_rect_unchanged():
+    node = _shape_svg("rect", {"rotationDegrees": 180.0, "flipH": True, "flipV": True})
+    assert (float(node.get("x")), float(node.get("y"))) == (100, 300)
+    assert (float(node.get("width")), float(node.get("height"))) == (80, 40)
+
+
+def test_rotated_triangle_is_drawn_with_transformed_path_points():
+    plain = _shape_svg("triangle", {})
+    turned = _shape_svg("triangle", {"rotationDegrees": 90.0})
+    flipped = _shape_svg("rtTriangle", {"flipH": True})
+    assert plain.tag.endswith("}g") and turned.tag.endswith("}g")
+    assert [p.get("d") for p in plain] != [p.get("d") for p in turned]
+    assert all(p.get("d").startswith("M") for p in list(turned) + list(flipped))
+
+
+def test_other_angles_and_non_shape_transforms_stay_rejected():
+    for geometry in ({"rotationDegrees": 45.0},):
+        with pytest.raises(ValueError, match="svg_source_transform_unsupported"):
+            _shape_svg("rect", geometry)
+    with pytest.raises(ValueError, match="svg_source_transform_unsupported"):
+        _shape_svg("line", {"rotationDegrees": 90.0})
+
+
+def test_custom_geometry_ignores_unused_guides_but_refuses_a_path_that_uses_one():
+    from lxml import etree
+    from services.source_content.pptx_custom_geometry import extract_custom_geometry
+
+    def shape(x):
+        return etree.fromstring(f'''<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+           xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:spPr><a:custGeom><a:avLst/>
+           <a:gdLst><a:gd name="connsiteX0" fmla="*/ 26194 w 259557"/></a:gdLst>
+           <a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="{x}" y="0"/></a:moveTo>
+           <a:lnTo><a:pt x="0" y="100"/></a:lnTo><a:lnTo><a:pt x="100" y="50"/></a:lnTo><a:close/></a:path></a:pathLst>
+           </a:custGeom></p:spPr></p:sp>'''.encode())
+
+    assert not extract_custom_geometry(shape("10")).get("unsupported")
+    assert extract_custom_geometry(shape("connsiteX0")).get("unsupported")

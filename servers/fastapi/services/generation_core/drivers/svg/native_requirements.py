@@ -32,6 +32,69 @@ REQUIREMENTS_REVISIONS = (REQUIREMENTS_VERSION, REQUIREMENTS_VERSION_V3, REQUIRE
 #: The revision a fresh svg admission pins.
 ADMITTED_REQUIREMENTS_REVISION = REQUIREMENTS_VERSION_V4
 SNAPSHOT_REVISION_KEY = "native_requirements_revision"
+#: The table-paint verdict, frozen at admission next to the revision above: a requested table
+#: drawn with exactly its rows whose native annotation only the export's paint projection
+#: dropped (:data:`TABLE_PAINT_DROP_REASONS`) is ``native_requested_table_not_editable`` (a
+#: layout failure: every cell is on the page) instead of ``native_requested_table_missing``,
+#: and a repair hint names why the projection dropped it. A stored deck without the pin keeps
+#: the verdicts and repair hints it was measured with.
+TABLE_PAINT_SNAPSHOT_KEY = "native_table_paint_verdict"
+TABLE_PAINT_REVISION = "svg-native-table-paint/v1"
+#: Projection reasons raised only by the paint step (``native_paint.py``), which runs after the
+#: table's text, frame, grid and cell placement were all proven against its declared rows.
+TABLE_PAINT_DROP_REASONS = {
+    "native_table_background_not_solid": (
+        "Every cell of a native table needs its own opaque fill: inside the table group draw a "
+        "fully opaque rect (no fill-opacity or opacity below 1) under every cell, including "
+        "unbanded rows, so no picture, path or shape of the page shows through any cell."),
+    "native_table_border_partial": (
+        "A table border line must cover the whole cell edge it lies on: draw each rule across "
+        "the full width or height of the cells it separates, or leave that edge unstroked."),
+    "native_table_border_invalid": (
+        "A table border must have a stroke-width above 0 and at most 20pt."),
+}
+#: Fix text for every other reason the export's projection drops a drawn table (they all
+#: leave the requested table ``native_requested_table_missing``). Kept apart from
+#: :data:`TABLE_PAINT_DROP_REASONS`, whose keys decide the paint verdict.
+TABLE_STRUCTURE_DROP_FIXES = {
+    "native_table_path_unsupported": (
+        "A table grid path may only use M, L, H, V and Z (absolute or relative) with every segment "
+        "horizontal or vertical and the path stroked with fill none, no dash, no marker, and no "
+        "class, style, clip or filter; otherwise draw the grid as separate rect and line elements."),
+    "native_table_grid_undetermined": (
+        "The drawn lines and rects must give exactly columns + 1 distinct x boundaries and rows + 1 "
+        "distinct y boundaries, matching the declared rows and columns: one rule or rect edge per "
+        "boundary, with no extra or missing separators."),
+    "native_table_grid_not_rectangular": (
+        "Every declared row must have the same number of cells; pad a short row with an empty string."),
+    "native_table_json_invalid": (
+        'The table JSON must be exactly {"rows": [[string]], "headerRows": integer}, with non-empty '
+        "rows of string cells and headerRows between 0 and the row count."),
+    "native_table_frame_missing": (
+        "Draw the table's outer frame inside the table group as rects or lines that bound every cell."),
+    "native_table_text_outside_frame": (
+        "Every text of the table group must lie inside the table's outer frame; move or resize the "
+        "frame, or move the stray text out of the group."),
+    "native_table_text_unaccounted": (
+        "The table group may only contain texts that are cells of the declared rows; move titles, "
+        "captions and notes outside the group or add them as declared cells."),
+    "native_table_cell_not_drawn": (
+        "Every non-empty declared cell must be drawn as a text inside the group; draw the missing cell."),
+    "native_table_cell_drawn_twice": (
+        "Draw each declared cell text exactly once inside the group; remove the duplicate text."),
+    "native_table_cell_position_mismatch": (
+        "Each cell text must sit inside the grid cell that its row and column of the declared rows "
+        "name; move the text or fix the declared rows' order."),
+    "native_table_paragraph_pitch_nonuniform": (
+        "Paragraph spacing inside the table's cells must be uniform; use one gap between paragraphs "
+        "of every cell."),
+    "native_group_element_unsupported": (
+        "A table group may only contain g, rect, line, path, text and tspan elements; remove or move "
+        "out every other element."),
+    "native_group_transform_unsupported": (
+        "Inside a table group use only translate/scale transforms, no vector-effect and no "
+        "non-finite values."),
+}
 _NUMBER = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _UNIT = r"(?:%|％|[A-Za-z가-힣][A-Za-z가-힣/²³]*)"
 _UNIT_V3 = r"(?:[%％](?:p|포인트)?|[A-Za-z가-힣][A-Za-z가-힣/²³]*)"
@@ -53,6 +116,11 @@ _NAMED_SERIES = re.compile(rf"\s*({_SERIES_NAME}?)\s*[:：]\s*(.+)")
 def requirements_revision(snapshot: object) -> str:
     """The requirement revision a deck's frozen style snapshot pins (v2 when it pins none)."""
     return _revision(snapshot.get(SNAPSHOT_REVISION_KEY) if isinstance(snapshot, Mapping) else None)
+
+
+def table_paint_policy(snapshot: object) -> bool:
+    """Whether a deck was admitted with the table-paint verdict (frozen at admission)."""
+    return isinstance(snapshot, Mapping) and snapshot.get(TABLE_PAINT_SNAPSHOT_KEY) == TABLE_PAINT_REVISION
 
 
 def _revision(value: str | None) -> str:
@@ -328,6 +396,35 @@ def _table_rows_match(actual: list, expected: list) -> bool:
         for row, wanted in zip(actual, expected, strict=True))
 
 
+def _paint_dropped_tables(record: dict | None, current: bool, summary: dict | None) -> list[tuple[dict, list]]:
+    """``[(drop, rows)]``: bound table declarations the projection dropped only for paint.
+
+    ``rows`` are the declaration's cells in the projected payload's shape (normalized text),
+    so they are compared with a requirement exactly as an accepted table's rows are. The paint
+    step runs after the table's text multiset, frame, grid and placement were proven against
+    these rows (``native_table.table_object``), so the drawing shows exactly these cells.
+    """
+    if record is None or not current:
+        return []
+    from services.generation_core.drivers.svg.native_geometry import NativeRejection, normalize_cell
+    from services.generation_core.drivers.svg.native_table import _model_rows
+
+    declared = {item.get("id"): item.get("raw") for item in record.get("objects") or []
+                if isinstance(item, dict) and item.get("kind") == "table"}
+    result = []
+    for drop in (summary or {}).get("dropped") or []:
+        if (not isinstance(drop, dict) or drop.get("kind") != "table"
+                or drop.get("reason") not in TABLE_PAINT_DROP_REASONS or drop.get("id") not in declared):
+            continue
+        raw = declared[drop["id"]]
+        try:
+            cells, _header = _model_rows(raw if isinstance(raw, dict) else {})
+        except NativeRejection:
+            continue
+        result.append((drop, [[{"text": normalize_cell(cell)} for cell in row] for row in cells]))
+    return result
+
+
 def _unit_in_title(unit: str, title: str) -> bool:
     unit = _unit_key(unit)
     title = unicodedata.normalize("NFKC", title)
@@ -474,12 +571,16 @@ def required_numeric_claims_with_native_charts(content: str, payload: dict, svg:
 def apply_requested_native_quality(quality: dict, payload: dict, svg: str, content: str, *, pt_per_px: float,
                                    revision: str | None = None, render_capture=None, post_render: bool = False,
                                    declared_chart_only: bool = False, paint_deferred: bool = False,
-                                   paint_probe: str | None = None) -> None:
+                                   paint_probe: str | None = None, table_paint: bool = False) -> None:
+    """Fail ``quality`` for each requested table/chart the page does not carry natively.
+
+    ``table_paint`` is the deck's frozen table-paint verdict (:func:`table_paint_policy`).
+    """
     requirements = requested_native_data(content, revision)
     declared_charts = []
     from services.generation_core.drivers.svg.native_declarations import PAYLOAD_KEY, bound_declarations
     from services.generation_core.drivers.svg.server_chart import trusted_server_chart_ids
-    record, _ = bound_declarations(payload, svg)
+    record, record_current = bound_declarations(payload, svg)
     # Trusted server charts are accepted by construction: no drawing or paint proof,
     # and a source literal is matched against the declaration itself.
     trusted = trusted_server_chart_ids(record, svg)
@@ -595,11 +696,22 @@ def apply_requested_native_quality(quality: dict, payload: dict, svg: str, conte
                 failures.append({"kind": "measurement_incomplete", "scope": "native_chart_paint",
                                  "declarationId": declaration.get("id"),
                                  "reason": proof.get("paintEvidence", {}).get("reason", "native_chart_capture_unproven")})
+    paint_dropped = _paint_dropped_tables(record, record_current, summary) if table_paint else []
     for expected in requirements["tables"]:
         match = next((entry for entry in remaining if entry["kind"] == "table"
                       and _table_rows_match(entry["payload"].get("rows", []), expected["rows"])), None)
         if match is None:
-            failures.append({"kind": "native_requested_table_missing", "requirementId": expected["id"], "requiredRows": expected["rows"]})
+            # Under the table-paint verdict a drawing of exactly the required rows whose
+            # annotation only the paint projection dropped keeps every cell on the page:
+            # editability is lost, not content. Each declaration answers one requirement.
+            drawn = next((item for item in paint_dropped if _table_rows_match(item[1], expected["rows"])), None)
+            if drawn is not None:
+                paint_dropped.remove(drawn)
+                failures.append({"kind": "native_requested_table_not_editable", "requirementId": expected["id"],
+                                 "requiredRows": expected["rows"], "declarationId": drawn[0]["id"],
+                                 "reason": drawn[0]["reason"]})
+            else:
+                failures.append({"kind": "native_requested_table_missing", "requirementId": expected["id"], "requiredRows": expected["rows"]})
         else:
             remaining.remove(match)
     for expected in requirements["charts"]:
@@ -669,4 +781,36 @@ def native_chart_repair_hint(quality: dict, *, revision: str) -> str | None:
     while len(json.dumps(hint, ensure_ascii=False, separators=(",", ":"))) > 2300 and len(compact) > 1:
         compact.pop()
     hint["omittedCharts"] = len(dropped) - len(compact)
+    return json.dumps(hint, ensure_ascii=False, separators=(",", ":"))
+
+
+_TABLE_DROP_FIXES = {**TABLE_PAINT_DROP_REASONS, **TABLE_STRUCTURE_DROP_FIXES}
+_TABLE_FAILURE_KINDS = ("native_requested_table_missing", "native_requested_table_not_editable")
+
+
+def native_table_repair_hint(quality: dict) -> str | None:
+    """Why the export's projection dropped this page's tables, for the next attempt.
+
+    Present when a requested table failed and the projection dropped a table: each
+    dropped table with its reason, and for a paint reason what the drawing must change
+    (:data:`TABLE_PAINT_DROP_REASONS`). Read only for a deck admitted with the
+    table-paint verdict (:func:`table_paint_policy`).
+    """
+    if not any(isinstance(item, dict) and item.get("kind") in _TABLE_FAILURE_KINDS
+               for item in quality.get("failures") or []):
+        return None
+    requested = quality.get("requestedNativeObjects") or {}
+    dropped = [{"id": str(item.get("id"))[:120], "reason": str(item.get("reason"))[:80]}
+               for item in (requested.get("projection") or {}).get("dropped") or []
+               if isinstance(item, dict) and item.get("kind") == "table"]
+    if not dropped:
+        return None
+    reasons = list(dict.fromkeys(item["reason"] for item in dropped))
+    hint = {"kind": "native_table_projection_repair", "dropped": dropped[:4],
+            "omittedTables": max(0, len(dropped) - 4),
+            "fixes": {reason: _TABLE_DROP_FIXES[reason] for reason in reasons
+                      if reason in _TABLE_DROP_FIXES},
+            "instruction": "Each listed table was drawn but its native table was dropped for the given reason. "
+                           "Keep every cell's text, row and column exactly; fix that reason in the table's own "
+                           "group without deleting content or shrinking fonts."}
     return json.dumps(hint, ensure_ascii=False, separators=(",", ":"))

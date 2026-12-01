@@ -362,8 +362,10 @@ async def preview_svg(presentation, slides, index, request, task, session):
                 width=canvas.width_px, height=canvas.height_px, source_manifest=contract,
                 template_page_context=template_page)
         if assets is not None:
-            placement = rebound_placement(final, assets[0], assets[1], revision=presentation.revision + 1)
-            render_source = await materialize_rebound_svg(session, presentation, final, assets[0], placement, source_index)
+            placement = rebound_placement(final, assets[0], assets[1], revision=presentation.revision + 1,
+                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px)
+            render_source = await materialize_rebound_svg(session, presentation, final, assets[0], placement, source_index,
+                system_furniture=furniture)
         # No chart witness manifest: v5 chart paint is verified after publication.
         render = await render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
             readability_policy=readability_policy,
@@ -518,17 +520,6 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
             compose_template_page(frozen_snapshot, svg, template_page, allow_existing=True, source_manifest=source_contract)
         except (ValueError, TypeError, ET.ParseError) as error:
             raise AuthoredPageRemakeError("svg_template_frame_change_requires_new_revision", stage="publish_validation") from error
-    envelope = None
-    render_source = svg
-    if assets is not None:
-        if current_candidate:
-            from services.svg_document_mutations import materialize_rebound_svg
-            source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
-            render_source = await materialize_rebound_svg(session, presentation, svg, assets[0], assets[1], source_index)
-        else:
-            envelope, render_source = await rebind_svg_assets(session, presentation, target, svg, assets,
-                page_index=index, operation_id=operation_id, attempt_token=attempt_token,
-                expected_revision=expected_revision)
     from services.document_canvas import DocumentCanvasMetadata, parse_canvas_metadata
     metadata = parse_canvas_metadata(presentation_canvas_metadata(presentation.theme))
     physical_kwargs = {"physical_canvas": metadata} if isinstance(metadata, DocumentCanvasMetadata) else {}
@@ -548,6 +539,18 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         furniture = master_furniture_receipt(svg, frozen_snapshot, index=index, n=len(slides),
             width=canvas.width_px, height=canvas.height_px, source_manifest=source_contract,
             template_page_context=template_page)
+    envelope = None
+    render_source = svg
+    if assets is not None:
+        if current_candidate:
+            from services.svg_document_mutations import materialize_rebound_svg
+            source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
+            render_source = await materialize_rebound_svg(session, presentation, svg, assets[0], assets[1], source_index,
+                system_furniture=furniture)
+        else:
+            envelope, render_source = await rebind_svg_assets(session, presentation, target, svg, assets,
+                page_index=index, operation_id=operation_id, attempt_token=attempt_token,
+                expected_revision=expected_revision, system_furniture=furniture)
     from services.svg_presentation_checkpoint import _required_numeric_claims
     # No chart witness manifest: v5 chart paint is verified after publication.
     rendered = await render_svg_with_metrics(svg, width=canvas.width_px, height=canvas.height_px,

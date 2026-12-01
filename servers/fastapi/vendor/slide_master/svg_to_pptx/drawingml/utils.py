@@ -794,7 +794,10 @@ def resolve_text_run_fonts(text: str, fonts: dict[str, str]) -> dict[str, str]:
     """Return DrawingML latin/ea/cs typefaces for one text run."""
     latin = fonts['latin']
     if detect_text_lang(text) != 'en-US':
-        ea = fonts['ea']
+        coverage = current_conversion_context().declared_font_coverage.get(latin.casefold())
+        ea = (latin if coverage is not None and all(
+            ord(char) in coverage for char in text if not char.isspace()
+        ) else fonts['ea'])
     else:
         ea = latin
     return {'latin': latin, 'ea': ea, 'cs': latin}

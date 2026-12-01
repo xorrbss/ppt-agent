@@ -168,7 +168,8 @@ async def read_svg_slide_assets(session, presentation, slide, *, _source_verifie
         derivatives=derivatives, session=session, owner_id=owner, tenant_id=tenant,
         width=canvas.width_px, height=canvas.height_px, service=service,
         page_index=metadata.get("sourcePageIndex", slide.index), placement_manifest=placement,
-        allow_image_only=preserve_pin is not None)
+        allow_image_only=preserve_pin is not None,
+        system_furniture=(slide.content or {}).get("svgReceipt", {}).get("system_furniture"))
     return source, placement, materialized
 
 
@@ -524,11 +525,17 @@ async def refresh_svg_page_numbers(session, presentation, *, operation_id=None, 
     session.add(presentation)
 
 
-def rebound_placement(svg, source, placement, *, revision):
+def rebound_placement(svg, source, placement, *, revision, system_furniture=None,
+                      width=None, height=None):
     """Rebind geometry while retaining the authorized immutable image bytes."""
     import xml.etree.ElementTree as ET
     from services.svg_asset_manifest import PlacementManifest
     from services.svg_contract import source_digest, _numbers
+    from services.svg_asset_resolver import _contract_manifest
+    from services.svg_master_furniture import attested_svg_furniture
+    furniture = (attested_svg_furniture(svg, system_furniture,
+        source_manifest=_contract_manifest(source), width=width, height=height)
+        if system_furniture is not None else {})
     previous = {item.slot_id: item for item in placement.placements}
     result = []
     used = set()
@@ -537,7 +544,7 @@ def rebound_placement(svg, source, placement, *, revision):
             values = _numbers(node.get("transform").removeprefix("translate(").removesuffix(")"))
             tx += values[0]
             ty += values[1] if len(values) > 1 else 0
-        if node.tag.rsplit("}", 1)[-1] == "image":
+        if node.tag.rsplit("}", 1)[-1] == "image" and node.get("id") not in furniture:
             slot = node.get("href")
             if slot in used or slot not in previous:
                 raise ValueError("svg_asset_revision_slot_invalid")
@@ -554,7 +561,8 @@ def rebound_placement(svg, source, placement, *, revision):
         placements=result, rendererVersion=placement.renderer_version))
 
 
-async def materialize_rebound_svg(session, presentation, svg, source, placement, page_index):
+async def materialize_rebound_svg(session, presentation, svg, source, placement, page_index, *,
+                                 system_furniture=None):
     from services.svg_asset_resolver import resolve_svg_for_render
     from utils.owner_context import get_current_owner_id, get_current_tenant_id
     canvas = presentation_canvas_contract(presentation.theme)
@@ -562,11 +570,11 @@ async def materialize_rebound_svg(session, presentation, svg, source, placement,
         derivatives={item.slot_id: item.derivative for item in placement.placements},
         session=session, owner_id=get_current_owner_id(), tenant_id=get_current_tenant_id(),
         width=canvas.width_px, height=canvas.height_px, placement_manifest=placement,
-        page_index=page_index)
+        page_index=page_index, system_furniture=system_furniture)
 
 
 async def rebind_svg_assets(session, presentation, slide, svg, assets, *, page_index,
-                            operation_id, attempt_token, expected_revision):
+                            operation_id, attempt_token, expected_revision, system_furniture=None):
     """Stage immutable edit manifests under the exact mutation operation lock.
 
     The caller commits only after publish_presentation_revision succeeds.
@@ -595,8 +603,11 @@ async def rebind_svg_assets(session, presentation, slide, svg, assets, *, page_i
     source = SourceManifest.seal(dict(presentationId=presentation.id, sourceRevision=revision,
         slots=[slot.model_dump(mode="json", by_alias=True) for slot in source.slots if slot.slot_id in offered],
         offeredPages=[dict(pageIndex=page_index, slotIds=list(offered))]))
-    placement = rebound_placement(svg, source, previous, revision=revision)
-    materialized = await materialize_rebound_svg(session, presentation, svg, source, placement, page_index)
+    canvas = presentation_canvas_contract(presentation.theme)
+    placement = rebound_placement(svg, source, previous, revision=revision,
+        system_furniture=system_furniture, width=canvas.width_px, height=canvas.height_px)
+    materialized = await materialize_rebound_svg(session, presentation, svg, source, placement, page_index,
+        system_furniture=system_furniture)
     service = configured_public_artifact_service()
     pointers = []
     for manifest, kind in ((source, "source-manifest"), (placement, "placement-manifest")):

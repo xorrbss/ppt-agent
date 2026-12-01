@@ -188,3 +188,38 @@ def test_a_substituted_family_keeps_bold_and_a_page_may_use_both_weights(tmp_pat
                    for match in re.findall(r'font-weight="(\d+)"', element.svg)}
         assert weights == {400, 700}, weights
         assert {asset.weight for asset in frame.font_manifest.assets} >= {400, 700}
+
+def _with_first_element(frame, **changes):
+    from services.svg_templates.frame_fonts import artifact_digest
+
+    elements = (frame.elements[0].model_copy(update=changes), *frame.elements[1:])
+    frame = frame.model_copy(update={"elements": elements, "digest": ""})
+    return frame.model_copy(update={"digest": artifact_digest(frame)})
+
+
+def test_a_background_paint_overhanging_the_page_edge_still_adapts(tmp_path):
+    from models.svg_template_frame import FrameRect
+
+    frame = extract_template_package(_powerpoint_deck(tmp_path, short_background=True)).frames[0]
+    background = frame.elements[0]
+    assert background.layer == "background"
+    width = frame.source_canvas.logical_size.width
+    # A cover picture a hair wider than the slide, as PowerPoint often saves it.
+    wide = FrameRect(x=0, y=0, width=width + 1.9, height=background.bounds.height)
+    adaptation = adapt_frame(_with_first_element(frame, bounds=wide), frame.source_canvas)
+    assert adaptation.frame.elements[0].bounds == wide
+
+
+def test_a_foreground_or_fully_off_page_element_still_does_not_fit(tmp_path):
+    import pytest
+
+    from models.svg_template_frame import FrameRect
+
+    frame = extract_template_package(_powerpoint_deck(tmp_path, short_background=True)).frames[0]
+    width = frame.source_canvas.logical_size.width
+    wide = FrameRect(x=0, y=0, width=width + 1.9, height=10)
+    with pytest.raises(ValueError, match="svg_template_adaptation_fixed_element_does_not_fit"):
+        adapt_frame(_with_first_element(frame, bounds=wide, layer="foreground"), frame.source_canvas)
+    away = FrameRect(x=width + 5, y=0, width=10, height=10)
+    with pytest.raises(ValueError, match="svg_template_adaptation_fixed_element_does_not_fit"):
+        adapt_frame(_with_first_element(frame, bounds=away), frame.source_canvas)

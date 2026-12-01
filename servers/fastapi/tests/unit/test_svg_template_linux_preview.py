@@ -104,7 +104,10 @@ def test_posix_font_inventory_reads_only_the_font_directories(tmp_path, monkeypa
     (system / "nested" / "a.ttf").write_bytes(b"x")
     (system / "notes.txt").write_bytes(b"x")
     (outside / "b.ttf").write_bytes(b"x")
-    (system / "escape.ttf").symlink_to(outside / "b.ttf")
+    try:
+        (system / "escape.ttf").symlink_to(outside / "b.ttf")
+    except OSError as error:
+        pytest.skip(f"symlink creation is not permitted on this machine: {error}")
     monkeypatch.setattr(frame_fonts, "_POSIX_FONT_ROOTS", (str(system),))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     paths = frame_fonts._installed_posix_font_paths()

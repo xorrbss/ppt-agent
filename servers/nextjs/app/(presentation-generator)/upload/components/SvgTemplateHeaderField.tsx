@@ -1,0 +1,19 @@
+"use client";
+import { useTranslations } from "next-intl";
+import type { SvgTemplateHeaderField as HeaderField } from "../../services/api/svg-templates";
+
+const keys: HeaderField["key"][] = ["fixed", "title", "chapter_number", "chapter_title", "breadcrumb", "breadcrumb_number", "requirement_id", "page_number", "section_number"];
+
+export default function SvgTemplateHeaderField({ value, disabled, onChange }: {
+  value?: HeaderField; disabled: boolean; onChange: (field?: HeaderField) => void;
+}) {
+  const t = useTranslations("svgTemplatePicker");
+  return <div className="ml-5 flex flex-wrap items-center gap-2">
+    <label className="text-xs">{t("headerFieldRole")}<select className="ml-2 rounded border p-1" disabled={disabled} value={value?.key ?? "auto"} onChange={event => onChange(event.target.value === "auto" ? undefined : { key: event.target.value as HeaderField["key"] })}>
+      <option value="auto">{t("headerFieldAuto")}</option>
+      {keys.map(key => <option key={key} value={key}>{t(`headerField_${key}`)}</option>)}
+    </select></label>
+    {value && value.key !== "fixed" ? <label className="text-xs">{t("headerFieldFormat")}<input className="ml-2 w-64 rounded border p-1" disabled={disabled} maxLength={500} value={value.text_template ?? ""} placeholder={`{${value.key}}`} onChange={event => onChange({ ...value, text_template: event.target.value || null })} /></label> : null}
+    {value?.key === "requirement_id" ? <p className="text-xs text-slate-600">{t("headerFieldRequirementHint")}</p> : null}
+  </div>;
+}

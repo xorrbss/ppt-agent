@@ -121,7 +121,8 @@ def adapt_svg_style(
     result["digest"] = sha256_prefixed(json.dumps(result, ensure_ascii=False, sort_keys=True).encode())
     if source_template:
         from utils.svg_template_rules import reference_template_snapshot
-        result["source_template"] = reference_template_snapshot(result, width, height)
+        result["source_template"] = reference_template_snapshot(
+            result, width, height, chrome=getattr(style, "composer_profile", None))
     return result
 
 

@@ -38,7 +38,7 @@ from services.chat import PresentationChatService
 from services.chat.service import ChatTurnResult
 from services.compatibility_migration.runtime import (
     FrozenCompatibilityError,
-    require_authored_mutation_evidence,
+    require_svg_mutation_evidence,
 )
 from services.database import async_session_maker
 from services.presentation_publication_service import (
@@ -306,7 +306,7 @@ async def _build_run_context(
         raise NonRetryableWorkspaceOperationError("presentation_not_found")
     try:
         # Admission only; the handler works from the claim, not the profile.
-        await require_authored_mutation_evidence(session, presentation)
+        await require_svg_mutation_evidence(session, presentation, owner_id=claim.owner_id)
     except FrozenCompatibilityError as error:
         raise NonRetryableWorkspaceOperationError(error.code) from error
     generation_mode = "standard"
@@ -442,8 +442,6 @@ class PresentationChatOperationHandler:
                 # and take the writer lock for the rest of the provider call.
                 with session.sync_session.no_autoflush:
                     turn = await runtime.run(run_context, event_sink)
-                # Sample before promotion adds artifact rows of its own.
-                deck_changed = _turn_changed_the_deck(session)
                 await context.raise_if_cancelled()
                 # Announce the stage while the turn is still buffered.  Artifact
                 # promotion flushes, which is where this transaction finally
@@ -452,6 +450,11 @@ class PresentationChatOperationHandler:
                 # local work, so that lock is held for milliseconds rather than
                 # across the provider call.
                 await context.progress(stage="publishing_revision", percent=90)
+                from services.svg_chat_body_edit import finalize_svg_body_edits
+                await finalize_svg_body_edits(session, operation_id=claim.operation_id,
+                    attempt_token=claim.attempt_token, expected_revision=claim.expected_revision)
+                # Sample the finalized edit before promotion adds artifact rows.
+                deck_changed = _turn_changed_the_deck(session)
                 promoted = await promote_workspace_chat_image_artifacts(
                     session,
                     staging,

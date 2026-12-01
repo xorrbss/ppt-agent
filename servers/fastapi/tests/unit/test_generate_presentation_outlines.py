@@ -36,6 +36,62 @@ def test_get_user_prompt_uses_autodetect_defaults():
     assert "Language: auto-detect" in prompt
     assert "Tone: professional" in prompt
     assert "Context: None" in prompt
+    # No count to keep: nothing about a fixed count.
+    assert "is fixed at" not in prompt
+
+
+def test_a_requested_slide_count_outranks_instructions_that_imply_another():
+    """2026-11-21: "one slide per chapter" with 10 chapters and 9 slides was answered with a question
+    about the count on every page. The requested count is stated as fixed, right after it, and the
+    system prompt does not move."""
+    prompt = outline_module.get_user_prompt(
+        content="Source", n_slides=9, language="Korean",
+        instructions="One chapter per slide; never merge or split chapters.",
+    )
+
+    clause = (
+        "Number of Slides: 9\n"
+        "The number of slides is fixed at 9. If the instructions or the source imply a different structure "
+        "(for example one slide per chapter with more or fewer chapters than slides), the slide count wins: "
+        "still return exactly 9 slides of presentation content, merging sections or splitting one across "
+        "slides to fit, without mentioning it.\nLanguage: Korean\n"
+    )
+    assert clause in prompt
+    system = outline_module.get_messages("Source", 9, "Korean", verbosity="standard")[0].content
+    assert "is fixed at" not in system
+
+
+@pytest.mark.parametrize("n_slides", [None, 9])
+def test_every_outline_prompt_keeps_slides_addressed_to_the_audience_and_grounding_silent(n_slides):
+    """2026-11-21: questions to the requester and remarks about what the source lacks were published as
+    slide text. Both rules are stated once, in the system prompt, whether or not a count was requested;
+    the user prompt does not repeat them."""
+    system, user = (message.content for message in outline_module.get_messages(
+        "Source", n_slides, "Korean", verbosity="standard",
+        instructions="One chapter per slide; never merge or split chapters."))
+
+    audience = ("Every slide speaks to the presentation's audience, never to the person who requested it: "
+                "never write a question or request to the requester, a request for confirmation, a promise "
+                "of what will be written later, or a remark about the request, the instructions, the source "
+                "documents, the scope or the slide count. When instructions conflict, settle the conflict "
+                "yourself and write the slides.\n")
+    silent = ("Apply these grounding rules silently: when the material does not support an item (a figure, "
+              "date, definition, method or responsibility), leave that item out. Never write on a slide that "
+              "something is not stated, not given or cannot be determined, unless the source itself says it "
+              "is undecided.\n")
+    assert system.count(audience) == 1 and system.count(silent) == 1
+    # Right after the grounding rule they apply to.
+    assert f"sources you are not confident about.\n{silent}{audience}Make sure data" in system
+    assert "Never answer with a question" not in user
+    assert "audience" not in user
+
+
+def test_the_content_brief_leaves_unsupported_items_out_and_never_addresses_the_requester():
+    from utils.llm_calls import generate_content_brief as brief_module
+
+    system = brief_module.get_system_prompt("standard")
+    assert ("Leave out what the sources do not support instead of noting that it is missing, and never "
+            "address the requester or comment on the request or the instructions") in system
 
 
 def test_generate_ppt_outline_streams_json_chunks_and_keeps_schema_shape():

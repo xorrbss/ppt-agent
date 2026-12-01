@@ -13,8 +13,8 @@ interface FlaggedSlideBadgeProps {
   /** 1-based slide number shown to the user. */
   slideNumber: number;
   /**
-   * ``thumbnail`` is the tiny pill on a sidebar card (reason in the title
-   * attribute); ``slide`` is the compact notice on the page itself with the
+   * ``thumbnail`` is the tiny pill below a sidebar preview (reason in the title
+   * attribute); ``slide`` is the compact notice above the page canvas with the
    * reason in a tooltip.
    */
   variant: "thumbnail" | "slide";
@@ -38,7 +38,7 @@ export function FlaggedSlideBadge({ badge, slideNumber, variant }: FlaggedSlideB
         title={ariaLabel}
         data-testid="flagged-slide-badge"
         data-flag-stage={badge.stage}
-        className="pointer-events-auto absolute bottom-1 left-1 z-50 inline-flex h-[16px] items-center gap-0.5 rounded-full border border-amber-300 bg-amber-50 px-1.5 text-[9px] font-semibold leading-none text-amber-800 shadow-sm"
+        className="pointer-events-auto mt-1 inline-flex h-[16px] items-center gap-0.5 rounded-full border border-amber-300 bg-amber-50 px-1.5 text-[9px] font-semibold leading-none text-amber-800 shadow-sm"
       >
         <AlertTriangle aria-hidden="true" className="h-2.5 w-2.5" />
         {label}
@@ -50,7 +50,7 @@ export function FlaggedSlideBadge({ badge, slideNumber, variant }: FlaggedSlideB
     <div
       data-testid="flagged-slide-notice"
       data-flag-stage={badge.stage}
-      className="absolute left-3 top-3 z-30"
+      className="mb-2 flex w-full justify-start"
     >
       <ToolTip content={reason}>
         <span

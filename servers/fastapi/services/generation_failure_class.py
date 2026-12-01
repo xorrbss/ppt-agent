@@ -33,6 +33,10 @@ _PROVIDER_UNSTABLE = frozenset(
         "provider_circuit_open",
         "provider_backpressure",
         "provider_transport_unavailable",
+        # ``utils/provider_failure`` codes for a provider that answered with a
+        # rate limit or an overload status; both are retried by the operation.
+        "provider_rate_limited",
+        "provider_overloaded",
         "public_provider_call_timeout",
         "public_provider_timeout",
         "public_provider_overload",
@@ -95,6 +99,12 @@ _SERVICE_INTERRUPTED = frozenset(
         # The source pipeline ran without a tenant context; the timeline offers
         # a verified retry once the handoff is repaired.
         "raster_tenant_required",
+        # The isolated renderer crashed, timed out or returned no readable
+        # artifact (utils/renderer_worker_response.RendererIsolationError).
+        "renderer_worker_failed",
+        # A checkpointed page's sealed render file is missing or no longer
+        # matches; a resume measures the saved SVG again (quality_recovery).
+        "svg_selected_render_unavailable",
     }
 )
 
@@ -114,6 +124,10 @@ _SOURCE_UNPROCESSABLE = frozenset(
 _LIMIT_REACHED = frozenset(
     {
         "provider_budget_exceeded",
+        # The provider account has no credit/quota left, or its subscription
+        # window is used up (``utils/provider_failure``); not retried.
+        "provider_quota_exhausted",
+        "provider_usage_limit_reached",
         "public_deadline_exceeded",
         "public_deadline_insufficient",
         "retry_amplification_ceiling_exceeded",
@@ -135,6 +149,11 @@ _EXPLICIT: dict[str, GenerationFailureClass] = {
     "svg_checkpoint_missing": "internal_defect",
     "svg_asset_revision_binding_invalid": "internal_defect",
     "public_generation_transition_invalid": "internal_defect",
+    # The renderer answered with a response that does not bind to its request.
+    "renderer_response_unbound": "internal_defect",
+    # An untyped defect in a deck-level step after every page was checkpointed
+    # (svg collect._resumable_deck_step): a defect, kept resumable.
+    "svg_deck_step_failed": "internal_defect",
     **{code: "provider_unstable" for code in _PROVIDER_UNSTABLE},
     **{code: "quality_not_passed" for code in _QUALITY_NOT_PASSED},
     **{code: "service_interrupted" for code in _SERVICE_INTERRUPTED},
@@ -181,7 +200,11 @@ _FAMILIES: tuple[tuple[str, str, GenerationFailureClass], ...] = (
 # ``svg_asset_capture_failed`` (any render ValueError while canonical assets are
 # bound, whether from the output or the renderer), ``generation_profile_conflict``
 # and ``generation_strategy_capability_missing`` (request/profile mismatches
-# that neither resuming nor a new document addresses).
+# that neither resuming nor a new document addresses), and the provider
+# configuration failures of ``utils/provider_failure``
+# (``provider_authentication_failed``, ``provider_permission_denied``,
+# ``provider_request_invalid``, ``provider_model_not_found``): the fix is a
+# provider setting, which none of the classes' guidance names.
 
 
 def classify_generation_failure(code: str | None) -> GenerationFailureClass | None:

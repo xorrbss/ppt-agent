@@ -225,11 +225,50 @@ def test_frozen_runtime_is_never_applicable_to_a_live_driver_and_is_owner_scoped
     _run(runner())
 
 
-def test_workspace_chat_common_context_rejects_frozen_legacy_before_provider(tmp_path):
+@pytest.mark.parametrize("case, expected_error", [
+    ("svg", None),
+    ("authored", "compatibility_presentation_quarantined"),
+    ("mixed", "compatibility_presentation_quarantined"),
+    ("malformed", "compatibility_presentation_quarantined"),
+    ("slide_owner", "compatibility_presentation_quarantined"),
+    ("claim_owner", "compatibility_presentation_not_found"),
+    ("deleted", "compatibility_presentation_not_found"),
+    ("invalid_profile", "compatibility_presentation_quarantined"),
+])
+def test_workspace_chat_common_context_requires_canonical_svg_before_provider(tmp_path, monkeypatch, case, expected_error):
+    from services.agent_runtime import OperationArtifactScope
+    from services import workspace_chat_operation_handler as handler
+
+    history_reads = []
+
+    async def history(*args, **kwargs):
+        history_reads.append(True)
+        return ()
+
+    monkeypatch.setattr(handler, "_load_canonical_history", history)
+
     async def runner():
         engine, maker = await _session_maker(tmp_path / "workspace-gate.db")
         owner_id = uuid.uuid4()
         source = _non_authored_presentation(owner_id)
+        # The published deck's actual identity: standard/svg/v1-standard,
+        # revision 1, SVG document v1 with the registered template markers.
+        source.revision = 1
+        source.lifecycle_status = "published"
+        source.theme = {"mode": "svg", "svg": {"schemaVersion": "svg-document/v1",
+            "styleSnapshot": {"template_body_style_revision": "svg-template-body-style/v1",
+                              "template_header_binding_revision": "svg-template-header-binding/v2"}}}
+        if case == "authored":
+            source.mode, source.theme = "authored", {"mode": "authored"}
+        if case == "deleted":
+            source.lifecycle_status = "deleted"
+        slide = SlideModel(owner_id=owner_id, presentation=source.id, layout_group="svg", layout="svg",
+                           index=0, content={}, svg_content='<svg xmlns="http://www.w3.org/2000/svg"/>')
+        if case == "mixed":
+            slide.content = {"__authored__": True}
+        if case == "malformed":
+            slide.svg_content = ""
+        claim_owner = uuid.uuid4() if case == "claim_owner" else owner_id
         claim = type(
             "Claim",
             (),
@@ -237,27 +276,46 @@ def test_workspace_chat_common_context_rejects_frozen_legacy_before_provider(tmp
                 "presentation_id": source.id,
                 "operation_id": uuid.uuid4(),
                 "conversation_id": uuid.uuid4(),
-                "expected_revision": 0,
-                "owner_id": owner_id,
-                "request_payload": {},
+                "expected_revision": 1,
+                "owner_id": claim_owner,
+                "request_payload": {"profile": {"driver_id": "svg-v1"}},
             },
         )()
-        artifact_scope = type("Scope", (), {})()
+        artifact_scope = OperationArtifactScope(tmp_path / "artifacts")
         with _owner(owner_id):
             async with maker() as session:
-                session.add(source)
+                if case == "authored":
+                    await add_existing_authored_presentation(session, source)
+                else:
+                    session.add(source)
+                session.add(slide)
                 await session.commit()
-                with pytest.raises(
-                    NonRetryableWorkspaceOperationError,
-                    match="legacy_presentation_frozen",
-                ):
-                    await _build_run_context(
-                        session,
-                        claim=claim,
-                        command="mutate",
-                        artifact_scope=artifact_scope,
-                        cancellation_check=lambda: None,
-                    )
+                if case == "invalid_profile":
+                    source.profile_driver_id = "retired-driver"
+                if case == "slide_owner":
+                    slide.owner_id = uuid.uuid4()
+
+                async def build():
+                    # Examine the loaded snapshot without letting write hooks
+                    # repair or reject the deliberately conflicting evidence first.
+                    with _owner(claim_owner), session.no_autoflush:
+                        return await _build_run_context(
+                            session,
+                            claim=claim,
+                            command="mutate",
+                            artifact_scope=artifact_scope,
+                            cancellation_check=lambda: None,
+                        )
+                if expected_error:
+                    with pytest.raises(NonRetryableWorkspaceOperationError, match=expected_error):
+                        await build()
+                    assert not history_reads
+                else:
+                    result = await build()
+                    assert result.presentation_id == source.id and result.expected_revision == 1
+                    assert result.generation_mode == "standard" and len(history_reads) == 1
+                    assert resolve_presentation_profile(source).driver_id == "svg-v1"
+                assert source.revision == 1
         await engine.dispose()
 
     _run(runner())

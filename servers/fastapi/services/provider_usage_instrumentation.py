@@ -49,6 +49,7 @@ from services.provider_runtime_job_registration import (
 from services.provider_operation_usage import ProviderOperationUsage
 from utils.get_env_programme import is_authored_local_stage_async_enabled
 from utils.hashing import sha256_hex
+from utils.stage_model_tiers import provider_stage, tiered_model
 
 
 _RECEIPT_OBSERVABILITY = {
@@ -110,20 +111,54 @@ class ProviderUsageScope:
         default_factory=dict, init=False, repr=False
     )
     _receipt_request_ids: list[str] = field(default_factory=list, init=False, repr=False)
+    # Request ids of calls that failed or were cancelled after the SDK boundary was reached, in the
+    # order their receipts are written. Kept apart from ``_receipt_request_ids`` so a caller that
+    # records no receipt for a failure cannot shift the receipts of later successful calls.
+    _failed_receipt_request_ids: list[str] = field(default_factory=list, init=False, repr=False)
+    # The retry class each request id's public ledger call was reserved under, so its receipt can
+    # carry the same class (``record_provider_call(use_reserved_retry_class=True)``).
+    _reserved_retry_classes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _durable_leases: list[object] = field(default_factory=list, init=False, repr=False)
     _public_leases: list[_PublicCallAccounting] = field(
         default_factory=list, init=False, repr=False
     )
 
+    def next_failure_receipt_key_hash(self) -> str:
+        """The key of the receipt of a call that failed or was cancelled after the SDK boundary.
+
+        It is built from the call's own request id, exactly like a successful call's, so each such
+        call has a receipt key of its own that the call's ledger row can be matched to. Without a
+        recorded request id (a failure before the SDK boundary) it falls back to ``next_receipt_key_hash``.
+        """
+        return self.next_provider_receipt(succeeded=False)[0]
+
+    def next_provider_receipt(self, *, succeeded: bool) -> tuple[str, str | None]:
+        """The next provider receipt's key and the retry class its public ledger call was reserved under.
+
+        The class is ``None`` when the call reserved no public ledger row, or when the receipt has no
+        request id of its own (it then takes a ``next_receipt_key_hash`` key).
+        """
+        if not succeeded and self._failed_receipt_request_ids:
+            request_id = self._failed_receipt_request_ids.pop(0)
+            return (self._request_receipt_key_hash(request_id, "provider"),
+                    self._reserved_retry_classes.pop(request_id, None))
+        if succeeded and self._receipt_request_ids:
+            request_id = self._receipt_request_ids.pop(0)
+            return (self._request_receipt_key_hash(request_id, "provider"),
+                    self._reserved_retry_classes.pop(request_id, None))
+        return self.next_receipt_key_hash("provider"), None
+
+    def _request_receipt_key_hash(self, request_id: str, outcome: str) -> str:
+        key = f"receipt-v2:{self.job_id}:{request_id}:{outcome}"
+        if self.workspace_operation_id is not None:
+            key += f":episode:{self.workspace_operation_id}"
+        return sha256_hex(key.encode("utf-8"))
+
     def next_receipt_key_hash(self, outcome: str) -> str:
         # Persist only this digest.  The preimage stays in process memory and is
         # restricted to UUID/count/allowlisted tokens, never a request/provider id.
         if self._receipt_request_ids:
-            request_id = self._receipt_request_ids.pop(0)
-            key = f"receipt-v2:{self.job_id}:{request_id}:{outcome}"
-            if self.workspace_operation_id is not None:
-                key += f":episode:{self.workspace_operation_id}"
-            return sha256_hex(key.encode("utf-8"))
+            return self._request_receipt_key_hash(self._receipt_request_ids.pop(0), outcome)
         self._sequence += 1
         key = (
             f"receipt-v1:{self.job_id}:{self.operation}:{self.stage}:"
@@ -355,7 +390,9 @@ def provider_usage_scope(
             )
         )
     try:
-        yield
+        # The stage also keys a deck's frozen Codex model tier (utils/stage_model_tiers.py).
+        with provider_stage(stage):
+            yield
     finally:
         if token is not None:
             _ACTIVE_SCOPE.reset(token)
@@ -466,6 +503,8 @@ async def provider_call_admission(
 ) -> AsyncIterator[ProviderCallLease | None]:
     """Enforce queue, RPM, budget, cancellation, and breaker before SDK I/O."""
 
+    # Admit and price the model a frozen stage tier actually sends the call to.
+    model = tiered_model(provider, model)
     observation = _DISPATCH_OBSERVATION.get()
     if observation is not None:
         observation.admission_entered = True
@@ -572,6 +611,14 @@ async def provider_call_admission(
             # The public ledger bounds the repair ladder as one stage; receipts keep its rounds apart.
             public_stage = {"illustrate": "illustration", "image": "illustration",
                             "repair_remake": "repair", "repair_patch": "repair"}.get(scope.stage, scope.stage)
+            public_retry_class = (
+                "retry"
+                if is_retry
+                else ("resume" if scope.attempt_number > 1 else "initial")
+            )
+            # Remembered before the reservation: a call that is reserved and then fails still
+            # writes a receipt, which must carry the class its ledger row has.
+            scope._reserved_retry_classes[request_id] = public_retry_class
             reserved_public_lease = await reserve_public_provider_call_detached(
                 operation_id=public_fence.operation_id,
                 stage=public_stage,
@@ -580,11 +627,7 @@ async def provider_call_admission(
                 logical_call_key=scope.public_logical_call_key(
                     normalized_semantic_slot
                 ),
-                retry_class=(
-                    "retry"
-                    if is_retry
-                    else ("resume" if scope.attempt_number > 1 else "initial")
-                ),
+                retry_class=public_retry_class,
                 estimated_cost_microunits=estimated,
                 expected_attempt_token=public_fence.attempt_token,
                 expected_fencing_token=public_fence.fencing_token,
@@ -632,6 +675,13 @@ async def provider_call_admission(
         yield lease
     except BaseException as error:
         dispatch_stopped = sdk_started_at is not None and _is_pre_sdk_dispatch_freeze(error)
+        if sdk_started_at is not None and not dispatch_stopped:
+            # The call reached the provider: its receipt (written by the caller's failure handler)
+            # takes this call's own key instead of a per-scope sequence that repeats across scopes.
+            scope._failed_receipt_request_ids.append(request_id)
+        else:
+            # Refused before the SDK boundary: no receipt is written for this call.
+            scope._reserved_retry_classes.pop(request_id, None)
         # Shielded: the settlement must reach the database even when the
         # request that owns this task is cancelled again while it runs (a user
         # closing the outline stream).  Unshielded, that second cancellation
@@ -784,16 +834,25 @@ async def record_provider_call(
     outcome: str = "succeeded",
     pricing_version: str = "unpriced-v1",
     pricing: ProviderModelPricing | None = None,
+    use_reserved_retry_class: bool = False,
 ) -> None:
     """Persist one provider-call receipt when a durable job scope is active.
 
     The local import prevents a provider call from depending on migrations during
     rollout. Any telemetry failure is intentionally isolated from generation.
+
+    With ``use_reserved_retry_class`` the receipt of a call whose public ledger row
+    ``provider_call_admission`` reserved takes the class of that reservation
+    (``resume`` on a later operation attempt) instead of ``retry_class``, so the
+    receipt and its ledger row agree; ``retry_class`` remains the class of a call
+    that reserved no public row.
     """
 
     scope = _ACTIVE_SCOPE.get()
     if scope is None:
         return
+    # The receipt names the model a frozen stage tier actually sent the call to.
+    model = tiered_model(provider, model)
     _RECEIPT_OBSERVABILITY["attempted"] += 1
     try:
         from services.provider_usage_receipt_service import (
@@ -878,14 +937,20 @@ async def record_provider_call(
                     actual_cost=reported_cost,
                     outcome="success" if outcome in {"success", "succeeded"} else "failure")
             return
+        receipt_key_hash, reserved_retry_class = scope.next_provider_receipt(
+            succeeded=outcome in {"success", "succeeded"})
         receipt = ProviderUsageReceiptInput(
             job_id=scope.job_id,
             operation=scope.operation,
             stage=scope.stage,
             provider=provider,
             model=model,
-            receipt_key_hash=scope.next_receipt_key_hash("provider"),
-            retry_class=retry_class,
+            receipt_key_hash=receipt_key_hash,
+            retry_class=(
+                reserved_retry_class
+                if use_reserved_retry_class and reserved_retry_class is not None
+                else retry_class
+            ),
             outcome=outcome,
             latency_ms=max(0, round(float(latency_ms))),
             usage_state=usage_state,

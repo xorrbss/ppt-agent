@@ -116,7 +116,7 @@ const SlideContent = ({
         id={`slide-${slide.index}`}
         data-slide-position={index}
         data-mutations-enabled={mutationsEnabled ? "true" : "false"}
-        className="main-slide relative mb-4 flex w-full items-center justify-center last:mb-0 md:mb-6"
+        className="main-slide relative mb-4 flex w-full flex-col items-center justify-center last:mb-0 md:mb-6"
       >
         {isStreaming && (
           <Loader2 className="w-8 h-8 absolute right-2 top-2 z-30 text-blue-800 animate-spin" />

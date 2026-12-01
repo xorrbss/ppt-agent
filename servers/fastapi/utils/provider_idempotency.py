@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import copy
+import inspect
 import logging
 import threading
 import time
@@ -35,6 +36,7 @@ from utils.provider_stream_guard import (
 from utils.provider_terminal_outcome import (
     ProviderTerminalOutcomeRecorder,
 )
+from utils.stage_model_tiers import tiered_generate_kwargs
 
 
 LOGGER = logging.getLogger(__name__)
@@ -129,6 +131,28 @@ def _phase_timeout(read_seconds: float) -> httpx.Timeout:
     )
 
 
+def _clone_options(raw_client: Any, options: Mapping[str, Any]) -> dict[str, Any]:
+    """Name the idempotency header the way this transport's ``with_options`` takes it.
+
+    ``extra_headers`` is a per-request argument. The OpenAI SDK's ``with_options``
+    is ``copy``, which has no such argument and takes ``default_headers``; a clone
+    serves one bounded call, so its default headers are that call's headers.
+    """
+
+    headers = options.get("extra_headers")
+    if headers is None:
+        return dict(options)
+    try:
+        parameters = inspect.signature(raw_client.with_options).parameters
+    except (TypeError, ValueError):
+        return dict(options)
+    if "extra_headers" in parameters or "default_headers" not in parameters:
+        return dict(options)
+    translated = {key: value for key, value in options.items() if key != "extra_headers"}
+    translated["default_headers"] = headers
+    return translated
+
+
 def _clone_raw_client(
     raw_client: Any,
     options: Mapping[str, Any],
@@ -138,6 +162,7 @@ def _clone_raw_client(
 ) -> Any:
     """Clone the transport with a request timeout, degrading loudly if refused."""
 
+    options = _clone_options(raw_client, options)
     read_timeout = (
         PROVIDER_CALL_TIMEOUT_SECONDS
         if timeout_seconds is None
@@ -236,11 +261,38 @@ def supports_provider_idempotency(client: Any, *, provider_id: str) -> bool:
     """Declare support only for the inspected llmai OpenAI SDK transport."""
 
     raw_client = getattr(client, "_client", None)
+    # Read off the MRO, as the chatgpt check below does: the repository's
+    # OpenAI platform client (``utils/openai_platform_client.py``) subclasses
+    # llmai's and keeps its transport unchanged.
     return bool(
         provider_id in _SUPPORTED_PROVIDER_IDS
-        and type(client).__module__.startswith(_LLMAI_OPENAI_MODULE_PREFIX)
+        and any(
+            cls.__module__.startswith(_LLMAI_OPENAI_MODULE_PREFIX)
+            for cls in type(client).__mro__
+        )
         and callable(getattr(raw_client, "with_options", None))
     )
+
+
+class _ChatCompletionStreamObserver:
+    """Iterate a Chat Completions stream, recording its ``finish_reason``.
+
+    Everything other than iteration is forwarded to the SDK stream unchanged.
+    """
+
+    __slots__ = ("_stream", "_terminal")
+
+    def __init__(self, stream: Any, terminal: ProviderTerminalOutcomeRecorder) -> None:
+        self._stream = stream
+        self._terminal = terminal
+
+    def __iter__(self) -> Any:
+        for chunk in self._stream:
+            self._terminal.observe_chat_completion(chunk)
+            yield chunk
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
 
 
 class _AuthoredRetryReservation:
@@ -351,7 +403,9 @@ def provider_generate_call(
     wall_seconds = (
         None if wall_timeout_seconds is None else max(0.05, float(wall_timeout_seconds))
     )
-    generate_kwargs = dict(kwargs)
+    # The one point a frozen per-stage Codex model tier (SVG_STAGE_MODEL_TIERS) reaches a
+    # request; without a bound tier for this stage the copy is left as it was.
+    generate_kwargs = tiered_generate_kwargs(provider_id, dict(kwargs))
     # ``outcome_scope`` is the only authority for the authored guards.  A
     # pending attempt reservation is not one: the streaming author path omits
     # the scope deliberately (the guard reads a document's text and a stream
@@ -451,11 +505,17 @@ def provider_generate_call(
                 max_tokens,
                 model=model,
             )
-            return adapted_self._client.chat.completions.create(
+            completion = adapted_self._client.chat.completions.create(
                 model=model,
                 **chat_kwargs,
                 **token_kwargs,
             )
+            # llmai drops ``finish_reason``; keep it on ``call.terminal_outcome``
+            # so a reply cut at the output-token limit is recognisable.
+            if chat_kwargs.get("stream"):
+                return _ChatCompletionStreamObserver(completion, terminal)
+            terminal.observe_chat_completion(completion)
+            return completion
 
         adapted_client._create_chat_completion = MethodType(
             create_chat_completion_once,

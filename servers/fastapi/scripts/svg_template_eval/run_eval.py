@@ -40,7 +40,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metrics import (attempt_accounting, normalized_page_metrics, package_objects, retention,  # noqa: E402
-                     structured_data_integrity, summarize, svg_structure, template_text_leaks)
+                     receipt_asset_metrics, structured_data_integrity, summarize, svg_structure, template_text_leaks)
 from content_sizing_metrics import svg_content_sizing  # noqa: E402
 from recovery import atomic_write_json, load_existing  # noqa: E402
 
@@ -197,6 +197,8 @@ def measure_deck(conn, presentation_id: str) -> dict:
         cursor.execute("select index, svg_content from slides where presentation = %s order by index",
                        (presentation_id,))
         slides = cursor.fetchall()
+        cursor.execute("select content from slides where presentation = %s order by index", (presentation_id,))
+        receipt_contents = [row[-1] for row in cursor.fetchall()]
         cursor.execute("select id from presentation_generation_jobs where presentation_id = %s "
                        "order by created_at desc limit 1", (presentation_id,))
         job = cursor.fetchone()
@@ -213,7 +215,9 @@ def measure_deck(conn, presentation_id: str) -> dict:
     for index, checkpoint in checkpoints:
         checkpoint = checkpoint or {}
         terminal = checkpoint.get("terminal") or {}
-        outcome = terminal.get("outcome") or ""
+        # The svg terminal ladder records its rung as ``remakeOutcome`` (``drivers/svg/terminal``);
+        # reading only ``outcome`` reported 0 fallback pages for decks that published one.
+        outcome = terminal.get("remakeOutcome") or terminal.get("outcome") or ""
         if index in slide_indexes and (isinstance((checkpoint.get("quality") or {}).get("passed"), bool) or outcome):
             fallback_available.add(index)
             if "fallback" in outcome or "placeholder" in outcome:
@@ -249,7 +253,7 @@ def measure_deck(conn, presentation_id: str) -> dict:
     totals = {key: sum(item[key] for item in structures) for key in
               ("polygon", "path", "line", "polyline", "rect", "text", "icons", "pictures", "arrow_glyphs", "flow_shapes")}
     pages = len(slides)
-    return {"pages": pages, "pages_reviewed_ok": pages - len(svg.get("reviewPages") or []),
+    return {"pages": pages, **receipt_asset_metrics(receipt_contents), "pages_reviewed_ok": pages - len(svg.get("reviewPages") or []),
             "fallback_pages": len(fallback_indexes) if len(fallback_available) == pages and pages else None,
             "fallback_evidence_pages": len(fallback_available),
             "first_try_ok": first_try if len(attempts_available) == pages and pages else None,
@@ -309,6 +313,11 @@ def template_text(path: str | None) -> str | None:
     return _TEMPLATE_TEXTS[path]
 
 
+def _dash(value) -> str:
+    """A receipt field for the printed run line: ``-`` when the receipt is absent."""
+    return "-" if value is None else str(value)
+
+
 def _deck_record(client: httpx.Client | None, conn, judge, args: argparse.Namespace, data: dict, source: str | None,
                  cell: str | None, selection: dict | None, number: int, seconds: float, tag: str = "",
                  parts: dict[str, str] | None = None, template: str | None = None) -> dict:
@@ -354,6 +363,9 @@ def _deck_record(client: httpx.Client | None, conn, judge, args: argparse.Namesp
     print(f"{tag}run {number}: {record['seconds']}s gate {record['gate_passed']}/{record['gate_flagged']} "
           f"fallback {record['fallback_pages']} first-try {record['first_try_ok']}/{record['pages']} "
           f"flow {record['pages_with_flow_shapes']} pages tables {record.get('tables', '-')} "
+          f"drawn pictures placed {_dash(record.get('drawn_pictures_placed'))}/"
+          f"{_dash(record.get('drawn_pictures_required'))} required "
+          f"({_dash(record.get('drawn_pictures_offered'))} offered) "
           f"repairs {record['repair_causes']}", flush=True)
     return record
 

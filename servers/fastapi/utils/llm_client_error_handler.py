@@ -6,6 +6,12 @@ from google.genai.errors import APIError as GoogleAPIError
 from llmai.shared.errors import BaseError as LLMAIBaseError
 from openai import APIError as OpenAIAPIError
 
+from utils.provider_failure import (
+    PROVIDER_QUOTA_EXHAUSTED,
+    ProviderFailure,
+    classify_provider_failure,
+)
+
 
 def _format_retry_window(seconds: int) -> str:
     days, remainder = divmod(max(seconds, 0), 86_400)
@@ -40,6 +46,29 @@ def _rate_limit_detail(message: str) -> str:
     return "AI provider is temporarily rate limited. Please wait and try again."
 
 
+_QUOTA_EXHAUSTED_DETAIL = (
+    "AI provider credit or quota is exhausted. Add credit to the provider "
+    "account, or choose a different provider in Settings."
+)
+
+
+def _http_exception(e: Exception, failure: ProviderFailure | None) -> HTTPException:
+    if isinstance(e, LLMAIBaseError):
+        if failure is not None and failure.code == PROVIDER_QUOTA_EXHAUSTED:
+            return HTTPException(status_code=e.status_code, detail=_QUOTA_EXHAUSTED_DETAIL)
+        if e.status_code == 429:
+            return HTTPException(
+                status_code=e.status_code,
+                detail=_rate_limit_detail(e.message),
+            )
+        return HTTPException(status_code=e.status_code, detail=e.message)
+    if isinstance(e, OpenAIAPIError):
+        return HTTPException(status_code=500, detail=f"OpenAI API error: {e.message}")
+    if isinstance(e, GoogleAPIError):
+        return HTTPException(status_code=500, detail=f"Google API error: {e.message}")
+    return HTTPException(status_code=500, detail=f"LLM API error: {e}")
+
+
 def handle_llm_client_exceptions(e: Exception) -> Exception:
     traceback.print_exc()
     if isinstance(e, HTTPException):
@@ -55,15 +84,13 @@ def handle_llm_client_exceptions(e: Exception) -> Exception:
         and getattr(e, "retryable", None) is False
     ):
         return e
-    if isinstance(e, LLMAIBaseError):
-        if e.status_code == 429:
-            return HTTPException(
-                status_code=e.status_code,
-                detail=_rate_limit_detail(e.message),
-            )
-        return HTTPException(status_code=e.status_code, detail=e.message)
-    if isinstance(e, OpenAIAPIError):
-        return HTTPException(status_code=500, detail=f"OpenAI API error: {e.message}")
-    if isinstance(e, GoogleAPIError):
-        return HTTPException(status_code=500, detail=f"Google API error: {e.message}")
-    return HTTPException(status_code=500, detail=f"LLM API error: {e}")
+    # The HTTP status and detail stay as they were for interactive callers; the
+    # classified code and retry decision ride on the exception so the
+    # generation boundary (``_durable_generation_control_http_exception``)
+    # records them instead of a retryable ``http_error_<status>``.
+    failure = classify_provider_failure(e)
+    handled = _http_exception(e, failure)
+    if failure is not None:
+        handled.code = failure.code
+        handled.retryable = failure.retryable
+    return handled

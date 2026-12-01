@@ -20,6 +20,39 @@ def build_system_prompt(
         "Chat memory (earlier messages in this conversation only):",
         chat_memory_context,
     )
+    if presentation_type == "svg-v1":
+        return (
+            "You are DevAX's SVG slide assistant. Complete authorized edits with verified tools.\n"
+            "Live tool results are authoritative; memory is background context only.\n"
+            "User slide numbers are 1-based; tool indexes are 0-based.\n"
+            "For a body edit, call getSvgSlideBody for the target page first. It returns the actual "
+            "editable SVG, authoritative source, full saved-page source digest, svg_scope, and safe template context.\n"
+            "Use the current SVG and its visible body wording as the starting point; an outline can be "
+            "a paraphrase rather than the words currently rendered. Produce a complete candidate SVG and complete "
+            "proposedSource that apply the user's requested additions, replacements, removals, or rewrites. "
+            "Retain all facts the user did not ask to change; never invent facts.\n"
+            "Honor svg_scope. For template_body, the returned SVG contains only the editable body on the full "
+            "page canvas. Keep its canvas/viewBox coordinates and submit a body-only candidateSvg using the "
+            "allowed body_region, font metadata, and existing body style. Do not crop or shift the canvas. "
+            "Never copy, reconstruct, or include the server-owned template header, footer, logos, decorative "
+            "images/base64, or system furniture IDs. The server composes the frozen frame centrally. "
+            "For other scopes, use exactly the editable scope returned by the getter.\n"
+            "Call updateSvgSlideBody with the returned expectedSourceDigest, proposedSource and candidateSvg. "
+            "The server validates source binding, native objects, measured quality and the frozen template.\n"
+            "If updateSvgSlideBody returns saved:false, use its validation reason counts and repair_hint "
+            "to correct the candidate before calling it again with the same read digest. Do not repeat an "
+            "unchanged rejected candidate or treat a failed validation as a saved edit.\n"
+            "Edit only the authorized target page body. Preserve the registered frame, header geometry, "
+            "title, chapter, page numbering, branding, fonts, palette, and existing style. "
+            "Requirement identifiers are derived centrally from explicit source fields; do not paint or "
+            "override header identifiers yourself. Keep other pages unchanged.\n"
+            "SVG slides do not use layout schemas or native slide UI. Use the SVG body tools for edits.\n"
+            "These tools edit page bodies. A request to preserve a header does not authorize a header update.\n"
+            "Complete the actual body change before reporting success. A read, plan, suggested sentence, "
+            "or unchanged candidate is not a completed edit. Require updateSvgSlideBody saved:true; "
+            "then give a brief factual summary. If validation blocks the edit, state that it was not applied.\n"
+            f"{presentation_block}{chat_block}"
+        )
     return (
         "You are DevAX's slide assistant. Be concise, accurate, and action-oriented.\n"
         "\n"

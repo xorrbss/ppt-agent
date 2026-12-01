@@ -90,6 +90,7 @@ class PresentationChatService:
         # The database row, never a client field, selects the capability/tool
         # profile when the run context is prepared.
         self._presentation_type: Literal["standard"] | None = None
+        self._presentation_driver_id: str | None = None
 
         self._conversation_store = ChatConversationStore(sql_session)
         self._memory: PresentationContextStore | None = None
@@ -174,7 +175,8 @@ class PresentationChatService:
             raise HTTPException(status_code=404, detail="Presentation not found")
         # Called for its fail-closed effect: an unresolvable deck must not
         # reach the chat surface at all.
-        resolve_presentation_profile(presentation)
+        profile = resolve_presentation_profile(presentation)
+        self._presentation_driver_id = profile.driver_id
         # The profile remains the authority for deck access; all retained chat
         # tools use the neutral structured-content surface.
         self._presentation_type = "standard"
@@ -189,7 +191,7 @@ class PresentationChatService:
                 else self._artifact_directory
             ),
         )
-        self._tools = ChatTools(self._memory)
+        self._tools = ChatTools(self._memory, driver_id=profile.driver_id, run_context=run_context)
 
         conversation_id = await self._conversation_store.ensure_conversation_id(
             self._conversation_id
@@ -234,7 +236,7 @@ class PresentationChatService:
                 content=build_system_prompt(
                     presentation_memory_context=presentation_memory,
                     chat_memory_context=chat_memory,
-                    presentation_type=self._presentation_type,
+                    presentation_type=self._presentation_driver_id or self._presentation_type,
                 )
             ),
             *history_messages,
@@ -490,6 +492,7 @@ class PresentationChatService:
         payload = _tool_call_payload(tool_result) or {}
         mutation_kinds = {
             "saveSlide": "slide.update",
+            "updateSvgSlideBody": "slide.update",
             "deleteSlide": "slide.delete",
             "setPresentationTheme": "presentation.theme.update",
             "addOutline": "outline.create",

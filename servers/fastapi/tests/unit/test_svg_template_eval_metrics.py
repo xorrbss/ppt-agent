@@ -152,3 +152,59 @@ def test_run_eval_runs_as_a_script_without_the_scripts_package(tmp_path):
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "svg_content_sizing"
+
+
+def _page(used, pictures=None, offered=None):
+    icons = {"offered": offered or used, "used": used, "optional": used,
+             "requiredOneOf": {"figure": "process", "slots": {}, **({"pictures": pictures} if pictures else {})}}
+    return {"svgReceipt": {"assetOffer": {"vectorIcons": icons}}}
+
+
+def _plan_page():
+    slots = [{"origin": "model-vector", "kind": "spot"}, {"origin": "pictograph", "kind": "illustration"},
+             {"origin": "lucide", "kind": "icon"}]
+    receipt = {"vectorDrawings": {"requested": 5, "accepted": 4, "rejected": {"a": 1}}}
+    return {"svgReceipt": {"assetOfferPlan": {"slots": slots, "receipt": receipt}}}
+
+
+def test_receipt_metrics_separate_drawn_pictures_from_icons():
+    pages = [_plan_page(),
+             _page(["s1", "s2", "s3"], pictures={"s1": "x", "s2": "y", "s3": "z"}),
+             _page(["i1", "i2", "s9"], pictures={"s9": "w", "s8": "v"}, offered=["i1", "i2", "s9", "s8"]),
+             _page(["i1"])]
+    result = metrics.receipt_asset_metrics(pages)
+    assert result == {"vector_slots_offered": 8, "vector_slots_used": 7, "drawn_pictures_offered": 2,
+                      "drawn_pictures_required": 5, "drawn_pictures_placed": 4,
+                      "picture_jobs_requested": 5, "picture_jobs_accepted": 4, "picture_jobs_rejected": 1}
+
+
+def test_receipt_metrics_read_dicts_json_strings_and_double_encoded_strings():
+    import json
+
+    page = _page(["s1"], pictures={"s1": "x"})
+    for form in (page, json.dumps(page), json.dumps(json.dumps(page))):
+        result = metrics.receipt_asset_metrics([form])
+        assert result["drawn_pictures_required"] == 1 and result["drawn_pictures_placed"] == 1
+
+
+def test_icon_only_deck_requires_zero_pictures_but_has_receipts():
+    result = metrics.receipt_asset_metrics([_page(["i1", "i2"]), _plan_page()])
+    assert result["vector_slots_used"] == 2
+    assert result["drawn_pictures_required"] == 0 and result["drawn_pictures_placed"] == 0
+
+
+def test_missing_receipts_give_none_never_zero():
+    for contents in ([], [None, "not json", {"role": "content"}, '{"a": 1}', 7]):
+        assert metrics.receipt_asset_metrics(contents) == dict.fromkeys(metrics.RECEIPT_ASSET_KEYS)
+
+
+def test_plan_without_page_receipts_keeps_page_fields_none():
+    result = metrics.receipt_asset_metrics([_plan_page()])
+    assert result["drawn_pictures_offered"] == 2 and result["picture_jobs_requested"] == 5
+    assert result["vector_slots_offered"] is None and result["drawn_pictures_required"] is None
+
+
+def test_svg_structure_counts_every_asset_group_as_icons_not_pictures():
+    svg = _svg('<g id="body-asset-source-slot-ab"><path d="M0 0"/></g><g id="body-asset-source-slot-cd"/>')
+    result = metrics.svg_structure(svg)
+    assert result["icons"] == 2 and result["pictures"] == 0

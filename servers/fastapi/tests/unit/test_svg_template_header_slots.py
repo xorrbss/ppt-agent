@@ -171,6 +171,115 @@ def test_chapter_numbers_map_to_their_position():
     assert [chapters.chapter_ordinal(value) for value in ("Ⅰ", "Ⅲ", "IV", "03", "5", "별첨")] == [1, 3, 4, 3, 5, None]
 
 
+def test_reviewed_header_survives_storage_and_keeps_symbols_and_anchors(tmp_path):
+    """A standalone path and an RFP slot are template fields, without a grouped path heuristic."""
+    from pptx.oxml.xmlchemy import OxmlElement
+    from models.svg_template_frame import SvgTemplatePackage
+    from services.svg_templates.frame_fonts import artifact_digest
+    from services.svg_templates.generation import automatic_frame_id
+    from services.svg_templates.header_fields import bind_header_fields, uses_chapters
+
+    path = _deck(tmp_path / "deck.pptx")
+    deck = Presentation(path)
+    slide = deck.slides[1]
+    # Header paint saved a fraction of a pixel beyond the source slide edge.
+    slide.shapes[0].width = deck.slide_width + Emu(800)
+    group = next(shape for shape in slide.shapes if shape.shape_type == 6)
+    group._element.getparent().remove(group._element)
+    breadcrumb = _text(slide.shapes, "PART 2 | Source chapter", 457200, 560000, 7000000, 10,
+                       runs=["PART ", "2", " | ", "Source chapter"])
+    # These source tab stops are unused and must not block header extraction.
+    tabs = OxmlElement("a:tabLst")
+    tab = OxmlElement("a:tab")
+    tab.set("pos", "457200")
+    tab.set("algn", "l")
+    tabs.append(tab)
+    breadcrumb.text_frame.paragraphs[0]._p.get_or_add_pPr().append(tabs)
+    requirement = next(shape for shape in slide.shapes if "REQ-001" in shape.text)
+    fields = {str(breadcrumb.shape_id): {"key": "breadcrumb", "text_template": "PART {breadcrumb_number} | {chapter_title}"},
+              str(requirement.shape_id): {"key": "requirement_id", "text_template": "RFP · {requirement_id}"}}
+    deck.save(path)
+    package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": fields, "shared_body_header": True, "role": "body"}})
+    stored = SvgTemplatePackage.model_validate_json(package.model_dump_json())
+    assert stored.digest == artifact_digest(stored)
+    frame = stored.frames[1]
+    from services.svg_templates.frame_composition import adapt_frame
+    assert adapt_frame(frame, stored.source_canvas).frame.frame_id == frame.frame_id
+    assert uses_chapters(frame) and stored.shared_body_frame_id == frame.frame_id
+    assert {"title", "breadcrumb", "requirement_id"} <= set(frame.dynamic_fields)
+    assert not any(issue.severity == "blocked" for issue in frame.issues)
+    frames = [item.model_dump() for item in stored.frames]
+    assert automatic_frame_id(frames, 0, shared_body_frame_id=frame.frame_id) == "frame-1"
+    anchor_sets = []
+    for number, title, source in [("Ⅲ", "추진 일정", "# 추진 일정\nSFR-001"), ("Ⅳ", "검증 계획", "# 검증 계획\nPER-012")]:
+        chapter = {"number": number, "title": "수행 방안"}
+        assert automatic_frame_id(frames, 4, chapter, shared_body_frame_id=frame.frame_id) == frame.frame_id
+        values = {"title": title, "page_number": "5", **chapters.header_values(frame, title, chapter),
+                  **bind_header_fields(frame, content=source, title=title, chapter=chapter)}
+        root = etree.fromstring(render_frame_svg(frame, dynamic_values=values).encode())
+        texts = list(root.iter(f"{_SVG}text"))
+        drawn = {"".join(node.itertext()) for node in texts}
+        assert f"PART {chapters.chapter_ordinal(number)} | 수행 방안" in drawn
+        assert f"RFP · {source.splitlines()[-1]}" in drawn
+        assert not any("Source chapter" in text or "REQ-001" in text for text in drawn)
+        anchor_sets.append([(node.get("x"), node.get("y")) for node in texts])
+    assert anchor_sets[0] == anchor_sets[1]
+    values["requirement_id"] = ""
+    assert "RFP ·" not in render_frame_svg(frame, dynamic_values=values)
+    missing_chapter = {**values, "chapter_title": "", "breadcrumb_number": "", "breadcrumb": ""}
+    hidden_path = render_frame_svg(frame, dynamic_values=missing_chapter)
+    assert "PART " not in hidden_path and values["title"] in hidden_path
+    # A reviewed format can use just the page title, without needing a chapter.
+    from models.svg_template_frame import SvgTemplateHeaderField
+    elements = tuple(element.model_copy(update={"header_field": SvgTemplateHeaderField(
+        key="breadcrumb", text_template="| {title}")}) if element.dynamic_key == "breadcrumb" else element
+        for element in frame.elements)
+    title_only = frame.model_copy(update={"elements": elements, "digest": ""})
+    title_only = title_only.model_copy(update={"digest": artifact_digest(title_only)})
+    values = {"title": "검증 계획", "page_number": "1", **chapters.header_values(title_only, "검증 계획", None),
+              **bind_header_fields(title_only, content="검증 계획", title="검증 계획", chapter=None)}
+    assert "| 검증 계획" in render_frame_svg(title_only, dynamic_values=values)
+
+
+@pytest.mark.parametrize("pattern", ["{title.__class__}", "{title!r}", "{title:>20}", "{unknown}", "{title", "fixed text"])
+def test_header_formats_reject_unknown_fields_and_format_expressions(pattern):
+    from models.svg_template_frame import SvgTemplateHeaderField
+    with pytest.raises(ValueError, match="svg_template_header_format_invalid"):
+        SvgTemplateHeaderField(key="title", text_template=pattern)
+
+
+def test_shared_header_cannot_reference_an_unselected_or_non_body_frame(tmp_path):
+    from services.svg_templates.frame_review import select_reviewed_package
+    path = _deck(tmp_path / "deck.pptx")
+    with pytest.raises(ValueError, match="svg_template_shared_body_frame_invalid"):
+        extract_template_package(path, frame_reviews={"frame-1": {"shared_body_header": True}})
+    package = extract_template_package(path, frame_reviews={"frame-2": {"shared_body_header": True}})
+    with pytest.raises(ValueError, match="svg_template_shared_body_frame_unselected"):
+        select_reviewed_package(package, selected_frame_ids=("frame-1",))
+
+
+@pytest.mark.parametrize("key,pattern,expected", [
+    ("chapter_title", "PART {breadcrumb_number} | {chapter_title}", "PART 3 | 수행 방안"),
+    ("title", "{title} · {requirement_id}", "검증 계획 · SFR-123"),
+])
+def test_composite_header_formats_prepare_their_dependencies(tmp_path, key, pattern, expected):
+    from services.svg_templates.header_fields import bind_header_fields
+    path = _deck(tmp_path / "deck.pptx", title_runs=True)
+    source = Presentation(path)
+    shape = next(shape for shape in source.slides[1].shapes if shape.text == _TITLES[1])
+    package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {str(shape.shape_id): {"key": key, "text_template": pattern}}}})
+    frame = package.frames[1]
+    assert _TITLES[1] in render_frame_svg(frame)
+    assert not any(issue.severity == "blocked" for issue in frame.issues)
+    assert chapters.overlong_titles([frame], {"Ⅲ": "수행 방안"}) == set()
+    chapter = {"number": "Ⅲ", "title": "수행 방안"}
+    values = {"title": "검증 계획", "page_number": "2", **chapters.chapter_values(frame, chapter),
+              **bind_header_fields(frame, content="# 검증 계획\nSFR-123", title="검증 계획", chapter=chapter)}
+    assert expected in render_frame_svg(frame, dynamic_values=values)
+
+
 def test_a_picture_below_the_header_band_is_body_decoration_not_furniture(tmp_path):
     """The key-message bar's icon must not stay behind as a lone ghost when its bar is body."""
     from PIL import Image
@@ -194,3 +303,112 @@ def test_a_picture_below_the_header_band_is_body_decoration_not_furniture(tmp_pa
     for frame in extract_template_package(path).frames:
         images = [element for element in frame.elements if element.kind == "image"]
         assert len(images) == 1 and images[0].bounds.y < 100, [e.bounds for e in images]
+
+
+def test_reviewed_group_keeps_only_mapped_text_and_preserves_fixed_brand(tmp_path):
+    path = _deck(tmp_path / "reviewed-group.pptx")
+    deck = Presentation(path)
+    bindings = {}
+    decorations = {}
+    for index, slide in enumerate(deck.slides):
+        group = next(shape for shape in slide.shapes if shape.shape_type == 6)
+        breadcrumb = next(shape for shape in group.shapes if shape.text == _PATHS[index])
+        brand = _text(group.shapes, "Fixed Brand", 8500000, 560000, 2500000, 10)
+        _text(group.shapes, f"SOURCE_FACT_ONLY_{index}", 7000000, 600000, 3000000, 8)
+        decoration = group.shapes.add_shape(MSO_SHAPE.RECTANGLE, Emu(7600000), Emu(450000),
+                                            Emu(100000), Emu(100000))
+        decoration.fill.solid()
+        decoration.fill.fore_color.rgb = RGBColor(0, 128, 255)
+        decoration.line.fill.background()
+        decorations[f"frame-{index + 1}"] = str(decoration.shape_id)
+        bindings[f"frame-{index + 1}"] = {"header_fields": {
+            str(breadcrumb.shape_id): {"key": "breadcrumb"},
+            str(brand.shape_id): {"key": "fixed"},
+        }}
+    deck.save(path)
+    package = extract_template_package(path, frame_reviews=bindings)
+    for frame in package.frames:
+        assert not any(issue.severity == "blocked" for issue in frame.issues)
+        svg = render_frame_svg(frame)
+        assert "Fixed Brand" in svg
+        assert "SOURCE_FACT_ONLY_" not in svg
+        assert "breadcrumb" in frame.dynamic_fields
+        assert any(element.source_shape_id == decorations[frame.frame_id] and element.kind == "rect"
+                   for element in frame.elements)
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_reviewed_dynamic_header_cannot_be_frozen_by_raster_fallback(tmp_path, grouped):
+    path = _deck(tmp_path / "header-effect.pptx")
+    deck = Presentation(path)
+    slide = deck.slides[1]
+    if grouped:
+        group = next(shape for shape in slide.shapes if shape.shape_type == 6)
+        target = next(shape for shape in group.shapes if shape.text == _PATHS[1])
+        key = "breadcrumb"
+    else:
+        target = next(shape for shape in slide.shapes
+                      if getattr(shape, "has_text_frame", False) and shape.text == _TITLES[1])
+        key = "title"
+    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    presentation = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    effects = etree.SubElement(target._element.find(presentation + "spPr"), drawing + "effectLst")
+    etree.SubElement(effects, drawing + "outerShdw", blurRad="40000", dist="20000", dir="5400000")
+    shape_id = str(target.shape_id)
+    deck.save(path)
+    requests = []
+
+    def renderer(path, canvas, batch):
+        requests.extend(batch)
+        return {}
+
+    package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {shape_id: {"key": key}}}}, raster_renderer=renderer)
+    frame = package.frames[1]
+    assert any(issue.severity == "blocked" and issue.shape_id == shape_id
+               and issue.reason_code == "svg_template_effect_unsupported" for issue in frame.issues)
+    ref = "ppt/slides/slide2.xml#" + shape_id
+    assert not any(ref in (element.raster_preservation.shape_refs if element.raster_preservation else ())
+                   for element in frame.elements)
+    assert not requests
+
+
+@pytest.mark.parametrize("content,expected", [
+    ("# Security\nISO-27001 and Product-123 are references.", []),
+    ("- RFP ID: SFR-101\nISO-27001", ["SFR-101"]),
+    ("**요구사항 ID**: PER-204, SEC-305, PER-204", ["PER-204", "SEC-305"]),
+    ("Requirement ID: client_12 / Item99", ["client_12", "Item99"]),
+    ("요구사항 번호: REQ-001 or another reference", []),
+])
+def test_requirement_ids_need_explicit_unambiguous_source_fields(content, expected):
+    from services.svg_templates.header_fields import explicit_requirement_ids
+    assert explicit_requirement_ids(content) == expected
+
+
+def test_old_header_field_material_omits_new_missing_policy():
+    from models.svg_template_frame import SvgTemplateHeaderField
+    stored = {"key": "breadcrumb", "text_template": "PART {chapter_title} | {title}"}
+    assert SvgTemplateHeaderField.model_validate(stored).model_dump(mode="json") == stored
+
+
+@pytest.mark.parametrize("key", ["breadcrumb", "fixed"])
+def test_reviewed_header_in_an_unsupported_group_is_blocked(tmp_path, key):
+    path = _deck(tmp_path / "rotated-header.pptx")
+    deck = Presentation(path)
+    group = next(shape for shape in deck.slides[1].shapes if shape.shape_type == 6)
+    target = next(shape for shape in group.shapes if shape.text == _PATHS[1])
+    _text(group.shapes, "UNMAPPED_SOURCE_FACT", 7000000, 600000, 3000000, 8)
+    group.rotation = 10
+    shape_id, group_id = str(target.shape_id), str(group.shape_id)
+    deck.save(path)
+    requests = []
+
+    def renderer(path, canvas, batch):
+        requests.extend(batch)
+        return {}
+
+    package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {shape_id: {"key": key}}}}, raster_renderer=renderer)
+    assert any(issue.severity == "blocked" and issue.shape_id == group_id
+               for issue in package.frames[1].issues)
+    assert not requests

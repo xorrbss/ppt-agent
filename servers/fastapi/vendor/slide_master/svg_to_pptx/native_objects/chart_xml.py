@@ -29,6 +29,7 @@ from .chart_style import (
     _classic_chart_style,
     _font_face_xml,
     _major_gridlines_xml,
+    _resolve_declared_chart_fonts,
 )
 from .marker_common import (
     PACKAGE_REL_TYPE,
@@ -1433,7 +1434,7 @@ def _chart_xml(
 {_chart_tx_pr_xml(text_sizes["base"], chart_style.get("text_color"), font_face=chart_style.get("font_face"))}
 <c:externalData r:id="{chart_rels_id}"><c:autoUpdate val="0"/></c:externalData>
 </c:chartSpace>'''
-    return xml.encode("utf-8")
+    return _resolve_declared_chart_fonts(xml.encode("utf-8"))
 
 
 def _chart_rels_xml(workbook_target: str) -> bytes:
