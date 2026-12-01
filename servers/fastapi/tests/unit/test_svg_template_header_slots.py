@@ -280,6 +280,57 @@ def test_composite_header_formats_prepare_their_dependencies(tmp_path, key, patt
     assert expected in render_frame_svg(frame, dynamic_values=values)
 
 
+def test_wrapped_reviewed_headers_keep_complete_attested_furniture_identity(tmp_path):
+    from services.svg_master_furniture import attested_svg_furniture
+    from services.svg_templates.frame_attestation import template_furniture_receipt
+    from services.svg_templates.frame_composition import adapt_frame, compose_frame_svg
+    from services.svg_templates.generation import template_page_context
+    from utils.hashing import canonical_json_digest
+
+    path = _deck(tmp_path / "deck.pptx")
+    source = Presentation(path)
+    title_shape = next(shape for shape in source.slides[1].shapes if getattr(shape, "text", "") == _TITLES[1])
+    rfp_shape = next(shape for shape in source.slides[1].shapes if "REQ-001" in getattr(shape, "text", ""))
+    fields = {
+        str(title_shape.shape_id): {"key": "title", "fit_policy": "shrink-wrap/v1"},
+        str(rfp_shape.shape_id): {"key": "requirement_id", "text_template": "RFP · {requirement_id}",
+                                  "fit_policy": "shrink-wrap/v1"},
+    }
+    package = extract_template_package(path, frame_reviews={"frame-2": {"header_fields": fields}})
+    frame = package.frames[1]
+    canvas = package.source_canvas
+    adaptation = adapt_frame(frame, canvas)
+    selection = {
+        "schema_version": "svg-template-selection/v1", "mode": "template-redesign",
+        "page_context_revision": 3, "frame_map": {"2": frame.frame_id},
+        "package": package.model_dump(mode="json", by_alias=True),
+        "adaptations": {frame.frame_id: adaptation.model_dump(mode="json", by_alias=True)},
+    }
+    selection["digest"] = canonical_json_digest(selection)
+    snapshot = {"svg_template": selection}
+    title = ("프로젝트 품질과 보안 요구사항을 확인하는 통합 검증 계획 " * 6).rstrip()
+    requirements = ", ".join(f"SFR-{index:03}" for index in range(1, 21))
+    content = f"## {title}\n요구사항 ID: {requirements}"
+    context = template_page_context(snapshot, 1, 3, content, chapter={"number": "Ⅱ", "title": "수행 방안"})
+    body = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" height="{canvas.height_px}" '
+            f'viewBox="0 0 {canvas.width_px} {canvas.height_px}">'
+            '<text id="body-text" x="80" y="300" font-family="Pretendard" font-size="24" '
+            'font-weight="400" fill="#222222">Body material</text></svg>')
+    composed = compose_frame_svg(adaptation, body, dynamic_values=context["dynamic_values"])
+    assert composed == compose_frame_svg(adaptation, body, dynamic_values=context["dynamic_values"])
+    root = etree.fromstring(composed.encode())
+    wrapped = [text for text in root.iter(f"{_SVG}text") if len(text.findall(f"{_SVG}tspan")) > 1]
+    assert {"".join(text.itertext()) for text in wrapped} >= {title, f"RFP · {requirements}"}
+    receipt = template_furniture_receipt(
+        composed, snapshot, width=canvas.width_px, height=canvas.height_px, index=1, count=3, page_context=context)
+    furniture = attested_svg_furniture(composed, receipt, width=canvas.width_px, height=canvas.height_px)
+    identities = receipt["element_ids"]
+    assert all(isinstance(identity, str) and identity.startswith("svg-system-") for identity in identities)
+    assert len(identities) == len(set(identities))
+    assert set(furniture) == set(identities)
+    assert {span.get("id") for text in wrapped for span in text} <= set(furniture)
+
+
 def test_a_picture_below_the_header_band_is_body_decoration_not_furniture(tmp_path):
     """The key-message bar's icon must not stay behind as a lone ghost when its bar is body."""
     from PIL import Image
