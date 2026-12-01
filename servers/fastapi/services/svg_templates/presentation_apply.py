@@ -169,7 +169,7 @@ def body_structure(svg):
 
 async def preview_pages(session, deck, slides, current, target, *, materialize=False):
     """Read-only candidates. Renderer evidence is refreshed by the operation before publication."""
-    from services.svg_templates.chapters import chapter_from_context
+    from services.svg_template_page_lifecycle import saved_template_page_chapter
     from services.svg_contract import source_digest
     from services.svg_templates.generation import validate_template_publication_page
     from services.svg_templates.frame_composition import strip_template_furniture
@@ -189,6 +189,7 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
         if (not isinstance(old, dict) or quality.get("source_digest") != source_digest(slide.svg_content)
                 or quality.get("measurement_complete") is not True):
             raise ValueError("svg_template_preservation_unverified")
+        chapter = saved_template_page_chapter(deck, slide, old)
         assets = await read_svg_slide_assets(session, deck, slide)
         manifest = None
         if assets is not None:
@@ -198,11 +199,11 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
         payload = {**receipt, "svg_content": slide.svg_content,
             **({"svgAssetManifest": content["svgAssetManifest"]} if assets is not None else {})}
         validate_template_publication_page(current, payload, index=index, count=len(slides),
-            content=content["source"], chapter=chapter_from_context(old))
+            content=content["source"], chapter=chapter)
         compose_template_page(current, slide.svg_content, old, allow_existing=True, source_manifest=manifest)
         body = strip_template_furniture(slide.svg_content)
         new = template_page_context(target, index, len(slides), content["source"],
-            role=old.get("role"), chapter=chapter_from_context(old))
+            role=old.get("role"), chapter=chapter)
         geometry = deepcopy(quality)
         geometry["browser_metrics"] = quality_browser_metrics(quality)
         geometry["failures"] = []

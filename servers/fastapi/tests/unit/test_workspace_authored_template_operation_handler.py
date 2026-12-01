@@ -287,3 +287,47 @@ def test_template_header_rollback_restores_prior_template_identity(monkeypatch):
     restored = asyncio.run(apply.previous_snapshot(session, deck))
     assert restored == snapshot and restored is not snapshot
     get_template.assert_awaited_once_with(session, old_id)
+
+
+def test_template_header_preview_keeps_breadcrumb_only_outline_chapter(monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    import services.svg_templates.presentation_apply as apply
+    import services.svg_templates.generation as generation
+    import services.svg_templates.frame_composition as composition
+    import services.svg_document_mutations as mutations
+    import services.authored_canvas as canvas
+    import services.svg_presentation_checkpoint as checkpoint
+    from services.svg_contract import source_digest
+
+    source = "# Exact source\n\nPreserved body."
+    chapter = {"number": "2", "title": "Saved chapter"}
+    old = {"page_index": 0, "page_count": 1, "role": "body",
+           "dynamic_values": {"breadcrumb": "2 Saved chapter"}}
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><g id="svg-system-template-body"><text>Preserved body.</text></g></svg>'
+    slide = SimpleNamespace(id=uuid.uuid4(), index=0, svg_content=svg, properties={}, content={
+        "source": source, "svgReceipt": {"svg_template_page": old,
+        "quality": {"source_digest": source_digest(svg), "measurement_complete": True}}})
+    deck = SimpleNamespace(id=uuid.uuid4(), revision=3, theme={},
+        outlines={"slides": [{"content": source, "chapter": chapter}]})
+    original = deepcopy((deck.outlines, slide.content, slide.svg_content))
+    snapshot = {"svg_template": apply._sealed({"schema_version": "svg-template-selection/v1",
+        "template_pin": {"templateId": str(uuid.uuid4()), "revision": 2}})}
+    validate = Mock()
+    context = Mock(return_value={"dynamic_values": {"breadcrumb": "2 Saved chapter"}})
+    monkeypatch.setattr(generation, "validate_template_publication_page", validate)
+    monkeypatch.setattr(apply, "template_page_context", context)
+    monkeypatch.setattr(apply, "compose_template_page", Mock(return_value=svg))
+    monkeypatch.setattr(apply, "apply_template_body_quality", Mock())
+    monkeypatch.setattr(composition, "strip_template_furniture", Mock(return_value=svg))
+    monkeypatch.setattr(mutations, "read_svg_slide_assets", AsyncMock(return_value=None))
+    monkeypatch.setattr(canvas, "presentation_canvas_contract", Mock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(checkpoint, "quality_browser_metrics", Mock(return_value={}))
+
+    result = asyncio.run(apply.preview_pages(SimpleNamespace(), deck, [slide], snapshot, snapshot))
+    assert validate.call_args.kwargs["chapter"] == chapter
+    assert context.call_args.kwargs["chapter"] == chapter
+    assert context.call_args.args[3] == source
+    assert result["slides"][0]["svg"] == svg
+    assert (deck.outlines, slide.content, slide.svg_content) == original
