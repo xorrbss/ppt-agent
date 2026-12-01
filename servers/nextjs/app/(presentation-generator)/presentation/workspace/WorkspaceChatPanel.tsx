@@ -54,7 +54,7 @@ import { useWorkspaceScrollContinuity } from "./useWorkspaceScrollContinuity";
 import { useWorkspaceGenerationState } from "./useWorkspaceGenerationState";
 import { TERMINAL } from "./WorkspaceOperationLabels";
 import { isSvgPresentation } from "../utils/presentationSource";
-import { finalPptxReviewStatusFor } from "./workspaceChatPanelReviewStatus";
+import { finalPptxReviewArtifactId, finalPptxReviewStatusFor } from "./workspaceChatPanelReviewStatus";
 
 export { parseQualityReviewSlideRange } from "./workspaceChatPanelUtils";
 export { finalPptxReviewStatusFor } from "./workspaceChatPanelReviewStatus";
@@ -157,7 +157,7 @@ export default function WorkspaceChatPanel({
     [generationInfo, presentationId, projection.items],
   );
   const finalPptxReviewStatus = useCallback(
-    (artifactId: string) => finalPptxReviewStatusFor(
+    (artifactId: string | undefined) => finalPptxReviewStatusFor(
       timelineItems.filter((item): item is WorkspaceOperationAnchor => item.anchorType === "operation"),
       artifactId,
     ),
@@ -590,11 +590,7 @@ export default function WorkspaceChatPanel({
                   finalPptxReviewStatus={
                     item.operationType === "export.pptx"
                       ? finalPptxReviewStatus(
-                        typeof item.result?.artifact_id === "string"
-                          ? item.result.artifact_id
-                          : typeof item.result?.artifactId === "string"
-                            ? item.result.artifactId
-                            : "",
+                        finalPptxReviewArtifactId(item.result),
                       )
                       : undefined
                   }

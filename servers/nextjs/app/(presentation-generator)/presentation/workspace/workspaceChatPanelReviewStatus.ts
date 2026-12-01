@@ -3,10 +3,19 @@ import type { WorkspaceOperationAnchor } from "./types.ts";
 
 export type FinalPptxReviewStatus = "running" | "deferred" | "passed" | "failed";
 
+export function finalPptxReviewArtifactId(result: unknown): string | undefined {
+  if (!isRecord(result)) return undefined;
+  for (const value of [result.public_artifact_id, result.publicArtifactId]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 export function finalPptxReviewStatusFor(
   items: WorkspaceOperationAnchor[],
-  artifactId: string,
+  artifactId: string | undefined,
 ): FinalPptxReviewStatus | undefined {
+  if (!artifactId) return undefined;
   const matches = items.flatMap((item) => {
     if (item.operationType !== "quality.review") return [];
     const targetContext = item.target?.context;
