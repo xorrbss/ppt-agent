@@ -1550,6 +1550,15 @@ async def create_workspace_command(
     content_message: UserMessage | None = None,
     allow_local_development: bool = False,
 ) -> tuple[WorkspaceOperation, bool]:
+    from services.workspace_template_header_operation_handler import (
+        template_header_command, validate_template_header_command,
+    )
+    svg_template_header = template_header_command(request.command_type, request.context)
+    if svg_template_header:
+        try:
+            validate_template_header_command(request)
+        except ValueError as error:
+            raise WorkspaceServiceError("svg_template_header_operation_invalid", status_code=422, retryable=False) from error
     svg_header_design = request.command_type == "design.apply" and request.context.get("target") is not None
     if svg_header_design:
         from services.workspace_svg_header_design_operation_handler import validate_header_command
@@ -1560,7 +1569,7 @@ async def create_workspace_command(
     bind_presentation_principal = request.command_type in {
         "export.pptx", "export.pdf", "slide.regenerate.preview", "slide.regenerate", "slide.regenerate.batch",
     }
-    bind_presentation_principal = bind_presentation_principal or svg_header_design
+    bind_presentation_principal = bind_presentation_principal or svg_header_design or svg_template_header
     svg_review = request.command_type == "quality.review" and request.context.get("mode") == "analyze_only"
     if svg_review:
         presentation = await session.scalar(select(PresentationModel).where(
@@ -1652,7 +1661,8 @@ async def _create_workspace_command(
     conversation = await _get_or_create_conversation(session, presentation_id)
     reservation = await reserve_conversation_positions(session, conversation.id, 2)
     message_position, operation_position = reservation.positions
-    requires_approval = request.command_type in _DESTRUCTIVE_OPERATION_KINDS
+    requires_approval = (request.command_type in _DESTRUCTIVE_OPERATION_KINDS or
+        (request.command_type == "presentation.slides.reorder" and request.context.get("action") == "delete"))
     initial_state = "awaiting_approval" if requires_approval else "queued"
     approval_expires_at = (
         get_current_utc_datetime()
@@ -1933,6 +1943,9 @@ async def apply_workspace_action(
         }
         if source is not None and source.kind == "design.apply" and (
                 (source.request_payload.get("context") or {}).get("target") == "common_header"):
+            bind_presentation_principal = True
+        if source is not None and source.kind == "template.apply" and (
+                (source.request_payload.get("context") or {}).get("target") == "template_header"):
             bind_presentation_principal = True
         if request.action == "retry" and source is not None and source.kind in {
             "presentation.slides.reorder", "version.restore", "presentation.edit",
@@ -2276,6 +2289,9 @@ async def _apply_workspace_action(
         )
         retry_payload = {**submitting_principal_tenant(), **retry_payload}  # the source's wins
         if source_operation.kind in {"export.pptx", "export.pdf"} or (
+            source_operation.kind == "template.apply" and
+            (source_operation.request_payload.get("context") or {}).get("target") == "template_header"
+        ) or (
             presentation.is_svg() and source_operation.kind in {
                 "presentation.slides.reorder", "version.restore", "presentation.edit",
                 "slide.edit", "slide.delete",
@@ -2294,7 +2310,9 @@ async def _apply_workspace_action(
         retry_operation_key_hash = sha256_hex(
             f"presenton.workspace.retry/v1:{idempotency_hash}:{source_operation.id}".encode("utf-8")
         )
-        retry_requires_approval = source_operation.kind in _DESTRUCTIVE_OPERATION_KINDS
+        retry_requires_approval = (source_operation.kind in _DESTRUCTIVE_OPERATION_KINDS or
+            (source_operation.kind == "presentation.slides.reorder" and
+             (source_operation.request_payload.get("context") or {}).get("action") == "delete"))
         retry_approval_expires_at = (
             now + timedelta(seconds=_destructive_approval_ttl_seconds())
             if retry_requires_approval
@@ -2402,7 +2420,9 @@ async def _apply_workspace_action(
                         retry_after_seconds=error.retry_after_seconds or 15,
                     ) from error
             linked_job_id = _linked_generation_job_id(source_operation)
-            if header_retry is None and (linked_job_id is not None or source_operation.kind in {
+            template_header_retry = (source_operation.kind == "template.apply" and
+                (source_operation.request_payload.get("context") or {}).get("target") == "template_header")
+            if header_retry is None and not template_header_retry and (linked_job_id is not None or source_operation.kind in {
                 "template.apply",
                 "design.apply",
             }):
@@ -2532,7 +2552,9 @@ async def _apply_workspace_action(
         if operation.state == "blocked":
             await _guard_blocked_operation_retry(session, operation)
         allowed_states = ("failed", "cancelled", "dead_letter", "blocked")
-        retry_requires_approval = operation.kind in _DESTRUCTIVE_OPERATION_KINDS
+        retry_requires_approval = (operation.kind in _DESTRUCTIVE_OPERATION_KINDS or
+            (operation.kind == "presentation.slides.reorder" and
+             (operation.request_payload.get("context") or {}).get("action") == "delete"))
         values = {
             "state": "awaiting_approval" if retry_requires_approval else "queued",
             "attempt_number": 0,

@@ -28,6 +28,9 @@ class WorkspaceAuthoredTemplateOperationHandler:
         self, context: WorkspaceOperationExecutionContext
     ) -> WorkspaceOperationResult:
         claim = context.claim
+        if claim.kind == TEMPLATE_APPLY_OPERATION_KIND and (claim.request_payload.get("context") or {}).get("target") == "template_header":
+            from services.workspace_template_header_operation_handler import WorkspaceTemplateHeaderOperationHandler
+            return await WorkspaceTemplateHeaderOperationHandler().execute(context)
         if claim.kind == DESIGN_APPLY_OPERATION_KIND and (claim.request_payload.get("context") or {}).get("target") == "common_header":
             from services.workspace_svg_header_design_operation_handler import WorkspaceSvgHeaderDesignOperationHandler
             return await WorkspaceSvgHeaderDesignOperationHandler().execute(context)
