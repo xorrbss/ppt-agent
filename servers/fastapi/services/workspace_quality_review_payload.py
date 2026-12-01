@@ -104,6 +104,17 @@ def sanitize_svg_quality_status(value: Any) -> dict:
         safe["reviewedPages"] = indices(value["reviewedPages"])
     if isinstance(value.get("advisoryOnly"), bool):
         safe["advisoryOnly"] = value["advisoryOnly"]
+    delivery = value.get("deliveryPages")
+    if isinstance(delivery, Mapping):
+        safe["deliveryPages"] = {}
+        for key in ("cleanPages", "sourcePreservedWarnings", "layoutWarnings", "reviewWarnings",
+                    "fullContentFallbacks", "missingBodyPlaceholders", "unverifiedPages"):
+            group = delivery.get(key)
+            if not isinstance(group, Mapping):
+                continue
+            count = _quality_review_count(group.get("pageCount"))
+            if count is not None:
+                safe["deliveryPages"][key] = dict(pageCount=count, pageIndices=indices(group.get("pageIndices")))
     return safe
 
 
