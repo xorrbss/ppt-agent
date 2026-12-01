@@ -17,6 +17,26 @@ from services.svg_templates.selection_material import ensure_snapshot_material, 
 from utils.hashing import canonical_json_digest
 
 
+def saved_template_page_chapter(presentation, slide, context):
+    chapter = chapter_from_context(context)
+    if chapter is not None:
+        return chapter
+    # A breadcrumb-only frame has no chapter_number/chapter_title slots. Its
+    # immutable old context is reproduced from the exact saved outline page,
+    # never by splitting a displayed breadcrumb or using a nearby page.
+    stored = getattr(presentation, "outlines", None)
+    pages = stored.get("slides") if isinstance(stored, dict) else None
+    index = (context or {}).get("page_index")
+    if (isinstance(pages, list) and type(index) is int and 0 <= index < len(pages)
+            and len(pages) == context.get("page_count") and isinstance(pages[index], dict)
+            and pages[index].get("content") == (slide.content or {}).get("source")):
+        chapter = pages[index].get("chapter")
+        if chapter is not None and not isinstance(chapter, dict):
+            raise ValueError("svg_template_page_outline_mismatch")
+        return deepcopy(chapter)
+    return None
+
+
 def _body_structure(svg):
     root = ET.fromstring(svg)
     bodies = [node for node in root if node.get("id") == "svg-system-template-body"]
@@ -83,7 +103,7 @@ def apply_prepared_template_page(slide, prepared):
 
 
 async def _measure(session, presentation, slide, snapshot, context, body, *, index,
-                   assets=None, operation_id=None, attempt_token=None, expected_revision=None):
+                   assets=None, operation_id=None, attempt_token=None, expected_revision=None, chapter=None):
     from services.svg_document_mutations import rebind_svg_assets
     from services.svg_asset_resolver import _contract_manifest
 
@@ -102,18 +122,35 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
         content = rebind_preserved_native_body(content, slide.svg_content, final,
             width=canvas.width_px, height=canvas.height_px)
     receipt = deepcopy(reposition_flags(content.get("svgReceipt") or {}, index))
+    from services.svg_templates.generation import context_frame
+    frame = context_frame(snapshot, context)
+    glyph_authority = None
+    if frame.schema_version == "svg-template-frame/v3":
+        from services.svg_templates.frame_glyphs import validate_frame_glyph_authority
+        glyph_authority = validate_frame_glyph_authority(frame).model_dump(mode="json")
+        if assets is None:
+            # New empty pages still need a real, fenced empty placement proof;
+            # an image-free SVG is never a reason to invent a placement digest.
+            from services.svg_asset_manifest import SourceManifest, PlacementManifest
+            from services.svg_contract import source_digest
+            from types import SimpleNamespace
+            if expected_revision is None:
+                raise ValueError("svg_asset_mutation_fence_required")
+            source = SourceManifest.seal(dict(presentationId=presentation.id,
+                sourceRevision=expected_revision + 1, slots=[], offeredPages=[dict(pageIndex=index, slotIds=[])]))
+            placement = PlacementManifest.seal(dict(canonicalSvgDigest=source_digest(final),
+                sourceManifestDigest=source.digest, slideRevision=expected_revision + 1,
+                purpose="screen", placements=[], rendererVersion="svg-browser/v1"))
+            assets = source, placement, None
+            slide = SimpleNamespace(svg_content=slide.svg_content, properties=slide.properties,
+                index=index, content={**deepcopy(slide.content or {}),
+                    "svgAssetManifest": {"sourcePageIndex": index}})
     materialized = None
     if assets is not None:
         content["svgAssetManifest"], materialized = await rebind_svg_assets(
             session, presentation, slide, final, assets, page_index=index,
             operation_id=operation_id, attempt_token=attempt_token, expected_revision=expected_revision,
             system_furniture=furniture)
-    # Fixed-glyph authority has a separate, bound materialization path; never
-    # carry its old PNG/placement proof onto freshly composed bytes.
-    from services.svg_templates.generation import context_frame
-    frame = context_frame(snapshot, context)
-    if frame.schema_version == "svg-template-frame/v3":
-        raise ValueError("svg_template_page_glyph_rebind_unsupported")
     from services.generation_core.drivers.svg.chart_paint_verification import (
         EVIDENCE_KEY, gated_chart_ids, seal_paint_evidence, verification_manifest,
     )
@@ -127,13 +164,31 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
         materialized_svg=materialized, system_furniture=furniture,
         readability_policy=receipt.get("readability_policy"), instructions=presentation.instructions,
         **({"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}),
-        **({"chart_witness_manifest": chart_manifest} if chart_manifest is not None else {}))
+        **({"chart_witness_manifest": chart_manifest} if chart_manifest is not None else {}),
+        **({"fixed_glyph_preview": glyph_authority} if glyph_authority is not None else {}))
     apply_template_body_quality(capture.quality, final, snapshot, context)
     if capture.quality.get("passed") is not True or capture.quality.get("measurement_complete") is not True:
         raise ValueError("svg_template_preservation_unverified")
     image = _save_slide_pngs(presentation.id, [capture.png], "svg-template-numbering")[0]
     receipt.update(svg_template_page=context, system_furniture=furniture)
     receipt.pop("fixedGlyphPreview", None)
+    glyph_quality = capture.quality.get("fixed_glyph_preview")
+    if glyph_authority is not None:
+        envelope = content.get("svgAssetManifest") or {}
+        placement = envelope.get("screenPlacement") or {}
+        if (not isinstance(glyph_quality, dict) or not isinstance(placement.get("sha256"), str)
+                or envelope.get("slideRevision") is None
+                or glyph_quality.get("pngDigest") != capture.quality.get("png_digest")
+                or glyph_quality.get("canonicalSvgDigest") != capture.quality.get("source_digest")):
+            raise ValueError("svg_template_glyph_receipt_invalid")
+        receipt["fixedGlyphPreview"] = {**glyph_quality,
+            "fontManifestDigest": (capture.quality.get("trusted_font_materialization") or {}).get("manifest_digest"),
+            "screenPlacementDigest": placement["sha256"], "slideRevision": envelope["slideRevision"],
+            "templatePin": snapshot["svg_template"].get("template_pin"),
+            "frameId": context["frame_id"], "frameDigest": context["frame_digest"],
+            "adaptationDigest": context["adaptation_digest"]}
+    elif glyph_quality is not None:
+        raise ValueError("svg_template_glyph_version_mismatch")
     content["svgReceipt"] = receipt
     quality = classify_svg_page_quality(svg_content=final, quality=capture.quality,
         index=index, png_path=image, receipt=receipt)
@@ -163,7 +218,7 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
         {**prepared["content"]["svgReceipt"], "svg_content": final,
          **({"svgAssetManifest": prepared["content"]["svgAssetManifest"]} if assets is not None else {})},
         index=index, count=context["page_count"], content=content["source"],
-        chapter=chapter_from_context(context))
+        chapter=chapter if chapter is not None else chapter_from_context(context))
     return prepared
 
 
@@ -187,18 +242,19 @@ async def prepare_template_page_rebind(session, presentation, slide, snapshot, *
         raise ValueError("svg_template_page_change_requires_new_generation")
     payload = {**receipt, "svg_content": slide.svg_content,
         **({"svgAssetManifest": content["svgAssetManifest"]} if "svgAssetManifest" in content else {})}
+    chapter = saved_template_page_chapter(presentation, slide, old)
     validate_template_publication_page(old_snapshot, payload,
-        index=old["page_index"], count=old["page_count"], content=source, chapter=chapter_from_context(old))
+        index=old["page_index"], count=old["page_count"], content=source, chapter=chapter)
     compose_template_page(old_snapshot, slide.svg_content, old, allow_existing=True,
         source_manifest={node.get("href"): {"required": True} for node in ET.fromstring(slide.svg_content).iter()
             if node.tag.rsplit("}", 1)[-1] == "image" and node.get("href", "").startswith("source-slot-")} or None)
     await ensure_snapshot_material(session, snapshot)
     new = context if context is not None else template_page_context(snapshot, index, count, source,
-        role=old.get("role"), chapter=chapter_from_context(old), saved_context=old)
+        role=old.get("role"), chapter=chapter, saved_context=old)
     if new == old:
         try:
             validate_template_publication_page(snapshot, payload,
-                index=index, count=count, content=source, chapter=chapter_from_context(old))
+                index=index, count=count, content=source, chapter=chapter)
         except ValueError:
             # A target version may have the same frame/context and a distinct
             # pin; its new furniture still needs composition and measurement.
@@ -217,10 +273,12 @@ async def prepare_template_page_rebind(session, presentation, slide, snapshot, *
     stripped.extend(deepcopy(list(bodies[0])))
     return await _measure(session, presentation, slide, snapshot, new,
         ET.tostring(stripped, encoding="unicode"), index=index, assets=assets,
-        operation_id=operation_id, attempt_token=attempt_token, expected_revision=expected_revision)
+        operation_id=operation_id, attempt_token=attempt_token, expected_revision=expected_revision,
+        chapter=chapter)
 
 
-async def prepare_blank_template_page(session, presentation, slide, snapshot, *, index, count, context):
+async def prepare_blank_template_page(session, presentation, slide, snapshot, *, index, count, context,
+                                      operation_id=None, attempt_token=None, expected_revision=None, chapter=None):
     """A blank page is measured as an empty canvas, with a real body background."""
     await ensure_snapshot_material(session, snapshot)
     canvas = presentation_canvas_contract(presentation.theme)
@@ -230,5 +288,16 @@ async def prepare_blank_template_page(session, presentation, slide, snapshot, *,
     ET.SubElement(root, "{http://www.w3.org/2000/svg}rect", {
         **{key: str(region[key]) for key in ("x", "y", "width", "height")},
         "fill": context.get("body_background", {}).get("mean_color", "#FFFFFF")})
+    # The static SVG contract requires visible body text. This is a real,
+    # editable placeholder also recorded in the new source, never a hidden
+    # sentinel or fabricated successful generation measurement.
+    face = next((face for face in context["font_faces"] if face["weight"] == 400), context["font_faces"][0])
+    from utils.color_contrast import readable_ink
+    ET.SubElement(root, "{http://www.w3.org/2000/svg}text", {
+        "x": str(region["x"] + 24), "y": str(region["y"] + 48),
+        "font-family": face["family"], "font-weight": str(face["weight"]), "font-size": "24",
+        "fill": readable_ink(context.get("body_background", {}).get("mean_color", "#FFFFFF"), "#475569"),
+    }).text = "내용을 입력하세요."
     return await _measure(session, presentation, slide, snapshot, context,
-        ET.tostring(root, encoding="unicode"), index=index)
+        ET.tostring(root, encoding="unicode"), index=index, operation_id=operation_id,
+        attempt_token=attempt_token, expected_revision=expected_revision, chapter=chapter)

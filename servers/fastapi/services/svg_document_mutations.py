@@ -292,7 +292,7 @@ class _PublicationSourceVerification:
         return written
 
 
-def validate_saved_template_pages(snapshot, slides):
+def validate_saved_template_pages(snapshot, slides, outlines=None):
     """Preserve each frozen page binding on edits, reorder and saved review."""
     if (snapshot.get("svg_template") or {}).get("mode") != "template-redesign":
         return
@@ -309,8 +309,14 @@ def validate_saved_template_pages(snapshot, slides):
                           if "svgAssetManifest" in content else {})}, None))
         # A saved page keeps the chapter it was published with.
         from services.svg_templates.chapters import chapter_from_context
-        outline.append(SimpleNamespace(content=source, chapter=chapter_from_context(
-            (content.get("svgReceipt") or {}).get("svg_template_page"))))
+        chapter = chapter_from_context((content.get("svgReceipt") or {}).get("svg_template_page"))
+        if chapter is None and outlines is not None:
+            stored = outlines.get("slides") if isinstance(outlines, dict) else None
+            if (not isinstance(stored, list) or len(stored) != len(slides)
+                    or not isinstance(stored[index], dict) or stored[index].get("content") != source):
+                raise ValueError("svg_template_page_outline_mismatch")
+            chapter = stored[index].get("chapter")
+        outline.append(SimpleNamespace(content=source, chapter=chapter))
     try:
         validate_template_publication(snapshot, pages, SimpleNamespace(slides=outline))
     except (ValueError, KeyError, TypeError) as error:
@@ -333,7 +339,7 @@ async def _refresh_template_pages(session, presentation, slides, snapshot, *, op
     for slide, page in zip(slides, prepared, strict=True):
         apply_prepared_template_page(slide, page)
         session.add(slide)
-    validate_saved_template_pages(snapshot, slides)
+    validate_saved_template_pages(snapshot, slides, presentation.outlines)
     presentation.n_slides = len(slides)
     metadata = dict(presentation.theme.get("svg", {}))
     metadata.update(svg_deck_quality_fields(slides, metadata))
