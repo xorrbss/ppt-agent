@@ -17,7 +17,7 @@ from services.svg_templates.catalog import get_template, resolve_template_select
 from services.svg_templates.generation import (
     apply_template_body_quality, compose_template_page, template_page_context, template_selection,
 )
-from services.svg_templates.selection_material import compact_selection, ensure_snapshot_material
+from services.svg_templates.selection_material import compact_selection, ensure_snapshot_material, template_package
 from utils.hashing import canonical_json_digest
 from utils.owner_context import get_current_owner_id
 
@@ -29,6 +29,7 @@ class HeaderPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     expected_revision: int = Field(alias="expectedRevision", ge=0, strict=True)
     template_revision: int = Field(alias="templateRevision", ge=1, strict=True)
+    template_id: uuid.UUID | None = Field(default=None, alias="templateId")
     slide_ids: list[uuid.UUID] | None = Field(default=None, alias="slideIds", min_length=1, max_length=500)
 
 
@@ -94,44 +95,55 @@ async def previous_snapshot(session, deck):
     return deepcopy(snapshot)
 
 
-async def header_state(session, presentation_id):
+async def header_state(session, presentation_id, template_id=None):
     deck, slides, snapshot = await load_deck(session, presentation_id)
     pin = template_selection(snapshot)["template_pin"]
-    template = await get_template(session, pin["templateId"])
+    template = await get_template(session, template_id or pin["templateId"])
     versions = list(await session.scalars(select(SvgTemplateVersion).where(
         SvgTemplateVersion.template_id == template.id, *scoped(SvgTemplateVersion))
         .order_by(SvgTemplateVersion.revision.desc())))
     try:
         previous = await previous_snapshot(session, deck)
-        rollback_revision = template_selection(previous)["template_pin"]["revision"]
+        rollback_pin = template_selection(previous)["template_pin"]
     except ValueError:
-        rollback_revision = None
+        rollback_pin = None
     return {"currentRevision": deck.revision, "templateId": pin["templateId"],
-            "templateRevision": pin["revision"], "applyScope": "all",
+            "templateRevision": pin["revision"], "selectedTemplateId": str(template.id), "applyScope": "all",
             "versions": [{"revision": v.revision, "name": template.name} for v in versions],
             "slides": [{"id": str(s.id), "slideNumber": i + 1,
                         "title": (((s.content or {}).get("svgReceipt") or {}).get("svg_template_page") or {})
                         .get("dynamic_values", {}).get("title", "")} for i, s in enumerate(slides)],
-            "canRollback": rollback_revision is not None, "rollbackTemplateRevision": rollback_revision}
+            "canRollback": rollback_pin is not None,
+            "rollbackTemplateId": rollback_pin["templateId"] if rollback_pin else None,
+            "rollbackTemplateRevision": rollback_pin["revision"] if rollback_pin else None}
 
 
-async def target_snapshot(session, current, revision):
+async def target_snapshot(session, current, revision, template_id=None):
     selection = template_selection(current)
-    template = await get_template(session, selection["template_pin"]["templateId"])
+    template = await get_template(session, template_id or selection["template_pin"]["templateId"])
     version = await session.scalar(select(SvgTemplateVersion).where(
         SvgTemplateVersion.template_id == template.id, SvgTemplateVersion.revision == revision,
         *scoped(SvgTemplateVersion)))
     if version is None:
         raise HTTPException(404, "svg_template_version_not_found")
+    # Frame IDs belong to their template. A replacement selects its own frames by page role.
+    same_template = str(template.id) == selection["template_pin"]["templateId"]
+    frame_map = (selection.get("frame_map") or {}) if same_template else {}
     full = await resolve_template_selection(session,
         pin={"templateId": str(template.id), "revision": version.revision, "digest": version.digest},
-        mode="template-redesign", canvas=selection["canvas"], frame_map=selection.get("frame_map"))
-    full.update(canvas=deepcopy(selection["canvas"]), frame_map=deepcopy(selection.get("frame_map") or {}))
+        mode="template-redesign", canvas=selection["canvas"], frame_map=frame_map)
+    full.update(canvas=deepcopy(selection["canvas"]), frame_map=deepcopy(frame_map))
     # An explicit application is a new context contract; the prior snapshot remains frozen.
     full["page_context_revision"] = 3
-    families = {asset["family"] for asset in full["package"]["font_manifest"]["assets"]}
-    if any(current.get("tokens", {}).get(role) not in families
-           for role in ("heading_font", "body_font", "mono_font") if current.get("tokens", {}).get(role)):
+    body_families = {current["tokens"][role] for role in ("heading_font", "body_font", "mono_font")
+                     if current.get("tokens", {}).get(role)}
+    old_fonts = template_package(selection)["font_manifest"]["assets"]
+    new_fonts = full["package"]["font_manifest"]["assets"]
+    def body_fonts(assets):
+        return {(asset["family"], asset["weight"], asset["face"], asset["digest"], asset.get("collection_index", 0))
+                for asset in assets if asset["family"] in body_families}
+    if (not body_families.issubset({asset["family"] for asset in new_fonts})
+            or body_fonts(old_fonts) != body_fonts(new_fonts)):
         raise ValueError("svg_template_header_body_font_incompatible")
     result = deepcopy(current)
     result["svg_template"] = compact_selection(full)
@@ -216,13 +228,14 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
         "candidates": [{k: v for k, v in page.items() if k != "displaySvg"} for page in pages]}
     return {"previewDigest": canonical_json_digest(identity), "slides": pages,
             "changedSlides": sum(p["svg"] != s.svg_content for p, s in zip(pages, slides, strict=True)),
+            "templateId": template_selection(target)["template_pin"]["templateId"],
             "templateRevision": template_selection(target)["template_pin"]["revision"]}
 
 
 async def preview_header_change(session, presentation_id, request):
     deck, slides, current = await load_deck(session, presentation_id, request.expected_revision)
     require_whole_deck(slides, request.slide_ids)
-    target = await target_snapshot(session, current, request.template_revision)
+    target = await target_snapshot(session, current, request.template_revision, request.template_id)
     result = await preview_pages(session, deck, slides, current, target, materialize=True)
     from services.svg_renderer import template_manifest_font_css
     from services.svg_templates.selection_material import template_package

@@ -125,8 +125,8 @@ def _header_operation_fixture(monkeypatch, *, action="apply", stale=False, fail_
     import services.workspace_template_header_operation_handler as handler
     from services.presentation_publication_service import PresentationPublicationConflict
 
-    old = {"svg_template": {"template_pin": {"revision": 1}}, "frozen": "original"}
-    target = {"svg_template": {"template_pin": {"revision": 2}}, "frozen": "target"}
+    old = {"svg_template": {"template_pin": {"templateId": str(uuid.uuid4()), "revision": 1}}, "frozen": "original"}
+    target = {"svg_template": {"template_pin": {"templateId": str(uuid.uuid4()), "revision": 2}}, "frozen": "target"}
     deck = SimpleNamespace(id=uuid.uuid4(), theme={"svg": {"styleSnapshot": deepcopy(old)}}, revision=3)
     svg = '<svg xmlns="http://www.w3.org/2000/svg"><g id="svg-system-template-body"><text id="body-text">unchanged</text></g></svg>'
     slides = [SimpleNamespace(id=uuid.uuid4(), svg_content=svg, content={"source": "unchanged"}, index=i,
@@ -162,7 +162,8 @@ def _header_operation_fixture(monkeypatch, *, action="apply", stale=False, fail_
     monkeypatch.setitem(sys.modules, "services.svg_template_page_lifecycle", helper)
     request = {"expectedRevision": 3, "idempotencyKey": "stable-request"}
     if action == "apply":
-        request.update(templateRevision=2, previewDigest="a" * 64)
+        request.update(templateId=target["svg_template"]["template_pin"]["templateId"],
+                       templateRevision=2, previewDigest="a" * 64)
     context = _Context(kind="template.apply", payload={"context": {
         "target": "template_header", "action": action, "request": request}})
     context.raise_if_cancelled = AsyncMock()
@@ -204,6 +205,11 @@ def test_template_header_application_and_rollback_publish_new_revision_and_keep_
     assert publish.await_args.kwargs["expected_revision"] == 3
     assert publish.await_args.kwargs["attempt_token"] == "attempt-token"
     assert deck.theme["svg"]["templateHeaderHistory"]["versionId"]
+    assert result.payload["templatePin"] == deck.theme["svg"]["templatePin"]
+    assert deck.theme["svg"]["templatePin"]["templateId"] != old["svg_template"]["template_pin"]["templateId"]
+    if action == "apply":
+        import services.workspace_template_header_operation_handler as operation_handler
+        assert operation_handler.target_snapshot.await_args.args[-1] == uuid.UUID(result.payload["templatePin"]["templateId"])
 
 
 def test_template_header_lost_fence_cannot_commit(monkeypatch):
@@ -212,3 +218,72 @@ def test_template_header_lost_fence_cannot_commit(monkeypatch):
     with pytest.raises(WorkspaceOperationLeaseLost):
         asyncio.run(handler.execute(context))
     assert session.rolled_back and not session.committed
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+@pytest.mark.parametrize("font_changed", [False, True])
+def test_template_header_resolves_exact_owned_target_and_keeps_body_fonts(monkeypatch, replacement, font_changed):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import services.svg_templates.presentation_apply as apply
+    from utils.owner_context import set_current_owner_id, set_current_tenant_id, reset_current_owner_id, reset_current_tenant_id
+
+    old_id = uuid.uuid4()
+    new_id = uuid.uuid4() if replacement else old_id
+    font = {"family": "Body", "weight": 400, "face": "Regular", "digest": "a" * 64}
+    selection = apply._sealed({"schema_version": "svg-template-selection/v1", "mode": "template-redesign",
+        "template_pin": {"templateId": str(old_id), "revision": 1, "digest": "old"},
+        "canvas": {"locked": True}, "frame_map": {"1": "old-cover"},
+        "package": {"font_manifest": {"assets": [font]}}, "adaptations": {}})
+    current = apply._sealed({"svg_template": selection, "tokens": {"body_font": "Body"}, "bodyContract": "frozen"})
+    original = deepcopy(current)
+    target_font = {**font, "digest": "b" * 64} if font_changed else deepcopy(font)
+    resolved = {"template_pin": {"templateId": str(new_id), "revision": 4, "digest": "new"},
+        "package": {"font_manifest": {"assets": [target_font]}}, "adaptations": {}, "version_id": "target"}
+    resolve = AsyncMock(return_value=resolved)
+    monkeypatch.setattr(apply, "resolve_template_selection", resolve)
+    session = SimpleNamespace(scalar=AsyncMock(side_effect=[SimpleNamespace(id=new_id),
+        SimpleNamespace(revision=4, digest="new")]))
+    owner = uuid.uuid4()
+    owner_token, tenant_token = set_current_owner_id(owner), set_current_tenant_id("tenant-target")
+    try:
+        request = apply.HeaderPreviewRequest(expectedRevision=3, templateRevision=4,
+            **({"templateId": str(new_id)} if replacement else {}))
+        if font_changed:
+            with pytest.raises(ValueError, match="svg_template_header_body_font_incompatible"):
+                asyncio.run(apply.target_snapshot(session, current, request.template_revision, request.template_id))
+        else:
+            result = asyncio.run(apply.target_snapshot(session, current, request.template_revision, request.template_id))
+            assert result["svg_template"]["template_pin"] == resolved["template_pin"]
+            assert result["tokens"] == current["tokens"] and result["bodyContract"] == "frozen"
+            assert result["svg_template"]["frame_map"] == ({} if replacement else {"1": "old-cover"})
+        for call in session.scalar.await_args_list:
+            values = call.args[0].compile().params.values()
+            assert owner in values and "tenant-target" in values
+        resolve.assert_awaited_once()
+        assert resolve.await_args.kwargs["pin"] == resolved["template_pin"]
+        assert current == original
+    finally:
+        reset_current_tenant_id(tenant_token)
+        reset_current_owner_id(owner_token)
+
+
+def test_template_header_rollback_restores_prior_template_identity(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import services.svg_templates.presentation_apply as apply
+    from utils.hashing import canonical_json_digest
+
+    old_id = str(uuid.uuid4())
+    snapshot = apply._sealed({"svg_template": apply._sealed({"schema_version": "svg-template-selection/v1",
+        "mode": "template-redesign", "template_pin": {"templateId": old_id, "revision": 5, "digest": "old"}})})
+    deck = SimpleNamespace(id=uuid.uuid4(), theme={"svg": {apply.HISTORY_KEY: {
+        "versionId": str(uuid.uuid4()), "snapshotDigest": canonical_json_digest(snapshot)}}})
+    session = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(slides=[{apply.SNAPSHOT_KEY: snapshot}])))
+    get_template = AsyncMock()
+    monkeypatch.setattr(apply, "get_template", get_template)
+    monkeypatch.setattr(apply, "ensure_snapshot_material", AsyncMock())
+    restored = asyncio.run(apply.previous_snapshot(session, deck))
+    assert restored == snapshot and restored is not snapshot
+    get_template.assert_awaited_once_with(session, old_id)

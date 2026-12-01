@@ -26,11 +26,12 @@ def _reject(error):
 
 
 @PRESENTATION_TEMPLATE_ROUTER.get("/{presentation_id}/template-header", name="presentation_template_header_state")
-async def state(presentation_id: uuid.UUID, http_request: Request, session=Depends(get_async_session)):
+async def state(presentation_id: uuid.UUID, http_request: Request, templateId: uuid.UUID | None = None,
+                session=Depends(get_async_session)):
     try:
         async with presentation_export_principal(session, presentation_id=presentation_id,
                 allow_local_development=local_development_export_bridge(http_request)):
-            return await header_state(session, presentation_id)
+            return await header_state(session, presentation_id, templateId)
     except (ValueError, NonRetryableWorkspaceOperationError) as error:
         _reject(error)
 

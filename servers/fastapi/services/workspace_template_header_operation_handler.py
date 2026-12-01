@@ -55,7 +55,7 @@ class WorkspaceTemplateHeaderOperationHandler:
                 deck, slides, old = await load_deck(session, claim.presentation_id, claim.expected_revision)
                 if action == "apply":
                     require_whole_deck(slides, request.slide_ids)
-                    target = await target_snapshot(session, old, request.template_revision)
+                    target = await target_snapshot(session, old, request.template_revision, request.template_id)
                 else:
                     target = await previous_snapshot(session, deck)
                 candidates = await preview_pages(session, deck, slides, old, target)
