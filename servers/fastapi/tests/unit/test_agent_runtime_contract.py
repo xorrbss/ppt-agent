@@ -365,9 +365,9 @@ def test_conversation_models_enforce_state_revision_and_typed_command_rules():
         )
 
 
-@pytest.mark.parametrize("with_tool", [False, True])
+@pytest.mark.parametrize("with_tool", [False, True, "quality_failure", "exact_failure", "exception"])
 def test_production_runtime_forwards_stream_chunks_to_event_sink(
-    monkeypatch, tmp_path: Path, with_tool: bool
+    monkeypatch, tmp_path: Path, with_tool: bool | str
 ):
     async def scenario() -> None:
         class Tools:
@@ -375,6 +375,16 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
                 return []
 
             async def execute_tool_call(self, _call):
+                if with_tool == "quality_failure":
+                    return {"ok": True, "result": {"saved": False,
+                        "error_code": "svg_body_edit_quality_failed", "validation": {
+                            "stage": "measured_quality", "reason_counts": {"text_overlap": 2},
+                            "repair_hint": "private-diagnostic-marker", "source": "private-diagnostic-marker"}}}
+                if with_tool == "exact_failure":
+                    return {"ok": True, "result": {"saved": False,
+                        "error_code": "svg_exact_text_edit_label_ambiguous", "candidateSvg": "private-diagnostic-marker"}}
+                if with_tool == "exception":
+                    return {"ok": False, "error": "private-diagnostic-marker"}
                 return {"ok": True, "result": {"saved": True, "index": 2}}
 
         class Sink:
@@ -454,14 +464,73 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
         assert sink.deltas == ["Hel", "lo"]
         stages = payload["metrics"]["chatTiming"]["stages"]
         assert stages["providerRoundWallMillis"]["count"] == (2 if with_tool else 1)
-        assert ("toolWallMillis" in stages) == with_tool
+        assert ("toolWallMillis" in stages) == bool(with_tool)
         if with_tool:
             assert stages["toolWallMillis"]["count"] == 1
+        if with_tool is True:
             assert result[3][0].kind == "slide.update"
             assert result[3][0].tool == "replaceSvgSlideText"
             assert result[3][0].slide_index == 2
+            assert result[2][0].diagnostic is None
+        elif with_tool:
+            from services.agent_runtime import AgentRunResult
+            from services.workspace_chat_operation_handler import chat_turn_result_payload
+            assert result[3] == []
+            assert result[2][0].status == "failed"
+            durable = chat_turn_result_payload(AgentRunResult(
+                conversation_id=context.conversation_id, assistant_output=result[0],
+                tool_summaries=tuple(result[2])), {})
+            saved = durable["tool_summaries"][0]
+            if with_tool == "quality_failure":
+                assert saved["diagnostic"] == {"code": "svg_body_edit_quality_failed",
+                    "stage": "measured_quality", "reason_counts": {"text_overlap": 2}}
+            elif with_tool == "exact_failure":
+                assert saved["diagnostic"] == {"code": "svg_exact_text_edit_label_ambiguous",
+                    "stage": "exact_text", "count": 1}
+            else:
+                assert "diagnostic" not in saved
+            assert "private-diagnostic-marker" not in str(durable)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool_name", ["updateSvgSlideBody", "replaceSvgSlideText"])
+def test_svg_tool_failure_diagnostic_is_bounded_and_resanitized(tool_name):
+    from services.agent_runtime import AgentRunResult
+    from services.agent_runtime.contracts import ToolSummary
+    from services.chat.service import sanitize_svg_tool_failure_diagnostic
+    from services.workspace_chat_operation_handler import chat_turn_result_payload
+
+    supplied = {"code": "svg_source_quality_failed", "stage": "source_quality",
+        "reason_counts": {"text_overlap": 99999, "font_unresolved": 2,
+            "required_text_missing": True, "text_hidden": -1, "private-diagnostic-marker": 1},
+        "source": "private-diagnostic-marker", "candidateSvg": "private-diagnostic-marker",
+        "repair_hint": "private-diagnostic-marker", "exception": "private-diagnostic-marker"}
+    expected = {"code": "svg_source_quality_failed", "stage": "source_quality",
+        "reason_counts": {"font_unresolved": 2, "text_overlap": 999}}
+    assert sanitize_svg_tool_failure_diagnostic(tool_name, supplied) == expected
+    for status in ("failed", "completed"):
+        turn = AgentRunResult(conversation_id=uuid.uuid4(), assistant_output="Done",
+            tool_summaries=(ToolSummary(name=tool_name, status=status,
+                summary="Tool status", round=1, diagnostic=supplied),))
+        payload = chat_turn_result_payload(turn, {})
+        if status == "failed":
+            assert payload["tool_summaries"][0]["diagnostic"] == expected
+        else:
+            assert "diagnostic" not in payload["tool_summaries"][0]
+        assert "private-diagnostic-marker" not in str(payload)
+    assert sanitize_svg_tool_failure_diagnostic("saveSlide", supplied) is None
+
+
+@pytest.mark.parametrize("value", [None, "private-diagnostic-marker",
+    {"code": "private-diagnostic-marker", "stage": "source_quality", "reason_counts": {"text_overlap": 1}},
+    {"code": "svg_body_edit_quality_failed", "stage": "private-diagnostic-marker", "reason_counts": {"text_overlap": 1}},
+    {"code": "svg_body_edit_quality_failed", "stage": "measured_quality", "reason_counts": {"text_overlap": True}},
+    {"code": "svg_body_edit_quality_failed", "stage": "measured_quality", "reason_counts": {"text_overlap": 1.2}},
+    {"code": "svg_body_edit_quality_failed", "stage": [], "reason_counts": {"text_overlap": 1}}])
+def test_svg_tool_failure_diagnostic_drops_unknown_or_malformed_fields(value):
+    from services.chat.service import sanitize_svg_tool_failure_diagnostic
+    assert sanitize_svg_tool_failure_diagnostic("updateSvgSlideBody", value) is None
 
 
 def test_production_runtime_drops_thinking_and_sanitizes_provider_failures(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import mimetypes
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -102,6 +102,7 @@ class ToolSummary:
     status: Literal["completed", "failed"]
     summary: str
     round: int
+    diagnostic: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
