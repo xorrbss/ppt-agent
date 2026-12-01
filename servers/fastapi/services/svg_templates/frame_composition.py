@@ -403,7 +403,8 @@ def _element_node(element, frame, values, *, require_dynamic):
             return svg_node("g", id=node.get("id"))
         if pattern is not None:
             from string import Formatter
-            fields = {field for _, field, _, _ in Formatter().parse(pattern) if field is not None}
+            pattern_parts = list(Formatter().parse(pattern))
+            fields = {field for _, field, _, _ in pattern_parts if field is not None}
             if not fields <= values.keys():
                 raise ValueError("svg_template_header_value_missing")
             if element.header_field.hide_when_missing and any(
@@ -413,7 +414,13 @@ def _element_node(element, frame, values, *, require_dynamic):
                 return svg_node("g", id=node.get("id"))
             if not any(str(values[field]).strip() for field in fields):
                 return svg_node("g", id=node.get("id"))
-            value = pattern.format_map(values)
+            format_values = values
+            if any(field == "page_number" and spec for _, field, spec, _ in pattern_parts):
+                try:
+                    format_values = {**values, "page_number": int(values["page_number"])}
+                except (TypeError, ValueError) as error:
+                    raise ValueError("svg_template_dynamic_value_invalid") from error
+            value = pattern.format_map(format_values)
         if not value.strip() or len(value) > 2000 or "\n" in value:
             raise ValueError("svg_template_dynamic_value_invalid")
         asset = font_asset_for(frame.font_manifest, text.get("font-family"), int(text.get("font-weight", "400")))

@@ -242,11 +242,37 @@ def test_reviewed_header_survives_storage_and_keeps_symbols_and_anchors(tmp_path
     assert "| 검증 계획" in render_frame_svg(title_only, dynamic_values=values)
 
 
-@pytest.mark.parametrize("pattern", ["{title.__class__}", "{title!r}", "{title:>20}", "{unknown}", "{title", "fixed text"])
-def test_header_formats_reject_unknown_fields_and_format_expressions(pattern):
+@pytest.mark.parametrize("key,pattern", [
+    ("title", "{title.__class__}"), ("title", "{title!r}"), ("title", "{title:>20}"),
+    ("title", "{unknown}"), ("title", "{title"), ("title", "fixed text"),
+    ("page_number", "{page_number!r}"), ("page_number", "{page_number:>2}"),
+    ("page_number", "{page_number:09d}"), ("page_number", "{page_number:2d}"),
+])
+def test_header_formats_reject_unknown_fields_and_format_expressions(key, pattern):
     from models.svg_template_frame import SvgTemplateHeaderField
     with pytest.raises(ValueError, match="svg_template_header_format_invalid"):
-        SvgTemplateHeaderField(key="title", text_template=pattern)
+        SvgTemplateHeaderField(key=key, text_template=pattern)
+
+
+def test_reviewed_page_number_padding_is_bounded_and_keeps_legacy_values(tmp_path):
+    from models.svg_template_frame import SvgTemplateHeaderField
+
+    path = _deck(tmp_path / "deck.pptx")
+    source = Presentation(path)
+    shape = next(shape for shape in source.slides[1].shapes if shape.text == _TITLES[1])
+    package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {str(shape.shape_id): {"key": "page_number", "text_template": "{page_number:02d}"}}}})
+    padded = render_frame_svg(package.frames[1], dynamic_values={"page_number": "2"})
+    assert ">02</text>" in padded
+
+    legacy_package = extract_template_package(path, frame_reviews={"frame-2": {
+        "header_fields": {str(shape.shape_id): {"key": "page_number"}}}})
+    legacy = render_frame_svg(legacy_package.frames[1], dynamic_values={"page_number": "2"})
+    assert ">2</text>" in legacy
+
+    for spec in ("02d", "03d", "04d", "05d", "06d"):
+        field = SvgTemplateHeaderField(key="page_number", text_template="{page_number:" + spec + "}")
+        assert field.key == "page_number"
 
 
 def test_shared_header_cannot_reference_an_unselected_or_non_body_frame(tmp_path):
