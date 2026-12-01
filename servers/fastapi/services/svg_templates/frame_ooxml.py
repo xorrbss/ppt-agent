@@ -557,7 +557,7 @@ class OoxmlFrameContext:
                 return self.color(paint, part, placeholder=placeholder), selected
         return "none", None
 
-    def text_svg(self, shape, part, bounds, dynamic_key):
+    def text_svg(self, shape, part, bounds, dynamic_key, *, header_text=False):
         context = self.typography.shape_context(shape, part_name=getattr(self, "source_slide_part", part))
         body = shape.find("p:txBody", NS)
         if body is None:
@@ -598,7 +598,10 @@ class OoxmlFrameContext:
                 bullet = ppr.find("a:buNone", NS) is None and any(
                     ppr.find("a:" + name, NS) is not None for name in ("buChar", "buAutoNum", "buBlip"))
                 tabs = ppr.find("a:tabLst", NS)
-                if bullet or (tabs is not None and len(tabs)):
+                # An unused tab-stop list is inert formatting, common in saved
+                # reference decks. Actual tabs still need a tab-aware layout.
+                has_tabs = any("\t" in (node.text or "") for node in paragraph.findall(".//a:t", NS))
+                if bullet or (tabs is not None and len(tabs) and has_tabs):
                     raise ValueError("svg_template_text_paragraph_unsupported")
             runs = []
             for run in paragraph:
@@ -640,10 +643,18 @@ class OoxmlFrameContext:
                 runs.append((text, size, asset, width, ascent, descent, color, spacing))
             if not runs:
                 continue
-            if dynamic_key in HEADER_TEXT_KEYS and len(paragraphs) == 1 and len(runs) > 1:
+            if (dynamic_key in HEADER_TEXT_KEYS or header_text) and len(paragraphs) == 1 and len(runs) > 1:
                 # A page's own title or path replaces the source's text as a whole:
                 # it keeps the first run's face, size and colour.
-                runs = runs[:1]
+                if header_text:
+                    # A reviewed slot retains its whole source value for the
+                    # registration preview, until a page supplies its value.
+                    text = "".join(run[0] for run in runs)
+                    _, size, asset, _, _, _, color, spacing = runs[0]
+                    width, ascent, descent = measure_text(asset, text, size)
+                    runs = [(text, size, asset, width + spacing * len(text), ascent, descent, color, spacing)]
+                else:
+                    runs = runs[:1]
             if dynamic_key and (len(paragraphs) != 1 or len(runs) != 1):
                 raise ValueError("svg_template_dynamic_rich_text_unsupported")
             layout = context.paragraph_layout(paragraph)
@@ -739,7 +750,7 @@ class OoxmlFrameContext:
                            width=max(0, bounds.width - left - right - region_offset), height=max(0, available_height))
         return group, tuple(sorted(used)), region, lines[0][1]
 
-    def emit(self, shape, part, *, element_id, dynamic_key=None, bounds=None, text_only=False):
+    def emit(self, shape, part, *, element_id, dynamic_key=None, bounds=None, text_only=False, header_text=False):
         """One fixed shape as an SVG element; ``text_only`` draws only the text of
         a shape whose paint is preserved separately (as an image)."""
         if bounds is None:
@@ -809,7 +820,8 @@ class OoxmlFrameContext:
                         raise ValueError("svg_template_text_shape_paint_unsupported") from error
                     if fill != "none" or stroke != "none":
                         raise ValueError("svg_template_text_shape_paint_unsupported")
-                node, used, text_region, text_align = self.text_svg(shape, part, bounds, dynamic_key)
+                node, used, text_region, text_align = self.text_svg(shape, part, bounds, dynamic_key,
+                                                                  header_text=header_text)
                 bounds = self.grown_bounds or bounds
                 output_kind = "text"
             elif preset in {"rect", "roundRect", "line"} | PATH_PRESETS | LINE_PRESETS or kind == "cxnSp":

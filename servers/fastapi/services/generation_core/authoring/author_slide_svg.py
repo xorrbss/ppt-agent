@@ -864,6 +864,16 @@ def svg_design_text(style_snapshot: dict) -> str:
 
 def svg_prompt_design(style_snapshot: dict) -> dict:
     """Expose frozen design identity while retaining master assets server-side."""
+    private_template_fields = set()
+    free_body_style = False
+    if style_snapshot.get("template_body_style_revision") is not None:
+        from services.svg_templates.generation import snapshot_has_free_body_style
+
+        free_body_style = snapshot_has_free_body_style(style_snapshot)
+        if free_body_style:
+            # Apply before every return, including the revision-seven recipe.
+            # Durable snapshots keep the full material; only its model view changes.
+            private_template_fields = {"svg_template", "design_pack_template", "template_body_renders"}
     # This is the same projection used by the whole-page author and both
     # source wrappers. Recovery pools and live permission witnesses stay
     # server-side at every nesting depth; a selected candidate is supplied
@@ -879,7 +889,7 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
     def public(value):
         if isinstance(value, dict):
             return {key: public(item) for key, item in value.items()
-                    if key not in {"data_url", "dataUrl"} | private_recovery_fields
+                    if key not in {"data_url", "dataUrl"} | private_recovery_fields | private_template_fields
                     and key.replace("_", "").lower() not in {"owner", "ownerid", "owneruuid"}}
         if isinstance(value, (list, tuple)):
             return [public(item) for item in value]
@@ -908,7 +918,26 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         excluded.add("validated_recovery_candidates")
     design = public({k: v for k, v in style_snapshot.items() if k not in excluded})
     if profile is not None:
-        return project_art_direction(design)
+        design = project_art_direction(design)
+        if free_body_style and isinstance(design.get("art_direction"), dict):
+            direction = design["art_direction"]
+            direction["composition_authority"] = (
+                "Model-authored body inside the server-owned template regions. Inherit appearance only;"
+                " choose the layout freely from this page's content. Never reuse source body slots or object arrangements."
+            )
+            direction["guidance_semantics"] = (
+                "Inherit palette, typography, stroke, spacing and component, table, chart and icon treatment"
+                " as visual language only. Template examples supply no factual authority or body layout."
+                " Preserve system headers, symbols, branding and authoritative body boundaries."
+                " Choose positions, sizes, counts, grouping and reading order from the current page's content."
+            )
+            direction["design_priorities"] = (
+                "Compose from the current page's facts, relationships and image groups, using the template's"
+                " visual language with content-led hierarchy, grouping and whitespace. Preserve every required"
+                " fact, number, relationship, image group, page count and readable font floor. Honor content,"
+                " security, native table/chart and export constraints. Never invent template-derived facts,"
+                " reuse source body slots or copy source object arrangements."
+            )
     return design
 
 

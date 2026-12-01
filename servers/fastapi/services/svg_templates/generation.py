@@ -114,6 +114,10 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
     snapshot["common_guidance"] = {}
     snapshot["overrides"] = {}
     if selection["mode"] == "template-redesign":
+        # Frozen at admission: parallel authors, retries and later edits inherit
+        # appearance without inheriting a source page's body arrangement.
+        snapshot["template_body_style_revision"] = TEMPLATE_BODY_STYLE_REVISION
+        snapshot["template_header_binding_revision"] = TEMPLATE_HEADER_BINDING_REVISION
         manifest = template_package(selection)["font_manifest"]
         families = list(dict.fromkeys(asset["family"] for asset in manifest["assets"]))
         if not families:
@@ -123,9 +127,9 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
             observed = (profile.get("fonts", {}).get(role) or {}).get("family")
             snapshot["tokens"][role + "_font"] = observed if observed in families else families[0]
         snapshot["tokens"]["mono_font"] = snapshot["tokens"]["body_font"]
-        snapshot["composition_guidance"] = template_composition_guidance()
+        snapshot["composition_guidance"] = template_composition_guidance(free_body=True)
         from utils.get_env_concurrency import get_svg_template_body_renders_env
-        if get_svg_template_body_renders_env():
+        if get_svg_template_body_renders_env() and not snapshot_has_free_body_style(snapshot):
             # Frozen: every page, retry and remake of this deck follows its admission.
             snapshot["template_body_renders"] = True
         from utils.get_env_concurrency import get_svg_template_content_sizing_env
@@ -163,6 +167,12 @@ TEMPLATE_VOCABULARY_LINE = (
 
 
 TEMPLATE_CONTENT_SIZING_REVISION = "svg-template-content-sizing/v1"
+TEMPLATE_BODY_STYLE_REVISION = "svg-template-body-style/v1"
+TEMPLATE_HEADER_BINDING_REVISION = "svg-template-header-binding/v2"
+
+
+def snapshot_has_free_body_style(snapshot: dict) -> bool:
+    return snapshot.get("template_body_style_revision") == TEMPLATE_BODY_STYLE_REVISION
 
 
 def snapshot_has_content_sizing(snapshot: dict) -> bool:
@@ -178,10 +188,18 @@ def snapshot_has_visual_guidance(snapshot: dict) -> bool:
     return TEMPLATE_VOCABULARY_LINE in (snapshot.get("composition_guidance") or ())
 
 
-def template_composition_guidance() -> list[str]:
+def template_composition_guidance(*, free_body: bool = False) -> list[str]:
     """The composition guidance lines frozen into a template-redesign snapshot."""
     from utils.get_env_concurrency import get_svg_template_visual_guidance_env
 
+    if free_body:
+        return [
+            "The server preserves template fonts, background, header, footer and logos.",
+            "Author only the permitted body region. Inherit palette roles, typography, strokes, spacing and component appearance.",
+            "Compose the body freely for this page's content. Choose its positions, sizes, counts and arrangement without reusing source body slots or object layouts.",
+            "Use tables, charts, icons and other components when this page's information calls for them; preserve readable type and balanced whitespace.",
+            "Reference images and examples describe appearance only. Use only this request's facts, labels, figures and relationships.",
+        ]
     return [
         "The server preserves original fonts, background, header, footer and logos.",
         "Author only the permitted body region. Reuse successful source hierarchy, comparison and image treatment when they fit this content.",
@@ -219,7 +237,7 @@ def source_chapter_ordinal(frame) -> int | None:
     return None
 
 
-def automatic_frame_id(frames, index: int, chapter: dict | None = None) -> str:
+def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, shared_body_frame_id=None) -> str:
     """The frame of a page the request's frame map does not name.
 
     Page 1 takes the cover frame. Any other page takes the body frame that shows
@@ -240,6 +258,10 @@ def automatic_frame_id(frames, index: int, chapter: dict | None = None) -> str:
         if cover is not None:
             return cover["frame_id"]
         chapter = None
+    if shared_body_frame_id is not None:
+        if not any(frame["frame_id"] == shared_body_frame_id and frame["role"] == "body" for frame in frames):
+            raise ValueError("svg_template_shared_body_frame_invalid")
+        return shared_body_frame_id
     bodies = [frame for frame in frames if frame["role"] == "body"] or list(frames)
 
     def level(frame) -> tuple:
@@ -275,7 +297,8 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
     frames = package["frames"]
     selected_id = selection["frame_map"].get(str(index + 1))
     if selected_id is None:
-        selected_id = automatic_frame_id(frames, index, chapter)
+        selected_id = automatic_frame_id(frames, index, chapter,
+                                         shared_body_frame_id=package.get("shared_body_frame_id"))
     if selected_id not in adaptations:
         raise ValueError("svg_template_canvas_preparation_required")
     return SvgTemplateFrameAdaptation.model_validate(unpack_adaptation_fonts(
@@ -357,6 +380,10 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     from services.svg_templates.chapters import chapter_values, header_values
     values.update(chapter_values(frame, chapter, cover=index == 0))
     values.update(header_values(frame, title or "", chapter))
+    from services.svg_templates.header_fields import bind_header_fields
+    values.update(bind_header_fields(
+        frame, content=content, title=title or "", chapter=chapter,
+        explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION))
     # The render here still checks that the bound values can be drawn (fonts and glyphs, and
     # chapter tabs, which fail when too long). An over-wide title or breadcrumb is shrunk and
     # cut by _fit_header_text instead of failing, so it does not reach this check.
@@ -401,13 +428,14 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
     if not selection or selection["mode"] != "template-redesign":
         return rules
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env, get_svg_template_component_style_env
+    free_body_style = snapshot_has_free_body_style(snapshot)
     component_rules = ""
-    if get_svg_template_component_style_env():
+    if free_body_style or get_svg_template_component_style_env():
         from services.svg_templates.component_style import component_style_rules
         component_rules = component_style_rules(template_package(selection).get("component_style"),
-                                                body_floor=body_floor)
+                                                body_floor=body_floor, free_layout=free_body_style)
     composition = get_svg_template_body_exemplars_env()
-    if composition != "off":
+    if not free_body_style and composition != "off":
         from services.svg_templates.body_composition import composition_rules
         component_rules += composition_rules(template_package(selection).get("body_composition"),
                                              body_floor=body_floor, exemplars=composition == "on",
@@ -426,8 +454,18 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         "near the bottom-left corner; never inside the reserved bottom-right footer area.",
         "The server owns all template wordmarks; do not add another wordmark.",
     )
-    rules = rules.replace("do not copy their arrangement or substitute their content.",
-                          "reuse successful source arrangements when appropriate, but never substitute their content.")
+    if free_body_style:
+        component_rules += (
+            "\nTEMPLATE BODY STYLE: template_style_examples describes appearance only: colours,"
+            " typography and table treatments. Use this visual language for components the page's own"
+            " content needs. Choose positions, sizes, counts, grouping and reading order freely from"
+            " that content; never reuse source body slots, object arrangements or factual text."
+            " Size each component to readable content and appropriate padding; do not stretch it to"
+            " match source density or fill the page. Preserve the template header regions.\n"
+        )
+    else:
+        rules = rules.replace("do not copy their arrangement or substitute their content.",
+                              "reuse successful source arrangements when appropriate, but never substitute their content.")
     rules = rules.replace("Choose the title's position and visual weight from this page's message and evidence.",
                           "When template_page.dynamic_fields contains title, do not repeat that page title in the body. Otherwise compose a title inside the body.")
     # The native table/chart rules name their group native-*-SLUG, which composition rejects
@@ -501,7 +539,9 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
     input."""
     if not context:
         return {}
-    facts = {"template_page": context, "template_body_edges": template_body_edges(context)}
+    prompt_context = ({key: value for key, value in context.items() if key != "source_body_evidence"}
+                      if snapshot is not None and snapshot_has_free_body_style(snapshot) else context)
+    facts = {"template_page": prompt_context, "template_body_edges": template_body_edges(context)}
     if snapshot is not None:
         facts["template_text_metrics"] = template_text_metrics(snapshot, context)
     if not source_preserved:
@@ -520,15 +560,18 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     not a digest input. Empty for a cover or section frame, for a source-preserving page and for a
     template registered without body composition."""
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
-    if not context or source_preserved or get_svg_template_body_exemplars_env() != "on":
+    free_body_style = snapshot_has_free_body_style(snapshot)
+    if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
         return {}
     frame = page_frame(snapshot, context["page_index"], context["page_count"])
     if frame.role != "body":
         return {}
-    from services.svg_templates.body_composition import page_exemplars
-    exemplars = page_exemplars(template_package(template_selection(snapshot)).get("body_composition"), content,
-                               floor=float(body_floor or 0))
-    return {"template_exemplars": exemplars} if exemplars else {}
+    from services.svg_templates.body_composition import page_exemplars, page_style_exemplars
+    render = page_style_exemplars if free_body_style else page_exemplars
+    exemplars = render(template_package(template_selection(snapshot)).get("body_composition"), content,
+                       floor=float(body_floor or 0))
+    key = "template_style_examples" if free_body_style else "template_exemplars"
+    return {key: exemplars} if exemplars else {}
 
 
 def template_text_metrics(snapshot: dict, context: dict) -> list[dict]:

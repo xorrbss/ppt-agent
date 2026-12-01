@@ -301,7 +301,8 @@ async def test_remeasure_source_handler_creates_no_provider_scope(monkeypatch, m
 
 
 @async_test
-async def test_remeasure_rejected_candidate_evidence_is_failed_and_unpublishable(monkeypatch):
+@pytest.mark.parametrize("failure_kind", ("typed", "known_generic", "private_generic"))
+async def test_remeasure_rejected_candidate_evidence_is_failed_and_unpublishable(monkeypatch, caplog, failure_kind):
     from services import page_remake_core as service
     task=SimpleNamespace(id="candidate-task",status="pending",data=None)
     session=SimpleNamespace(get=AsyncMock(return_value=task),rollback=AsyncMock())
@@ -310,14 +311,42 @@ async def test_remeasure_rejected_candidate_evidence_is_failed_and_unpublishable
         "svg_quality":{"passed":False},"provider_receipt":{"requested_model":"fixture"}}
     failed=service.AuthoredPageRemakeError("svg_source_classification_missing",stage="source_quality",
         preview_evidence=evidence)
-    monkeypatch.setattr(service,"run_authored_page_remake_preview",AsyncMock(side_effect=failed))
+    private_message="private-input@example.invalid /private/source.pptx arbitrary provider response"
+    async def run_preview(*_args):
+        if failure_kind == "typed":
+            raise failed
+        if failure_kind == "known_generic":
+            from services.svg_page_remake import _template_context
+            _template_context(SimpleNamespace(theme={"svg":{"styleSnapshot":{
+                "svg_template":{"mode":"template-redesign"}}}}),
+                [SimpleNamespace(content={"source":None})],0)
+        raise ValueError(private_message)
+    monkeypatch.setattr(service,"run_authored_page_remake_preview",run_preview)
     saved=AsyncMock()
     monkeypatch.setattr(service,"_set_task",saved)
     await service._run_preview_background(uuid.uuid4(),0,AuthoredPageRemakePreviewRequest(),task.id)
     result=saved.await_args.kwargs
     assert result["status"]=="error" and result["data"]["phase"]=="failed"
-    assert result["data"]["candidate_svg"]==evidence["candidate_svg"]
-    assert result["error"]=={"detail":"svg_source_classification_missing","stage":"source_quality","retryable":False}
+    session.rollback.assert_awaited_once_with()
+    if failure_kind == "typed":
+        assert result["data"]["candidate_svg"]==evidence["candidate_svg"]
+        assert result["error"]=={"detail":"svg_source_classification_missing","stage":"source_quality","retryable":False}
+    else:
+        assert set(result["data"])=={"kind","phase","presentation_id","slide_index"}
+        assert result["error"]["detail"]=="authored_page_remake_failed"
+        assert result["error"]["stage"]=="unknown" and result["error"]["retryable"] is True
+        diagnostic=result["error"]["diagnostics"]
+        assert diagnostic["exception_class"]=="ValueError"
+        if failure_kind == "known_generic":
+            assert diagnostic["stage"]=="template_context"
+            assert diagnostic["reason_code"]=="svg_template_page_context_missing"
+            assert diagnostic["location"]["module"]=="services.svg_page_remake"
+            assert diagnostic["location"]["function"]=="_template_context"
+            assert isinstance(diagnostic["location"]["line"],int)
+        else:
+            assert diagnostic["stage"]=="unknown" and diagnostic["location"]=={}
+            assert diagnostic["reason_code"]=="svg_page_remake_unknown_failed"
+        assert private_message not in str(result) and private_message not in caplog.text
 
 
 @async_test

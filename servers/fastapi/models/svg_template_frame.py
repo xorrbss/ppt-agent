@@ -100,10 +100,43 @@ class SvgTemplateRasterPreservation(FrameModel):
 
 
 #: Dynamic text that replaces a page's own header text (title, path) as a whole.
-HEADER_TEXT_KEYS = frozenset({"title", "breadcrumb", "breadcrumb_number"})
+HEADER_TEXT_KEYS = frozenset({"title", "breadcrumb", "breadcrumb_number", "requirement_id"})
 #: Header slots a page may leave empty (the element is then not drawn).
 #: The cover belongs to no chapter, so its chapter tab may be empty too.
-OPTIONAL_HEADER_KEYS = frozenset({"breadcrumb", "breadcrumb_number", "chapter_number", "chapter_title"})
+OPTIONAL_HEADER_KEYS = frozenset({"breadcrumb", "breadcrumb_number", "chapter_number", "chapter_title", "requirement_id"})
+
+
+class SvgTemplateHeaderField(FrameModel):
+    """Reviewed source text slot; punctuation and labels belong to the template."""
+    key: Literal["fixed", "title", "page_number", "section_number", "chapter_number", "chapter_title",
+                 "breadcrumb", "breadcrumb_number", "requirement_id"]
+    text_template: str | None = Field(default=None, max_length=500)
+    hide_when_missing: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize_missing_policy(self, handler):
+        value = handler(self)
+        if not self.hide_when_missing:
+            value.pop("hide_when_missing", None)
+        return value
+
+    @model_validator(mode="after")
+    def validate_template(self):
+        from string import Formatter
+        allowed = HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}
+        if self.text_template is not None:
+            if self.key == "fixed" or "\n" in self.text_template or not self.text_template.strip():
+                raise ValueError("svg_template_header_format_invalid")
+            try:
+                parts = list(Formatter().parse(self.text_template))
+            except ValueError as error:
+                raise ValueError("svg_template_header_format_invalid") from error
+            if not any(field is not None for _, field, _, _ in parts) or any(
+                field is not None and (field not in allowed or spec or conversion)
+                for _, field, spec, conversion in parts
+            ):
+                raise ValueError("svg_template_header_format_invalid")
+        return self
 
 
 class SvgTemplateFrameElement(FrameModel):
@@ -119,7 +152,8 @@ class SvgTemplateFrameElement(FrameModel):
     anchor_y: Literal["top", "bottom", "center"] = "top"
     size_policy: Literal["physical-fixed", "aspect-locked", "span-between-anchors"] = "physical-fixed"
     dynamic_key: Literal["title", "page_number", "section_number", "chapter_number", "chapter_title",
-                         "breadcrumb", "breadcrumb_number"] | None = None
+                          "breadcrumb", "breadcrumb_number", "requirement_id"] | None = None
+    header_field: SvgTemplateHeaderField | None = None
     font_asset_ids: tuple[str, ...] = ()
     text_region: FrameRect | None = None
     text_align: Literal["l", "ctr", "r"] = "l"
@@ -134,6 +168,8 @@ class SvgTemplateFrameElement(FrameModel):
             value.pop("native_fixed_text", None)
         if self.raster_preservation is None:
             value.pop("raster_preservation", None)
+        if self.header_field is None:
+            value.pop("header_field", None)
         return value
 
 
@@ -376,6 +412,7 @@ class SvgTemplatePackage(FrameModel):
     source_canvas: DocumentCanvasMetadata
     frames: tuple[SvgTemplateFrame, ...]
     body_evidence: tuple[SvgTemplateBodyEvidence, ...]
+    shared_body_frame_id: str | None = None
     assets: tuple[SvgTemplateAsset, ...] = ()
     font_manifest: SvgTemplateFontManifest
     issues: tuple[FrameIssue, ...] = ()
@@ -388,6 +425,10 @@ class SvgTemplatePackage(FrameModel):
 
     @model_validator(mode="after")
     def validate_native_version(self):
+        if self.shared_body_frame_id is not None and not any(
+            frame.frame_id == self.shared_body_frame_id and frame.role == "body" for frame in self.frames
+        ):
+            raise ValueError("svg_template_shared_body_frame_invalid")
         version = self.schema_version.rsplit("/v", 1)[1]
         if self.compiler_version != "ooxml-frame/" + version or any(
             frame.schema_version != "svg-template-frame/v" + version for frame in self.frames
@@ -415,6 +456,8 @@ class SvgTemplatePackage(FrameModel):
             value.pop("component_style", None)
         if self.body_composition is None:
             value.pop("body_composition", None)
+        if self.shared_body_frame_id is None:
+            value.pop("shared_body_frame_id", None)
         if "frames" in value and "font_manifest" in value:
             return pack_package_fonts(value)
         return value

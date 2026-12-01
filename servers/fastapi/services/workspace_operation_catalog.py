@@ -109,8 +109,8 @@ OPERATION_SPECS = (
         "embedded",
         recovery="automatic",
     ),
-    _spec("presentation.edit", "workspace_chat_operation_handler.PresentationChatOperationHandler", "embedded"),
-    _spec("slide.edit", "workspace_chat_operation_handler.PresentationChatOperationHandler", "embedded"),
+    _spec("presentation.edit", "workspace_chat_operation_handler.PresentationChatOperationHandler", "generation"),
+    _spec("slide.edit", "workspace_chat_operation_handler.PresentationChatOperationHandler", "generation"),
     _spec("slide.delete", "workspace_chat_operation_handler.PresentationChatOperationHandler", "embedded"),
     _spec(
         "version.restore",

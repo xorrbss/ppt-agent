@@ -699,6 +699,16 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
             source_preservation=source_preservation, native_objects=native_objects,
             source_manifest=source_manifest, source_manifest_encoding=source_manifest_encoding,
             font_manifest=font_manifest, system_furniture=system_furniture)
+        if "fontManifest" in payload:
+            from services.svg_export_font_manifest import encode_font_manifest
+            manifest = payload.pop("fontManifest")
+            font_ref = await service.persist_bytes(
+                session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="checkpoint",
+                payload=encode_font_manifest(manifest), media_type="application/json",
+                created_by_operation_id=claim.operation_id, retention_class="ephemeral")
+            asset_refs.append(font_ref)
+            payload["fontManifestRef"] = {
+                "artifactRef": _worker_ref(font_ref).to_wire(), "manifestDigest": manifest["digest"]}
         bundle = await service.persist_bytes(
             session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="export-bundle",
             payload=json.dumps(payload).encode(), media_type="application/vnd.presenton.export-bundle+json",

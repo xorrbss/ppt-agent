@@ -292,6 +292,43 @@ def _font_face_xml(font_face: str | None) -> str:
     return f'<a:latin typeface="{latin_font}"/><a:ea typeface="{ea_font}"/>'
 
 
+def _resolve_declared_chart_fonts(xml: bytes) -> bytes:
+    """Resolve chart defaults against their cached text, never an empty run."""
+    from lxml import etree
+    from ..conversion_context import current_conversion_context
+    from ..drawingml.utils import resolve_text_run_fonts
+
+    coverage = current_conversion_context().declared_font_coverage
+    if not coverage:
+        return xml
+    drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    chart = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    root = etree.fromstring(xml)
+    text = "".join(node.text or "" for node in root.iter()
+                   if node.tag in {f"{{{chart}}}v", f"{{{drawing}}}t"})
+    required = {ord(char) for char in text if not char.isspace()}
+    if not required:
+        return xml
+    changed = False
+    properties = {f"{{{drawing}}}{name}" for name in ("rPr", "defRPr", "endParaRPr")}
+    for props in root.iter():
+        if props.tag not in properties:
+            continue
+        latin, ea = props.find(f"{{{drawing}}}latin"), props.find(f"{{{drawing}}}ea")
+        if latin is None or ea is None:
+            continue
+        family = latin.get("typeface", "")
+        admitted = coverage.get(family.casefold())
+        if admitted is None or not required <= admitted:
+            continue
+        fonts = resolve_text_run_fonts(text, {"latin": family, "ea": ea.get("typeface", "")})
+        if ea.get("typeface") != fonts["ea"]:
+            ea.set("typeface", fonts["ea"])
+            changed = True
+    return (etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
+            if changed else xml)
+
+
 def _chart_tx_pr_xml(
     font_size: int,
     color: str | None = None,

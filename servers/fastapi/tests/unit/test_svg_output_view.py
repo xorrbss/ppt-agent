@@ -164,6 +164,74 @@ def test_design_text_never_carries_the_pin():
     assert svg_prompt_design(legacy_pinned) == svg_prompt_design(legacy)
 
 
+@pytest.mark.parametrize("profile_version", [7, 9])
+def test_free_body_design_hides_template_material_in_every_profile(profile_version):
+    from services.generation_core.authoring.author_slide_svg import svg_prompt_design
+    from services.svg_templates.generation import TEMPLATE_BODY_STYLE_REVISION
+    from utils.hashing import canonical_json_digest
+
+    material = {"source_body_bounds": [{"x": 123, "y": 456, "w": 789, "h": 321}],
+                "source_wording": "SOURCE-TEMPLATE-FACTS"}
+    snapshot = {
+        "contract_version": "svg-static/v2",
+        "authoring_profile": {"id": "art-direction-v1", "version": profile_version},
+        "tokens": {"primary": "#123456", "body_font": "Pretendard"},
+        "svg_template": deepcopy(material), "design_pack_template": deepcopy(material),
+        "template_body_renders": True,
+        "identity_data": {"label": "retained identity", "svg_template": deepcopy(material)},
+    }
+    snapshot["digest"] = canonical_json_digest({k: v for k, v in snapshot.items() if k != "digest"}, allow_nan=True)
+    legacy = svg_prompt_design(snapshot)
+    pinned = {**deepcopy(snapshot), "template_body_style_revision": TEMPLATE_BODY_STYLE_REVISION}
+    pinned["digest"] = canonical_json_digest({k: v for k, v in pinned.items() if k != "digest"}, allow_nan=True)
+    original = deepcopy(pinned)
+    design = svg_prompt_design(pinned)
+    rendered = json.dumps(design)
+    assert not re.search(r'"(?:svg_template|design_pack_template|template_body_renders)"\s*:', rendered)
+    assert "SOURCE-TEMPLATE-FACTS" not in rendered
+    assert design["tokens"] == snapshot["tokens"]
+    assert design["identity_data"] == {"label": "retained identity"}
+    assert pinned == original
+    assert legacy["identity_data"]["svg_template"] == material
+    if profile_version == 7:
+        assert legacy["svg_template"] == material and legacy["design_pack_template"] == material
+
+
+@pytest.mark.parametrize("profile_version", [9, 10])
+@pytest.mark.parametrize("quality_policy", [None, {"id": "svg-quality-first", "version": 2}])
+def test_free_body_design_uses_appearance_only_semantics(profile_version, quality_policy):
+    from services.generation_core.authoring.author_slide_svg import svg_prompt_design
+    from services.svg_templates.generation import TEMPLATE_BODY_STYLE_REVISION
+    from utils.hashing import canonical_json_digest
+
+    snapshot = {
+        "authoring_profile": {"id": "art-direction-v1", "version": profile_version},
+        "tokens": {"primary": "#123456", "body_font": "Pretendard"},
+        "composition_guidance": ["Preserve fixed header symbols and freely compose the body."],
+        "quality_recovery_policy": quality_policy,
+        "svg_template": {"mode": "template-redesign"},
+    }
+    snapshot["digest"] = canonical_json_digest({k: v for k, v in snapshot.items() if k != "digest"}, allow_nan=True)
+    legacy = svg_prompt_design(snapshot)
+    pinned = {**deepcopy(snapshot), "template_body_style_revision": TEMPLATE_BODY_STYLE_REVISION}
+    pinned["digest"] = canonical_json_digest({k: v for k, v in pinned.items() if k != "digest"}, allow_nan=True)
+    original = deepcopy(pinned)
+    design = svg_prompt_design(pinned)
+    direction = design["art_direction"]
+    assert "Inherit appearance only" in direction["composition_authority"]
+    assert "Template examples supply no factual authority or body layout" in direction["guidance_semantics"]
+    assert "layout-system" not in json.dumps(direction) and "archetype advice" not in json.dumps(direction)
+    assert "reference geometry is optional" not in json.dumps(direction)
+    for constraint in ("fact", "number", "relationship", "image group", "page count", "font floor",
+                       "security", "native table/chart", "export"):
+        assert constraint in direction["design_priorities"]
+    assert design["tokens"] == snapshot["tokens"]
+    assert design["quality_recovery_policy"] == quality_policy
+    assert direction["reference_guidance"]["composition_guidance"] == snapshot["composition_guidance"]
+    assert pinned == original
+    assert "reference geometry is optional" in legacy["art_direction"]["composition_authority"]
+
+
 # --- inbound --------------------------------------------------------------------------------------
 
 def test_no_view_parses_as_written_except_container_font_attributes():

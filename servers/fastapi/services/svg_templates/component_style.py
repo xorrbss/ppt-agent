@@ -520,7 +520,8 @@ def _ladder_roles(levels: list[dict], floor: float) -> list[tuple[str, dict]]:
     return roles
 
 
-def component_style_rules(style: dict | None, *, body_floor: float | None = None) -> str:
+def component_style_rules(style: dict | None, *, body_floor: float | None = None,
+                          free_layout: bool = False) -> str:
     """The author-rule paragraph for a stored component style; empty when there is none.
 
     Text the source sets below ``body_floor`` (the page's body text minimum, CSS px) is given
@@ -547,10 +548,11 @@ def component_style_rules(style: dict | None, *, body_floor: float | None = None
         text, factor = _raised(item.get("text"), floor)
         item = {**item, **{key: _round(item[key] * factor, 1) for key in ("width_px", "height_px") if item.get(key)}}
         words = f"; text {_text(text)}" if text else ""
-        geometry = (_STEP_SHAPES[item["shape"]] if item["kind"] == "step" and item["shape"] in _STEP_SHAPES
+        geometry = (_STEP_SHAPES[item["shape"]] if not free_layout and item["kind"] == "step" and item["shape"] in _STEP_SHAPES
                     else _geometry(item))
+        dimensions = "" if free_layout else _size(item)
         lines.append((item["kind"], f"- {_LABELS[item['kind']]}: {geometry}, "
-                                    f"{_paint(item['fill'], item['stroke'], item['stroke_width_px'])}{_size(item)}{words}."))
+                                    f"{_paint(item['fill'], item['stroke'], item['stroke_width_px'])}{dimensions}{words}."))
     for table in style["tables"][:1]:
         # A source cell without fill is still drawn filled: a native table needs an opaque fill
         # under every cell, and "without fill" over a frame's raster backplate was rejected

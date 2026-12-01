@@ -111,6 +111,75 @@ def _furniture_receipt(shape: str) -> dict:
     return receipt
 
 
+@pytest.mark.parametrize("damage", [
+    None, "inline", "owner", "tenant", "operation", "kind", "media", "retention",
+    "oversize", "size", "hash", "digest", "semantic", "missing",
+])
+def test_svg_font_manifest_reference_transport(tmp_path, damage):
+    from services.svg_export_font_manifest import (
+        MAX_FONT_MANIFEST_BYTES, encode_font_manifest, load_font_manifest,
+    )
+    from services.svg_templates.frame_fonts import build_font_manifest
+
+    owner, operation = uuid.uuid4(), uuid.uuid4()
+    manifest = build_font_manifest(()).model_dump(mode="json")
+    encoded = encode_font_manifest(manifest)
+    font_ref = _artifact_reference(owner_id=owner, operation_id=operation, tenant_id="fonts",
+        kind="checkpoint", media_type="application/json", payload=encoded)
+    slide = _artifact_reference(owner_id=owner, operation_id=operation, tenant_id="fonts",
+        kind="slide-svg", media_type="image/svg+xml", payload=b"<svg/>")
+    binding = {"artifactRef": font_ref.to_wire(), "manifestDigest": manifest["digest"]}
+    bundle = {"schemaVersion": "public-svg-export-bundle/v1",
+              "slides": [{"artifactRef": slide.to_wire()}], "fontManifestRef": binding}
+    wire = binding["artifactRef"]
+    mutations = {"owner": ("ownerId", str(uuid.uuid4())), "tenant": ("tenantId", "other"),
+                 "operation": ("createdByOperationId", str(uuid.uuid4())),
+                 "kind": ("kind", "source-manifest"), "media": ("mediaType", "text/plain"),
+                 "retention": ("retentionClass", "published"),
+                 "oversize": ("sizeBytes", MAX_FONT_MANIFEST_BYTES + 1),
+                 "size": ("sizeBytes", len(encoded) + 1), "hash": ("sha256", "a" * 64)}
+    if damage in mutations:
+        key, invalid = mutations[damage]
+        wire[key] = invalid
+    elif damage == "inline":
+        bundle["fontManifest"] = manifest
+    elif damage == "digest":
+        binding["manifestDigest"] = "sha256:" + "a" * 64
+    elif damage == "semantic":
+        encoded = json.dumps({**manifest, "required_families": ["missing"]}).encode()
+        wire.update(sizeBytes=len(encoded), sha256=hashlib.sha256(encoded).hexdigest())
+    payload = json.dumps(bundle).encode()
+    ref = _artifact_reference(owner_id=owner, operation_id=operation, tenant_id="fonts",
+        kind="export-bundle", media_type="application/json", payload=payload)
+    path = tmp_path / "bundle.json"
+    path.write_bytes(payload)
+    job = IsolatedWorkerJob(role="export", operation_id=operation, attempt_token="font-reference",
+        fencing_token=1, input_digest=ref.sha256, input_artifact=ref, capability="test.capability",
+        deadline_epoch_seconds=int(time.time()) + 30)
+    rejected_at_staging = {"inline", "owner", "tenant", "operation", "kind", "media", "retention", "oversize"}
+    if damage in rejected_at_staging:
+        with pytest.raises(TrustedWorkerWireError, match="trusted_worker_font_manifest_invalid"):
+            _input_bundle_references(job, path)
+        return
+    references = _input_bundle_references(job, path)
+    assert len(references) == 2 and references[1].artifact_id == font_ref.artifact_id
+
+    def read(reference):
+        assert reference.artifact_id == font_ref.artifact_id
+        if damage == "missing":
+            raise FileNotFoundError("missing staged font manifest")
+        return encoded
+
+    store = SimpleNamespace(read=read)
+    if damage:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            load_font_manifest(bundle, job, store)
+    else:
+        assert load_font_manifest(bundle, job, store) == manifest
+        assert load_font_manifest({"fontManifest": manifest}, job, store) == manifest
+        assert load_font_manifest({}, job, store) is None
+
+
 def test_furniture_metadata_accepts_producer_shapes_and_rejects_malformed() -> None:
     from services.trusted_executor.wire_bundle_references import _furniture_metadata_valid as valid
 

@@ -256,3 +256,33 @@ def test_a_source_table_cell_without_fill_is_asked_for_filled():
     assert "without fill" not in line and "every cell its own opaque filled rect" in line
     assert "body cells fill the body background colour (template_page.body_background.mean_color)" in line
     assert "first column fill #E0ECF8" in line and "cell text 14.5px" in line
+
+
+def test_free_component_style_keeps_appearance_without_source_dimensions_or_step_layout():
+    style = _stored()
+    legacy = component_style_rules(style, body_floor=14)
+    free = component_style_rules(style, body_floor=14, free_layout=True)
+    assert "px high" in legacy and "px high" not in free
+    assert "side by side" not in free and "small gap" not in free
+    assert "#0055CC" in free and "chevron" in free and "layout stays free" in free
+
+
+def test_new_admission_freezes_body_and_header_binding_policy(monkeypatch):
+    from types import SimpleNamespace
+    from utils.hashing import canonical_json_digest
+    monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", "on")
+    monkeypatch.setenv("SVG_TEMPLATE_PICTURES", "off")
+    monkeypatch.setenv("SVG_TEMPLATE_CONTENT_SIZING", "off")
+    package = {"font_manifest": {"assets": [{"family": "Test Font"}]}}
+    monkeypatch.setattr(generation, "template_package", lambda value: package)
+    selection = {"mode": "template-redesign", "template_pin": {"templateId": "test", "revision": 1,
+                 "digest": "sha256:" + "0" * 64}, "style_projection": {}}
+    request = SimpleNamespace(svg_template_pin=selection["template_pin"], _svg_template_selection=selection)
+    snapshot = {"tokens": {}, "provenance": {}}
+    generation.apply_template_snapshot(snapshot, request)
+    assert snapshot["template_body_style_revision"] == generation.TEMPLATE_BODY_STYLE_REVISION
+    assert snapshot["template_header_binding_revision"] == generation.TEMPLATE_HEADER_BINDING_REVISION
+    assert "template_body_renders" not in snapshot
+    assert "without reusing source body slots" in " ".join(snapshot["composition_guidance"])
+    assert snapshot["digest"] == canonical_json_digest(
+        {key: value for key, value in snapshot.items() if key != "digest"}, allow_nan=True)

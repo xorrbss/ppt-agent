@@ -166,6 +166,8 @@ class NativeFixedTextExport:
         self.pages, self.used, self.emitted = [], set(), {}
         self.canvas, self.manifest = canvas, manifest
         resolve_font_manifest(manifest)
+        from services.svg_pptx_font_embedding import manifest_office_font_bindings
+        self.office_font_bindings = manifest_office_font_bindings(manifest)
         for source, receipt in zip(sources, receipts, strict=True):
             binding = (receipt or {}).get("generated_template_frame", {})
             mapping = binding.get("native_fixed_text", {})
@@ -224,5 +226,7 @@ class NativeFixedTextExport:
                              {key: int(value) for key, value in child_ext.items()}
                              and all(int(value) > 0 for value in ext.values()))
                 _record, sp, body, _bounds = validated_parts(self.pages[page][identity], self.canvas, self.manifest)
+                from services.svg_pptx_font_embedding import project_office_font_identity
+                project_office_font_identity(body, self.office_font_bindings)
                 _require(_structure(matches[0].find("p:spPr", NS)) == _structure(sp)
                          and _structure(matches[0].find("p:txBody", NS)) == _structure(body))

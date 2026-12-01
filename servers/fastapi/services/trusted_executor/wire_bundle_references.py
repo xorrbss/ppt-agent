@@ -93,6 +93,13 @@ def _input_bundle_references(job: IsolatedWorkerJob, path: Path) -> tuple[Artifa
     result = _staged_bundle_slides(job, value["slides"], kind="slide-svg", media_type="image/svg+xml")
     if not 1 <= len(result) <= 100:
         raise TrustedWorkerWireError("trusted_worker_bundle_slide_count_invalid")
+    from services.svg_export_font_manifest import font_manifest_reference
+    try:
+        font_ref = font_manifest_reference(value, job)
+    except ValueError as error:
+        raise TrustedWorkerWireError("trusted_worker_font_manifest_invalid") from error
+    if font_ref is not None:
+        result = (*result, font_ref)
     if value.get("schemaVersion") in {
         "public-svg-export-bundle/v2",
         "public-svg-export-bundle/v3",

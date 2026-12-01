@@ -33,6 +33,97 @@ ET.register_namespace("p", NS_P)
 ET.register_namespace("r", NS_R)
 
 
+def manifest_office_font_bindings(font_manifest):
+    """Bind declared family/weight pairs to the verified face's Office family."""
+    from io import BytesIO
+    from fontTools.ttLib import TTFont
+    from services.svg_templates.frame_fonts import resolve_font_manifest
+
+    bindings = {}
+    for asset, payload in resolve_font_manifest(font_manifest):
+        if asset.collection_index != 0 or asset.weight not in _WEIGHT_SLOT:
+            raise ValueError("svg_template_export_font_face_unsupported")
+        with TTFont(BytesIO(payload), fontNumber=asset.collection_index) as font:
+            names = [record for record in font["name"].names if record.nameID == 1
+                     and ((record.platformID == 3 and record.langID & 0x3ff == 9)
+                          or (record.platformID == 1 and record.langID == 0))]
+            names.sort(key=lambda record: (record.platformID != 3, record.langID != 0x409,
+                                           record.platEncID != 1))
+            physical = names[0].toUnicode() if names else ""
+        if not physical or "\0" in physical:
+            raise ValueError("svg_template_export_font_legacy_name_unavailable")
+        for family in (asset.family, *asset.family_aliases, physical):
+            key = (family.casefold(), asset.weight)
+            value = (physical, asset.digest)
+            if key in bindings and bindings[key] != value:
+                raise ValueError("svg_template_font_face_conflict")
+            bindings[key] = value
+    return bindings
+
+
+def project_office_font_identity(root, bindings):
+    """Change only bound DrawingML typefaces; keep text and all style bits."""
+    drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    parents = {child: parent for parent in root.iter() for child in parent}
+    properties = {f"{{{drawing}}}{name}" for name in ("rPr", "defRPr", "endParaRPr")}
+    count = 0
+    for props in root.iter():
+        if props.tag not in properties:
+            continue
+        bold = props.get("b")
+        if bold is None:
+            parent = parents.get(props)
+            while parent is not None and parent.tag != f"{{{drawing}}}p":
+                parent = parents.get(parent)
+            default = None if parent is None else parent.find(f"{{{drawing}}}pPr/{{{drawing}}}defRPr")
+            bold = None if default is None else default.get("b")
+        weight = 700 if bold in {"1", "true"} else 400
+        for script in ("latin", "ea", "cs"):
+            face = props.find(f"{{{drawing}}}{script}")
+            if face is None:
+                continue
+            family = face.get("typeface", "")
+            bound = bindings.get((family.casefold(), weight))
+            if bound is not None and family != bound[0]:
+                face.set("typeface", bound[0])
+                count += 1
+    return count
+
+
+def _project_manifest_font_parts(entries, font_manifest):
+    from lxml import etree
+    from models.svg_template_frame import SvgTemplateFontManifest
+
+    bindings = manifest_office_font_bindings(font_manifest)
+    changed = 0
+    for name, payload in list(entries.items()):
+        if not _SLIDE_TEXT_PART.fullmatch(name):
+            continue
+        root = etree.fromstring(payload)
+        count = project_office_font_identity(root, bindings)
+        if count:
+            entries[name] = etree.tostring(root, encoding="utf-8", xml_declaration=True)
+            changed += count
+    manifest = SvgTemplateFontManifest.model_validate(font_manifest)
+    return {"schemaVersion": "svg-template-office-font-identity/v1",
+            "fontManifestDigest": manifest.digest, "rewrittenTypefaceCount": changed,
+            "bindings": [{"declaredFamily": family, "weight": weight,
+                          "officeFamily": physical, "sourceFontDigest": digest}
+                         for (family, weight), (physical, digest) in sorted(bindings.items())]}
+
+
+def bind_manifest_office_fonts(target, font_manifest):
+    """Apply the same verified face selection when embedding is disabled."""
+    with zipfile.ZipFile(target) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    readback = _project_manifest_font_parts(entries, font_manifest)
+    if readback["rewrittenTypefaceCount"]:
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, payload in entries.items():
+                archive.writestr(name, payload)
+    return readback
+
+
 def _next_relationship_id(rels_root: ET.Element) -> int:
     existing = []
     for element in rels_root.findall(f"{{{NS_RELS}}}Relationship"):
@@ -195,6 +286,16 @@ def export_font_faces(target: Path, font_usage=None, *, font_manifest=None, subs
     """
 
     faces = trusted_export_font_faces(font_usage, font_manifest=font_manifest)
+    if font_manifest is not None:
+        bindings = manifest_office_font_bindings(font_manifest)
+        physical_faces = {}
+        for family, slot, digest, payload in faces:
+            physical = bindings[family.casefold(), 700 if slot == "bold" else 400][0]
+            key = (physical, slot)
+            if key in physical_faces and physical_faces[key][2] != digest:
+                raise ValueError("svg_template_font_face_conflict")
+            physical_faces[key] = (physical, slot, digest, payload)
+        faces = tuple(physical_faces.values())
     if not subset:
         return faces
     from services.svg_pptx_font_subset import subset_faces, subset_text
@@ -204,6 +305,7 @@ def export_font_faces(target: Path, font_usage=None, *, font_manifest=None, subs
 
 def embed_trusted_fonts(
     target: Path, *, font_usage=None, font_manifest=None, subset: bool = True,
+    font_identity_readback=None,
 ) -> tuple[str, ...]:
     """Embed the trusted faces into the pptx at ``target``, in place.
 
@@ -253,6 +355,10 @@ def embed_trusted_fonts(
     # (``<ct:Types>``), which ElementTree otherwise emits for these namespaces.
     entries[rels_path] = _serialize_package_part(rels_root, NS_RELS)
     entries["[Content_Types].xml"] = _serialize_package_part(content_types_root, NS_CT)
+    if font_manifest is not None:
+        identity = _project_manifest_font_parts(entries, font_manifest)
+        if font_identity_readback is not None:
+            font_identity_readback.update(identity)
 
     target.unlink()
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:

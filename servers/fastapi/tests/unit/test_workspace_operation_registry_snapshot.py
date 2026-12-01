@@ -17,8 +17,8 @@ EXPECTED_ROUTE_MAP = {
     "export.pdf": ("export", "WorkspaceExportOperationHandler"),
     "svg.chart.verify": ("export", "SvgChartPaintVerificationOperationHandler"),
     "presentation.delete": ("embedded", "PresentationDeletionOperationHandler"),
-    "presentation.edit": ("embedded", "PresentationChatOperationHandler"),
-    "slide.edit": ("embedded", "PresentationChatOperationHandler"),
+    "presentation.edit": ("generation", "PresentationChatOperationHandler"),
+    "slide.edit": ("generation", "PresentationChatOperationHandler"),
     "slide.delete": ("embedded", "PresentationChatOperationHandler"),
     "version.restore": ("embedded", "VersionRestoreOperationHandler"),
 }

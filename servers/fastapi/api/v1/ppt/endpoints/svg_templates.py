@@ -19,7 +19,7 @@ from services.svg_templates.catalog import (capability, list_templates, get_temp
                                            template_card, resolve_template_selection)
 from services.svg_templates.registration import register_template, draft_detail, publish_template, new_operation, revise_draft
 from services.svg_templates.availability import user_templates_enabled, require_new_template_admission
-from models.svg_template_frame import FrameRect
+from models.svg_template_frame import FrameRect, SvgTemplateHeaderField
 from services.workspace_service import WorkspaceServiceError
 
 SVG_TEMPLATES_ROUTER = APIRouter(prefix="/svg-templates/v1", tags=["SVG Templates"])
@@ -99,6 +99,8 @@ class FrameReview(Wire):
     fixed_shape_ids: list[str] = Field(alias="fixedShapeIds", max_length=500)
     body_region: FrameRect = Field(alias="bodyRegion")
     role: Literal["cover", "section", "body"] = "body"
+    header_fields: dict[str, SvgTemplateHeaderField] = Field(default_factory=dict, alias="headerFields", max_length=100)
+    shared_body_header: bool = Field(default=False, alias="sharedBodyHeader", strict=True)
 
 
 class DraftRevisionRequest(Wire):

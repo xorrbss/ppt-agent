@@ -138,7 +138,7 @@ def _anchor(table: Mapping[str, tuple[str, str | None]]) -> Mapping[str, AnchorF
 
 #: ``workers/public_svg_pptx_convert.converter_digest()``: the vendored slide-master
 #: converter (manifest-verified on every call) plus the ten export adapter files.
-CONVERTER_EXECUTION_REVISION = "svg-pptx-converter/1"
+CONVERTER_EXECUTION_REVISION = "svg-pptx-converter/4"
 CONVERTER_LEDGER = VerifierRevisionLedger(
     name="svg-pptx-converter",
     current=CONVERTER_EXECUTION_REVISION,
@@ -205,6 +205,14 @@ CONVERTER_LEDGER = VerifierRevisionLedger(
         # v1/v2/v3 server chart and every stored deck -- project byte-identically (pinned by
         # tests/unit/test_svg_server_chart_native_style.py). No stored deck carries a v4 chart.
         "42f4194893fe360b9271a2838da8ae799f4f6965ed83ab0b0fd3ae8d79e7325c": "svg-pptx-converter/1",
+        # Verified manifest glyph coverage now preserves declared East Asian
+        # faces for native runs; earlier revision identities remain retired.
+        "17a608b13c9abcb0161db2ff06214ffce498078bb972d0595ab89708515a8a44": "svg-pptx-converter/2",
+        # Verified font nameID1 binds actual Office faces without changing font
+        # bytes, style bits or source authority; bounded manifest transport is covered.
+        "f0d2e1599f8dccf4e2f4ecd384439e347603b805e072087e480ebc962cb50175": "svg-pptx-converter/3",
+        # Verified chart cache glyph coverage keeps native East Asian labels in their declared face.
+        "aa8f0389607be0f92e451b8fa054a7192f2c5411a22357ea05b0bf8efb999085": "svg-pptx-converter/4",
     }),
 )
 

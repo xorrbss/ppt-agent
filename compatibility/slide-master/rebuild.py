@@ -30,6 +30,10 @@ PATCHES = (
      "xfrm-bounds.1: axis-aligned xfrm shapes trace the exact off+ext frame their xfrm declares"),
     (HERE / "patches/svg-donut-hole-1.patch", "svg-donut-hole.1",
      "svg-donut-hole.1: optional V5-mapped doughnut hole_size; absent values retain the legacy 75 percent default"),
+    (HERE / "patches/declared-font-coverage-1.patch", "declared-font-coverage.1",
+     "declared-font-coverage.1: invocation-local verified font glyph coverage preserves declared East Asian typefaces"),
+    (HERE / "patches/declared-chart-font-coverage-1.patch", "declared-chart-font-coverage.1",
+     'declared-chart-font-coverage.1: chart cached labels use invocation-local verified glyph coverage for East Asian typefaces'),
 )
 
 

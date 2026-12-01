@@ -1,4 +1,4 @@
-"""Fail-closed runtime policy for frozen non-authored presentations."""
+"""Fail-closed mutation evidence and retired-presentation runtime policy."""
 
 from __future__ import annotations
 
@@ -59,6 +59,33 @@ async def require_authored_mutation_evidence(
     """Require authored profile and matching, non-malformed slide evidence."""
 
     profile = require_authored_mutation_target(presentation)
+    await _require_matching_slide_evidence(sql_session, presentation)
+    return profile
+
+
+async def require_svg_mutation_evidence(
+    sql_session: AsyncSession,
+    presentation: PresentationModel,
+    *,
+    owner_id: uuid.UUID | None,
+) -> PresentationProfile:
+    """Admit the owned live SVG identity and its matching persisted slides."""
+    if (presentation.owner_id != owner_id
+            or presentation.lifecycle_status == PRESENTATION_LIFECYCLE_DELETED):
+        raise FrozenCompatibilityError("compatibility_presentation_not_found", status_code=404)
+    try:
+        profile = resolve_presentation_profile(presentation)
+    except PresentationProfileError as error:
+        raise FrozenCompatibilityError("compatibility_presentation_quarantined") from error
+    if profile.driver_id != "svg-v1":
+        raise FrozenCompatibilityError("legacy_presentation_frozen")
+    await _require_matching_slide_evidence(sql_session, presentation)
+    return profile
+
+
+async def _require_matching_slide_evidence(
+    sql_session: AsyncSession, presentation: PresentationModel,
+) -> None:
     slides = list(
         (
             await sql_session.scalars(
@@ -73,7 +100,6 @@ async def require_authored_mutation_evidence(
     census_entry = classify_presentation(presentation, slides)
     if census_entry.quarantine:
         raise FrozenCompatibilityError("compatibility_presentation_quarantined")
-    return profile
 
 
 async def _require_owned_presentation(
@@ -142,4 +168,5 @@ __all__ = [
     "get_frozen_runtime_descriptor",
     "require_authored_mutation_evidence",
     "require_authored_mutation_target",
+    "require_svg_mutation_evidence",
 ]

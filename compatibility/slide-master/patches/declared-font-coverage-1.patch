@@ -1,0 +1,45 @@
+--- a/servers/fastapi/vendor/slide_master/svg_to_pptx/conversion_context.py
++++ b/servers/fastapi/vendor/slide_master/svg_to_pptx/conversion_context.py
+@@ -6,11 +6,12 @@
+ """
+ from __future__ import annotations
+ 
+-from collections.abc import Callable
++from collections.abc import Callable, Mapping
+ from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from functools import wraps
+ from inspect import signature
++from types import MappingProxyType
+ 
+ #: ``(text, font_size, font_weight, font_family) -> advance`` in canvas units,
+ #: or ``None`` when that family, weight or any glyph cannot be measured exactly.
+@@ -29,8 +30,14 @@
+     text_advance: TextAdvance | None = field(default=None, compare=False)
+     # Trusted invocation-local source-layout adapter; SVG attributes cannot enable it.
+     native_fixed_text: Callable | None = field(default=None, compare=False)
++    # Verified caller-owned font bytes, intersected across admitted faces.
++    declared_font_coverage: Mapping[str, frozenset[int]] = field(default_factory=dict, compare=False)
+ 
+     def __post_init__(self):
++        object.__setattr__(self, "declared_font_coverage", MappingProxyType({
++            family.casefold(): frozenset(codepoints)
++            for family, codepoints in self.declared_font_coverage.items()
++        }))
+         values = (self.width_units, self.height_units, self.width_emu, self.height_emu)
+         if any(type(value) is not int or value <= 0 for value in values):
+             raise ValueError("svg_conversion_context_invalid")
+--- a/servers/fastapi/vendor/slide_master/svg_to_pptx/drawingml/utils.py
++++ b/servers/fastapi/vendor/slide_master/svg_to_pptx/drawingml/utils.py
+@@ -794,7 +794,10 @@
+     """Return DrawingML latin/ea/cs typefaces for one text run."""
+     latin = fonts['latin']
+     if detect_text_lang(text) != 'en-US':
+-        ea = fonts['ea']
++        coverage = current_conversion_context().declared_font_coverage.get(latin.casefold())
++        ea = (latin if coverage is not None and all(
++            ord(char) in coverage for char in text if not char.isspace()
++        ) else fonts['ea'])
+     else:
+         ea = latin
+     return {'latin': latin, 'ea': ea, 'cs': latin}

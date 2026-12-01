@@ -37,7 +37,8 @@ def chapter_frames(selection: dict | None) -> list[SvgTemplateFrame]:
     package, adaptations = template_package(selection), template_adaptations(selection)
     frames = [SvgTemplateFrameAdaptation.model_validate(unpack_adaptation_fonts(value, package)).frame
               for value in adaptations.values()]
-    return [frame for frame in frames if set(CHAPTER_KEYS) & set(frame.dynamic_fields)]
+    from services.svg_templates.header_fields import uses_chapters
+    return [frame for frame in frames if set(CHAPTER_KEYS) & set(frame.dynamic_fields) or uses_chapters(frame)]
 
 
 def _source_numbers(frames) -> list[str]:
@@ -87,12 +88,33 @@ def title_budget(frames) -> int:
 def overlong_titles(frames, chapters: dict[str, str]) -> set[str]:
     """Chapter names (by number) that do not fit some chapter tab."""
     from services.svg_templates.frame_composition import render_frame_svg
+    from services.svg_templates.frame_fonts import artifact_digest
+    from services.svg_templates.header_fields import field_dependencies
 
     failing = set()
     for number, title in chapters.items():
         for frame in frames:
+            values = {"chapter_number": number, "chapter_title": title}
+            candidate = frame
+            if any(element.header_field is not None for element in frame.elements):
+                # Page titles, IDs and page numbers are bound later, per page.
+                # Check only fields whose complete inputs the chapter plan knows.
+                known = {"chapter_number", "chapter_title", "breadcrumb_number", "breadcrumb"}
+                elements = tuple(element for element in frame.elements if element.dynamic_key and (
+                    element.header_field is None and element.dynamic_key in CHAPTER_KEYS or
+                    element.header_field is not None and
+                    bool(field_dependencies(element.header_field) & known) and
+                    field_dependencies(element.header_field) <= known))
+                if not elements:
+                    continue
+                candidate = frame.model_copy(update={"elements": elements,
+                    "dynamic_fields": tuple(sorted({element.dynamic_key for element in elements})), "digest": ""})
+                candidate = candidate.model_copy(update={"digest": artifact_digest(candidate)})
+                values.update(header_values(frame, "", {"number": number, "title": title}, all_fields=True))
+                for element in elements:
+                    values.setdefault(element.dynamic_key, "")
             try:
-                render_frame_svg(frame, dynamic_values={"chapter_number": number, "chapter_title": title})
+                render_frame_svg(candidate, dynamic_values=values)
             except ValueError as error:
                 if str(error) != "svg_template_dynamic_text_overflow":
                     raise
@@ -162,13 +184,13 @@ def chapter_ordinal(number: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def header_values(frame: SvgTemplateFrame, title: str, chapter: dict | None) -> dict[str, str]:
+def header_values(frame: SvgTemplateFrame, title: str, chapter: dict | None, *, all_fields=False) -> dict[str, str]:
     """The path and its number a frame's header shows (``3 | 수행 방안 › 수행 일정``).
 
     A page with no chapter has no path to show: both are then empty and the
     frame draws nothing for them.
     """
-    fields = set(frame.dynamic_fields)
+    fields = {"breadcrumb", "breadcrumb_number"} if all_fields else set(frame.dynamic_fields)
     values: dict[str, str] = {}
     chapter_title = str(chapter.get("title") or "").strip() if isinstance(chapter, dict) else ""
     if "breadcrumb" in fields:

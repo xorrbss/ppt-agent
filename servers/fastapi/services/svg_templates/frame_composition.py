@@ -105,10 +105,11 @@ def adapt_frame(frame: SvgTemplateFrame, target_canvas: DocumentCanvasMetadata |
         # page: PowerPoint clips it at the slide edge and so does the SVG
         # viewport, so the overhang is invisible and carries no layout meaning.
         # Its true bounds stay unchanged (colour sampling maps pixels by them).
-        # Anything else that leaves the page, or a background fully off it,
-        # still cannot be placed.
+        # Source EMU/canvas rounding can put edge decoration a fraction of a
+        # pixel outside the viewport; the viewport clips it just as Office does.
+        # Larger overhangs and backgrounds fully off the page remain blocked.
         overhanging_background = element.layer == "background" and _intersects(adapted_bounds, page)
-        if not _inside(adapted_bounds, page) and not overhanging_background:
+        if not _inside(adapted_bounds, page, tolerance=.5) and not overhanging_background:
             raise ValueError("svg_template_adaptation_fixed_element_does_not_fit")
         node =secure_xml(element.svg.encode(), part_name="frame-element.svg")
         # The existing SVG contract only accepts translations. Bake all physical
@@ -281,7 +282,7 @@ def trusted_frame_images(frame: SvgTemplateFrame) -> dict[str, str]:
     return result
 
 
-def _fit_header_text(asset, value, size, spacing, region_width):
+def _fit_header_text(asset, value, size, spacing, region_width, *, truncate=True):
     """A page's own header text must not fail the page for being long: shrink it to
     60 % of the source size, then cut it with an ellipsis. Returns ``(value, size, width)``.
     This is a behaviour change from before commit 98e41a0d9, when an over-wide dynamic title
@@ -292,6 +293,8 @@ def _fit_header_text(asset, value, size, spacing, region_width):
     floor = size * .6
     while width_of(value, size) > region_width and size > floor:
         size = max(floor, size * .95)
+    if not truncate and width_of(value, size) > region_width:
+        raise ValueError("svg_template_dynamic_text_overflow")
     while len(value) > 1 and width_of(value, size) > region_width:
         value = value[:-2].rstrip() + "\u2026" if len(value) > 2 else value[:-1]
     return value, size, width_of(value, size)
@@ -333,19 +336,34 @@ def _element_node(element, frame, values, *, require_dynamic):
             raise ValueError("svg_template_dynamic_text_invalid")
         text = texts[0]
         value = str(values[key])
-        if key in OPTIONAL_HEADER_KEYS and not value.strip():
+        pattern = element.header_field.text_template if element.header_field is not None else None
+        if key in OPTIONAL_HEADER_KEYS and not value.strip() and pattern is None:
             # A page without this header text draws nothing there.
             return svg_node("g", id=node.get("id"))
+        if pattern is not None:
+            from string import Formatter
+            fields = {field for _, field, _, _ in Formatter().parse(pattern) if field is not None}
+            if not fields <= values.keys():
+                raise ValueError("svg_template_header_value_missing")
+            if element.header_field.hide_when_missing and any(
+                    not str(values[field]).strip() for field in fields & OPTIONAL_HEADER_KEYS):
+                # Hide the whole reviewed field, including its punctuation, when
+                # an optional chapter/RFP value needed by that format is absent.
+                return svg_node("g", id=node.get("id"))
+            if not any(str(values[field]).strip() for field in fields):
+                return svg_node("g", id=node.get("id"))
+            value = pattern.format_map(values)
         if not value.strip() or len(value) > 2000 or "\n" in value:
             raise ValueError("svg_template_dynamic_value_invalid")
         asset = font_asset_for(frame.font_manifest, text.get("font-family"), int(text.get("font-weight", "400")))
         size = float(text.get("font-size"))
         spacing = float(text.get("letter-spacing", "0"))
         region = element.text_region or element.bounds
-        if key in HEADER_TEXT_KEYS:
+        if key in HEADER_TEXT_KEYS or element.header_field is not None:
             for child in list(text):
                 text.remove(child)
-            value, size, width = _fit_header_text(asset, value, size, spacing, region.width)
+            value, size, width = _fit_header_text(asset, value, size, spacing, region.width,
+                                                 truncate=element.header_field is None)
             text.set("font-size", str(size))
         else:
             width = measure_text(asset, value, size)[0] + spacing * len(value)

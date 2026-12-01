@@ -22,6 +22,8 @@ from services.chat.schemas import (
     SearchSlidesInput,
     SetPresentationThemeInput,
     SlideUIToolInput,
+    SvgSlideBodyEditInput,
+    SvgSlideBodyReadInput,
 )
 from services.chat.deck_header_tool import (
     deck_header_tool,
@@ -35,8 +37,11 @@ ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 class ChatTools:
-    def __init__(self, memory: PresentationContextStore):
+    def __init__(self, memory: PresentationContextStore, *, driver_id: str | None = None,
+                 run_context: Any = None):
         self._memory = memory
+        self._svg_body_edits = driver_id == "svg-v1"
+        self._run_context = run_context
         sql_session = getattr(
             memory, "sql_session", getattr(memory, "_sql_session", None)
         )
@@ -74,6 +79,47 @@ class ChatTools:
             self._tool_handlers[name] = lambda args, tool_name=name: (
                 self._execute_ui_tool(tool_name, args)
             )
+        if self._svg_body_edits:
+            self._tool_handlers = {name: handler for name, handler in self._tool_handlers.items()
+                                   if name in self._svg_read_tool_names()}
+            self._tool_handlers.update({
+                "getSvgSlideBody": self._get_svg_slide_body,
+                "updateSvgSlideBody": self._update_svg_slide_body,
+            })
+
+    @staticmethod
+    def _svg_read_tool_names() -> frozenset[str]:
+        return frozenset({"getPresentationOutline"})
+
+    def _svg_operation_context(self) -> dict[str, Any]:
+        context = self._run_context
+        if context is None or context.expected_revision is None:
+            raise ValueError("svg_chat_operation_context_required")
+        return {"presentation_id": self._presentation_id, "operation_id": context.run_id,
+                "expected_revision": context.expected_revision}
+
+    async def _get_svg_slide_body(self, args: dict[str, Any]) -> dict[str, Any]:
+        from services.svg_chat_body_edit import read_svg_body_edit
+        try:
+            payload = SvgSlideBodyReadInput.model_validate(args)
+        except ValueError:
+            raise ValueError("svg_chat_body_edit_input_invalid") from None
+        return await read_svg_body_edit(self._sql_session, index=payload.index, **self._svg_operation_context())
+
+    async def _update_svg_slide_body(self, args: dict[str, Any]) -> dict[str, Any]:
+        from services.svg_chat_body_edit import SvgBodyEditValidationError, prepare_svg_body_edit
+        try:
+            payload = SvgSlideBodyEditInput.model_validate(args)
+        except ValueError:
+            raise ValueError("svg_chat_body_edit_input_invalid") from None
+        try:
+            return await prepare_svg_body_edit(self._sql_session, index=payload.index,
+                expected_source_digest=payload.expected_source_digest,
+                proposed_source=payload.proposed_source, candidate_svg=payload.candidate_svg,
+                **self._svg_operation_context())
+        except SvgBodyEditValidationError as error:
+            return {"saved": False, "index": payload.index, "error_code": error.code,
+                    "validation": error.feedback}
 
     def get_tool_definitions(self) -> list[Tool]:
         tools = [
@@ -224,6 +270,26 @@ class ChatTools:
             for name in self._ui_tool_names()
         )
         tools.append(deck_header_tool())
+        if self._svg_body_edits:
+            tools = [tool for tool in tools if tool.name in self._svg_read_tool_names()]
+            tools.extend([
+                Tool(name="getSvgSlideBody", description=(
+                    "Read a current slide's editable SVG, authoritative source, full saved-page source digest, "
+                    "svg_scope, and safe template context. For template_body, SVG contains body only on the "
+                    "full page canvas; the server owns the frozen frame. Read before editing; indexes are zero-based."),
+                    schema=SvgSlideBodyReadInput, strict=True),
+                Tool(name="updateSvgSlideBody", description=(
+                    "Prepare a real SVG body edit using the exact digest from getSvgSlideBody. "
+                    "Provide complete proposed authoritative source and a candidate SVG matching the getter's svg_scope. "
+                    "For template_body submit only body SVG on the unchanged full canvas/viewBox; never include "
+                    "template header/footer/logo images, base64 decoration, or system furniture IDs. "
+                    "The server centrally composes the frozen frame. "
+                    "Apply only user-requested source additions, replacements, removals, or rewrites; "
+                    "preserve the existing title, chapter, page number, registered header, branding and style. "
+                    "The server measures and validates the candidate before its fenced publication. "
+                    "saved:true means an actual changed candidate is prepared for this operation's atomic commit."),
+                    schema=SvgSlideBodyEditInput, strict=True),
+            ])
         return tools
 
     async def execute_tool_call(self, tool_call: AssistantToolCall) -> dict[str, Any]:
