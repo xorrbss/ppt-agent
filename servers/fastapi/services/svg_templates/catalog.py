@@ -81,7 +81,8 @@ def template_card(template, version=None, *, draft=None) -> dict:
         "framed" if (draft or {}).get("registration_mode") == "framed" else template.kind)
     framed = (version.kind if version else draft_kind) == "framed"
     result = {"templateId": str(template.id), "name": template.name, "provider": "user",
-              "kind": "framed" if framed else "style", "supportedModes": ["free-design"] + (["template-redesign"] if framed else []),
+              "kind": "framed" if framed else "style", "headRevision": template.head_revision,
+              "supportedModes": ["free-design"] + (["template-redesign"] if framed else []),
               "defaultMode": "template-redesign" if framed else "free-design",
               "registrationState": "archived" if template.archived else template.registration_state,
               "fontState": "ready" if fonts_ready else "missing", "sourceCanvas": package.get("source_canvas"),
