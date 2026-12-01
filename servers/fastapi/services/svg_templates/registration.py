@@ -289,6 +289,8 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
         representative = draft.get("representative_frame_id")
         if representative is not None and representative not in selected:
             raise HTTPException(422, "svg_template_representative_frame_unselected")
+        if representative is not None:
+            evidence["representative_frame_id"] = representative
         evidence["analysis_font_manifest_digest"] = validated.font_manifest.digest
         evidence["analysis_package_digest"] = evidence["package_digest"]
         evidence["package_digest"] = package["digest"]

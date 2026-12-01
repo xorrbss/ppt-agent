@@ -49,8 +49,10 @@ def test_blocking_cause_is_named_instead_of_the_comparison_failure():
 class _Service:
     def __init__(self, payload, kind="image-derivative", media_type="image/png"):
         self.payload, self.kind, self.media_type = payload, kind, media_type
+        self.resolved = []
 
     async def resolve_ref(self, session, **kwargs):
+        self.resolved.append(kwargs)
         return NS(kind=self.kind, media_type=self.media_type)
 
     async def read_verified_ref_bytes(self, ref, max_bytes):
@@ -67,6 +69,23 @@ def test_preview_falls_back_to_the_cover_frame_render(monkeypatch):
     monkeypatch.setattr("services.svg_templates.catalog.principal", lambda: ("o", "t"))
     material = {"package": {"frames": [{"frame_id": "f6", "role": "body"}, {"frame_id": "f1", "role": "cover"}]}}
     assert asyncio.run(storage.template_frame_preview(None, _version(["f6", "f1"]), material)) == b"cover-bytes"
+
+
+@pytest.mark.parametrize("representative", ["f6", None])
+def test_preview_uses_immutable_representative_and_keeps_legacy_cover_choice(monkeypatch, representative):
+    service = _Service(_png())
+    monkeypatch.setattr(storage, "configured_public_artifact_service", lambda: service)
+    monkeypatch.setattr("services.svg_templates.catalog.principal", lambda: ("o", "t"))
+    version = _version(["f6", "f1"])
+    if representative is not None:
+        version.review_evidence["representative_frame_id"] = representative
+    material = {"package": {"frames": [{"frame_id": "f6", "role": "body"}, {"frame_id": "f1", "role": "cover"}]}}
+    assert asyncio.run(storage.template_frame_preview(None, version, material)) == service.payload
+    chosen = representative or "f1"
+    expected = next(item["frame_image_ref"] for item in version.review_evidence["frames"] if item["frame_id"] == chosen)
+    assert len(service.resolved) == 1
+    assert str(service.resolved[0]["artifact_id"]) == expected["artifact_id"]
+    assert service.resolved[0]["expected_digest"] == expected["sha256"]
 
 
 def test_preview_is_unavailable_without_a_retained_frame_render(monkeypatch):
