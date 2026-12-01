@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "svg-template-export-validation-matrix/v1",
+  "status": "prepared-not-executed",
+  "runtimeOwner": "root",
+  "referenceKind": "synthetic-template-recipes",
+  "sourceBodySentinel": "SOURCE_ONLY_DO_NOT_COPY_7319",
+  "cases": [
+    {
+      "id": "navy-left-header",
+      "canvas": "16:9",
+      "reference": {"palette": ["#102A43", "#FFFFFF", "#D6E4F0"], "headerAlignment": "left", "titlePattern": "{slide_title}", "pagePattern": "{page_number}"},
+      "content": "# 사업 현황과 실행 우선순위\n요구사항 ID: GEN-104, INT-207\n- 대상 고객은 신규 가입자와 기존 이용자다.\n- 이번 분기 목표는 등록 절차 단축이다.\n- 비교 항목은 비용, 처리 시간, 운영 복잡도다.",
+      "expectedRequirementIds": ["GEN-104", "INT-207"],
+      "bodyStress": "comparison-table"
+    },
+    {
+      "id": "center-monochrome",
+      "canvas": "16:9",
+      "reference": {"palette": ["#161616", "#FFFFFF", "#B7B7B7"], "headerAlignment": "center", "titlePattern": "{slide_title}", "pagePattern": "{page_number}"},
+      "content": "# 데이터 수집과 검토 절차\nRFP ID: FLOW_82 / QA-909\n- 1단계: 현황 자료를 수집한다.\n- 2단계: 담당자가 누락 항목을 검토한다.\n- 3단계: 결과를 승인하고 후속 작업을 배정한다.",
+      "expectedRequirementIds": ["FLOW_82", "QA-909"],
+      "bodyStress": "process"
+    },
+    {
+      "id": "long-title-optional-chapter",
+      "canvas": "16:9",
+      "reference": {"palette": ["#006B61", "#FFFFFF", "#DFF2ED"], "headerAlignment": "left", "titlePattern": "{slide_title}", "chapterPattern": "{chapter_number}. {chapter_title}", "hideChapterWhenMissing": true},
+      "content": "# 다수의 이해관계자가 함께 검토하는 서비스 전환 계획의 단계별 의사결정 기준과 검증 절차\nRequirement ID: PORT-11, PORT-11, DYN_6\n- 운영, 보안, 사용자 지원 담당자의 검토를 각각 수행한다.\n- 작업 완료 조건과 변경 승인자를 명확히 기록한다.\n- 미결 항목은 후속 회의에서 검토한다.",
+      "expectedRequirementIds": ["PORT-11", "DYN_6"],
+      "chapterVariants": [null, {"number": "2", "title": "실행 계획"}],
+      "bodyStress": "dense-korean-text"
+    },
+    {
+      "id": "right-footer-no-requirement",
+      "canvas": "16:9",
+      "reference": {"palette": ["#552583", "#FFFFFF", "#EEE5F6"], "headerAlignment": "left", "pageAlignment": "right", "pagePosition": "footer", "requirementPattern": "RFP: {requirement_ids}", "hideRequirementWhenMissing": true},
+      "content": "# 운영 지표 추이\n- 기준 인증은 ISO-27001이다.\n- 1분기 완료 건수는 12건, 2분기는 18건, 3분기는 15건이다.\n- 범례와 단위는 완료 건수 기준으로 표시한다.",
+      "expectedRequirementIds": [],
+      "bodyStress": "native-chart"
+    },
+    {
+      "id": "approved-fixed-glyph-legacy",
+      "canvas": "saved-frame-canvas",
+      "reference": {"requiresExistingApprovedV3Authority": true, "synthesizeSourceCapture": false, "sourceBodyMustRemainFree": true},
+      "content": "# 지원 요청 분류\n요구사항 번호: HELPDESK-31\n- 긴급 요청은 우선 검토한다.\n- 일반 문의는 담당 분야에 따라 분류한다.",
+      "expectedRequirementIds": ["HELPDESK-31"],
+      "bodyStress": "text-and-callout",
+      "expectedPdfFixedTextRendering": "vector-paths",
+      "fontEmbeddingRequiredForFixedGlyphPaths": false
+    }
+  ],
+  "portability": {"sameMachinePdfEmbeddedFontAudit": "focused-local-contract-verified", "otherPcPowerPoint": "unverified"}
+}

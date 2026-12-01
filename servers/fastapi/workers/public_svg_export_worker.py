@@ -194,7 +194,7 @@ async def execute_svg_export(job, store, *, bundle=None):
     v2 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V2
     v3 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V3
     v4 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V4
-    expected_keys = _BUNDLE_KEYS | ({"nativeObjects", "fontManifest", "fontManifestRef"} & set(value))
+    expected_keys = _BUNDLE_KEYS | ({"nativeObjects", "fontManifest", "fontManifestRef", "pdfFixedGlyphPreviewsRef"} & set(value))
     if v2 or v3 or v4:
         expected_keys |= {"presentationId", "sourceRevision"}
         if v4:
@@ -352,6 +352,13 @@ async def execute_svg_export(job, store, *, bundle=None):
                                       "nativeObjects": value["nativeObjects"]})
         if identity != value["canonicalExportIdentity"]:
             raise PublicWorkerExecutionError("svg_source_export_bundle_identity_mismatch")
+    from services.svg_pdf_glyph_export import load_pdf_glyph_previews, validate_pdf_glyph_bindings
+    try:
+        pdf_glyph_previews = load_pdf_glyph_previews(value, job, store)
+        if pdf_glyph_previews is not None:
+            validate_pdf_glyph_bindings(pdf_glyph_previews, slides, canonical_sources, font_manifest)
+    except (ValueError, TypeError, KeyError) as error:
+        raise PublicWorkerExecutionError("svg_pdf_glyph_previews_invalid") from error
     template_font_usage = None
     if font_manifest is not None:
         from services.svg_renderer import _template_manifest_materials
@@ -451,14 +458,14 @@ async def execute_svg_export(job, store, *, bundle=None):
         else:
             # Vector PDF: native objects are a PPTX concept; drawn groups print as-is.
             from workers.public_svg_pdf_export import export_svg_pdf
-            export_svg_pdf(sources, admitted_assets, canvas, target,
+            readback = export_svg_pdf(sources, admitted_assets, canvas, target,
                            timeout=max(1, min(120, int(job.deadline_epoch_seconds - time.time()))),
                            **({"font_manifest": font_manifest, "canonical_sources": canonical_sources}
-                              if font_manifest is not None else {}))
+                              if font_manifest is not None else {}),
+                           **({"fixed_glyph_previews": pdf_glyph_previews} if pdf_glyph_previews is not None else {}))
             stage_timings["conversion"] = time.monotonic() - stage_started
             stage_started = time.monotonic()
             mode = "svg-vector-pdf"
-            readback = {"slideCount": len(sources), "rasterized": False, "vectorText": True}
         if font_manifest is not None:
             from services.svg_export_bundle import digest as bundle_digest
             readback["templateFurnitureDigests"] = [bundle_digest(entry["systemFurniture"]) for entry in slides]
@@ -483,7 +490,7 @@ async def execute_svg_export(job, store, *, bundle=None):
             coverage["coverageDigest"] = "sha256:" + canonical_json_sha256(coverage)
         evidence = _evidence(value, slides, digests, mode, readback, stage_timings)
         if fmt == "pdf":
-            evidence["pdfTextLayer"] = "vector"
+            evidence["pdfTextLayer"] = "vector" if readback["vectorText"] else "none"
         LOGGER.info("svg_export_io phase=worker operation=%s cas_reads=%s cas_bytes_hashed=%s",
                     job.operation_id, getattr(store, "cas_reads", 0), getattr(store, "cas_bytes_hashed", 0))
         return WorkerOutput(artifact=artifact, evidence=evidence)

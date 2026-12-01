@@ -33,7 +33,7 @@ from workers.public_svg_export_worker import (
     execute_svg_export,
 )
 from utils.slide_capture_pipe_pdf import print_scale
-from workers.public_svg_pdf_export import _slide_wrappers
+from workers.public_svg_pdf_export import _slide_wrappers, pdf_structural_readback
 
 requires_chrome = pytest.mark.skipif(find_chrome() is None, reason="headless Chrome is required")
 
@@ -187,8 +187,15 @@ def test_svg_pdf_export_has_a_real_text_layer(tmp_path, monkeypatch, canvas):
     evidence = output.evidence
     assert evidence["requestedExportMode"] == evidence["deliveredExportMode"] == "svg-vector-pdf"
     assert evidence["pdfTextLayer"] == "vector"
-    assert evidence["structuralReadback"] == {
-        "slideCount": 2, "rasterized": False, "vectorText": True}
+    readback = evidence["structuralReadback"]
+    assert readback["slideCount"] == 2
+    assert readback["rasterized"] is False and readback["vectorText"] is True
+    font_readback = readback["fontReadback"]
+    assert font_readback["schemaVersion"] == "svg-pdf-font-readback/v1"
+    assert font_readback["allFontsEmbedded"] is True
+    assert font_readback["fontCount"] > 0
+    assert [page["pageIndex"] for page in font_readback["pages"]] == [0, 1]
+    assert all(page["textObjectCount"] > 0 and page["fonts"] for page in font_readback["pages"])
     assert output.artifact.kind == "presentation-pdf"
     vector = store.read(output.artifact)
     width_emu, height_emu = canvas_physical_size(canvas)
@@ -206,6 +213,11 @@ def test_svg_pdf_export_has_a_real_text_layer(tmp_path, monkeypatch, canvas):
         assert body in text
     assert fonts and all(fonts.values()), fonts
     assert any("pretendard" in name.casefold() for name in fonts), fonts
+    measured_fonts = {font["baseFont"]: font["embedded"]
+                      for page in font_readback["pages"] for font in page["fonts"]}
+    assert measured_fonts == fonts
+    assert font_readback["fontCount"] == len(fonts)
+    assert pdf_structural_readback(vector) == readback
 
     raster = _raster_baseline(tmp_path, canvas, svgs)
     with pdfium.PdfDocument(raster) as document:
@@ -214,6 +226,12 @@ def test_svg_pdf_export_has_a_real_text_layer(tmp_path, monkeypatch, canvas):
     assert len(raster_texts) == len(svgs)
     assert sum(len(text.strip()) for text in raster_texts) == 0
     assert raster_fonts == {}
+    raster_readback = pdf_structural_readback(raster)
+    assert raster_readback["slideCount"] == 2 and raster_readback["vectorText"] is False
+    assert raster_readback["fontReadback"]["fontCount"] == 0
+    assert raster_readback["fontReadback"]["allFontsEmbedded"] is None
+    assert all(page["textObjectCount"] == 0 and page["fonts"] == []
+               for page in raster_readback["fontReadback"]["pages"])
     # Same geometry as the screenshot: the print scale maps the CSS canvas
     # exactly onto the physical page (A4 canvases are not 96 px/in).
     for index in range(len(svgs)):
