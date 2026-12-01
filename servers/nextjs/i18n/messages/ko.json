@@ -1,9 +1,11 @@
 {
   "presentationHeader": {
     "templateHeaderEdit": "템플릿 헤더 버전",
-    "templateHeaderDescription": "이 템플릿의 게시된 버전을 선택하고 모든 페이지를 미리 본 뒤 발표자료에 헤더를 적용합니다.",
+    "templateHeaderDescription": "등록된 템플릿과 게시된 버전을 선택하고 모든 페이지를 미리 본 뒤 본문을 보존하며 헤더를 적용합니다.",
     "templateHeaderLoading": "템플릿 헤더 버전을 불러오는 중…",
     "templateHeaderVersion": "템플릿 버전",
+    "templateHeaderTemplate": "등록된 템플릿",
+    "templateHeaderCurrentTemplate": "현재 발표자료 템플릿",
     "templateHeaderVersionOption": "{name} · v{revision}",
     "templateHeaderAll": "발표자료의 모든 {count}페이지에 적용합니다.",
     "templateHeaderPage": "{number}페이지",
@@ -14,7 +16,7 @@
     "templateHeaderSaving": "변경 중…",
     "templateHeaderSavingStatus": "템플릿 헤더를 변경하고 있습니다. 진행 상황은 작업 내역에 기록됩니다.",
     "templateHeaderRollback": "이전 버전 복원",
-    "templateHeaderRollbackDescription": "마지막 템플릿 헤더 변경 전에 저장된 헤더 버전을 복원합니다.",
+    "templateHeaderRollbackDescription": "마지막 변경 전에 저장된 템플릿과 헤더 버전을 새 발표자료 버전으로 복원합니다.",
     "templateHeaderRollbackConfirm": "모든 페이지의 헤더를 이전 버전으로 복원할까요?",
     "templateHeaderRollbackAction": "모든 페이지 복원",
     "templateHeaderCancel": "취소",

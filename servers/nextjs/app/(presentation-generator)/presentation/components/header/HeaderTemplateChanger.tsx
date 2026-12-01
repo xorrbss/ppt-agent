@@ -8,6 +8,7 @@ import type { AuthoredCanvasContract } from "@/lib/authored-canvas";
 import { buildSvgPreviewSrcDoc } from "@/lib/svg-preview-fonts";
 import { POLL_INTERVAL_MS } from "@/lib/timeouts";
 import { TemplateHeaderApi, type TemplateHeaderPreview, type TemplateHeaderSelection, type TemplateHeaderState } from "../../../services/api/template-header";
+import { SvgTemplatesApi, type SvgTemplateCard } from "../../../services/api/svg-templates";
 import { getWorkspaceTimeline, WorkspaceApiError } from "../../../services/api/workspace";
 import type { WorkspaceOperationAnchor } from "../../workspace/types";
 
@@ -28,6 +29,8 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
   const t = useTranslations("presentationHeader");
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<TemplateHeaderState | null>(null);
+  const [templates, setTemplates] = useState<SvgTemplateCard[]>([]);
+  const [templateId, setTemplateId] = useState<string | null>(null);
   const [version, setVersion] = useState<number | null>(null);
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   const [preview, setPreview] = useState<{ result: TemplateHeaderPreview; selection: TemplateHeaderSelection } | null>(null);
@@ -60,10 +63,11 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
     const id = ++requestId.current;
     setPending("load"); setError(null); setNotice(null); setPreview(null); setState(null);
     setRollbackConfirm(false); setScopeConfirmed(false);
-    void TemplateHeaderApi.state(presentationId, controller.signal).then((next) => {
+    void Promise.all([TemplateHeaderApi.state(presentationId, controller.signal), SvgTemplatesApi.list()]).then(([next, catalog]) => {
       if (controller.signal.aborted || id !== requestId.current) return;
       if (next.applyScope !== "all") throw new Error("unsupported_scope");
-      setState(next); setVersion(next.templateRevision);
+      setState(next); setTemplateId(next.templateId); setVersion(next.templateRevision);
+      setTemplates(catalog.templates.filter((item) => item.provider === "user" && item.kind === "framed" && item.registrationState === "ready" && item.pin));
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(messageFor(failure));
     }).finally(() => {
@@ -106,18 +110,37 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
   }, [operationId, presentationId, t, messageFor]);
 
   const revisionCurrent = state !== null && (expectedRevision === undefined || state.currentRevision === expectedRevision);
-  const previewCurrent = preview !== null && preview.selection.templateRevision === version && preview.selection.expectedRevision === state?.currentRevision;
+  const previewCurrent = preview !== null && preview.selection.templateId === templateId && preview.selection.templateRevision === version && preview.selection.expectedRevision === state?.currentRevision;
   const changeSelection = () => { setPreview(null); setError(null); setNotice(null); setRollbackConfirm(false); };
 
-  const makePreview = async () => {
-    if (busy.current || disabled || !state || version === null || !scopeConfirmed || !revisionCurrent) return;
+  const selectTemplate = async (nextTemplateId: string) => {
+    if (busy.current || disabled) return;
     busy.current = true;
     const id = ++requestId.current;
-    const selection = { expectedRevision: state.currentRevision, templateRevision: version };
+    changeSelection(); setTemplateId(nextTemplateId); setVersion(null); setPending("load");
+    try {
+      const next = await TemplateHeaderApi.state(presentationId, undefined, nextTemplateId);
+      if (id !== requestId.current) return;
+      if (next.applyScope !== "all" || next.selectedTemplateId !== nextTemplateId) throw new Error("unsupported_selection");
+      setState(next);
+      setVersion(nextTemplateId === next.templateId ? next.templateRevision : next.versions[0]?.revision ?? null);
+    } catch (failure) {
+      if (id === requestId.current) setError(messageFor(failure));
+    } finally {
+      busy.current = false;
+      if (id === requestId.current) setPending(null);
+    }
+  };
+
+  const makePreview = async () => {
+    if (busy.current || disabled || !state || !templateId || version === null || !scopeConfirmed || !revisionCurrent) return;
+    busy.current = true;
+    const id = ++requestId.current;
+    const selection = { expectedRevision: state.currentRevision, templateId, templateRevision: version };
     setPending("preview"); setError(null); setNotice(null); setPreview(null);
     try {
       const result = await TemplateHeaderApi.preview(presentationId, selection);
-      if (!result.previewDigest || result.templateRevision !== selection.templateRevision || result.slides.length !== state.slides.length || state.slides.some((slide) => !result.slides.some((candidate) => candidate.id === slide.id))) {
+      if (!result.previewDigest || result.templateId !== selection.templateId || result.templateRevision !== selection.templateRevision || result.slides.length !== state.slides.length || state.slides.some((slide) => !result.slides.some((candidate) => candidate.id === slide.id))) {
         throw new Error("preview_incomplete");
       }
       if (id === requestId.current) setPreview({ result, selection });
@@ -154,6 +177,12 @@ export default function HeaderTemplateChanger({ presentationId, expectedRevision
       <DialogHeader><DialogTitle>{t("templateHeaderEdit")}</DialogTitle><DialogDescription>{t("templateHeaderDescription")}</DialogDescription></DialogHeader>
       {pending === "load" ? <p role="status" className="text-sm text-slate-600">{t("templateHeaderLoading")}</p> : null}
       {state ? <>
+        <label className="text-sm font-medium">{t("templateHeaderTemplate")}
+          <select className="mt-2 w-full rounded border p-2" value={templateId ?? ""} disabled={!!pending || disabled} onChange={(event) => void selectTemplate(event.target.value)}>
+            {!templates.some((item) => item.templateId === state.templateId) ? <option value={state.templateId}>{t("templateHeaderCurrentTemplate")}</option> : null}
+            {templates.map((item) => <option key={item.templateId} value={item.templateId}>{item.name}</option>)}
+          </select>
+        </label>
         <label className="text-sm font-medium">{t("templateHeaderVersion")}
           <select className="mt-2 w-full rounded border p-2" value={version ?? ""} disabled={!!pending || disabled} onChange={(event) => { changeSelection(); setVersion(Number(event.target.value)); }}>
             {state.versions.map((item) => <option key={item.revision} value={item.revision}>{t("templateHeaderVersionOption", { name: item.name, revision: item.revision })}</option>)}

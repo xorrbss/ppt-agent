@@ -1,9 +1,11 @@
 {
   "presentationHeader": {
     "templateHeaderEdit": "Template header version",
-    "templateHeaderDescription": "Choose a published version of this template, preview every page, then apply its header to the presentation.",
+    "templateHeaderDescription": "Choose a registered template and published version, preview every page, then apply its header while preserving the body.",
     "templateHeaderLoading": "Loading template header versions…",
     "templateHeaderVersion": "Template version",
+    "templateHeaderTemplate": "Registered template",
+    "templateHeaderCurrentTemplate": "Current presentation template",
     "templateHeaderVersionOption": "{name} · v{revision}",
     "templateHeaderAll": "Apply to all {count} pages in this presentation.",
     "templateHeaderPage": "Page {number}",
@@ -14,7 +16,7 @@
     "templateHeaderSaving": "Updating…",
     "templateHeaderSavingStatus": "Updating the template header. Progress is recorded in the activity history.",
     "templateHeaderRollback": "Restore previous version",
-    "templateHeaderRollbackDescription": "Restore the header version saved before the latest template header change.",
+    "templateHeaderRollbackDescription": "Restore the template and header version saved before the latest change as a new presentation revision.",
     "templateHeaderRollbackConfirm": "Restore the previous header version on all pages?",
     "templateHeaderRollbackAction": "Restore all pages",
     "templateHeaderCancel": "Cancel",
