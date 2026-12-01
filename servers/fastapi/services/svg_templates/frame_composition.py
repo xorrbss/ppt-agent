@@ -354,7 +354,8 @@ def _set_wrapped_header(text, lines, asset, size, spacing, region, alignment):
         y = top + ascent + index * line_height
         if not _inside(FrameRect(x=x, y=y - ascent, width=width, height=ascent + descent), region, tolerance=.5):
             raise ValueError("svg_template_dynamic_text_overflow")
-        span = etree.SubElement(text, f"{{{SVG_NS}}}tspan", x=str(x), y=str(y))
+        span = etree.SubElement(text, f"{{{SVG_NS}}}tspan", id=f"{text.get('id')}-child-{index}",
+                                x=str(x), y=str(y))
         span.text = line
     text.set("x", text[0].get("x"))
     text.set("y", text[0].get("y"))
