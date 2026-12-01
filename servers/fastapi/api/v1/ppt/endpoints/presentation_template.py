@@ -25,7 +25,7 @@ def _reject(error):
     raise HTTPException(409, code) from error
 
 
-@PRESENTATION_TEMPLATE_ROUTER.get("/{presentation_id}/template-header")
+@PRESENTATION_TEMPLATE_ROUTER.get("/{presentation_id}/template-header", name="presentation_template_header_state")
 async def state(presentation_id: uuid.UUID, http_request: Request, session=Depends(get_async_session)):
     try:
         async with presentation_export_principal(session, presentation_id=presentation_id,
@@ -35,7 +35,7 @@ async def state(presentation_id: uuid.UUID, http_request: Request, session=Depen
         _reject(error)
 
 
-@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/preview")
+@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/preview", name="presentation_template_header_preview")
 async def preview(presentation_id: uuid.UUID, request: HeaderPreviewRequest, http_request: Request,
                   session=Depends(get_async_session)):
     try:
@@ -63,13 +63,13 @@ async def _submit(presentation_id, request, action, http_request, session):
     return {"operationId": str(operation.id), "status": operation.state, "duplicate": duplicate}
 
 
-@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/apply")
+@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/apply", name="presentation_template_header_apply")
 async def apply(presentation_id: uuid.UUID, request: HeaderApplyRequest, http_request: Request,
                 session=Depends(get_async_session)):
     return await _submit(presentation_id, request, "apply", http_request, session)
 
 
-@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/rollback")
+@PRESENTATION_TEMPLATE_ROUTER.post("/{presentation_id}/template-header/rollback", name="presentation_template_header_rollback")
 async def rollback(presentation_id: uuid.UUID, request: HeaderRollbackRequest, http_request: Request,
                    session=Depends(get_async_session)):
     return await _submit(presentation_id, request, "rollback", http_request, session)
