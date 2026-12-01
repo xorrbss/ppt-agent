@@ -360,3 +360,56 @@ def test_an_integrity_error_of_the_render_step_is_not_hidden_by_the_rescue(snaps
         _rescue(ctx, stores, 1)
     assert raised.value.code == "svg_asset_screen_derivative_failed"
 
+
+@pytest.mark.parametrize("has_assets", [False, True])
+def test_header_version_preview_uses_trusted_glyph_display_without_changing_candidate(snapshot, monkeypatch, has_assets):
+    import uuid
+    from unittest.mock import Mock
+    import services.svg_templates.presentation_apply as apply
+    import services.svg_templates.generation as generation
+    from services.svg_contract import source_digest
+    from services.svg_renderer import _svg_fragment, svg_preview_html, template_manifest_font_css
+    from utils.svg_template_glyph_materialization import materialize_fixed_glyph_svg
+
+    source = "# Preview\nPreserved body."
+    body = (f'<svg xmlns="{SVG}" width="1280" height="720" viewBox="0 0 1280 720">'
+            '<text x="120" y="220" font-family="Pretendard" font-weight="400" font-size="24" fill="#202020">Preserved body.</text></svg>')
+    context = generation.template_page_context(snapshot, 0, 1, source)
+    canonical = generation.compose_template_page(snapshot, body, context)
+    slide = SimpleNamespace(id=uuid.uuid4(), index=0, svg_content=canonical, properties={}, content={
+        "source": source, "svgReceipt": {"svg_template_page": context,
+            "quality": {"source_digest": source_digest(canonical), "measurement_complete": True}},
+        **({"svgAssetManifest": {"sourcePageIndex": 0}} if has_assets else {})})
+    deck = SimpleNamespace(id=uuid.uuid4(), revision=4, theme={})
+    old_content = deepcopy(slide.content)
+    assets = (SimpleNamespace(offered_pages=[SimpleNamespace(page_index=0, slot_ids=[])]),
+              SimpleNamespace(slide_revision=4), None) if has_assets else None
+    resolved = AsyncMock(return_value=canonical)
+    monkeypatch.setattr("services.svg_document_mutations.read_svg_slide_assets", AsyncMock(return_value=assets))
+    monkeypatch.setattr("services.svg_document_mutations.materialize_rebound_svg", resolved)
+    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", Mock(return_value=SimpleNamespace()))
+    monkeypatch.setattr("services.svg_asset_resolver._contract_manifest", Mock(return_value={}))
+    monkeypatch.setattr("services.svg_master_furniture.master_furniture_receipt", Mock(return_value={}))
+    monkeypatch.setattr("services.authored_canvas.presentation_canvas_contract",
+        Mock(return_value=SimpleNamespace(width_px=1280, height_px=720)))
+    monkeypatch.setattr("services.svg_presentation_checkpoint.quality_browser_metrics", Mock(return_value={}))
+    monkeypatch.setattr(generation, "validate_template_publication_page", Mock())
+    monkeypatch.setattr(apply, "apply_template_body_quality", Mock())
+    result = asyncio.run(apply.preview_pages(None, deck, [slide], snapshot, snapshot, materialize=True))
+    without_display = asyncio.run(apply.preview_pages(None, deck, [slide], snapshot, snapshot))
+
+    manifest = snapshot["svg_template"]["package"]["font_manifest"]
+    wrapper = svg_preview_html(canonical, width=1280, height=720, font_manifest=manifest)
+    render_svg = _svg_fragment(wrapper).group(1)
+    frame = generation.context_frame(snapshot, context)
+    expected = materialize_fixed_glyph_svg(canonical, render_svg, validate_frame_glyph_authority(frame),
+        trusted_font_css=template_manifest_font_css(manifest, render_svg)).display_svg
+    page = result["slides"][0]
+    assert page["displaySvg"] == expected and 'data-presenton-fixed-glyph="v1"' in expected
+    assert "Fixed header" not in expected and "Preserved body." in expected
+    assert page["svg"] == canonical and result["previewDigest"] == without_display["previewDigest"]
+    assert apply.body_structure(page["displaySvg"]) == apply.body_structure(canonical)
+    assert slide.svg_content == canonical and slide.content == old_content
+    assert "fixedGlyphPreview" not in page and "fixedGlyphPreview" not in slide.content["svgReceipt"]
+    assert resolved.await_count == int(has_assets)
+
