@@ -175,6 +175,33 @@ def test_chat_svg_body_edit_refuses_invalid_candidate_without_publication(monkey
     rebind.assert_not_awaited()
 
 
+def test_exact_svg_text_tool_prepares_and_finalizes_without_provider_call(monkeypatch):
+    from services.chat.tools import ChatTools
+    edit, session, deck, target, op, _body, args, capture, rebind = _body_edit_harness(
+        monkeypatch, ordinary_assets=True)
+    def unexpected_provider_call(*_args, **_kwargs):
+        pytest.fail("Exact text replacement must not invoke a provider client")
+    monkeypatch.setattr("utils.llm_config.get_client", unexpected_provider_call)
+    target.content["svgReceipt"]["nativeObjects"] = {"declared": 0, "accepted": 0, "dropped": []}
+    original_svg, original_source = target.svg_content, target.content["source"]
+    registry = ChatTools(SimpleNamespace(sql_session=session, presentation_id=deck.id),
+        driver_id="svg-v1", run_context=SimpleNamespace(run_id=op.id, expected_revision=3))
+    read = asyncio.run(registry._get_svg_slide_body({"index": 0}))
+    result = asyncio.run(registry._replace_svg_slide_text({"index": 0,
+        "expectedSourceDigest": read["source_digest"], "oldText": "Old fact", "newText": "Revised fact"}))
+    assert result["saved"] is True and result["pending"] is True
+    assert target.svg_content == original_svg and target.content["source"] == original_source
+    capture.assert_awaited_once()
+    assert capture.await_args.kwargs["required_text"] == ["Frozen title", "Revised fact", "Retained fact"]
+    rebind.assert_not_awaited()
+    asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id,
+        attempt_token=op.attempt_token, expected_revision=3))
+    assert target.content["source"] == deck.outlines["slides"][0]["content"] == original_source.replace("Old fact", "Revised fact")
+    assert target.content["svgReceipt"]["bodyEdit"]["baseline_digest"] == read["source_digest"]
+    assert target.content["svgAssetManifest"] == {"rebound": True}
+    rebind.assert_awaited_once()
+
+
 def test_chat_svg_body_edit_context_freezes_header_and_only_rebinds_requirement(monkeypatch):
     from services import svg_chat_body_edit as edit
     from services.svg_templates import generation
