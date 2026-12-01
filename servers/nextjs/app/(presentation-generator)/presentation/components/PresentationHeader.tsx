@@ -16,6 +16,9 @@ import NewSlideButton from "./header/NewSlideButton";
 import { cn } from "@/lib/utils";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
 import CommonHeaderDesignChanger, { existingHeaderDesignReferences, existingHeaderDocumentValues, fullPageHeaderLocked } from "./header/CommonHeaderDesignChanger";
+import HeaderTemplateChanger from "./header/HeaderTemplateChanger";
+import { resolveAuthoredCanvas } from "@/lib/authored-canvas";
+import { isRecord } from "@/lib/guards";
 import ExportMenu, { sourcePreservingSvgPdfUnavailable } from "./header/ExportMenu";
 import HeaderToolbar from "./header/HeaderToolbar";
 import HeaderMoreMenu from "./header/HeaderMoreMenu";
@@ -80,6 +83,11 @@ const PresentationHeader = ({
     typeof presentationData?.revision === "number"
       ? presentationData.revision
       : undefined;
+  const svgTheme = isRecord(presentationData?.theme) && isRecord(presentationData.theme.svg)
+    ? presentationData.theme.svg : null;
+  const styleSnapshot = isRecord(svgTheme?.styleSnapshot) ? svgTheme.styleSnapshot : null;
+  const templateSnapshot = isRecord(styleSnapshot?.svg_template) ? styleSnapshot.svg_template : null;
+  const hasTemplateHeader = templateSnapshot?.mode === "template-redesign";
 
   // Compatibility facade for isolated header consumers. The presentation page
   // always supplies the server-derived projection; this fallback is removable
@@ -289,6 +297,17 @@ const PresentationHeader = ({
               <span className="text-xs font-medium">저장 안 됨</span>
             </div>
           )}
+
+          {presentationData && isSvgPresentation(presentationData) && hasTemplateHeader ? (
+            <HeaderTemplateChanger
+              key={`template-header-${presentation_id}`}
+              presentationId={presentation_id}
+              expectedRevision={expectedRevision}
+              canvas={resolveAuthoredCanvas(presentationData.theme)}
+              disabled={!workspaceCommandsEnabled || isStreaming === true || isPresentationSaving || isPresentationSaveFailed || fullPageHeaderLocked(presentationData)}
+              onSaved={onCanonicalSaved}
+            />
+          ) : null}
 
           {presentationData && isSvgPresentation(presentationData) ? (
             <CommonHeaderDesignChanger

@@ -77,6 +77,9 @@ def _seconds_since(created) -> float:
 
 
 async def _prune(session: AsyncSession, presentation_id: uuid.UUID) -> None:
+    presentation = await session.get(PresentationModel, presentation_id)
+    # The explicit header rollback pointer remains recoverable after ordinary autosaves.
+    retained = (((presentation.theme or {}).get("svg") or {}).get("templateHeaderHistory") or {}).get("versionId") if presentation else None
     stale = list(
         await _scalar_result(
             session,
@@ -90,6 +93,8 @@ async def _prune(session: AsyncSession, presentation_id: uuid.UUID) -> None:
     # a chat turn calls this while buffering its mutations across the model
     # call - the statement would hold SQLite's single writer lock for minutes.
     for version in stale:
+        if str(version.id) == retained:
+            continue
         await session.delete(version)
 
 

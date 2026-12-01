@@ -67,3 +67,148 @@ def test_common_header_design_goes_to_the_svg_header_handler(monkeypatch):
 
     assert seen == [context]
     assert result.result_revision == 4
+
+
+def test_explicit_template_header_routes_without_reviving_authored(monkeypatch):
+    import services.workspace_template_header_operation_handler as template_handler
+    seen = []
+
+    class Handler:
+        async def execute(self, context):
+            seen.append(context)
+            return WorkspaceOperationResult(result_revision=4)
+
+    monkeypatch.setattr(template_handler, "WorkspaceTemplateHeaderOperationHandler", Handler)
+    context = _Context(kind="template.apply", payload={"context": {"target": "template_header"}})
+    assert asyncio.run(WorkspaceAuthoredTemplateOperationHandler().execute(context)).result_revision == 4
+    assert seen == [context]
+
+
+def test_template_header_rejects_subset_and_duplicate_scope():
+    from types import SimpleNamespace
+    from services.svg_templates.presentation_apply import require_whole_deck
+    ids = [uuid.uuid4(), uuid.uuid4()]
+    slides = [SimpleNamespace(id=value) for value in ids]
+    require_whole_deck(slides, list(reversed(ids)))
+    for invalid in ([ids[0]], [ids[0], ids[0]]):
+        with pytest.raises(ValueError, match="svg_template_header_whole_deck_required"):
+            require_whole_deck(slides, invalid)
+
+
+class _HeaderSession:
+    def __init__(self):
+        self.committed = False
+        self.rolled_back = False
+        self.added = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    def add(self, value):
+        self.added.append(value)
+
+    async def commit(self):
+        self.committed = True
+
+    async def rollback(self):
+        self.rolled_back = True
+
+
+def _header_operation_fixture(monkeypatch, *, action="apply", stale=False, fail_second=False, conflict=False):
+    from copy import deepcopy
+    from types import SimpleNamespace, ModuleType
+    from unittest.mock import AsyncMock
+    import sys
+    import services.workspace_template_header_operation_handler as handler
+    from services.presentation_publication_service import PresentationPublicationConflict
+
+    old = {"svg_template": {"template_pin": {"revision": 1}}, "frozen": "original"}
+    target = {"svg_template": {"template_pin": {"revision": 2}}, "frozen": "target"}
+    deck = SimpleNamespace(id=uuid.uuid4(), theme={"svg": {"styleSnapshot": deepcopy(old)}}, revision=3)
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><g id="svg-system-template-body"><text id="body-text">unchanged</text></g></svg>'
+    slides = [SimpleNamespace(id=uuid.uuid4(), svg_content=svg, content={"source": "unchanged"}, index=i,
+                              properties={"image": "old.png"}) for i in range(2)]
+    candidates = {"previewDigest": "b" * 64 if stale else "a" * 64,
+        "slides": [{"svg": svg, "context": {"index": i}} for i in range(2)]}
+    monkeypatch.setattr(handler, "load_deck", AsyncMock(return_value=(deck, slides, old)))
+    monkeypatch.setattr(handler, "target_snapshot", AsyncMock(return_value=target))
+    monkeypatch.setattr(handler, "previous_snapshot", AsyncMock(return_value=target))
+    monkeypatch.setattr(handler, "preview_pages", AsyncMock(return_value=candidates))
+    checkpoint = AsyncMock(return_value={"versionId": str(uuid.uuid4()), "snapshotDigest": "old"})
+    monkeypatch.setattr(handler, "checkpoint_header", checkpoint)
+    publish = AsyncMock(side_effect=PresentationPublicationConflict("stale_operation_fence") if conflict else None,
+                        return_value=4)
+    monkeypatch.setattr(handler, "publish_presentation_revision", publish)
+    helper = ModuleType("services.svg_template_page_lifecycle")
+    prepared_calls = []
+
+    async def prepare(_session, _deck, slide, snapshot, **kwargs):
+        prepared_calls.append(kwargs)
+        assert snapshot == target and kwargs["old_snapshot"] == old
+        if fail_second and slide.index == 1:
+            raise ValueError("svg_template_header_body_frame_incompatible")
+        return {"svg_content": svg, "content": {**slide.content, "receipt": "new"},
+                "properties": {"image": "new.png"}, "index": slide.index}
+
+    def apply(slide, prepared):
+        for key, value in prepared.items():
+            setattr(slide, key, value)
+
+    helper.prepare_template_page_rebind = prepare
+    helper.apply_prepared_template_page = apply
+    monkeypatch.setitem(sys.modules, "services.svg_template_page_lifecycle", helper)
+    request = {"expectedRevision": 3, "idempotencyKey": "stable-request"}
+    if action == "apply":
+        request.update(templateRevision=2, previewDigest="a" * 64)
+    context = _Context(kind="template.apply", payload={"context": {
+        "target": "template_header", "action": action, "request": request}})
+    context.raise_if_cancelled = AsyncMock()
+    session = _HeaderSession()
+    return handler.WorkspaceTemplateHeaderOperationHandler(session_factory=lambda: session), context, session, deck, slides, old, checkpoint, publish, prepared_calls
+
+
+def test_template_header_stale_preview_never_prepares_or_writes(monkeypatch):
+    handler, context, session, deck, slides, old, checkpoint, publish, prepared = _header_operation_fixture(monkeypatch, stale=True)
+    with pytest.raises(NonRetryableWorkspaceOperationError, match="svg_template_header_preview_stale"):
+        asyncio.run(handler.execute(context))
+    assert not prepared and not session.added and not session.committed
+    assert session.rolled_back and deck.theme["svg"]["styleSnapshot"] == old
+    checkpoint.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+def test_template_header_one_incompatible_page_leaves_whole_deck_unchanged(monkeypatch):
+    handler, context, session, deck, slides, old, checkpoint, publish, prepared = _header_operation_fixture(monkeypatch, fail_second=True)
+    with pytest.raises(NonRetryableWorkspaceOperationError, match="svg_template_header_body_frame_incompatible"):
+        asyncio.run(handler.execute(context))
+    assert len(prepared) == 2 and session.rolled_back and not session.committed
+    assert all(slide.content == {"source": "unchanged"} for slide in slides)
+    assert deck.theme["svg"]["styleSnapshot"] == old and not session.added
+    checkpoint.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["apply", "rollback"])
+def test_template_header_application_and_rollback_publish_new_revision_and_keep_body(monkeypatch, action):
+    handler, context, session, deck, slides, old, checkpoint, publish, prepared = _header_operation_fixture(monkeypatch, action=action)
+    ids = [slide.id for slide in slides]
+    result = asyncio.run(handler.execute(context))
+    assert result.result_revision == 4 and session.committed
+    assert [slide.id for slide in slides] == ids
+    assert all(slide.content["source"] == "unchanged" for slide in slides)
+    assert old["svg_template"]["template_pin"]["revision"] == 1
+    assert checkpoint.await_args.args[-1] == old
+    assert publish.await_args.kwargs["expected_revision"] == 3
+    assert publish.await_args.kwargs["attempt_token"] == "attempt-token"
+    assert deck.theme["svg"]["templateHeaderHistory"]["versionId"]
+
+
+def test_template_header_lost_fence_cannot_commit(monkeypatch):
+    from services.workspace_operation_handler_registry import WorkspaceOperationLeaseLost
+    handler, context, session, *_ = _header_operation_fixture(monkeypatch, conflict=True)
+    with pytest.raises(WorkspaceOperationLeaseLost):
+        asyncio.run(handler.execute(context))
+    assert session.rolled_back and not session.committed
