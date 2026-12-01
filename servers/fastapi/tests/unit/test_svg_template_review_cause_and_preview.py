@@ -1,5 +1,6 @@
 """A review that cannot compare a frame names the cause; a template preview falls back to its frame render."""
 import asyncio
+import base64
 import uuid
 from io import BytesIO
 from types import SimpleNamespace as NS
@@ -74,3 +75,45 @@ def test_preview_is_unavailable_without_a_retained_frame_render(monkeypatch):
     material = {"package": {"frames": [{"frame_id": "f1", "role": "cover"}]}}
     assert asyncio.run(storage.template_frame_preview(None, _version(["f1"]), material)) is None
     assert asyncio.run(storage.template_frame_preview(None, NS(review_evidence=None), material)) is None
+
+
+@pytest.mark.parametrize("has_frame,has_reference", [(True, True), (False, True), (False, False)])
+def test_catalogue_preview_prefers_approved_frame_over_style_reference(monkeypatch, has_frame, has_reference):
+    from fastapi import HTTPException
+    from api.v1.ppt.endpoints import svg_templates
+
+    template_id = uuid.uuid4()
+    version = _version(["cover"] if has_frame else [])
+    approved = _png()
+    reference = _png((255, 255, 255))
+    material = {
+        "package": {"frames": [{"frame_id": "cover", "role": "cover"}]},
+        "style_projection": {"references": {"content": [
+            {"data_url": "data:image/png;base64," + base64.b64encode(reference).decode("ascii")}
+        ] if has_reference else []}},
+    }
+
+    async def get_template(*args):
+        return NS(id=template_id)
+
+    async def scalar(*args):
+        return version
+
+    async def load_material(*args):
+        return material
+
+    monkeypatch.setattr(svg_templates, "get_template", get_template)
+    monkeypatch.setattr(svg_templates, "scoped", lambda model: [])
+    monkeypatch.setattr(storage, "load_material", load_material)
+    monkeypatch.setattr(storage, "configured_public_artifact_service", lambda: _Service(approved))
+    monkeypatch.setattr("services.svg_templates.catalog.principal", lambda: ("o", "t"))
+    if not has_frame and not has_reference:
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(svg_templates.preview(template_id, 1, session=NS(scalar=scalar)))
+        assert caught.value.status_code == 404
+        assert caught.value.detail == "svg_template_preview_unavailable"
+        return
+    response = asyncio.run(svg_templates.preview(template_id, 1, session=NS(scalar=scalar)))
+    assert response.body == (approved if has_frame else reference)
+    assert response.media_type == "image/png"
+    assert response.headers["cache-control"] == "private, max-age=300"

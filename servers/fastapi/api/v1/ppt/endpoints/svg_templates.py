@@ -248,16 +248,15 @@ async def preview(template_id: uuid.UUID, revision: int, session=Depends(get_asy
         SvgTemplateVersion.revision == revision, *scoped(SvgTemplateVersion)))
     if version is None:
         raise HTTPException(404, "svg_template_version_not_found")
-    from services.svg_templates.storage import load_material
+    from services.svg_templates.storage import load_material, template_frame_preview
     material = await load_material(session, version)
-    examples = material["style_projection"].get("references", {}).get("content", [])
-    if not examples:
-        from services.svg_templates.storage import template_frame_preview
-        payload = await template_frame_preview(session, version, material)
-        if payload is None:
-            raise HTTPException(404, "svg_template_preview_unavailable")
+    payload = await template_frame_preview(session, version, material)
+    if payload is not None:
         return Response(payload, media_type="image/png",
             headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+    examples = material["style_projection"].get("references", {}).get("content", [])
+    if not examples:
+        raise HTTPException(404, "svg_template_preview_unavailable")
     data_url = examples[0].get("data_url", "")
     if not data_url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
         raise HTTPException(409, "svg_template_preview_invalid")
