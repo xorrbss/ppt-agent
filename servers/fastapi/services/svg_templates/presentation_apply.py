@@ -221,6 +221,18 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
                 system_furniture=furniture, width=canvas.width_px, height=canvas.height_px)
             page["displaySvg"] = await materialize_rebound_svg(session, deck, final,
                 assets[0], placement, source_index, system_furniture=furniture)
+        if materialize:
+            from services.svg_templates.generation import context_frame
+            frame = context_frame(target, new)
+            if frame.schema_version == "svg-template-frame/v3":
+                from services.svg_templates.frame_glyphs import validate_frame_glyph_authority
+                from services.svg_renderer import template_manifest_font_css
+                from utils.svg_template_glyph_materialization import materialize_fixed_glyph_svg
+                authority = validate_frame_glyph_authority(frame)
+                display = page.get("displaySvg", final)
+                font_manifest = template_package(target["svg_template"])["font_manifest"]
+                page["displaySvg"] = materialize_fixed_glyph_svg(final, display, authority,
+                    trusted_font_css=template_manifest_font_css(font_manifest, display)).display_svg
         pages.append(page)
     identity = {"presentationId": str(deck.id), "sourceRevision": deck.revision,
         "sourceSnapshot": current, "targetSnapshot": target,
