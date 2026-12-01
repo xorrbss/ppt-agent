@@ -39,6 +39,10 @@ import {
 import { MAX_NUMBER_OF_SLIDES } from "@/utils/presentationLimits";
 import { getThumbnailScrollTarget } from "../utils/slideScrollSync";
 import { flaggedSlideKey } from "../utils/flaggedSlides";
+import { usePresentationData } from "../hooks/usePresentationData";
+import { isStoredTemplateSvgPresentation, StoredTemplateSlideLifecycle, useSlideLifecycleSession } from "./StoredTemplateSlideLifecycle";
+
+const ignoreLoadState = (_value: boolean) => {};
 
 interface SidePanelProps {
   selectedSlide: number;
@@ -46,6 +50,7 @@ interface SidePanelProps {
   presentationId: string;
   loading: boolean;
   mutationsEnabled?: boolean;
+  lifecycleEnabled?: boolean;
   displayMode?: "rail" | "drawer";
 }
 
@@ -55,6 +60,7 @@ const SidePanel = ({
   presentationId,
   loading,
   mutationsEnabled = true,
+  lifecycleEnabled = false,
   displayMode = "rail",
 }: SidePanelProps) => {
   const t = useTranslations("slideNavigation");
@@ -65,6 +71,8 @@ const SidePanel = ({
     presentationId: string; operationId: string; slide_ids: string[]; expected_revision: number;
   } | null>(null);
   const [orderSaveState, setOrderSaveState] = useState<"idle" | "saving" | "unconfirmed">("idle");
+  const lifecycleSession = useSlideLifecycleSession(presentationId);
+  const { fetchUserSlides } = usePresentationData(presentationId, ignoreLoadState, ignoreLoadState);
 
   const { presentationData, isStreaming, flaggedSlides } = useSelector(
     (state: RootState) => state.presentationGeneration,
@@ -78,7 +86,12 @@ const SidePanel = ({
     ? presentationData.slides.length - 1
     : 0;
   const isTemplateFree = isTemplateFreePresentation(presentationData);
-  const canManageSlides = mutationsEnabled && orderSaveState === "idle";
+  const isStoredTemplate = isStoredTemplateSvgPresentation(presentationData);
+  const canManageSlides = (mutationsEnabled || (lifecycleEnabled && isStoredTemplate)) &&
+    orderSaveState === "idle" && lifecycleSession.status === "idle" &&
+    (!isStoredTemplate || (Number.isInteger(presentationData?.revision) && !loading && !isStreaming));
+  const selectedSlideIdRef = useRef<string | null>(null);
+  selectedSlideIdRef.current = presentationData?.slides?.[selectedSlide]?.id ?? null;
   const previewScale = displayMode === "drawer" ? 0.18 : undefined;
 
   useEffect(() => {
@@ -150,7 +163,17 @@ const SidePanel = ({
     }),
   );
 
-  const completeOrderSave = (result: { revision: number; presentation_id: string }) => {
+  const completeOrderSave = async (result: { revision: number; presentation_id: string }) => {
+    if (isStoredTemplate) {
+      const selectedId = selectedSlideIdRef.current;
+      const fresh = await fetchUserSlides();
+      if (!fresh || fresh.id !== result.presentation_id || (fresh.revision ?? -1) < result.revision) {
+        window.location.reload();
+        return;
+      }
+      const selectedIndex = fresh.slides.findIndex((slide: Slide) => slide.id === selectedId);
+      if (selectedIndex >= 0) onSlideClick(selectedIndex);
+    }
     // Read at completion: text edits and other UI updates made while waiting
     // must not be replaced with the snapshot from before the reorder.
     const latest = store.getState().presentationGeneration.presentationData;
@@ -164,7 +187,28 @@ const SidePanel = ({
     setOrderSaveState("idle");
   };
 
-  const handleOrderSaveError = (error: unknown) => {
+  const handleOrderSaveError = async (error: unknown) => {
+    const definitive = error instanceof ApiError && error.status >= 400 && error.status < 500;
+    if (isStoredTemplate && definitive) {
+      // The optimistic array also has the old bound headers. Keep mutations
+      // locked until the rejected move is replaced by the canonical deck.
+      orderSaveBusy.current = true;
+      setOrderSaveState("saving");
+      const selectedId = selectedSlideIdRef.current;
+      const fresh = await fetchUserSlides({ quiet: true });
+      if (!fresh || fresh.id !== presentationId || !Array.isArray(fresh.slides) ||
+          (fresh.revision ?? -1) < (presentationData?.revision ?? 0)) {
+        window.location.reload();
+        return;
+      }
+      const selectedIndex = fresh.slides.findIndex((slide: Slide) => slide.id === selectedId);
+      onSlideClick(selectedIndex >= 0 ? selectedIndex : Math.max(0, Math.min(selectedSlide, fresh.slides.length - 1)));
+      orderOperation.current = null;
+      orderSaveBusy.current = false;
+      setOrderSaveState("idle");
+      notify.error(t("reorderSaveFailed"), error.status === 409 ? t("reorderConflictReload") : t("reorderNetworkRetry"));
+      return;
+    }
     orderSaveBusy.current = false;
     if (orderOperation.current && !(error instanceof ApiError && [409, 422].includes(error.status))) {
       setOrderSaveState("unconfirmed");
@@ -340,7 +384,16 @@ const SidePanel = ({
             <Separator orientation="horizontal" className=" " />
           )}
 
-          {mutationsEnabled && (
+          {isStoredTemplate && (
+            <StoredTemplateSlideLifecycle
+              presentation={presentationData}
+              selectedSlide={selectedSlide}
+              disabled={!lifecycleEnabled || Boolean(isStreaming) || loading || orderSaveState !== "idle"}
+              onRefresh={() => fetchUserSlides()}
+              onSlideClick={onSlideClick}
+            />
+          )}
+          {mutationsEnabled && isTemplateFree && (
             <button
               type="button"
               data-testid="side-panel-add-slide"

@@ -235,6 +235,10 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     if (resultReady) setOpenedPresentationId(presentation_id);
   }, [resultReady, presentation_id]);
   const showResult = resultReady || (openedPresentationId === presentation_id && presentationData?.id === presentation_id && slidesLength > 0);
+  const slideLifecycleEnabled = workspaceReady && workspaceCapability.commands &&
+    workspaceCommandDispatcher !== null && resultReady && !isAgentWorking &&
+    !activeExportOperation && !loading && !isStreaming && !error &&
+    !previewArtifactState.pending && !previewArtifactState.error;
   const resultCompletionKey = resultReady
     ? observedGeneration?.status === "succeeded" && observedGeneration.operationId
       ? `${presentation_id}:${presentationData?.revision ?? "published"}:${observedGeneration.operationId}`
@@ -703,6 +707,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
         thumbnailsOpen={mobileThumbnailsOpen} onThumbnailsOpenChange={setMobileThumbnailsOpen}
         selectedSlide={selectedSlide} onSlideClick={handleMobileThumbnailSelect}
         presentationId={presentation_id} loading={loading}
+        lifecycleEnabled={slideLifecycleEnabled}
       />}
       {!showResult && <div className="shrink-0 border-b border-neutral-100 bg-white px-6 py-4 text-sm font-medium text-neutral-800">
         {presentationData?.id === presentation_id ? presentationData.title || tPage("createPresentation") : tPage("createPresentation")}
@@ -733,6 +738,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
                 presentationId={presentation_id}
                 loading={loading}
                 mutationsEnabled={INLINE_MUTATIONS_ENABLED}
+                lifecycleEnabled={slideLifecycleEnabled}
               />
             </div>
             <div className="flex w-full min-w-0 h-full flex-1 flex-col pt-[18px]">
