@@ -158,7 +158,8 @@ def _manifest_digests(assets):
 
 def build_svg_export_bundle(*, claim, slide_refs, source_digests, notes, canvas, export_format, font_embedding,
                             assets, source_preservation=None, native_objects=None,
-                            source_manifest=None, source_manifest_encoding=None, font_manifest=None, system_furniture=None) -> dict:
+                            source_manifest=None, source_manifest_encoding=None, font_manifest=None, system_furniture=None,
+                            pdf_fixed_glyph_previews=None) -> dict:
     """Assemble the bundle payload plus its ``canonicalExportIdentity``.
 
     ``slide_refs`` are the per-slide worker artifact-ref wires, ``source_digests``
@@ -230,6 +231,14 @@ def build_svg_export_bundle(*, claim, slide_refs, source_digests, notes, canvas,
         payload["nativeObjects"] = list(native_objects)
         payload["canonicalExportIdentity"] = digest({"legacyIdentity": payload["canonicalExportIdentity"],
                                                      "nativeObjects": payload["nativeObjects"]})
+    if pdf_fixed_glyph_previews is not None:
+        from services.svg_pdf_glyph_export import validate_pdf_glyph_previews
+        if export_format != "pdf" or font_manifest is None or system_furniture is None:
+            raise ValueError("svg_pdf_glyph_previews_context_missing")
+        validate_pdf_glyph_previews(pdf_fixed_glyph_previews, slide_count=len(slide_refs))
+        payload["pdfFixedGlyphPreviews"] = pdf_fixed_glyph_previews
+        payload["canonicalExportIdentity"] = digest({"legacyIdentity": payload["canonicalExportIdentity"],
+                                                     "pdfFixedGlyphPreviews": pdf_fixed_glyph_previews})
     return payload
 
 
