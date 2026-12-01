@@ -154,6 +154,13 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             "registrationState": "analyzing"}
 
 
+def frame_reviews_wire(reviews: dict) -> list[dict]:
+    aliases = {"fixed_shape_ids": "fixedShapeIds", "body_region": "bodyRegion", "role": "role",
+               "header_fields": "headerFields", "shared_body_header": "sharedBodyHeader"}
+    return [{"frameId": frame_id, **{aliases[key]: deepcopy(value) for key, value in review.items()
+                                   if key in aliases}} for frame_id, review in reviews.items()]
+
+
 async def draft_detail(session, template_id):
     template = await get_template(session, template_id)
     operation = await session.scalar(select(WorkspaceOperation).where(
@@ -164,9 +171,16 @@ async def draft_detail(session, template_id):
     card = template_card(template, draft=result)
     if operation and operation.state in {"failed", "cancelled"}:
         card["registrationState"] = "failed"
+    payload = (operation.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
+               if operation else {})
     return {"template": card, "operationId": str(operation.id) if operation else None,
             "state": operation.state if operation else None, "package": result.get("package"),
             "source_previews": result.get("source_previews", {}), "reviewEvidence": result.get("review_evidence", {}),
+            "representativeFrameId": result.get("representative_frame_id"),
+            "frameReviews": frame_reviews_wire(payload.get("frame_reviews", {})),
+            "fontSubstitutions": [{"sourceFamily": item["source_family"], "targetFamily": item["target_family"],
+                                   "targetWeight": item["target_weight"]}
+                                  for item in payload.get("font_substitutions", [])],
             "errorCode": operation.error_code if operation else None}
 
 

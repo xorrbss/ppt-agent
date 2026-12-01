@@ -175,6 +175,7 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
                 from services.svg_templates.chapters import page_chapter
                 validate_template_publication_page(ctx.snapshot, {**payload, "svg_content": svg},
                                                    index=index, count=ctx.count, content=content,
+                                                   role=ctx.roles[index],
                                                    chapter=page_chapter(ctx, index))
             except (ValueError, TypeError, KeyError, IndexError):
                 intact = False
@@ -467,7 +468,8 @@ def _template_page_inputs(ctx, index, content, payload):
     from services.svg_templates.chapters import page_chapter
     from services.svg_templates.generation import context_frame, template_page_context
 
-    context = template_page_context(ctx.snapshot, index, ctx.count, content, chapter=page_chapter(ctx, index),
+    context = template_page_context(ctx.snapshot, index, ctx.count, content, role=ctx.roles[index],
+                                    chapter=page_chapter(ctx, index),
                                     saved_context=payload.get("svg_template_page"))
     frame = context_frame(ctx.snapshot, context)
     faces = sorted(context["font_faces"], key=lambda face: face["weight"])
@@ -623,6 +625,7 @@ async def _glyph_frame_fallback(*, ctx, request, index, content, body, payload, 
             raise ValueError("svg_template_glyph_fallback_unrendered")
         _measured, png = result
         validate_template_publication_page(ctx.snapshot, rescued, index=index, count=ctx.count, content=content,
+                                           role=ctx.roles[index],
                                            chapter=page_chapter(ctx, index))
         if not isinstance(png, bytes) or bytes_digest(png) != rescued["fixedGlyphPreview"]["pngDigest"]:
             raise ValueError("svg_template_glyph_publication_png_mismatch")
