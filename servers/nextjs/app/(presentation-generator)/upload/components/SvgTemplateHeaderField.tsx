@@ -9,11 +9,15 @@ export default function SvgTemplateHeaderField({ value, disabled, onChange }: {
 }) {
   const t = useTranslations("svgTemplatePicker");
   return <div className="ml-5 flex flex-wrap items-center gap-2">
-    <label className="text-xs">{t("headerFieldRole")}<select className="ml-2 rounded border p-1" disabled={disabled} value={value?.key ?? "auto"} onChange={event => onChange(event.target.value === "auto" ? undefined : { key: event.target.value as HeaderField["key"] })}>
+    <label className="text-xs">{t("headerFieldRole")}<select className="ml-2 rounded border p-1" disabled={disabled} value={value?.key ?? "auto"} onChange={event => {
+      const key = event.target.value;
+      onChange(key === "auto" ? undefined : key === "fixed" ? { key } : { ...(value?.key !== "fixed" ? value : undefined), key: key as HeaderField["key"], hide_when_missing: value?.key && value.key !== "fixed" ? value.hide_when_missing : true });
+    }}>
       <option value="auto">{t("headerFieldAuto")}</option>
       {keys.map(key => <option key={key} value={key}>{t(`headerField_${key}`)}</option>)}
     </select></label>
     {value && value.key !== "fixed" ? <label className="text-xs">{t("headerFieldFormat")}<input className="ml-2 w-64 rounded border p-1" disabled={disabled} maxLength={500} value={value.text_template ?? ""} placeholder={`{${value.key}}`} onChange={event => onChange({ ...value, text_template: event.target.value || null })} /></label> : null}
+    {value && value.key !== "fixed" ? <label className="flex gap-2 text-xs"><input type="checkbox" disabled={disabled} checked={value.hide_when_missing ?? false} onChange={event => onChange({ ...value, hide_when_missing: event.target.checked })} />{t("headerHideWhenMissing")}</label> : null}
     {value?.key === "requirement_id" ? <p className="text-xs text-slate-600">{t("headerFieldRequirementHint")}</p> : null}
   </div>;
 }
