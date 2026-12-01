@@ -165,8 +165,8 @@ async def _svg_presentation(maker, *, lifecycle_status: str | None = None):
         return presentation
 
 
-def test_svg_deck_refuses_messages_as_not_editable_not_deleted(tmp_path: Path):
-    """An svg deck is live but has no chat editing: the capability says so and a
+def test_unpublished_svg_deck_refuses_messages_as_not_editable_not_deleted(tmp_path: Path):
+    """An unpublished svg deck has no chat editing: the capability says so and a
     message is refused as ``presentation_not_editable``; only a deck that is
     really deleted answers ``presentation_deleted``."""
     asyncio.run(_svg_deck_refuses_messages(tmp_path))
@@ -174,10 +174,11 @@ def test_svg_deck_refuses_messages_as_not_editable_not_deleted(tmp_path: Path):
 
 async def _svg_deck_refuses_messages(tmp_path: Path):
     from services.conversations.service import PRESENTATION_LIFECYCLE_DELETED
+    from models.sql.presentation import PRESENTATION_LIFECYCLE_STAGING
 
     engine, maker = await _database(tmp_path / "svg-not-editable.db")
     try:
-        live = await _svg_presentation(maker)
+        live = await _svg_presentation(maker, lifecycle_status=PRESENTATION_LIFECYCLE_STAGING)
         async with maker() as session:
             conversation = await create_conversation(session, presentation_id=live.id)
             assert conversation.capability.driver_id == "svg-v1"
@@ -205,5 +206,38 @@ async def _svg_deck_refuses_messages(tmp_path: Path):
             assert deleted.value.code == "presentation_deleted"
             assert deleted.value.status_code == 409
             await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+def test_published_svg_conversation_admits_svg_tool_operation(tmp_path: Path):
+    asyncio.run(_published_svg_conversation_admits_svg_tool_operation(tmp_path))
+
+
+async def _published_svg_conversation_admits_svg_tool_operation(tmp_path: Path):
+    from services.conversations.service import PRESENTATION_LIFECYCLE_PUBLISHED
+    engine, maker = await _database(tmp_path / "svg-published-chat.db")
+    try:
+        published = await _svg_presentation(maker, lifecycle_status=PRESENTATION_LIFECYCLE_PUBLISHED)
+        async with maker() as session:
+            conversation = await create_conversation(session, presentation_id=published.id)
+            assert conversation.capability.can_edit is True
+            assert conversation.capability.driver_id == conversation.capability.tool_profile == "svg-v1"
+            assert conversation.capability.capabilities.agent_tool_capability == "svg-v1"
+            assert conversation.capability.capabilities.editor_adapter_id == "svg-readonly"
+        async with maker() as session:
+            receipt = await send_message(session, conversation_id=conversation.id,
+                request=ConversationMessageCreateRequest(content="Replace Old label with New label",
+                    idempotency_key="published-svg-edit", expected_revision=1,
+                    operation_context={"runtime": {"tool_profile": "fake", "can_edit": False}},
+                    context=ConversationMessageContext(current_slide=ConversationSlideReference(index=0))))
+            operation = await session.get(WorkspaceOperation, receipt.run_id)
+            assert operation.kind == "presentation.edit"
+            assert operation.expected_revision == 1 and operation.presentation_id == published.id
+            runtime = operation.request_payload["context"]["runtime"]
+            assert runtime == {"generation_mode": "standard", "presentation_mode": "svg",
+                               "tool_profile": "svg-v1", "can_edit": True}
+            assert operation.request_payload["context"]["current_slide"]["index"] == 0
+            assert operation.state == "queued" and receipt.revision.source_revision == 1
     finally:
         await engine.dispose()
