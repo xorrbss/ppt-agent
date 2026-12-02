@@ -48,6 +48,16 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   const [refresh, setRefresh] = useState(0);
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [nativeFixedTextLayout, setNativeFixedTextLayout] = useState(false);
+  const [sourcePages, setSourcePages] = useState("");
+  const selectedSourcePages = useMemo(() => {
+    if (!sourcePages.trim()) return undefined;
+    const parts = sourcePages.trim().split(",");
+    if (parts.length > 100 || parts.some(page => !/^[1-9]\d*$/.test(page.trim()))) return null;
+    const pages = parts.map(Number);
+    if (pages.some(page => !Number.isSafeInteger(page)) || new Set(pages).size !== pages.length) return null;
+    return pages;
+  }, [sourcePages]);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const addFormId = useId();
@@ -79,7 +89,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     const invalidate = () => {
       ownerEpoch.current += 1; ownerAlive.current = false; capabilityEpoch.current += 1;
       setOwnerInvalidated(true); setAvailable(false); setCards([]); setPinnedCard(null); setDraft(null); setPreparation(null); setCapability(null);
-      setFile(null); setName(""); setBusy(false); setConfirmed(false); setReviewDirty(false);
+      setFile(null); setName(""); setNativeFixedTextLayout(false); setSourcePages(""); setBusy(false); setConfirmed(false); setReviewDirty(false);
       dispatch(invalidateSvgTemplateSession());
       onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
       onConfigChange("svgTemplateFrameMap", undefined); onConfigChange("svgTemplateCapabilityState", undefined);
@@ -227,13 +237,16 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     finally { if (current()) setBusy(false); }
   };
   const register = async () => {
-    if (!file || !name.trim() || busy || !ownerAlive.current || available !== true) return;
+    if (!file || !name.trim() || selectedSourcePages === null || busy || !ownerAlive.current || available !== true) return;
     const current = beginDraftRequest();
     setBusy(true);
     try {
       const admission = await PresentationGenerationApi.uploadDoc([file], `svg-template:${crypto.randomUUID()}`);
       if (!current()) return;
-      const result = await SvgTemplatesApi.register({ name: name.trim(), referenceSnapshotId: admission.referenceSnapshotId, registrationMode: "framed" });
+      const result = await SvgTemplatesApi.register({ name: name.trim(), referenceSnapshotId: admission.referenceSnapshotId, registrationMode: "framed",
+        ...(nativeFixedTextLayout ? { nativeFixedTextLayout: true } : {}),
+        ...(selectedSourcePages ? { sourcePages: selectedSourcePages } : {}),
+      });
       if (!current()) return;
       setReviewDirty(false);
       setDraft({ template: result.template, operationId: result.operationId, package: null });
@@ -290,7 +303,15 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
           <p className="mt-3 text-xs text-slate-500">{t("addTemplateHint")}</p>
           <label className="mt-3 block text-sm">{t("templateName")}<input className="mt-1 block w-full rounded border p-2" value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
           <label className="mt-3 block text-sm">{t("pptxFile")}<input className="mt-1 block w-full text-xs" type="file" accept=".pptx" onChange={event => { const next = event.target.files?.[0] ?? null; if (next && !/\.pptx$/i.test(next.name)) { notify.error(t("pptxRequired")); return; } setFile(next); if (next && !name) setName(next.name.replace(/\.pptx$/i, "")); }} /></label>
-          <Button className="mt-3" type="submit" size="sm" disabled={busy || !file || !name.trim()}>{busy ? t("processing") : t("startAnalysis")}</Button>
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer">{t("analysisOptions")}</summary>
+            <label className="mt-2 flex gap-2"><input type="checkbox" checked={nativeFixedTextLayout} disabled={busy} onChange={event => setNativeFixedTextLayout(event.target.checked)} />{t("preserveFixedTextLayout")}</label>
+            <p className="mt-1 text-xs text-slate-500">{t("preserveFixedTextLayoutHint")}</p>
+            <label className="mt-3 block">{t("analysisSourcePages")}<input className="mt-1 block w-full rounded border p-2" value={sourcePages} disabled={busy} maxLength={1000} aria-invalid={selectedSourcePages === null} aria-describedby={`${addFormId}-pages-help${selectedSourcePages === null ? ` ${addFormId}-pages-error` : ""}`} onChange={event => setSourcePages(event.target.value)} /></label>
+            <p id={`${addFormId}-pages-help`} className="mt-1 text-xs text-slate-500">{t("analysisSourcePagesHint")}</p>
+            {selectedSourcePages === null ? <p id={`${addFormId}-pages-error`} role="alert" className="mt-1 text-xs text-rose-700">{t("analysisSourcePagesInvalid")}</p> : null}
+          </details>
+          <Button className="mt-3" type="submit" size="sm" disabled={busy || !file || !name.trim() || selectedSourcePages === null}>{busy ? t("processing") : t("startAnalysis")}</Button>
         </form>
       </div> : null}
       {cards.filter(card => card.provider === "user" && card.registrationState !== "archived").map(card => <div key={card.templateId} className={`rounded-lg border p-3 ${selection?.pin.templateId === card.templateId ? "border-violet-500 bg-violet-50" : "border-slate-200"}`}>
