@@ -498,6 +498,83 @@ async def require_quality_recovery_export_parent(session, presentation, slides, 
             raise ValueError("svg_quality_recovery_export_review_operation_invalid")
 
 
+async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot):
+    """Replay admitted template-header applications; later body edits grant no authority."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from models.sql.workspace import WorkspaceOperation, get_workspace_owner_scope
+    from models.sql.public_admission import PublicOperationAdmission
+    from models.sql.presentation_version import PresentationVersionModel
+    from fastapi import HTTPException
+    from services.svg_templates.presentation_apply import HISTORY_KEY, SNAPSHOT_KEY, previous_snapshot, target_snapshot
+    from services.svg_templates.selection_material import ensure_snapshot_material
+    from services.workspace_template_header_operation_handler import validate_template_header_command
+    from utils.owner_context import get_current_tenant_id
+    from utils.hashing import canonical_json_digest
+
+    operations = list(await session.scalars(select(WorkspaceOperation).where(
+        WorkspaceOperation.presentation_id == presentation.id,
+        WorkspaceOperation.owner_id == presentation.owner_id,
+        WorkspaceOperation.kind == "template.apply", WorkspaceOperation.state == "succeeded",
+        WorkspaceOperation.result_revision > parent.result_revision,
+        WorkspaceOperation.result_revision <= presentation.revision).order_by(WorkspaceOperation.result_revision)))
+    snapshot = deepcopy(generation_snapshot)
+    previous_revision = parent.result_revision
+    previous_history = None
+    applied = False
+    for operation in operations:
+        payload = operation.request_payload or {}
+        if (payload.get("context") or {}).get("target") != "template_header":
+            continue
+        admission = await session.scalar(select(PublicOperationAdmission).where(
+            PublicOperationAdmission.operation_id == operation.id))
+        result = operation.result or {}
+        if (operation.owner_id != presentation.owner_id or operation.presentation_id != presentation.id
+                or operation.owner_scope != get_workspace_owner_scope()
+                or operation.kind != "template.apply" or operation.state != "succeeded"
+                or type(operation.expected_revision) is not int or type(operation.result_revision) is not int
+                or operation.expected_revision < previous_revision
+                or operation.result_revision != operation.expected_revision + 1
+                or operation.result_revision > presentation.revision
+                or operation.completed_at is None or operation.cancel_requested_at is not None
+                or operation.attempt_token is not None or operation.fencing_token < 1
+                or admission is None or admission.owner_id != presentation.owner_id
+                or admission.tenant_id != str(get_current_tenant_id()) or admission.state != "succeeded"
+                or admission.fence != operation.fencing_token
+                or result.get("kind") != "template.apply" or result.get("target") != "template_header"):
+            return False
+        try:
+            action, request = validate_template_header_command(SimpleNamespace(command_type=operation.kind,
+                context=payload.get("context"), expected_revision=operation.expected_revision))
+            if result.get("action") != action:
+                return False
+            version_id = uuid.UUID(result["restoreVersionId"])
+            version = await session.get(PresentationVersionModel, version_id)
+            before = version.slides[0].get(SNAPSHOT_KEY) if version and version.slides else None
+            if (version is None or version.presentation_id != presentation.id or before != snapshot
+                    or before.get("digest") != canonical_json_digest({k: v for k, v in before.items() if k != "digest"})):
+                return False
+            await ensure_snapshot_material(session, snapshot)
+            if action == "apply":
+                snapshot = await target_snapshot(session, snapshot, request.template_revision, request.template_id)
+                if result.get("previewDigest") != request.preview_digest:
+                    return False
+            else:
+                if previous_history is None:
+                    return False
+                historical = SimpleNamespace(id=presentation.id, theme={"svg": {HISTORY_KEY: previous_history}})
+                historical_slides = [SimpleNamespace(**item) for item in version.slides]
+                snapshot = await previous_snapshot(session, historical, historical_slides)
+            if result.get("templatePin") != snapshot["svg_template"]["template_pin"]:
+                return False
+            previous_history = {"versionId": str(version_id), "snapshotDigest": canonical_json_digest(before)}
+        except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
+            return False
+        previous_revision = operation.result_revision
+        applied = True
+    return applied and snapshot == presentation.theme["svg"]["styleSnapshot"]
+
+
 async def require_quality_recovery_source_parent(session, presentation, publication, *, header_revision_authority=None, slides=None):
     """Validate immutable generation lineage even when an authorized edit advanced the deck."""
     from uuid import UUID
@@ -538,8 +615,10 @@ async def require_quality_recovery_source_parent(session, presentation, publicat
             or job.workspace_operation_id != parent.id
             or parent.result_revision != publication.get("sourceGenerationRevision", publication["sourceRevision"])
             or type(parent.result_revision) is not int or parent.result_revision > presentation.revision
-            or job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
             or not snapshot_matches):
+        raise ValueError("svg_quality_recovery_export_parent_invalid")
+    if (job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
+            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot)):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
 
 
