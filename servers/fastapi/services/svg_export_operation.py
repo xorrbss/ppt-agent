@@ -498,7 +498,106 @@ async def require_quality_recovery_export_parent(session, presentation, slides, 
             raise ValueError("svg_quality_recovery_export_review_operation_invalid")
 
 
-async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot):
+def _template_frame_map_variant(left, right):
+    """Structural publishers may change only frame_map and its enclosing seals."""
+    from copy import deepcopy
+    normalized = []
+    for value in (left, right):
+        if not isinstance(value, dict) or not isinstance(value.get("svg_template"), dict):
+            return False
+        value = deepcopy(value)
+        value.pop("digest", None)
+        value["svg_template"].pop("digest", None)
+        value["svg_template"].pop("frame_map", None)
+        normalized.append(value)
+    return normalized[0] == normalized[1]
+
+
+async def _template_structure_snapshot_matches(session, presentation, snapshot, before, old_pages, pages,
+                                               lower_revision, upper_revision, authorize):
+    """Replay only published structural commands over stable slide/frame identities."""
+    from copy import deepcopy
+    from models.sql.workspace import WorkspaceOperation
+    from services.svg_templates.generation import page_frame
+    from services.svg_templates.chapters import chapter_from_context
+    from utils.hashing import canonical_json_digest
+
+    if not _template_frame_map_variant(snapshot, before):
+        return False
+    ordered = [str(page["id"]) for page in old_pages]
+    if not ordered or len(set(ordered)) != len(ordered):
+        return False
+    contexts = {str(page["id"]): ((page.get("content") or {}).get("svgReceipt") or {}).get("svg_template_page")
+                for page in old_pages}
+    frames = {slide_id: page_frame(snapshot, index, len(ordered),
+        role=(contexts[slide_id] or {}).get("role"), chapter=chapter_from_context(contexts[slide_id])).frame_id
+        for index, slide_id in enumerate(ordered)}
+    projected = deepcopy(snapshot)
+    operations = list(await session.scalars(select(WorkspaceOperation).where(
+        WorkspaceOperation.presentation_id == presentation.id,
+        WorkspaceOperation.owner_id == presentation.owner_id,
+        WorkspaceOperation.state == "succeeded",
+        WorkspaceOperation.result_revision > WorkspaceOperation.expected_revision,
+        WorkspaceOperation.result_revision > lower_revision,
+        WorkspaceOperation.result_revision <= upper_revision).order_by(WorkspaceOperation.result_revision)))
+    previous = lower_revision
+    for operation in operations:
+        if not await authorize(operation) or operation.expected_revision != previous:
+            return False
+        # These publishers edit body evidence without replacing the style snapshot.
+        if operation.kind in {"presentation.edit", "slide.edit"}:
+            previous = operation.result_revision
+            continue
+        context = (operation.request_payload or {}).get("context") or {}
+        result = operation.result or {}
+        action = context.get("action", "reorder")
+        if result.get("action") != action or result.get("changed") is not True:
+            return False
+        target = str(context.get("slide_id"))
+        if action == "reorder":
+            requested = [str(item) for item in context.get("slide_ids", [])]
+            if len(set(requested)) != len(requested) or set(requested) != set(ordered):
+                return False
+            ordered = requested
+        elif action == "delete":
+            if target not in ordered or len(ordered) <= 1 or result.get("deleted_slide_id") != target:
+                return False
+            ordered.remove(target)
+        elif action in {"add", "duplicate"}:
+            new_id = str(uuid.UUID(result["slide_id"]))
+            if new_id in ordered or (action == "duplicate" and target not in ordered):
+                return False
+            after = str(context["after_slide_id"]) if context.get("after_slide_id") is not None else (
+                target if action == "duplicate" else None)
+            if after is not None and after not in ordered:
+                return False
+            index = ordered.index(after) + 1 if after is not None else len(ordered)
+            ordered.insert(index, new_id)
+            if action == "duplicate":
+                frames[new_id], contexts[new_id] = frames[target], contexts[target]
+            else:
+                neighbor = ordered[index - 1] if index else next(item for item in ordered if item != new_id)
+                projected["svg_template"]["frame_map"] = {
+                    str(i + 1): frames[item] for i, item in enumerate(ordered) if item != new_id}
+                projected["svg_template"]["digest"] = canonical_json_digest({
+                    key: value for key, value in projected["svg_template"].items() if key != "digest"})
+                frames[new_id] = page_frame(projected, index, len(ordered), role="body",
+                    chapter=chapter_from_context(contexts[neighbor])).frame_id
+                contexts[new_id] = None
+        else:
+            return False
+        if result.get("order") != ordered:
+            return False
+        projected["svg_template"]["frame_map"] = {str(i + 1): frames[item] for i, item in enumerate(ordered)}
+        projected["svg_template"]["digest"] = canonical_json_digest({
+            key: value for key, value in projected["svg_template"].items() if key != "digest"})
+        projected["digest"] = canonical_json_digest({key: value for key, value in projected.items() if key != "digest"})
+        previous = operation.result_revision
+    return (bool(operations) and previous == upper_revision
+            and ordered == [str(page["id"]) for page in pages] and projected == before)
+
+
+async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot, slides=None):
     """Replay admitted template-header applications; later body edits grant no authority."""
     from copy import deepcopy
     from types import SimpleNamespace
@@ -522,12 +621,12 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
     snapshot = deepcopy(generation_snapshot)
     previous_revision = parent.result_revision
     previous_history = None
+    previous_pages = None
     account_generation = None
     applied = False
-    for operation in operations:
+    async def authorize(operation):
+        nonlocal account_generation
         payload = operation.request_payload or {}
-        if (payload.get("context") or {}).get("target") != "template_header":
-            continue
         admission = await session.scalar(select(PublicOperationAdmission).where(
             PublicOperationAdmission.operation_id == operation.id))
         if admission is None:
@@ -554,15 +653,25 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
         result = operation.result or {}
         if (operation.owner_id != presentation.owner_id or operation.presentation_id != presentation.id
                 or operation.owner_scope != get_workspace_owner_scope()
-                or operation.kind != "template.apply" or operation.state != "succeeded"
+                or operation.kind not in {"template.apply", "presentation.slides.reorder", "presentation.edit", "slide.edit"}
+                or operation.state != "succeeded"
                 or type(operation.expected_revision) is not int or type(operation.result_revision) is not int
                 or operation.expected_revision < previous_revision
                 or operation.result_revision != operation.expected_revision + 1
                 or operation.result_revision > presentation.revision
                 or operation.completed_at is None or operation.cancel_requested_at is not None
                 or operation.attempt_token is not None or operation.fencing_token < 1
-                or not admission_valid
-                or result.get("kind") != "template.apply" or result.get("target") != "template_header"):
+                or not admission_valid):
+            return False
+        return True
+
+    for operation in operations:
+        payload = operation.request_payload or {}
+        if (payload.get("context") or {}).get("target") != "template_header":
+            continue
+        result = operation.result or {}
+        if (not await authorize(operation) or result.get("kind") != "template.apply"
+                or result.get("target") != "template_header"):
             return False
         try:
             action, request = validate_template_header_command(SimpleNamespace(command_type=operation.kind,
@@ -572,10 +681,16 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
             version_id = uuid.UUID(result["restoreVersionId"])
             version = await session.get(PresentationVersionModel, version_id)
             before = version.slides[0].get(SNAPSHOT_KEY) if version and version.slides else None
-            if (version is None or version.presentation_id != presentation.id or before != snapshot
+            if (version is None or version.presentation_id != presentation.id
                     or before.get("digest") != canonical_json_digest({k: v for k, v in before.items() if k != "digest"})):
                 return False
             await ensure_snapshot_material(session, snapshot)
+            if before != snapshot or operation.expected_revision > previous_revision:
+                if not await _template_structure_snapshot_matches(session, presentation, snapshot, before,
+                        previous_pages or version.slides, version.slides,
+                        previous_revision, operation.expected_revision, authorize):
+                    return False
+                snapshot = deepcopy(before)
             if action == "apply":
                 snapshot = await target_snapshot(session, snapshot, request.template_revision, request.template_id)
                 if result.get("previewDigest") != request.preview_digest:
@@ -589,11 +704,25 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
             if result.get("templatePin") != snapshot["svg_template"]["template_pin"]:
                 return False
             previous_history = {"versionId": str(version_id), "snapshotDigest": canonical_json_digest(before)}
+            previous_pages = version.slides
         except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
             return False
         previous_revision = operation.result_revision
         applied = True
-    return applied and snapshot == presentation.theme["svg"]["styleSnapshot"]
+    current = presentation.theme["svg"]["styleSnapshot"]
+    if not _template_frame_map_variant(snapshot, current):
+        return False
+    if applied and presentation.revision > previous_revision:
+        pages = previous_pages
+        if slides is not None:
+            pages = [{"id": str(slide.id), "content": slide.content, "index": slide.index} for slide in slides]
+        elif snapshot != current:
+            rows = list(await session.scalars(select(SlideModel).where(
+                SlideModel.presentation == presentation.id).order_by(SlideModel.index, SlideModel.id)))
+            pages = [{"id": str(slide.id), "content": slide.content, "index": slide.index} for slide in rows]
+        return await _template_structure_snapshot_matches(session, presentation, snapshot, current,
+            previous_pages, pages, previous_revision, presentation.revision, authorize)
+    return applied and snapshot == current
 
 
 async def require_quality_recovery_source_parent(session, presentation, publication, *, header_revision_authority=None, slides=None):
@@ -639,7 +768,7 @@ async def require_quality_recovery_source_parent(session, presentation, publicat
             or not snapshot_matches):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
     if (job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
-            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot)):
+            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot, slides)):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
 
 

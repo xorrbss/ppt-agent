@@ -298,7 +298,9 @@ def test_a_measurement_that_no_longer_describes_the_page_refuses_the_review(monk
         None, "no_operations", "snapshot_tamper", "checkpoint_tamper", "tenant", "parent_owner",
         "pin", "pending", "revision", "preview", "rollback", "missing_checkpoint", "missing_admission")
 ] + [("workspace", failure) for failure in (
-    "account_inactive", "account_generation", "account_malformed", "payload_revision", "execution_profile")])
+    "account_inactive", "account_generation", "account_malformed", "payload_revision", "execution_profile")]
+  + [(kind, "structure_" + failure) for kind in ("workspace", "public") for failure in (
+      "success", "missing", "tenant", "order", "snapshot", "document", "checkpoint", "gap", "body_tenant", "body_kind")])
 def test_source_parent_replays_only_admitted_template_header_applications(monkeypatch, authority_kind, failure):
     from models.sql.workspace import WorkspaceOperation
     from models.sql.presentation_generation_job import PresentationGenerationJob
@@ -308,12 +310,20 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
     from utils.hashing import canonical_json_digest
 
     owner, deck_id, parent_id, job_id = (uuid.uuid4() for _ in range(4))
+    structural = isinstance(failure, str) and failure.startswith("structure_")
+    slide_ids = [str(uuid.uuid4()) for _ in range(3)]
     def sealed(value):
         return {**value, "digest": canonical_json_digest(value)}
     def snapshot(revision, sequence):
-        return sealed({"tokens": {"body_font": "Same font"}, "svg_template": {"template_pin": {
+        mapping = {"1": "frame-" + str(sequence)}
+        if structural:
+            mapping = {str(index): f"frame-{revision}-{index}" for index in (1, 2, 3)}
+            if sequence >= 3:
+                mapping["2"], mapping["3"] = mapping["3"], mapping["2"]
+        selection = sealed({"template_pin": {
             "templateId": str(deck_id), "revision": revision, "digest": "sha256:" + str(revision) * 64},
-            "frame_map": {"1": "frame-" + str(sequence)}}})
+            "frame_map": mapping})
+        return sealed({"tokens": {"body_font": "Same font"}, "svg_template": selection})
     target_revisions = (1, 2, 1, 2)
     snapshots = [snapshot(revision, index) for index, revision in enumerate((1, *target_revisions))]
     deck = SimpleNamespace(id=deck_id, owner_id=owner, revision=12,
@@ -347,8 +357,64 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
         operations.append(operation)
         if authority_kind == "public":
             admissions[op_id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
-        versions[version_id] = SimpleNamespace(presentation_id=deck_id,
-            slides=[{presentation_apply.SNAPSHOT_KEY: deepcopy(snapshots[index])}])
+        ids = slide_ids if not structural or index < 2 else [slide_ids[0], slide_ids[2], slide_ids[1]]
+        before = deepcopy(snapshots[index])
+        if structural and index == 2:
+            mapping = before["svg_template"]["frame_map"]
+            mapping["2"], mapping["3"] = mapping["3"], mapping["2"]
+            before["svg_template"]["digest"] = canonical_json_digest({
+                key: value for key, value in before["svg_template"].items() if key != "digest"})
+            before = sealed({key: value for key, value in before.items() if key != "digest"})
+        versions[version_id] = SimpleNamespace(presentation_id=deck_id, slides=[{
+            "id": item, "index": position, "content": {"svgReceipt": {"svg_template_page": {"role": "body"}}}}
+            for position, item in enumerate(ids)])
+        versions[version_id].slides[0][presentation_apply.SNAPSHOT_KEY] = before
+
+    structural_operations = []
+    if structural:
+        a, b, c = slide_ids
+        added, duplicate = str(uuid.uuid4()), str(uuid.uuid4())
+        cases = [({"action": "add", "after_slide_id": a}, {"slide_id": added}, [a, added, b, c]),
+                 ({"action": "duplicate", "slide_id": b}, {"slide_id": duplicate}, [a, added, b, duplicate, c]),
+                 ({"action": "reorder", "slide_ids": [a, added, c, duplicate, b]}, {}, [a, added, c, duplicate, b]),
+                 ({"action": "delete", "slide_id": duplicate}, {"deleted_slide_id": duplicate}, [a, added, c, b]),
+                 ({"action": "delete", "slide_id": added}, {"deleted_slide_id": added}, [a, c, b])]
+        for index, (context, extra, order) in enumerate(cases):
+            operation = deepcopy(operations[0])
+            operation.id = uuid.uuid4()
+            operation.kind = "presentation.slides.reorder"
+            operation.expected_revision, operation.result_revision = index + 3, index + 4
+            operation.request_payload.update(context=context, expected_revision=index + 3)
+            operation.result = {"action": context["action"], "changed": True, "order": order, **extra}
+            structural_operations.append(operation)
+            if authority_kind == "public":
+                admissions[operation.id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
+        if failure == "structure_missing": structural_operations.clear()
+        elif failure == "structure_tenant":
+            if authority_kind == "public": admissions[structural_operations[0].id].tenant_id = "other"
+            else: structural_operations[0].request_payload["principal_tenant_id"] = "other"
+        elif failure == "structure_order": structural_operations[-1].result["order"] = [a, b, c]
+        elif failure == "structure_document": structural_operations[0].presentation_id = uuid.uuid4()
+        elif failure == "structure_snapshot":
+            before = list(versions.values())[2].slides[0][presentation_apply.SNAPSHOT_KEY]
+            before["tokens"]["body_font"] = "Other font"
+            before["digest"] = canonical_json_digest({key: value for key, value in before.items() if key != "digest"})
+        elif failure == "structure_checkpoint": list(versions.values())[2].slides.reverse()
+    for revision in ((9, 12) if structural else (4, 5, 6, 7, 8, 9, 12)):
+        operation = deepcopy(operations[0])
+        operation.id, operation.kind = uuid.uuid4(), "presentation.edit"
+        operation.expected_revision, operation.result_revision = revision - 1, revision
+        operation.request_payload.update(context={}, expected_revision=revision - 1)
+        operation.result = {"edited": True}
+        structural_operations.append(operation)
+        if authority_kind == "public":
+            admissions[operation.id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
+        if revision == 9:
+            if failure == "structure_gap": structural_operations.remove(operation)
+            elif failure == "structure_body_kind": operation.kind = "design.apply"
+            elif failure == "structure_body_tenant":
+                if authority_kind == "public": admissions[operation.id].tenant_id = "other"
+                else: operation.request_payload["principal_tenant_id"] = "other"
     if failure == "no_operations": operations.clear()
     elif failure == "snapshot_tamper": deck.theme["svg"]["styleSnapshot"] = sealed({"tokens": {"body_font": "Other"}})
     elif failure == "checkpoint_tamper": next(iter(versions.values())).slides[0][presentation_apply.SNAPSHOT_KEY] = snapshots[1]
@@ -385,7 +451,11 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
                 return None if failure == "account_inactive" else 1 if failure == "account_generation" else 0
             return next((admissions[value] for value in query.compile().params.values() if value in admissions), None)
         async def scalars(self, query):
-            return operations
+            params = query.compile().params
+            if "template.apply" in params.values(): return operations
+            bounds = [value for key, value in params.items() if key.startswith("result_revision_")]
+            return sorted([op for op in structural_operations if bounds[0] < op.result_revision <= bounds[1]],
+                          key=lambda op: op.result_revision)
 
     async def ensure_material(*args): pass
     reconstructed = []
@@ -395,7 +465,7 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
         reconstructed.append(("apply", revision))
         return deepcopy(snapshots[index + 1])
     async def resolve_previous(_session, historical, historical_slides):
-        assert len(reconstructed) == 2 and len(historical_slides) == 1
+        assert len(reconstructed) == 2 and len(historical_slides) == 3
         history = historical.theme["svg"][presentation_apply.HISTORY_KEY]
         prior = versions[uuid.UUID(history["versionId"])].slides[0][presentation_apply.SNAPSHOT_KEY]
         assert prior == snapshots[1] and history["snapshotDigest"] == canonical_json_digest(prior)
@@ -404,12 +474,15 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
     monkeypatch.setattr(selection_material, "ensure_snapshot_material", ensure_material)
     monkeypatch.setattr(presentation_apply, "target_snapshot", resolve_target)
     monkeypatch.setattr(presentation_apply, "previous_snapshot", resolve_previous)
+    def page_frame(snapshot, index, count, **kwargs):
+        return SimpleNamespace(frame_id=snapshot["svg_template"]["frame_map"].get(str(index + 1), "added-frame"))
+    monkeypatch.setattr("services.svg_templates.generation.page_frame", page_frame)
     monkeypatch.setattr("models.sql.workspace.get_workspace_owner_scope", lambda: "scope")
     monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
     publication = {"parentOperationId": str(parent_id), "parentJobId": str(job_id),
                    "sourceGenerationRevision": 1, "sourceRevision": 12}
     call = export_operation.require_quality_recovery_source_parent(Session(), deck, publication)
-    if failure:
+    if failure and failure != "structure_success":
         with pytest.raises(ValueError, match="svg_quality_recovery_export_parent_invalid"):
             asyncio.run(call)
     else:
