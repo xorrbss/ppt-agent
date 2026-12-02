@@ -1,0 +1,136 @@
+{
+  "scope": "offline extraction using existing registration raster renderer; no registration or generation",
+  "source_digest": "sha256:6ed654153df5a1790525fe107970d426333d1878bf709a46c831002715c480fa",
+  "frames": [
+    {
+      "frame_id": "frame-1",
+      "source_page": 0,
+      "role": "cover",
+      "element_count": 3,
+      "dynamic_fields": [
+        "title"
+      ],
+      "raster_elements": 1,
+      "issues": [
+        {
+          "reason_code": "svg_template_raster_preservation_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-2",
+      "source_page": 1,
+      "role": "body",
+      "element_count": 6,
+      "dynamic_fields": [
+        "title"
+      ],
+      "raster_elements": 2,
+      "issues": [
+        {
+          "reason_code": "svg_template_raster_preservation_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide2.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide2.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide2.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-9",
+      "source_page": 8,
+      "role": "body",
+      "element_count": 3,
+      "dynamic_fields": [],
+      "raster_elements": 1,
+      "issues": [
+        {
+          "reason_code": "svg_template_dynamic_rich_text_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": "355"
+        },
+        {
+          "reason_code": "svg_template_raster_preservation_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-10",
+      "source_page": 9,
+      "role": "body",
+      "element_count": 7,
+      "dynamic_fields": [
+        "title"
+      ],
+      "raster_elements": 2,
+      "issues": [
+        {
+          "reason_code": "svg_template_raster_preservation_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide10.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide10.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide10.xml",
+          "shape_id": ""
+        }
+      ]
+    }
+  ],
+  "issue_counts": {
+    "svg_template_raster_preservation_review_required": 4,
+    "source_render_review_required": 4,
+    "classification_review_required": 4,
+    "svg_template_dynamic_rich_text_unsupported": 1
+  }
+}

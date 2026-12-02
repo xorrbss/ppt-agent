@@ -1,0 +1,398 @@
+{
+  "status": "bounded_runtime_acceptance_complete_with_source_design_warnings",
+  "runtime_head": "7b2ea5ec1e0c18429db022245faf69d9926cca5c",
+  "template": {
+    "id": "598a8650-03c2-4d0c-97c6-5ead22dad9c1",
+    "revision": 3,
+    "digest": "sha256:d3070448dd1a7ebd44770ac443eeb627f3e070c9bc490433e8bd29d68defbcb2",
+    "reviewed_frames": 3,
+    "masked_exemplar_images": 10,
+    "all_mask_receipts_passed": true,
+    "all_reviewed_artifact_bytes_verified": true
+  },
+  "masked_generation": {
+    "document_id": "67ff600d-2393-478c-b95a-77305156da3e",
+    "operation_id": "a05be45e-a2fc-4093-81c8-1bda8b1d0700",
+    "revision": 4,
+    "pages": 5,
+    "grounded_cases": 3,
+    "explicit_synthetic_cases": 2,
+    "structural_only_input_correction_pages": [
+      3,
+      4,
+      5
+    ],
+    "all_original_input_characters_preserved": true,
+    "each_page_masked_image_sent": 1,
+    "each_page_masked_image_missing": 0,
+    "provider_attempts": 7,
+    "requested_model": "gpt-6.2-sol",
+    "effective_model_verified": false,
+    "source_quality_passed_pages": 5,
+    "source_quality_flagged_pages": [],
+    "source_flag": null,
+    "final_artifact_fidelity": "passed",
+    "final_review_reason": null,
+    "office_vision_ran": true,
+    "office_vision_issues_each_page": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "source_advisory_prerequisite_missing": false,
+    "page5_repair": {
+      "state": "published_and_source_reviewed",
+      "revision_published": 2,
+      "current_revision": 4,
+      "preview_operation_id": "8a04da50-c545-4e65-9622-e6621ca700af",
+      "publish_operation_id": "d9103d04-2b36-4c6e-aa83-9ad00c90fe72",
+      "proof": "private-evidence/masked-page5-fresh-vector2389-proof.json",
+      "subsequent_guidance_repairs_preserved_page5": true
+    },
+    "source_review_operation_id": "10cacbdd-5193-49aa-9934-cea15871accf",
+    "source_review_proof": "private-evidence/masked-revision4-source-proof.json",
+    "exports": [
+      {
+        "format": "pptx",
+        "operation_id": "0c1f46a8-95ce-4e82-b109-cecd15dc87b3",
+        "workspace_artifact_id": "0d8acf39-6fdb-45e2-9ee8-8ac5ace149e3",
+        "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+        "source_revision": 4,
+        "sha256": "7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+        "bytes": 219654,
+        "local_path": "private-evidence/SNET-masked-revision4.pptx",
+        "digest_verified": true,
+        "slide_count": 5
+      },
+      {
+        "format": "pdf",
+        "operation_id": "61054767-6731-428e-b0f3-9ce307101452",
+        "workspace_artifact_id": "80c2de31-95d6-4758-b0e8-e82024ba3210",
+        "public_artifact_id": "69f8c1ac-c0d2-46ff-b493-b23d0a1df3d4",
+        "source_revision": 4,
+        "sha256": "07a2157902b1b443cbc24b898d1a80a6f09d2d201375347a2302e270f78a6a7b",
+        "bytes": 616005,
+        "local_path": "private-evidence/SNET-masked-revision4.pdf",
+        "digest_verified": true,
+        "page_count": 5,
+        "page_count_method": "PDF page object dictionaries"
+      }
+    ],
+    "ui_source_pdf_manifest": "private-evidence/masked-revision4-ui-source-pdf-manifest.json",
+    "pdf_render_provenance": "private-evidence/masked-revision4-pdf-render-provenance.json",
+    "font_summary": "private-evidence/masked-revision4-font-summary.json",
+    "office_admission": {
+      "admitted": true,
+      "operation_id": "c704c108-2084-4ff7-a835-3ea2f5ff296f",
+      "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+      "artifact_sha256": "7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+      "preflight": "private-evidence/masked-revision4-final-office-preflight.json",
+      "owned_next_restored": true,
+      "restore_proof": "private-evidence/snet-office-owned-next-restored-proof.json",
+      "execution_status": "succeeded",
+      "fidelity_status": "passed",
+      "paired_runtime_proof": {
+        "file": "masked-revision4-office-paired-runtime-proof.json",
+        "sha256": "77502198b49c1bdbdd10ad27fcb6a32d2d60070cea7bf876b48fe0e8fcb366d1"
+      }
+    },
+    "guidance_repairs": [
+      "private-evidence/masked-page0-author-preserve-proof.json",
+      "private-evidence/masked-page1-guidance-handoff-proof.json"
+    ],
+    "source_grounding_proof": "private-evidence/masked-page1-retrieval-source-grounding-proof.json",
+    "source_design_issues": {
+      "issue": "empty_band",
+      "page_count": 5,
+      "page_indices": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "disposition": "preserved source design warning; distinct from conversion fidelity"
+    },
+    "office_review": {
+      "document_id": "67ff600d-2393-478c-b95a-77305156da3e",
+      "source_revision": 4,
+      "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+      "artifact_digest": "sha256:7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+      "review_operation_id": "c704c108-2084-4ff7-a835-3ea2f5ff296f",
+      "execution_status": "succeeded",
+      "fidelity_status": "passed",
+      "page_count": 5,
+      "conversion_issue_count": 0,
+      "source_design_issues": {
+        "issue": "empty_band",
+        "page_count": 5,
+        "page_indices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disposition": "preserved source design warning; distinct from conversion fidelity"
+      },
+      "review_input_kind": "paired-source-office-page-pngs/v1",
+      "vision_prompt_version": "svg-final-paired-fidelity/v1",
+      "renderer_quit": true,
+      "hash_invariant": true,
+      "validated_runtime_head": "7b2ea5ec1e0c18429db022245faf69d9926cca5c",
+      "independent_evidence_review": "passed",
+      "independent_visual_review_basis": "Prior direct comparison of Office images with current UI and PDF; same PNG hashes verified for paired review.",
+      "new_visual_review_performed": false,
+      "prior_failed_review": {
+        "operation_id": "203b3b75-8f6c-46e6-935d-157d83fc2753",
+        "execution_status": "succeeded",
+        "fidelity_status": "failed",
+        "issue_kind": "empty_band",
+        "issue_page_count": 5
+      },
+      "proof_refs": {
+        "proof": {
+          "file": "masked-revision4-office-paired-proof.json",
+          "sha256": "26ac5e96cebeba88ce7d5e20002d90a5b6da48a03a53215409de1aa488c7dd3f"
+        },
+        "runtime-proof": {
+          "file": "masked-revision4-office-paired-runtime-proof.json",
+          "sha256": "77502198b49c1bdbdd10ad27fcb6a32d2d60070cea7bf876b48fe0e8fcb366d1"
+        },
+        "visual-proof": {
+          "file": "masked-revision4-office-paired-visual-proof.json",
+          "sha256": "f7583924e2c8ac8798cdc327015b5d8c65cd35603f62bd6ab8c717bec51ad66e"
+        },
+        "final-office-manifest": {
+          "file": "masked-revision4-office-paired-final-office-manifest.json",
+          "sha256": "d46f75f8c6479bc37a4d043bab3389cfa10a6205c8d153b4855b217235100036"
+        }
+      }
+    },
+    "historical_office_admission": {
+      "admitted": false,
+      "operation_id": null,
+      "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+      "artifact_sha256": "7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+      "preflight": "private-evidence/masked-revision4-final-office-preflight.json",
+      "owned_next_restored": true,
+      "restore_proof": "private-evidence/snet-office-owned-next-restored-proof.json"
+    }
+  },
+  "lifecycle": {
+    "document_id": "7016d383-ba79-465c-a06f-e508766a154d",
+    "revision": 12,
+    "template_revision": 2,
+    "stable_original_pages": 3,
+    "exact_edit_operation": "ccd04950-743b-43c6-9ca8-daf515611dfa",
+    "exact_svg_and_source_replacement": true,
+    "untargeted_pages_ids_native_objects_unchanged": true,
+    "tools": [
+      "getSvgSlideBody",
+      "replaceSvgSlideText"
+    ],
+    "chat_provider_rounds": 2,
+    "svg_reauthor_tool_used": false,
+    "exports": [
+      {
+        "format": "pptx",
+        "operation_id": "8d8bc028-1bff-4bf5-be24-9390e2dbeb48",
+        "workspace_artifact_id": "f7db87cf-7aab-4f52-8544-ce14ca301dc2",
+        "public_artifact_id": "4875fa88-22b0-428e-b6a5-66330f9b1fd8",
+        "source_revision": 12,
+        "sha256": "6c7a0f90981c1c2ee488c85423715c7ca30cc8b2954510c6df3f099959526730",
+        "bytes": 910831,
+        "local_path": "private-evidence/SNET-lifecycle-revision12.pptx",
+        "digest_verified": true,
+        "slide_count": 3
+      },
+      {
+        "format": "pdf",
+        "operation_id": "50a0d157-5114-413f-8922-3c98bc34888b",
+        "workspace_artifact_id": "4806384a-1ad8-4631-b761-13ae935a64b6",
+        "public_artifact_id": "c1865442-6f03-4473-9736-a004d44eb5df",
+        "source_revision": 12,
+        "sha256": "16a4219570960aa3de3540329c72f2a514207ee703d565db911734ef493376b6",
+        "bytes": 914947,
+        "local_path": "private-evidence/SNET-lifecycle-revision12.pdf",
+        "digest_verified": true,
+        "page_count": 3
+      }
+    ],
+    "source_review_admission_blocked": false,
+    "exact_rejecting_predicate": null,
+    "source_review_operation_admitted": true,
+    "sampled_ui_font_records": 54,
+    "sampled_ui_fonts_all_custom": true,
+    "source_review_operation_id": "0c70ea17-309a-4f5d-911d-0883991dced9",
+    "source_review_status": "succeeded_passed_zero_issues",
+    "office_review": {
+      "reviewed_count": 3,
+      "manifest_path": "private-evidence/lifecycle-revision12-final-office-manifest.json",
+      "design_findings_status": "clear",
+      "inspected_revision": 12,
+      "remaining_issue_count": 0,
+      "operation_id": "c3355541-e1a8-49a1-b70b-ceebdc389bbc",
+      "artifact_id": "4875fa88-22b0-428e-b6a5-66330f9b1fd8",
+      "measured_status": "passed",
+      "operation_receipt_path": "private-evidence/lifecycle-revision12-final-office-operation-receipt.private.json",
+      "artifact_digest": "sha256:6c7a0f90981c1c2ee488c85423715c7ca30cc8b2954510c6df3f099959526730",
+      "timeline_receipt_path": "private-evidence/lifecycle-existing-artifact-reviewed-window-timeline.response.private.json",
+      "confirmed_issue_count": 0,
+      "execution_state": "succeeded"
+    },
+    "office_manifest": "private-evidence/lifecycle-revision12-final-office-manifest.json",
+    "current_ui_proof": "private-evidence/current-ui-bound-capture-proof.json",
+    "font_binding_audit": "private-evidence/lifecycle-current-font-binding-audit-20261202T184650742Z-eb76eba9.json"
+  },
+  "original_failed_generation": {
+    "operation_id": "b8191918-59e7-403f-b53f-1b56722a9371",
+    "reason": "svg_template_governing_source_missing",
+    "execution_seconds": 3.074,
+    "pages": 0,
+    "fixture_boundary_failure_preserved": true
+  },
+  "unverified": [
+    "No universal template or layout-quality claim; source empty_band warnings remain on five SNET pages."
+  ],
+  "root_runtime_changed": false,
+  "unrelated_next_env_change_preserved": true,
+  "full_test_suites_run": false,
+  "deployment_or_push_performed": false,
+  "historical_acceptance_snapshot": {
+    "path": "private-evidence/current-runtime-acceptance-before-consolidation.private.json",
+    "sha256": "46c50fb9aca60fc015ec87dccb4b7e4c6a8bace5610e11609bfc2113e3af20be"
+  },
+  "observed_at": "2026-12-02T22:21:25.536669+00:00",
+  "merge_status": "authorized_followup_after_this_evidence_snapshot",
+  "cj": {
+    "document_id": "b6d0651e-57cd-4c00-b87a-e48c3d1ce7aa",
+    "revision": 1,
+    "source_review_operation_id": "cdff0745-43a9-42c8-ad39-ecddb7d22155",
+    "source_review_status": "succeeded_passed_zero_issues",
+    "office_review": {
+      "reviewed_count": 1,
+      "manifest_path": "private-evidence/cj-revision1-final-office-manifest.json",
+      "design_findings_status": "clear",
+      "inspected_revision": 1,
+      "remaining_issue_count": 0,
+      "operation_id": "d35685ec-ed55-4f5e-80dd-0fbd2bf7e4bf",
+      "artifact_id": "b45b8dc8-1ff2-409a-9a87-90eb1b99bb73",
+      "measured_status": "passed",
+      "operation_receipt_path": "private-evidence/cj-revision1-final-office-operation-receipt.private.json",
+      "artifact_digest": "sha256:56dc095d52578f3cc90f7f0ebb1d2ef8695578dc7f2a99dbb52e651d638838c7",
+      "timeline_receipt_path": "private-evidence/cj-existing-artifact-reviewed-window-timeline.response.private.json",
+      "confirmed_issue_count": 0,
+      "execution_state": "succeeded"
+    },
+    "office_manifest": "private-evidence/cj-revision1-final-office-manifest.json",
+    "current_ui_proof": "private-evidence/current-ui-bound-capture-proof.json",
+    "weighted_font_proof": "private-evidence/current-weighted-font-bound-proof.json"
+  },
+  "runtime_recovery": {
+    "owned_ports": [
+      5112,
+      8112,
+      3112,
+      21112
+    ],
+    "protected_root_ports": [
+      5000,
+      8000,
+      3000
+    ],
+    "restored": true,
+    "restoration_proof": "private-evidence/snet-office-owned-next-restored-proof.json",
+    "current_observation": "private-evidence/masked-revision4-office-paired-runtime-proof.json",
+    "latest_restoration_receipt": "private-evidence/masked-revision4-final-office-supported-20261202T193906663Z-window-receipt.json",
+    "latest_restored_next_root": 45984,
+    "final_paired_review": {
+      "protected_listeners_unchanged": true,
+      "unchanged_next_export_proxy": true,
+      "powerpoint_after_review": 0,
+      "runtime_proof_ref": {
+        "file": "masked-revision4-office-paired-runtime-proof.json",
+        "sha256": "77502198b49c1bdbdd10ad27fcb6a32d2d60070cea7bf876b48fe0e8fcb366d1"
+      }
+    },
+    "historical_observation": "private-evidence/masked-revision4-final-runtime-observation.json"
+  },
+  "latest_final_office_attempt": {
+    "document_id": "67ff600d-2393-478c-b95a-77305156da3e",
+    "source_revision": 4,
+    "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+    "artifact_digest": "sha256:7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+    "review_operation_id": "c704c108-2084-4ff7-a835-3ea2f5ff296f",
+    "execution_status": "succeeded",
+    "fidelity_status": "passed",
+    "page_count": 5,
+    "conversion_issue_count": 0,
+    "source_design_issues": {
+      "issue": "empty_band",
+      "page_count": 5,
+      "page_indices": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "disposition": "preserved source design warning; distinct from conversion fidelity"
+    },
+    "review_input_kind": "paired-source-office-page-pngs/v1",
+    "vision_prompt_version": "svg-final-paired-fidelity/v1",
+    "renderer_quit": true,
+    "hash_invariant": true,
+    "validated_runtime_head": "7b2ea5ec1e0c18429db022245faf69d9926cca5c",
+    "independent_evidence_review": "passed",
+    "independent_visual_review_basis": "Prior direct comparison of Office images with current UI and PDF; same PNG hashes verified for paired review.",
+    "new_visual_review_performed": false,
+    "prior_failed_review": {
+      "operation_id": "203b3b75-8f6c-46e6-935d-157d83fc2753",
+      "execution_status": "succeeded",
+      "fidelity_status": "failed",
+      "issue_kind": "empty_band",
+      "issue_page_count": 5
+    },
+    "proof_refs": {
+      "proof": {
+        "file": "masked-revision4-office-paired-proof.json",
+        "sha256": "26ac5e96cebeba88ce7d5e20002d90a5b6da48a03a53215409de1aa488c7dd3f"
+      },
+      "runtime-proof": {
+        "file": "masked-revision4-office-paired-runtime-proof.json",
+        "sha256": "77502198b49c1bdbdd10ad27fcb6a32d2d60070cea7bf876b48fe0e8fcb366d1"
+      },
+      "visual-proof": {
+        "file": "masked-revision4-office-paired-visual-proof.json",
+        "sha256": "f7583924e2c8ac8798cdc327015b5d8c65cd35603f62bd6ab8c717bec51ad66e"
+      },
+      "final-office-manifest": {
+        "file": "masked-revision4-office-paired-final-office-manifest.json",
+        "sha256": "d46f75f8c6479bc37a4d043bab3389cfa10a6205c8d153b4855b217235100036"
+      }
+    }
+  },
+  "historical_final_office_attempts": [
+    {
+      "status": "blocked_memory_guard_before_submission",
+      "document_id": "67ff600d-2393-478c-b95a-77305156da3e",
+      "source_revision": 4,
+      "public_artifact_id": "2ec5ab65-2a27-47a5-8de1-453173bf4db5",
+      "pptx_sha256": "7c54324864fec8268f3817599adb2908f0b425b0e37a1bd00f332a3f25246156",
+      "required_available_GiB": 8,
+      "available_GiB_immediately_before_submission": 7.680904388427734,
+      "office_submitted": false,
+      "office_operation_id": null,
+      "office_verdict_available": false,
+      "restore_succeeded": true,
+      "restored_next_root": 45984,
+      "protected_listeners_unchanged": true,
+      "powerpoint_after_restore": 0,
+      "receipt": "private-evidence/masked-revision4-final-office-supported-20261202T193906663Z-window-receipt.json",
+      "additional_retry_performed": false
+    }
+  ]
+}

@@ -498,6 +498,268 @@ async def require_quality_recovery_export_parent(session, presentation, slides, 
             raise ValueError("svg_quality_recovery_export_review_operation_invalid")
 
 
+def _template_frame_map_variant(left, right):
+    """Structural publishers may change only frame_map and its enclosing seals."""
+    from copy import deepcopy
+    normalized = []
+    for value in (left, right):
+        if not isinstance(value, dict) or not isinstance(value.get("svg_template"), dict):
+            return False
+        value = deepcopy(value)
+        value.pop("digest", None)
+        value["svg_template"].pop("digest", None)
+        value["svg_template"].pop("frame_map", None)
+        normalized.append(value)
+    return normalized[0] == normalized[1]
+
+
+def _template_generation_baseline_pages(parent, job, snapshot, presentation):
+    """Read only the original generation's fenced stable-ID/frame baseline."""
+    from types import SimpleNamespace
+    from services.generation_core.drivers.svg.publish import template_frame_baseline
+    from utils.owner_context import get_current_tenant_id
+
+    baseline = (getattr(parent, "result", None) or {}).get("templateFrameBaseline")
+    if baseline is None:
+        return None
+    pages = []
+    for item in baseline["slides"]:
+        chapter = item["contextChapter"] or {}
+        context = {"page_index": item["index"], "page_count": len(baseline["slides"]),
+            "frame_id": item["frameId"], "frame_digest": item["frameDigest"], "role": item["pageRole"],
+            "dynamic_values": {"chapter_number": chapter.get("number"), "chapter_title": chapter.get("title")}}
+        pages.append({"id": item["slideId"], "index": item["index"],
+            "content": {"svgReceipt": {"svg_template_page": context}}})
+    expected = template_frame_baseline(job=job, snapshot=snapshot,
+        slides=[SimpleNamespace(id=item["id"], index=item["index"], content=item["content"]) for item in pages],
+        owner_id=presentation.owner_id, tenant_id=get_current_tenant_id(), source_revision=parent.result_revision)
+    if baseline != expected:
+        raise ValueError("svg_template_generation_baseline_invalid")
+    return pages
+
+
+async def _template_structure_snapshot_matches(session, presentation, snapshot, before, old_pages, pages,
+                                               lower_revision, upper_revision, authorize, *, allow_structure=True, use_saved_frames=False):
+    """Replay only published structural commands over stable slide/frame identities."""
+    from copy import deepcopy
+    from models.sql.workspace import WorkspaceOperation
+    from services.svg_templates.generation import page_frame
+    from services.svg_templates.chapters import chapter_from_context
+    from utils.hashing import canonical_json_digest
+
+    if not _template_frame_map_variant(snapshot, before):
+        return False
+    ordered = [str(page["id"]) for page in old_pages]
+    if not ordered or len(set(ordered)) != len(ordered):
+        return False
+    contexts = {str(page["id"]): ((page.get("content") or {}).get("svgReceipt") or {}).get("svg_template_page")
+                for page in old_pages}
+    # The fenced generation baseline records the actual original selection,
+    # including a saved v1 frame that automatic selection would now change.
+    frames = {slide_id: (contexts[slide_id]["frame_id"] if use_saved_frames else
+        page_frame(snapshot, index, len(ordered), role=(contexts[slide_id] or {}).get("role"),
+                   chapter=chapter_from_context(contexts[slide_id])).frame_id)
+        for index, slide_id in enumerate(ordered)}
+    projected = deepcopy(snapshot)
+    operations = list(await session.scalars(select(WorkspaceOperation).where(
+        WorkspaceOperation.presentation_id == presentation.id,
+        WorkspaceOperation.owner_id == presentation.owner_id,
+        WorkspaceOperation.state == "succeeded",
+        WorkspaceOperation.result_revision > WorkspaceOperation.expected_revision,
+        WorkspaceOperation.result_revision > lower_revision,
+        WorkspaceOperation.result_revision <= upper_revision).order_by(WorkspaceOperation.result_revision)))
+    previous = lower_revision
+    for operation in operations:
+        if not await authorize(operation) or operation.expected_revision != previous:
+            return False
+        # These publishers edit body evidence without replacing the style snapshot.
+        if operation.kind in {"presentation.edit", "slide.edit"}:
+            previous = operation.result_revision
+            continue
+        if not allow_structure:
+            return False
+        context = (operation.request_payload or {}).get("context") or {}
+        result = operation.result or {}
+        action = context.get("action", "reorder")
+        if result.get("action") != action or result.get("changed") is not True:
+            return False
+        target = str(context.get("slide_id"))
+        if action == "reorder":
+            requested = [str(item) for item in context.get("slide_ids", [])]
+            if len(set(requested)) != len(requested) or set(requested) != set(ordered):
+                return False
+            ordered = requested
+        elif action == "delete":
+            if target not in ordered or len(ordered) <= 1 or result.get("deleted_slide_id") != target:
+                return False
+            ordered.remove(target)
+        elif action in {"add", "duplicate"}:
+            new_id = str(uuid.UUID(result["slide_id"]))
+            if new_id in ordered or (action == "duplicate" and target not in ordered):
+                return False
+            after = str(context["after_slide_id"]) if context.get("after_slide_id") is not None else (
+                target if action == "duplicate" else None)
+            if after is not None and after not in ordered:
+                return False
+            index = ordered.index(after) + 1 if after is not None else len(ordered)
+            ordered.insert(index, new_id)
+            if action == "duplicate":
+                frames[new_id], contexts[new_id] = frames[target], contexts[target]
+            else:
+                neighbor = ordered[index - 1] if index else next(item for item in ordered if item != new_id)
+                projected["svg_template"]["frame_map"] = {
+                    str(i + 1): frames[item] for i, item in enumerate(ordered) if item != new_id}
+                projected["svg_template"]["digest"] = canonical_json_digest({
+                    key: value for key, value in projected["svg_template"].items() if key != "digest"})
+                frames[new_id] = page_frame(projected, index, len(ordered), role="body",
+                    chapter=chapter_from_context(contexts[neighbor])).frame_id
+                contexts[new_id] = None
+        else:
+            return False
+        if result.get("order") != ordered:
+            return False
+        projected["svg_template"]["frame_map"] = {str(i + 1): frames[item] for i, item in enumerate(ordered)}
+        projected["svg_template"]["digest"] = canonical_json_digest({
+            key: value for key, value in projected["svg_template"].items() if key != "digest"})
+        projected["digest"] = canonical_json_digest({key: value for key, value in projected.items() if key != "digest"})
+        previous = operation.result_revision
+    return (bool(operations) and previous == upper_revision
+            and ordered == [str(page["id"]) for page in pages] and projected == before)
+
+
+async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot, slides=None, job=None):
+    """Replay admitted template-header applications; later body edits grant no authority."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from models.sql.workspace import WorkspaceOperation, get_workspace_owner_scope
+    from models.sql.public_admission import PublicOperationAdmission
+    from models.sql.presentation_version import PresentationVersionModel
+    from models.sql.user import User
+    from fastapi import HTTPException
+    from services.svg_templates.presentation_apply import HISTORY_KEY, SNAPSHOT_KEY, previous_snapshot, target_snapshot
+    from services.svg_templates.selection_material import ensure_snapshot_material
+    from services.workspace_template_header_operation_handler import validate_template_header_command
+    from utils.owner_context import get_current_tenant_id
+    from utils.hashing import canonical_json_digest
+
+    operations = list(await session.scalars(select(WorkspaceOperation).where(
+        WorkspaceOperation.presentation_id == presentation.id,
+        WorkspaceOperation.owner_id == presentation.owner_id,
+        WorkspaceOperation.kind == "template.apply", WorkspaceOperation.state == "succeeded",
+        WorkspaceOperation.result_revision > parent.result_revision,
+        WorkspaceOperation.result_revision <= presentation.revision).order_by(WorkspaceOperation.result_revision)))
+    snapshot = deepcopy(generation_snapshot)
+    previous_revision = parent.result_revision
+    previous_history = None
+    try:
+        await ensure_snapshot_material(session, snapshot)
+        previous_pages = _template_generation_baseline_pages(parent, job, snapshot, presentation)
+    except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
+        return False
+    account_generation = None
+    applied = False
+    async def authorize(operation):
+        nonlocal account_generation
+        payload = operation.request_payload or {}
+        admission = await session.scalar(select(PublicOperationAdmission).where(
+            PublicOperationAdmission.operation_id == operation.id))
+        if admission is None:
+            # Ordinary workspace commands bind their principal and account fence
+            # in the durable payload; they do not create a public admission row.
+            if (operation.contract_version is not None or operation.execution_profile_version is not None
+                    or operation.phase is not None or operation.deadline_at is not None
+                    or payload.get("principal_tenant_id") != str(get_current_tenant_id())
+                    or type(payload.get("expected_revision")) is not int
+                    or payload["expected_revision"] != operation.expected_revision
+                    or type(payload.get("account_deletion_generation")) is not int
+                    or payload["account_deletion_generation"] < 0):
+                return False
+            if account_generation is None:
+                account_generation = await session.scalar(select(User.deletion_generation).where(
+                    User.id == presentation.owner_id, User.is_active.is_(True),
+                    User.deletion_state == "active", User.deletion_requested_at.is_(None)))
+            admission_valid = (type(account_generation) is int
+                               and payload["account_deletion_generation"] == account_generation)
+        else:
+            admission_valid = (admission.owner_id == presentation.owner_id
+                and admission.tenant_id == str(get_current_tenant_id()) and admission.state == "succeeded"
+                and admission.fence == operation.fencing_token)
+        result = operation.result or {}
+        if (operation.owner_id != presentation.owner_id or operation.presentation_id != presentation.id
+                or operation.owner_scope != get_workspace_owner_scope()
+                or operation.kind not in {"template.apply", "presentation.slides.reorder", "presentation.edit", "slide.edit"}
+                or operation.state != "succeeded"
+                or type(operation.expected_revision) is not int or type(operation.result_revision) is not int
+                or operation.expected_revision < previous_revision
+                or operation.result_revision != operation.expected_revision + 1
+                or operation.result_revision > presentation.revision
+                or operation.completed_at is None or operation.cancel_requested_at is not None
+                or operation.attempt_token is not None or operation.fencing_token < 1
+                or not admission_valid):
+            return False
+        return True
+
+    for operation in operations:
+        payload = operation.request_payload or {}
+        if (payload.get("context") or {}).get("target") != "template_header":
+            continue
+        result = operation.result or {}
+        if (not await authorize(operation) or result.get("kind") != "template.apply"
+                or result.get("target") != "template_header"):
+            return False
+        try:
+            action, request = validate_template_header_command(SimpleNamespace(command_type=operation.kind,
+                context=payload.get("context"), expected_revision=operation.expected_revision))
+            if result.get("action") != action:
+                return False
+            version_id = uuid.UUID(result["restoreVersionId"])
+            version = await session.get(PresentationVersionModel, version_id)
+            before = version.slides[0].get(SNAPSHOT_KEY) if version and version.slides else None
+            if (version is None or version.presentation_id != presentation.id
+                    or before.get("digest") != canonical_json_digest({k: v for k, v in before.items() if k != "digest"})):
+                return False
+            await ensure_snapshot_material(session, snapshot)
+            if before != snapshot or operation.expected_revision > previous_revision:
+                if not await _template_structure_snapshot_matches(session, presentation, snapshot, before,
+                        previous_pages or version.slides, version.slides,
+                        previous_revision, operation.expected_revision, authorize, allow_structure=previous_pages is not None,
+                        use_saved_frames=not applied and previous_pages is not None):
+                    return False
+                snapshot = deepcopy(before)
+            if action == "apply":
+                snapshot = await target_snapshot(session, snapshot, request.template_revision, request.template_id)
+                if result.get("previewDigest") != request.preview_digest:
+                    return False
+            else:
+                if previous_history is None:
+                    return False
+                historical = SimpleNamespace(id=presentation.id, theme={"svg": {HISTORY_KEY: previous_history}})
+                historical_slides = [SimpleNamespace(**item) for item in version.slides]
+                snapshot = await previous_snapshot(session, historical, historical_slides)
+            if result.get("templatePin") != snapshot["svg_template"]["template_pin"]:
+                return False
+            previous_history = {"versionId": str(version_id), "snapshotDigest": canonical_json_digest(before)}
+            previous_pages = version.slides
+        except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
+            return False
+        previous_revision = operation.result_revision
+        applied = True
+    current = presentation.theme["svg"]["styleSnapshot"]
+    if not _template_frame_map_variant(snapshot, current):
+        return False
+    if applied and presentation.revision > previous_revision:
+        pages = previous_pages
+        if slides is not None:
+            pages = [{"id": str(slide.id), "content": slide.content, "index": slide.index} for slide in slides]
+        elif snapshot != current:
+            rows = list(await session.scalars(select(SlideModel).where(
+                SlideModel.presentation == presentation.id).order_by(SlideModel.index, SlideModel.id)))
+            pages = [{"id": str(slide.id), "content": slide.content, "index": slide.index} for slide in rows]
+        return await _template_structure_snapshot_matches(session, presentation, snapshot, current,
+            previous_pages, pages, previous_revision, presentation.revision, authorize)
+    return applied and snapshot == current
+
+
 async def require_quality_recovery_source_parent(session, presentation, publication, *, header_revision_authority=None, slides=None):
     """Validate immutable generation lineage even when an authorized edit advanced the deck."""
     from uuid import UUID
@@ -538,8 +800,10 @@ async def require_quality_recovery_source_parent(session, presentation, publicat
             or job.workspace_operation_id != parent.id
             or parent.result_revision != publication.get("sourceGenerationRevision", publication["sourceRevision"])
             or type(parent.result_revision) is not int or parent.result_revision > presentation.revision
-            or job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
             or not snapshot_matches):
+        raise ValueError("svg_quality_recovery_export_parent_invalid")
+    if (job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
+            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot, slides, job)):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
 
 
@@ -928,6 +1192,7 @@ async def current_svg_artifact_fidelity(session, presentation, review_operation)
                                      operation_id=str(export.id), presentation_id=str(presentation.id),
                                      source_revision=presentation.revision,
                                      source_digests=[sha256_hex((slide.svg_content or "").encode()) for slide in slides],
+                                     source_png_digests=[((slide.content or {}).get("svgReceipt") or {}).get("png_sha256") for slide in slides],
                                      expected_binding=dict(identity, tenantId=public.tenant_id))
     return dict(view, status=domain["status"], reasonCode=domain.get("reasonCode"))
 
@@ -1236,6 +1501,7 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
         template_selection = (svg_meta.get("styleSnapshot") or {}).get("svg_template")
         font_manifest = None
         system_furniture = None
+        original_system_furniture = None
         pdf_fixed_glyph_previews = None
         if isinstance(template_selection, dict) and template_selection.get("mode") == "template-redesign":
             from services.svg_templates.selection_material import ensure_selection_material, template_package
@@ -1249,10 +1515,13 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 raise PublicExportOperationError("svg_template_font_manifest_missing")
             if source_preservation is not None:
                 raise PublicExportOperationError("svg_template_font_export_unsupported")
-            from services.svg_templates.frame_attestation import template_furniture_receipt
+            from services.svg_templates.frame_attestation import (
+                template_furniture_receipt, rebind_template_furniture_font_manifest, rebind_template_asset_furniture,
+            )
             snapshot = svg_meta["styleSnapshot"]
             resolved = parse_canvas_metadata(canvas)
             system_furniture = []
+            original_system_furniture = []
             for index, (slide, source) in enumerate(zip(slides, svgs, strict=True)):
                 receipt = (slide.content or {}).get("svgReceipt") or {}
                 page = receipt.get("svg_template_page")
@@ -1260,7 +1529,8 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                     height=resolved.height_px, index=index, count=len(slides), page_context=page)
                 if receipt.get("system_furniture") != expected:
                     raise PublicExportOperationError("svg_template_furniture_binding_mismatch")
-                system_furniture.append(expected)
+                original_system_furniture.append(expected)
+                system_furniture.append(rebind_template_furniture_font_manifest(source, snapshot, expected, font_manifest))
             if fmt == "pdf":
                 from services.svg_pdf_glyph_export import build_pdf_glyph_previews
                 pdf_fixed_glyph_previews = build_pdf_glyph_previews(snapshot, slides)
@@ -1284,6 +1554,9 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                         asset_bindings = await _build_slide_asset_bindings(context, slides=slides,
                             service=service, session=session, tenant_id=admission.tenant_id,
                             export_format=fmt, canvas=canvas, grant=grant, io_memo=io_memo, _stages=stages)
+                        if original_system_furniture is not None:
+                            asset_bindings = rebind_template_asset_furniture(
+                                asset_bindings, original_system_furniture, system_furniture)
                         _t_commit = time.perf_counter()
                         await session.commit()
                         stages.add("bindings_commit", _t_commit)

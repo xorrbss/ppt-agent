@@ -213,6 +213,67 @@ def _delivery_pages(slides) -> dict:
     return {key: dict(pageCount=len(indices), pageIndices=indices) for key, indices in groups.items()}
 
 
+def current_design_axis_findings(slides, advisory, *, page_advisories=None):
+    """Project blocking axes only from a current sealed, PNG-bound design gate."""
+    from services.generation_core.drivers.svg.quality import _current_gate
+    from services.generation_core.quality.vision_advisory_prompt import DESIGN_AXES
+    if not isinstance(advisory, Mapping) or not isinstance(advisory.get("vision"), Mapping):
+        return None
+    payloads = [({**_receipt(slide), "svg_content": slide.svg_content}, None) for slide in slides]
+    gate = _current_gate(advisory, payloads)
+    if gate is None:
+        return None
+    records = page_advisories if page_advisories is not None else advisory.get("pageAdvisories")
+    current = current_page_advisories(slides, records)
+    if len(current) != len(slides) or any(
+            current[index]["vision"].get("designGateDigest") != gate["digest"] for index in range(len(slides))):
+        return None
+    binding = gate.get("binding") or {}
+    if any(getattr(slide, "presentation", None) is not None
+           and str(slide.presentation) != binding.get("presentationId") for slide in slides):
+        return None
+    pages = gate.get("pages")
+    if (not isinstance(pages, list) or len(pages) != len(slides)
+            or any(not isinstance(page, Mapping) or type(page.get("index")) is not int for page in pages)
+            or {page["index"] for page in pages} != set(range(len(slides)))):
+        return None
+    blocking = gate.get("blockingPages") or []
+    if any(type(index) is not int or not 0 <= index < len(slides) for index in blocking):
+        return None
+    findings = {}
+    for page in pages:
+        if page["index"] not in blocking or page.get("evaluated") is not True:
+            continue
+        axes = page.get("axes") or {}
+        failed = page.get("failedAxes") or []
+        if (not isinstance(failed, list) or any(not isinstance(name, str) or name not in DESIGN_AXES
+                or not isinstance(axes.get(name), Mapping)
+                or not (axes[name].get("verdict") == "failed" or axes[name].get("severity") in {"major", "critical"})
+                for name in failed)):
+            return None
+        findings[page["index"]] = list(dict.fromkeys("design:" + name for name in failed))
+    return findings
+
+
+def source_review_findings(slides, advisory, *, page_advisories=None):
+    """One deduplicated per-page summary of model issues and current blocking axes."""
+    records = page_advisories if page_advisories is not None else (advisory or {}).get("pageAdvisories")
+    current = current_page_advisories(slides, records)
+    axes = current_design_axis_findings(slides, advisory, page_advisories=records) or {}
+    findings = []
+    for index, record in sorted(current.items()):
+        issues = []
+        for entry in review_coverage(record["vision"]).findings():
+            for issue in entry.get("issues") or []:
+                if issue not in issues:
+                    issues.append(issue)
+        for issue in axes.get(index, []):
+            if issue not in issues:
+                issues.append(issue)
+        findings.append(dict(index=index, issues=issues))
+    return findings
+
+
 def svg_quality_status(slides, advisory, *, page_advisories=None) -> dict:
     """Keep drawing availability, measurements and advisory findings distinct."""
     count = len(slides)
@@ -241,13 +302,19 @@ def svg_quality_status(slides, advisory, *, page_advisories=None) -> dict:
     # today's saved PNGs were reviewed, even when every SVG still matches.
     coverage = sorted(current)
     flagged = sorted(index for index, record in current.items() if advisory_flagged_pages(record))
+    axis_findings = current_design_axis_findings(slides, advisory, page_advisories=records)
+    if axis_findings is not None:
+        flagged = sorted(set(flagged) | {index for index, issues in axis_findings.items() if issues})
+    gate_present = isinstance(advisory, Mapping) and isinstance((advisory.get("vision") or {}).get("designGate"), Mapping)
+    design_available = bool(coverage) and (not gate_present or (
+        axis_findings is not None and advisory["vision"]["designGate"].get("pageCoverageComplete") is True))
     return dict(advisoryOnly=True,
         artifact=dict(status="available" if count and all(s.svg_content for s in slides) else "unavailable", pageCount=count),
         measured=dict(status="stale" if stale else "failed" if failed else "passed" if count and len(measured) == count else "unmeasured",
                       currentPages=measured, stalePages=stale, failedPages=failed),
         semanticCurrent=dict(status="current" if count and len(coverage) == count else "partial" if coverage else "stale" if advisory_ran(advisory) else "unavailable",
                              currentPages=coverage),
-        designFindings=dict(status="flagged" if flagged else "clear" if coverage else "unavailable", flaggedPages=flagged),
+        designFindings=dict(status="flagged" if flagged else "clear" if design_available else "unavailable", flaggedPages=flagged),
         reviewedPages=coverage, totalPages=count, deliveryPages=_delivery_pages(slides))
 
 

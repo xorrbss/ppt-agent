@@ -10,6 +10,9 @@ from fastapi import HTTPException
 
 from models.svg_template_frame import SvgTemplateFrame, SvgTemplateFrameAdaptation
 from models.svg_template_codec import unpack_adaptation_fonts
+from services.svg_templates.generation_guidance import (
+    CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
+)
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
 )
@@ -129,7 +132,7 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
         snapshot["tokens"]["mono_font"] = snapshot["tokens"]["body_font"]
         snapshot["composition_guidance"] = template_composition_guidance(free_body=True)
         from utils.get_env_concurrency import get_svg_template_body_renders_env
-        if get_svg_template_body_renders_env() and not snapshot_has_free_body_style(snapshot):
+        if get_svg_template_body_renders_env():
             # Frozen: every page, retry and remake of this deck follows its admission.
             snapshot["template_body_renders"] = True
         from utils.get_env_concurrency import get_svg_template_content_sizing_env
@@ -199,6 +202,7 @@ def template_composition_guidance(*, free_body: bool = False) -> list[str]:
             "Compose the body freely for this page's content. Choose its positions, sizes, counts and arrangement without reusing source body slots or object layouts.",
             "Use tables, charts, icons and other components when this page's information calls for them; preserve readable type and balanced whitespace.",
             "Reference images and examples describe appearance only. Use only this request's facts, labels, figures and relationships.",
+            *FREE_BODY_COMPOSITION_GUIDANCE,
         ]
     return [
         "The server preserves original fonts, background, header, footer and logos.",
@@ -417,6 +421,23 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     frame = (context_frame(snapshot, {**saved_context, "page_index": index, "page_count": count})
              if saved_context is not None and revision == 1
              else page_frame(snapshot, index, count, role, chapter=chapter))
+    from services.svg_templates.header_fields import bind_header_fields, governing_source
+    governing = None
+    governing_proof = None
+    governing_fields = [element.header_field for element in frame.elements
+                        if element.header_field is not None and element.header_field.key == "governing"]
+    selected_governing = bool(governing_fields)
+    if "governing" in frame.dynamic_fields and not selected_governing:
+        raise ValueError("svg_template_governing_selection_required")
+    if selected_governing:
+        governing, governing_proof = governing_source(content)
+        if governing_proof["status"] != "bound":
+            ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
+            absent = governing_proof["reason"] in {"missing_title", "missing_lead"} or (
+                governing_proof["reason"] == "missing_section_boundary"
+                and len([line for line in content.splitlines() if line.strip()]) == 1)
+            if not (absent and all(field.hide_when_missing for field in governing_fields)):
+                raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = explicit_outline_title(content)
     if "title" in frame.dynamic_fields and not title:
         raise ValueError("svg_template_title_required")
@@ -428,10 +449,10 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     values.update(reviewed_chapter_values(frame, chapter, cover=index == 0) if revision >= 3
                   else chapter_values(frame, chapter, cover=index == 0))
     values.update(header_values(frame, title or "", chapter))
-    from services.svg_templates.header_fields import bind_header_fields
     values.update(bind_header_fields(
         frame, content=content, title=title or "", chapter=chapter,
-        explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION))
+        explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION,
+        governing=governing))
     # Validate the frozen fitting policy before body authoring. Reviewed text
     # keeps every character and fails closed if its reserved region cannot fit.
     render_frame_svg(frame, dynamic_values=values)
@@ -454,6 +475,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if governing_proof is not None:
+        result["governing_source"] = governing_proof
     if revision >= 3:
         result["role"] = role
     if revision == 1 and saved_context is not None:
@@ -512,6 +535,9 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             " Size each component to readable content and appropriate padding; do not stretch it to"
             " match source density or fill the page. Preserve the template header regions.\n"
         )
+        from services.svg_templates.body_renders import STYLE_BODY_RENDER_RULE, snapshot_body_renders
+        if snapshot_body_renders(snapshot):
+            component_rules += STYLE_BODY_RENDER_RULE
     else:
         rules = rules.replace("do not copy their arrangement or substitute their content.",
                               "reuse successful source arrangements when appropriate, but never substitute their content.")
@@ -606,8 +632,9 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     """``template_exemplars`` for a body page when ``SVG_TEMPLATE_BODY_EXEMPLARS`` is ``on``: one or
     two outlines of the template's own body pages matching the page's content kinds
     (``services/svg_templates/body_composition.py``). They carry no source characters. Prompt only:
-    not a digest input. Empty for a cover or section frame, for a source-preserving page and for a
-    template registered without body composition."""
+    not a digest input. Empty for a cover or section frame and for a source-preserving page.
+    Newly admitted free-body snapshots also receive request-derived expression candidates, even
+    when an older template package has no body-composition evidence."""
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
     free_body_style = snapshot_has_free_body_style(snapshot)
     if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
@@ -622,7 +649,10 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     exemplars = render(template_package(template_selection(snapshot)).get("body_composition"), content,
                        floor=float(body_floor or 0))
     key = "template_style_examples" if free_body_style else "template_exemplars"
-    return {key: exemplars} if exemplars else {}
+    facts = {key: exemplars} if exemplars else {}
+    if free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
+        facts["template_content_composition"] = content_expression_facts(content)
+    return facts
 
 
 def template_text_metrics(snapshot: dict, context: dict) -> list[dict]:

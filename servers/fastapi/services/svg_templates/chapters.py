@@ -140,9 +140,10 @@ def assign_chapters(outline, plan: list[tuple[int, str]], style: str) -> dict[st
 
 
 async def plan_outline_chapters(request, outline) -> None:
-    """Give every outline page its chapter when the template shows chapter tabs."""
+    """Plan required chapter tabs; optional headers use supplied chapters only."""
     from utils.llm_calls.plan_template_chapters import plan_template_chapters
     from utils.outline_utils import explicit_outline_title
+    from services.svg_templates.header_fields import requires_chapter_plan
 
     frames = chapter_frames(getattr(request, "_svg_template_selection", None))
     if not frames or len(outline.slides) < 2:
@@ -152,8 +153,10 @@ async def plan_outline_chapters(request, outline) -> None:
     kept = [chapter for chapter in existing if isinstance(chapter, dict)]
     # The cover may have no chapter; every other page must (a plan saved before the cover was
     # left out gave the cover chapter one, and is kept as it was).
-    if all(isinstance(chapter, dict) for chapter in existing[1:]):
-        # A resumed job or a caller-supplied outline: keep it, but it must still fit.
+    if (all(isinstance(chapter, dict) for chapter in existing[1:])
+            or not any(requires_chapter_plan(frame) for frame in frames)):
+        # Keep saved/supplied chapters and validate their fit. Optional reviewed
+        # paths alone do not authorize deriving new chapters from page titles.
         titles = {chapter["number"]: chapter["title"] for chapter in kept}
         if overlong_titles(frames, titles):
             raise ValueError("svg_template_chapter_title_too_long")

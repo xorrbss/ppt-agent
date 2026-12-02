@@ -25,7 +25,7 @@ async def admit_svg_page_preview_operation(session, *, operation, presentation) 
     from models.sql.workspace import WorkspaceOperation
     from services.authored_canvas import presentation_canvas_contract
     from services.public_operation_admission import (
-        ProviderRequestPlan, PublicAdmissionRejected,
+        PublicAdmissionRejected,
         admit_public_operation_compatible_v2, current_principal_context,
         plan_weighted_resources,
     )
@@ -79,21 +79,14 @@ async def admit_svg_page_preview_operation(session, *, operation, presentation) 
     if job is None:
         raise PublicAdmissionRejected("svg_preview_generation_job_required")
 
-    class PagePreviewRequestPlan(ProviderRequestPlan):
-        @property
-        def initial_request_limit(self):
-            return 0 if remeasure else 1
 
-        @property
-        def retry_request_limit(self):
-            return 0
-
+    from services.svg_preview_provider_plan import plan_svg_preview_requests
+    request_plan, sealed_plan = plan_svg_preview_requests(presentation, slide, preview_request.mode)
     canvas = presentation_canvas_contract(presentation.theme)
     admission = await admit_public_operation_compatible_v2(
         session, principal=principal, operation_id=operation.id,
         operation_kind="generation",
-        request_plan=PagePreviewRequestPlan(
-            slide_count=1, image_budget=0, repair_budget=0, vqa_budget=0),
+        request_plan=request_plan,
         resource_plan=plan_weighted_resources(
             pixel_count=int(canvas.width_px * canvas.height_px),
             device_pixel_ratio_milli=1000, dom_node_count=0, font_count=0,
@@ -101,9 +94,10 @@ async def admit_svg_page_preview_operation(session, *, operation, presentation) 
     )
     # A preview has one explicitly admitted author call; policy retry allowance
     # must not turn a lost response or render failure into another purchase.
-    admission.retry_request_limit = 0
+    admission.planned_request_limit = request_plan.initial_request_limit
+    admission.retry_request_limit = request_plan.retry_request_limit
     operation.request_payload = {
-        **operation.request_payload, "provider_usage_job_id": str(job.id),
+        **operation.request_payload, "provider_usage_job_id": str(job.id), "svg_preview_provider_plan": sealed_plan,
     }
     await session.flush()
     return True

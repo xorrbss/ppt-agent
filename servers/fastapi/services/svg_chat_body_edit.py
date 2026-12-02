@@ -283,7 +283,13 @@ def _source_literals(source, *, bound_title=None):
             continue
         if re.fullmatch(r"[|\s:\-]+", line):
             continue
-        line = re.sub(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)", "", line)
+        # A numbered heading may paint its ordinal separately without the Markdown delimiter.
+        numbered_heading = re.fullmatch(r"#{1,6}\s+(\d+)[.)]\s+(.+)", line)
+        if numbered_heading:
+            result.append(numbered_heading[1])
+            line = numbered_heading[2]
+        else:
+            line = re.sub(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)", "", line)
         line = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", line)
         line = re.sub(r"[*`_~]", "", line)
         result.extend(cell.strip() for cell in line.split("|") if cell.strip())

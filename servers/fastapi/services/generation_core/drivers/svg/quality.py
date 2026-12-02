@@ -243,6 +243,8 @@ def _design_context(ctx, pages, *, job, read_png, review_principles_version=None
             or any(not isinstance(binding, Mapping) for binding in header_pages)):
         raise ValueError("svg_common_header_review_binding_missing")
     source_pages = []
+    from services.svg_templates.review_context import template_review_page
+    from services.svg_templates.chapters import page_chapter
     for index, (payload, _) in enumerate(pages):
         source_pages.append(dict(index=index, content=contents[index] if index < len(contents) else None,
             sourceNativeRequirements=requested_native_data(contents[index] if index < len(contents) else None,
@@ -251,6 +253,10 @@ def _design_context(ctx, pages, *, job, read_png, review_principles_version=None
             authorExampleDigests=page_example_digests.get(index),
             preservation=payload.get("source_preservation"), visualIntent=payload.get("visual_intent"),
             inputDigest=payload.get("input_digest")))
+        template_facts = template_review_page(snapshot, payload, index=index, count=len(pages),
+            content=contents[index] if index < len(contents) else None, chapter=page_chapter(ctx, index))
+        if template_facts is not None:
+            source_pages[-1]["templateFrame"] = template_facts
         if "common_header" in style:
             # These are the bindings validated with the frozen style before
             # authoring. Keep their original title, page identity and evidence.

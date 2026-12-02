@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GENERATION_FAILURE_MESSAGE, operationFailureMessage } from "./WorkspaceOperationPresentation.ts";
+import { normalizeTimelineAnchor } from "./timelineProjection.ts";
 
 import {
   GENERATION_FAILURE_CLASSES,
@@ -56,4 +58,23 @@ test("finds the deck a resume created by retry_of_operation_id", () => {
   ];
   assert.equal(findResumedGeneration(items, "failed-1")?.presentationId, "p-b");
   assert.equal(findResumedGeneration(items, "other"), null);
+});
+
+test("governing exact source failures take precedence over generic class text without exposing unknown errors", () => {
+  for (const [code, expected] of [
+    ["svg_template_governing_source_missing", /원문이 없습니다/],
+    ["svg_template_governing_source_ambiguous", /확정할 수 없습니다/],
+    ["svg_template_governing_overflow", /500자/],
+  ] as const) {
+    const operation = normalizeTimelineAnchor({ anchor_type: "operation", operation_id: "governing",
+      position: 1, status: "failed", operation_type: "presentation.generate", failure_class: "unknown",
+      error: { code, message: "private source details" } }, 0);
+    assert.equal(operation.anchorType, "operation");
+    if (operation.anchorType !== "operation") continue;
+    assert.match(operationFailureMessage(operation, "분류된 일반 오류"), expected);
+    assert.doesNotMatch(operationFailureMessage(operation), /private source/);
+    assert.equal(operationFailureMessage({ ...operation, errorCode: `${code}_unknown` }, "분류된 일반 오류"), "분류된 일반 오류");
+    assert.equal(operationFailureMessage({ ...operation, errorCode: `${code}_unknown`, error: "Traceback private source" }), GENERATION_FAILURE_MESSAGE);
+    assert.doesNotMatch(operationFailureMessage({ ...operation, operationType: "presentation.edit" }), expected);
+  }
 });

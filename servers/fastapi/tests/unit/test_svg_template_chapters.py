@@ -212,3 +212,48 @@ def test_a_partly_planned_outline_is_planned_again_and_a_cover_alone_is_not_plan
     cover_only = PresentationOutlineModel(slides=[SlideOutlineModel(content="# 표지")])
     asyncio.run(chapters.plan_outline_chapters(request, cover_only))
     assert calls == [3] and cover_only.slides[0].chapter is None
+
+
+@pytest.mark.parametrize("reviewed,optional,supplied,expected_calls", [
+    (True, True, False, 0),
+    (True, True, True, 0),
+    (True, False, False, 1),
+    (False, True, False, 1),
+])
+def test_optional_reviewed_path_uses_only_supplied_chapters(
+        monkeypatch, reviewed, optional, supplied, expected_calls):
+    from services.svg_templates.header_fields import bind_header_fields
+    from models.svg_template_frame import SvgTemplateHeaderField
+
+    field = SvgTemplateHeaderField(key="breadcrumb", hide_when_missing=optional) if reviewed else None
+    frame = SimpleNamespace(dynamic_fields=("breadcrumb",), elements=(
+        SimpleNamespace(dynamic_key="breadcrumb", header_field=field),))
+    monkeypatch.setattr(chapters, "chapter_frames", lambda selection: [frame])
+    checked = []
+    monkeypatch.setattr(chapters, "overlong_titles", lambda frames, titles: checked.append(titles) or set())
+    calls = []
+
+    async def plan(titles, **kwargs):
+        calls.append(titles)
+        return [(1, "Overview")]
+
+    import utils.llm_calls.plan_template_chapters as planner
+    monkeypatch.setattr(planner, "plan_template_chapters", plan)
+    outline = PresentationOutlineModel(slides=[SlideOutlineModel(content="## Cover"),
+        SlideOutlineModel(content="## Contents"), SlideOutlineModel(content="## Review responsibilities")])
+    explicit = {"number": "II", "title": "Operations"}
+    if supplied:
+        # A partial explicit plan is valid for optional slots; missing pages stay empty.
+        outline.slides[2].chapter = explicit.copy()
+    request = SimpleNamespace(_svg_template_selection={"mode": "template-redesign"}, language="English")
+    asyncio.run(chapters.plan_outline_chapters(request, outline))
+    assert len(calls) == expected_calls
+    if expected_calls:
+        assert outline.slides[2].chapter == {"number": "Ⅰ", "title": "Overview"}
+    else:
+        assert outline.slides[1].chapter is None
+        assert outline.slides[2].chapter == (explicit if supplied else None)
+        values = bind_header_fields(frame, content=outline.slides[2].content,
+            title="Review responsibilities", chapter=outline.slides[2].chapter)
+        assert values["breadcrumb"] == ("Operations › Review responsibilities" if supplied else "")
+        assert checked == [{"II": "Operations"} if supplied else {}]

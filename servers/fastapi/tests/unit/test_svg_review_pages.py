@@ -1,6 +1,7 @@
 """reviewPages has one rule, shared by every writer of a published SVG deck."""
 
 from services.generation_core.quality.page_outcome import review_page_indices
+import pytest
 
 
 def test_only_verified_and_passed_pages_leave_review():
@@ -256,6 +257,77 @@ def test_svg_review_publishes_advice_under_cas_without_revision_or_drawing_chang
     session.commit.assert_awaited_once()
 
 
+@pytest.mark.parametrize("target", ["source_svg", "final_pptx"])
+def test_review_context_reaches_source_and_final_png_review(monkeypatch, target):
+    import asyncio
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from services import svg_final_pptx_review as final_review
+    from services.svg_templates import review_context
+
+    module, factory, context, presentation, slide, session = _review_execution(monkeypatch)
+    facts = {"schemaVersion": "svg-template-review-context/v1", "pages": [{"pageIndex": 0, "pageCount": 1}]}
+    monkeypatch.setattr(review_context, "saved_template_review_context", AsyncMock(return_value=facts))
+    context.claim.request_payload["context"]["target"] = target
+    if target == "final_pptx":
+        from models.sql.public_artifact import PublicArtifact
+        from models.sql.workspace import WorkspaceOperation
+        artifact_id, export_id = uuid.uuid4(), uuid.uuid4()
+        context.claim.request_payload["context"]["artifact_id"] = str(artifact_id)
+        public = SimpleNamespace(id=artifact_id, owner_id=presentation.owner_id, kind="presentation-pptx",
+                                 tenant_id=None, sha256="a" * 64, to_ref=lambda: None)
+        export = SimpleNamespace(id=export_id, state="succeeded", owner_id=presentation.owner_id,
+                                 presentation_id=presentation.id, expected_revision=presentation.revision)
+        old_get = session.get
+        async def get(model, key):
+            if model is PublicArtifact:
+                return public
+            if model is WorkspaceOperation:
+                return export
+            return await old_get(model, key)
+        session.get = AsyncMock(side_effect=get)
+        session.scalar = AsyncMock(return_value=SimpleNamespace(operation_id=export_id))
+        monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: None)
+        monkeypatch.setattr("services.svg_export_operation.require_current_header_revision_authority",
+                            AsyncMock(return_value=None))
+        monkeypatch.setattr("services.artifact_store.configured_public_artifact_service", lambda:
+                            SimpleNamespace(read_ref_bytes=AsyncMock(return_value=b"pptx")))
+        async def render(inputs, claim, **kwargs):
+            assert inputs["templateReviewContext"] == facts
+            return {**inputs, "pngs": [b"office-render"]}
+        monkeypatch.setattr(final_review, "render_final_review_inputs", render)
+    class ReviewCaptured(Exception):
+        pass
+    module.run_vision_advisory.side_effect = ReviewCaptured()
+    with pytest.raises(ReviewCaptured):
+        asyncio.run(module.execute_svg_quality_review(context, factory))
+    call = module.run_vision_advisory.await_args
+    assert call.kwargs["template_context"] == facts
+    assert "design_context" not in call.kwargs
+    assert call.args[0] == ([b"office-render"] if target == "final_pptx" else [b"saved-render"])
+    assert call.kwargs.get("source_pngs") == ([b"saved-render"] if target == "final_pptx" else None)
+
+
+def test_review_context_transport_retains_real_empty_band_findings(monkeypatch):
+    import asyncio
+    from services.generation_core.quality import vision_advisory as advisory
+    from services.generation_core.quality.vision_advisory_prompt import build_advisory_messages
+    from services.generation_core.quality.advisory_record import content_digest
+    facts = {"schemaVersion": "svg-template-review-context/v1", "pages": [{"pageIndex": 3, "pageCount": 5}]}
+    async def request(sheet, *, slide_count, required, pngs, template_context):
+        assert template_context == facts and required and pngs == [b"png"]
+        messages = build_advisory_messages(sheet, slide_count=slide_count, required=required,
+                                          pngs=pngs, template_context=template_context)
+        assert '"pageIndex":3' in messages[1].content[0].text
+        return "reviewer", {"slides": [{"index": 1, "issues": ["empty_band"]}]}
+    monkeypatch.setattr(advisory, "_request_advisory", request)
+    result = asyncio.run(advisory.run_vision_advisory([b"png"], slide_count=1, required=True, template_context=facts))
+    assert result["slides"] == [{"index": 0, "issues": ["empty_band"]}]
+    assert result["templateContextDigest"] == content_digest(facts)
+    assert result["promptVersion"] == "svg-required-visual-review/v1"
+
+
 def test_svg_review_cas_fence_conflict_rolls_back_advice_and_reports_lease_loss(monkeypatch):
     import asyncio
     import pytest
@@ -402,3 +474,47 @@ def test_svg_review_admission_owns_one_call_and_zero_retry_without_source_change
     assert plan.initial_request_limit == 1 and plan.retry_request_limit == 0
     assert row.retry_request_limit == 0 and operation.max_attempts == 1
     assert (slide.svg_content, slide.content) == before
+
+
+@pytest.mark.parametrize("defect", ["faithful", "loss", "missing_evidence", "invalid_region", "duplicate_page", "missing_source"])
+def test_paired_fidelity_keeps_source_issues_and_requires_loss_evidence(monkeypatch, defect):
+    import asyncio
+    from services.generation_core.quality import vision_advisory as advisory
+    from services.generation_core.quality.vision_advisory_prompt import (
+        build_advisory_messages, paired_fidelity_json_schema, PAIRED_FIDELITY_PROMPT_VERSION)
+    source, office = [b"source-one", b"source-two"], [b"office-one", b"office-two"]
+    page = dict(index=1, issues=[], sourceIssues=["empty_band"], differences=[])
+    if defect in {"loss", "missing_evidence", "invalid_region"}:
+        page["issues"] = ["empty_band"]
+        page["differences"] = [dict(issue="empty_band", sourceRegion=[0, .2, .9, .3],
+            officeRegion=[0, .2, .9, .3], sourceEvidence="The source has a table in this region.",
+            officeEvidence="The Office region is blank; the source table is absent.")]
+        if defect == "missing_evidence": page["differences"] = []
+        if defect == "invalid_region": page["differences"][0]["officeRegion"] = [0, .8, 1, .4]
+    second = dict(index=1 if defect == "duplicate_page" else 2, issues=[], sourceIssues=[], differences=[])
+    async def request(sheet, *, slide_count, required, pngs, source_pngs):
+        assert source_pngs == source and pngs == office and required
+        messages = build_advisory_messages(sheet, slide_count=slide_count, required=required,
+            pngs=pngs, source_pngs=source_pngs)
+        assert [part.data for part in messages[1].content if hasattr(part, "data")] == [
+            source[0], office[0], source[1], office[1]]
+        assert "sourceIssues" in paired_fidelity_json_schema(slide_count=2)["properties"]["slides"]["items"]["required"]
+        return "reviewer", {"slides": [page, second]}
+    monkeypatch.setattr(advisory, "_request_advisory", request)
+    result = asyncio.run(advisory.run_vision_advisory(office, slide_count=2, required=True,
+        source_pngs=source if defect != "missing_source" else source[:1]))
+    if defect not in {"faithful", "loss"}:
+        assert "skipped" in result and "slides" not in result
+    else:
+        assert result["promptVersion"] == PAIRED_FIDELITY_PROMPT_VERSION
+        assert result["slides"][0]["sourceIssues"] == ["empty_band"]
+        assert result["slides"][0]["issues"] == (["empty_band"] if defect == "loss" else [])
+        from utils.hashing import sha256_hex
+        assert result["reviewedSourcePngDigests"] == list(map(sha256_hex, source))
+        from services.workspace_operation_runner import sanitize_workspace_event_payload
+        safe = sanitize_workspace_event_payload({"slide_results": [dict(slide_index=0,
+            remaining_issues=result["slides"][0]["issues"],
+            source_design_issues=[*result["slides"][0]["sourceIssues"], "private-prose"],
+            differences=page["differences"])]}, operation_kind="quality.review")
+        assert safe["slide_results"][0]["source_design_issues"] == ["empty_band"]
+        assert "private-prose" not in str(safe) and "sourceEvidence" not in str(safe)

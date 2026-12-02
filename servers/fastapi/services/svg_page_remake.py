@@ -15,6 +15,8 @@ from services.authored_canvas import presentation_canvas_contract, presentation_
 from services.slide_image_sets import _save_slide_pngs
 from services.svg_contract import finalize_svg, source_digest
 from services.svg_renderer import render_svg_with_metrics
+from services.svg_remake_vector_offer import (
+    refresh_remake_vectors, remake_offer_receipt, apply_remake_offer_quality)
 from services.generation_core.authoring.author_slide_svg import author_slide_svg
 from utils.hashing import sha256_hex
 
@@ -144,11 +146,13 @@ def _native_candidate(svg, authored_svg, declarations):
     return payload
 
 
-def _candidate_digest(svg, image, native=None, *, mode="author", source_binding=None):
+def _candidate_digest(svg, image, native=None, *, mode='author', source_binding=None, generated_offer=None):
     from services.page_remake_core import _canonical_digest
-    payload = {"svg": svg, "image": image, **({"native": native} if native is not None else {})}
-    if mode in {"remeasure_source", "local_svg"}:
+    payload = {'svg': svg, 'image': image, **({'native': native} if native is not None else {})}
+    if mode in {'remeasure_source', 'local_svg'}:
         payload.update(mode=mode, source_binding=source_binding)
+    if generated_offer is not None:
+        payload['generated_asset_offer'] = generated_offer
     return _canonical_digest(payload)
 
 
@@ -213,6 +217,12 @@ async def preview_svg(presentation, slides, index, request, task, session):
         raise ValueError("svg_page_remake_source_changed")
     if local_edit:
         _local_svg_supported(presentation, target)
+    if hasattr(request, "_svg_preview_provider_plan"):
+        from services.svg_preview_provider_plan import validate_svg_preview_requests
+        try:
+            validate_svg_preview_requests(request._svg_preview_provider_plan, presentation, target, mode)
+        except ValueError as error:
+            raise AuthoredPageRemakeError(str(error), stage="preview_preflight") from error
     review_operation_id = getattr(request, "review_operation_id", None)
     if review_operation_id:
         from services.svg_review_remake_context import resolve_review_remake_context
@@ -265,6 +275,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
     from utils.generation_model import generation_model_context
     instruction = "\n".join(value for value in [presentation.instructions,
         None if local else request.instruction] if value)
+    generated_asset_offer = None
     result = None
 
     def reject(error, stage, *, candidate_svg=None, candidate_native=None, candidate_quality=None):
@@ -350,12 +361,15 @@ async def preview_svg(presentation, slides, index, request, task, session):
             author_instruction = "\n\n".join(value for value in (instruction, advice[index]) if value)
         try:
             with generation_model_context(presentation.theme["svg"].get("codexGenerationPreset")):
-                result = await author_slide_svg(source, snapshot, target.content.get("role", "content"), index, len(slides),
-                                                instructions=author_instruction, source_images=manifest,
-                                                **({"previous_svg": target.svg_content} if recovery_policy or template_page is not None else {}),
-                                                canonical_source_images=assets is not None, **physical_kwargs, **header_kwargs,
-                                                **({"template_chapter": chapter_from_context(template_page)}
-                                                   if template_page is not None else {}))
+                fresh_offer = await refresh_remake_vectors(session, presentation, target, snapshot, source,
+                    provider_plan=getattr(request, "_svg_preview_provider_plan", None))
+                author_manifest = dict(manifest)
+                if fresh_offer is not None:
+                    if set(author_manifest) & set(fresh_offer["vectors"]):
+                        raise ValueError("svg_remake_generated_offer_slot_collision")
+                    author_manifest.update(fresh_offer["vectors"])
+                result = await author_slide_svg(source, snapshot, target.content.get('role', 'content'), index, len(slides), instructions=author_instruction, source_images=author_manifest, **{'previous_svg': target.svg_content} if recovery_policy or template_page is not None else {}, canonical_source_images=assets is not None, **physical_kwargs, **header_kwargs, **{'template_chapter': chapter_from_context(template_page)} if template_page is not None else {}, required_icon_use=fresh_offer['requirement'] if fresh_offer else None)
+                generated_asset_offer = remake_offer_receipt(fresh_offer, result.receipt)
         except Exception as error:
             reject(error, "generation")
         if result.receipt.get("validation_error"):
@@ -401,6 +415,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
             **({"required_text": _required_numeric_claims(source)} if local_edit else {}),
             **({"system_furniture": furniture} if furniture is not None else {}),
             **physical_kwargs)
+        apply_remake_offer_quality(render.quality, generated_asset_offer)
         _apply_v5_rendered_native_quality(render.quality, final, native,
             presentation_canvas_metadata(presentation.theme), source, _deck_requirements_revision(presentation), render_capture=render,
             paint_deferred=True)
@@ -416,6 +431,8 @@ async def preview_svg(presentation, slides, index, request, task, session):
         failure = ("svg_common_header_quality_failed" if header_page and header_page.get("applied")
             and (render.quality.get("common_header") or {}).get("passed") is not True else
             _source_candidate_quality(render.quality, final, source) if v7_source else None)
+        if generated_asset_offer is not None and render.quality.get("passed") is not True:
+            failure = "svg_source_quality_failed"
     except Exception as error:
         reject(error, "source_quality", candidate_svg=final, candidate_native=native,
                candidate_quality=render.quality)
@@ -432,9 +449,9 @@ async def preview_svg(presentation, slides, index, request, task, session):
         reject(error, "candidate_capture", candidate_svg=final, candidate_native=native,
                candidate_quality=render.quality)
     source_binding = source_digest(target.svg_content) if local else None
-    digest = _candidate_digest(final, image, native, mode=mode, source_binding=source_binding)
+    digest = _candidate_digest(final, image, native, mode=mode, source_binding=source_binding, generated_offer=generated_asset_offer)
     if failure:
-        evidence = {
+        evidence = {**({"generated_asset_offer": generated_asset_offer} if generated_asset_offer is not None else {}), 
             "kind": PREVIEW_KIND, "phase": "preview_rejected", "source_format": "svg",
             "presentation_id": str(presentation.id), "slide_id": str(target.id), "slide_index": index,
             "source_digest": baseline_digest, "source_revision": presentation.revision,
@@ -452,7 +469,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
         raise AuthoredPageRemakeError(failure, stage="source_quality", retryable=False,
                                      preview_evidence=evidence)
     ready_message = user_message(UserMessageKey.REMAKE_SVG_READY, page=index + 1)
-    await _set_task(session, task, status="completed", message=ready_message, data={
+    await _set_task(session, task, status="completed", message=ready_message, data={**({"generated_asset_offer": generated_asset_offer} if generated_asset_offer is not None else {}), 
         "kind": PREVIEW_KIND, "phase": "preview_ready", "source_format": "svg",
         "presentation_id": str(presentation.id), "slide_id": str(target.id), "slide_index": index,
         "source_digest": baseline_digest, "candidate_digest": digest,
@@ -519,7 +536,7 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         except (ValueError, TypeError, ET.ParseError) as error:
             raise AuthoredPageRemakeError(str(error), stage="publish_validation") from error
     if not isinstance(svg, str) or not isinstance(image, str) or (
-            data.get("candidate_digest") != _candidate_digest(svg, image, native, mode=mode, source_binding=source_binding)):
+            data.get("candidate_digest") != _candidate_digest(svg, image, native, mode=mode, source_binding=source_binding, generated_offer=data.get('generated_asset_offer'))):
         raise AuthoredPageRemakeError("svg_page_remake_candidate_invalid", stage="publish_validation")
     from services.generation_core.native_objects import SLIDE_CONTENT_KEY as NATIVE_OBJECTS_KEY
     if local_measurement:
@@ -588,6 +605,9 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         **({"timeline_ink_probe": True} if _v7_source_profile(presentation.theme.get("svg", {}).get("styleSnapshot", {})) else {}),
         **({"system_furniture": furniture} if furniture is not None else {}),
         **physical_kwargs)
+    apply_remake_offer_quality(rendered.quality, data.get("generated_asset_offer"))
+    if data.get("generated_asset_offer") is not None and rendered.quality.get("passed") is not True:
+        raise AuthoredPageRemakeError("svg_source_quality_failed", stage="publish_validation")
     # The page's own source (``source`` is bound only later, on the v7 path).
     _apply_v5_rendered_native_quality(rendered.quality, svg, native,
         presentation_canvas_metadata(presentation.theme), (target.content or {}).get("source", ""),
@@ -621,6 +641,8 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
     content = deepcopy(target.content or {})
     from services.generation_core.native_objects import SLIDE_CONTENT_KEY as NATIVE_OBJECTS_KEY
     receipt = dict(content.get("svgReceipt") or {})
+    if data.get("generated_asset_offer") is not None:
+        receipt["assetOffer"] = deepcopy(data["generated_asset_offer"])
     if furniture is not None:
         receipt["system_furniture"] = furniture
     if not local_measurement:

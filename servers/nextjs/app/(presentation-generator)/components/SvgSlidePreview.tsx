@@ -1,12 +1,21 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useSelector } from "react-redux";
+import type { RootState } from "@/store/store";
 import { useTranslations } from "next-intl";
 import {
   LEGACY_AUTHORED_CANVAS,
   type AuthoredCanvasContract,
 } from "@/lib/authored-canvas";
-import { buildSvgPreviewSrcDoc } from "@/lib/svg-preview-fonts";
+import {
+  buildSvgPreviewSrcDoc,
+  loadSvgPreviewUploadedFonts,
+  loadSvgPreviewTemplateFonts,
+  svgPreviewTemplatePin,
+  registerSvgPreviewFontCacheInvalidation,
+  type SvgPreviewFontFace,
+} from "@/lib/svg-preview-fonts";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../services/api/api-error-handler";
 
 interface SvgSlidePreviewProps {
@@ -83,6 +92,8 @@ export function SvgSlidePreview({
   fixedGlyphPreview,
 }: SvgSlidePreviewProps) {
   const t = useTranslations("a2cPreview");
+  const templatePin = useSelector((state: RootState) =>
+    svgPreviewTemplatePin(state.presentationGeneration.presentationData?.theme));
   // The app is web-only now: there is no Electron runtime branch left to
   // special-case (mirrors AuthoredSlidePreview). `runtime` stays only as a
   // post-mount gate so the SVG resolution effect below, and the srcDoc it
@@ -91,6 +102,8 @@ export function SvgSlidePreview({
   const [resolved, setResolved] = useState<{ key: string; svg: string } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [authInvalidated, setAuthInvalidated] = useState(false);
+  const [uploadedFonts, setUploadedFonts] = useState<{ source: string; pin: string | null; faces: SvgPreviewFontFace[] } | null>(null);
+  const fontEpoch = useRef(0);
   const pending = useRef<AbortController | null>(null);
   const wantsFixedGlyph = fixedGlyphPreview != null;
   const fixed = typeof fixedGlyphPreview === "object" && fixedGlyphPreview !== null
@@ -162,10 +175,33 @@ export function SvgSlidePreview({
       : !wantsFixedGlyph ? peekResolvedPreview(slideId, revisionKey) : "");
   const loading = runtime === "unknown" || (runtime === "web" && !authInvalidated
     && shouldResolve && failedKey !== requestKey && !svgSource);
+  useEffect(() => {
+    if (runtime !== "web" || !svgSource || wantsFixedGlyph) return;
+    let active = true;
+    const epoch = fontEpoch.current;
+    const request = templatePin
+      ? loadSvgPreviewTemplateFonts(svgSource, window.location.origin, templatePin)
+      : loadSvgPreviewUploadedFonts(svgSource, window.location.origin);
+    void request.then((faces) => {
+      if (active && epoch === fontEpoch.current) setUploadedFonts({ source: svgSource, pin: templatePin, faces });
+    });
+    return () => { active = false; };
+  }, [runtime, svgSource, wantsFixedGlyph, templatePin]);
+  useEffect(() => {
+    registerSvgPreviewFontCacheInvalidation([AUTH_SESSION_EXPIRED_EVENT, "presenton:auth-logout"]);
+    const clearFonts = () => { fontEpoch.current += 1; setUploadedFonts(null); };
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, clearFonts);
+    window.addEventListener("presenton:auth-logout", clearFonts);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, clearFonts);
+      window.removeEventListener("presenton:auth-logout", clearFonts);
+    };
+  }, []);
   const srcDoc = useMemo(() => {
     if (!svgSource || runtime !== "web") return "";
-    return buildSvgPreviewSrcDoc(svgSource, window.location.origin, wantsFixedGlyph);
-  }, [runtime, svgSource, wantsFixedGlyph]);
+    return buildSvgPreviewSrcDoc(svgSource, window.location.origin, wantsFixedGlyph,
+      uploadedFonts?.source === svgSource && uploadedFonts.pin === templatePin ? uploadedFonts.faces : []);
+  }, [runtime, svgSource, wantsFixedGlyph, uploadedFonts, templatePin]);
 
   return (
     <div
@@ -174,7 +210,7 @@ export function SvgSlidePreview({
       className="h-full w-full overflow-hidden bg-white"
       style={{ aspectRatio: `${canvas.widthPx} / ${canvas.heightPx}` }}
     >
-      {srcDoc ? <iframe title={t("slide", { number: slideIndex + 1 })} srcDoc={srcDoc} sandbox="" loading="eager" referrerPolicy="no-referrer" tabIndex={-1} className="pointer-events-none block h-full w-full border-0" /> : !wantsFixedGlyph && imageSrc ? (
+      {srcDoc ? <iframe key={uploadedFonts?.source === svgSource && uploadedFonts?.pin === templatePin ? "fonts-ready" : "fonts-pending"} title={t("slide", { number: slideIndex + 1 })} srcDoc={srcDoc} sandbox="" loading="eager" referrerPolicy="no-referrer" tabIndex={-1} className="pointer-events-none block h-full w-full border-0" /> : !wantsFixedGlyph && imageSrc ? (
         // eslint-disable-next-line @next/next/no-img-element -- backend artifacts may use non-Next URLs.
         <img src={imageSrc} alt={t("slide", { number: slideIndex + 1 })} className="h-full w-full object-cover" draggable={false} />
       ) : loading ? <div role="status" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("loading")}</div> : <div role="alert" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("unavailable")}</div>}

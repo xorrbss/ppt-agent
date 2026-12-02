@@ -393,6 +393,7 @@ def source_svg_public_quality_receipt(*, slides, source_preservation, worker_met
             worker_metrics=worker_metrics, artifact_digest=artifact_digest, operation_id=operation_id,
             presentation_id=presentation_id, source_revision=source_revision,
             source_digests=[sha256_prefixed((slide.svg_content or "").encode())[7:] for slide in slides],
+            source_png_digests=[((slide.content or {}).get("svgReceipt") or {}).get("png_sha256") for slide in slides],
             expected_binding={key: value for key, value in (review_binding or {}).items()
                               if key in {"presentationId", "ownerId", "ownerScope", "sourceRevision", "tenantId"}})
     return QualityReceiptV3(quality_receipt_id=quality_receipt_id, operation_id=operation_id,
@@ -445,6 +446,7 @@ def svg_public_quality_receipt(*, slides, advisory, source_preservation, worker_
             operation_id=receipt_args["operation_id"], presentation_id=receipt_args["presentation_id"],
             source_revision=receipt_args["source_revision"],
             source_digests=[sha256_prefixed((slide.svg_content or "").encode())[7:] for slide in slides],
+            source_png_digests=[((slide.content or {}).get("svgReceipt") or {}).get("png_sha256") for slide in slides],
             expected_binding={key: value for key, value in (review_binding or {}).items()
                               if key in {"presentationId", "ownerId", "ownerScope", "sourceRevision", "tenantId"}})
     return QualityReceiptV3(**receipt_args, capability_registry_digest=CAPABILITY_REGISTRY_DIGEST,

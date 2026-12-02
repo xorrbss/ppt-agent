@@ -577,6 +577,84 @@ def _named_weight_export_contract(tmp_path):
           expected_fixed_family={family: aliases[400], **{name: name for name in aliases.values()}})
 
 
+def test_native_fixed_text_post_admission_normalization(tmp_path):
+    from models.svg_template_frame import SvgTemplateNativeFixedText, SvgTemplateNativeFixedTextNormalization
+    from services.svg_templates.frame_fonts import bytes_digest
+    from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
+    from services.svg_templates.frame_ooxml import _normalize_admitted_native_text
+
+    legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
+    stored = legacy.read_bytes()
+    assert _bytes(SvgTemplatePackage.model_validate_json(stored).model_dump(mode="json")) == stored
+    assets = tuple(asset for asset in bundled_font_assets() if asset.weight == 400)
+    source = tmp_path / "normalization-source.pptx"
+    _portable_source(source, assets[0].family)
+    with font_validation_scope():
+        package = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True)
+        fixed = [element.native_fixed_text for frame in package.frames for element in frame.elements
+                 if element.native_fixed_text is not None]
+        assert fixed
+        native = fixed[0]
+        legacy_payload = native.model_dump(mode="json")
+        assert "normalization_receipt" not in legacy_payload
+        assert native.digest == bytes_digest(_bytes({key: value for key, value in legacy_payload.items() if key != "digest"}))
+        assert _normalize_admitted_native_text(native, package.source_canvas, package.font_manifest) is native
+        assert SvgTemplateNativeFixedText.model_validate(legacy_payload).model_dump(mode="json") == legacy_payload
+
+        body = etree.fromstring(native.tx_body_xml.encode())
+        properties = body.find("a:p/a:r/a:rPr", NS)
+        properties.set("u", "none")
+        properties.insert(1, etree.Element(f"{{{A}}}uFillTx"))
+        original = etree.tostring(body)
+        normalized, receipt = normalize_native_fixed_text_body(body)
+        assert receipt.removal_count == 1
+        assert etree.tostring(body) == original
+        expected = deepcopy(body)
+        expected.find("a:p/a:r/a:rPr", NS).remove(expected.find("a:p/a:r/a:rPr/a:uFillTx", NS))
+        assert etree.tostring(normalized) == etree.tostring(expected)
+        assert normalized.find("a:p/a:r/a:rPr", NS).get("u") == "none"
+        assert normalize_native_fixed_text_body(normalized)[1].removal_count == 0
+
+        # Each exception remains byte-identical, including duplicates and other underline modes.
+        for case in ("duplicate", "attribute", "child", "text", "tail", "underline", "implicit", "run"):
+            changed = deepcopy(body)
+            props = changed.find("a:p/a:r/a:rPr", NS)
+            candidate = props.find("a:uFillTx", NS)
+            if case == "duplicate":
+                props.append(deepcopy(candidate))
+            elif case == "attribute":
+                candidate.set("unexpected", "1")
+            elif case == "child":
+                etree.SubElement(candidate, f"{{{A}}}noFill")
+            elif case in {"text", "tail"}:
+                setattr(candidate, case, "unexpected")
+            elif case == "underline":
+                props.set("u", "sng")
+            elif case == "implicit":
+                props.attrib.pop("u")
+            else:
+                etree.SubElement(props.getparent(), f"{{{A}}}t")
+            unchanged, skipped = normalize_native_fixed_text_body(changed)
+            assert skipped.removal_count == 0
+            assert etree.tostring(unchanged) == etree.tostring(changed)
+
+        marked = native.model_copy(update={"tx_body_xml": original.decode()})
+        marked = marked.model_copy(update={"digest": artifact_digest(marked)})
+        # Integrated source admission accepts only the explicit neutral form.
+        validated_parts(marked, package.source_canvas, package.font_manifest)
+        result = _normalize_admitted_native_text(marked, package.source_canvas, package.font_manifest)
+        validated_parts(result, package.source_canvas, package.font_manifest)
+        evidence = result.normalization_receipt
+        assert isinstance(evidence, SvgTemplateNativeFixedTextNormalization)
+        assert evidence.legacy_digest == marked.digest and evidence.removal_count == 1
+        assert evidence.source_tx_body_digest == bytes_digest(original)
+        assert evidence.normalized_tx_body_digest == bytes_digest(result.tx_body_xml.encode())
+        assert result.source_xml_digest == marked.source_xml_digest
+        assert result.source_digest == marked.source_digest
+        assert result.digest == artifact_digest(result) and result.digest != marked.digest
+        assert SvgTemplateNativeFixedText.model_validate_json(result.model_dump_json()) == result
+
+
 def test_native_fixed_text_versioned_contract(tmp_path):
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()
@@ -616,6 +694,175 @@ def test_native_fixed_text_versioned_contract(tmp_path):
             with Path(proof_path).open("x", encoding="utf-8") as stream:
                 json.dump({"schema_version": "native-fixed-text-offline-contract-proof/v1", "cases": results,
                            "old_pin_reinterpreted": False, "live_execution": False}, stream, indent=2)
+
+
+def test_native_fixed_text_preserves_only_explicit_neutral_ooxml_forms(tmp_path):
+    from services.svg_templates.frame_native_text import _validate_neutral_shape_style
+    from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
+    from services.svg_templates.frame_fonts import bytes_digest
+
+    assets = tuple(asset for asset in bundled_font_assets() if asset.weight == 400)
+    source = tmp_path / "neutral.pptx"
+    _portable_source(source, assets[0].family)
+    deck = Presentation(source)
+    shape = deck.slides[0].shapes[0]
+    body = shape._element.find("p:txBody", NS)
+    body.remove(body.find("a:lstStyle", NS))
+    paragraph = body.find("a:p", NS)
+    end = deepcopy(paragraph.find("a:r/a:rPr", NS))
+    end.tag = f"{{{A}}}endParaRPr"
+    paragraph.append(end)
+    for props in (paragraph.find("a:r/a:rPr", NS), end):
+        props.set("u", "none")
+        props.insert(1, etree.Element(f"{{{A}}}effectLst"))
+        props.insert(2, etree.Element(f"{{{A}}}uFillTx"))
+    style = etree.Element(f"{{{P}}}style")
+    for name in ("lnRef", "fillRef", "effectRef"):
+        etree.SubElement(style, f"{{{A}}}" + name, idx="0")
+    etree.SubElement(style, f"{{{A}}}fontRef", idx="minor")
+    shape._element.insert(shape._element.index(body), style)
+    shape_id = str(shape.shape_id)
+    deck.save(source)
+    original = source.read_bytes()
+    with ZipFile(BytesIO(original)) as package:
+        root = etree.fromstring(package.read("ppt/slides/slide1.xml"))
+        actual = next(item for item in root.findall("p:cSld/p:spTree/p:sp", NS)
+                      if item.find("p:nvSpPr/p:cNvPr", NS).get("id") == shape_id)
+        expected_sp = etree.tostring(actual.find("p:spPr", NS), encoding="unicode", with_tail=False)
+        expected_body = etree.tostring(actual.find("p:txBody", NS), encoding="unicode", with_tail=False)
+    with font_validation_scope():
+        extracted = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True)
+        frame = extracted.frames[0]
+        assert not any(issue.severity == "blocked" for issue in frame.issues)
+        record = next(element.native_fixed_text for element in frame.elements if element.source_shape_id == shape_id)
+        expected_normalized, normalized_receipt = normalize_native_fixed_text_body(etree.fromstring(expected_body.encode()))
+        assert record.sp_pr_xml == expected_sp
+        assert record.tx_body_xml == etree.tostring(expected_normalized, encoding="unicode", with_tail=False)
+        assert normalized_receipt.removal_count == record.normalization_receipt.removal_count == 1
+        assert record.normalization_receipt.source_tx_body_digest == bytes_digest(expected_body.encode())
+        assert record.source_xml_digest == bytes_digest(etree.tostring(actual, method="c14n"))
+        admitted = record.model_copy(update={"tx_body_xml": expected_body, "normalization_receipt": None})
+        assert record.normalization_receipt.legacy_digest == artifact_digest(admitted)
+        assert record.tx_body_xml.count("uFillTx") == 1  # Paragraph-end marker is preserved.
+        assert source.read_bytes() == original
+        restored = SvgTemplatePackage.model_validate_json(extracted.model_dump_json())
+        assert restored.digest == extracted.digest and restored.frames[0].digest == frame.digest
+        validated_parts(record, frame.source_canvas, frame.font_manifest)
+        for variant in ("active_underline", "inherited_underline", "nonempty_effect", "attributed_effect", "nonempty_underline_fill"):
+            changed = etree.fromstring(expected_body.encode())
+            props = changed.find("a:p/a:r/a:rPr", NS)
+            if variant == "active_underline":
+                props.set("u", "sng")
+            elif variant == "inherited_underline":
+                props.attrib.pop("u")
+            elif variant == "nonempty_effect":
+                etree.SubElement(props.find("a:effectLst", NS), f"{{{A}}}noFill")
+            elif variant == "attributed_effect":
+                props.find("a:effectLst", NS).set("name", "hidden")
+            else:
+                etree.SubElement(props.find("a:uFillTx", NS), f"{{{A}}}noFill")
+            invalid = record.model_copy(update={"tx_body_xml": etree.tostring(changed, encoding="unicode", with_tail=False), "digest": ""})
+            invalid = invalid.model_copy(update={"digest": artifact_digest(invalid)})
+            with pytest.raises(ValueError, match="svg_template_native_fixed_text_unsupported"):
+                validated_parts(invalid, frame.source_canvas, frame.font_manifest)
+    for reference in range(3):
+        invalid_style = deepcopy(style)
+        invalid_style[reference].set("idx", "1")
+        with pytest.raises(ValueError, match="svg_template_native_fixed_text_unsupported"):
+            _validate_neutral_shape_style(invalid_style)
+
+
+def test_native_export_font_rebinding_preserves_original_authority(tmp_path):
+    from services.svg_templates.frame_attestation import rebind_template_furniture_font_manifest, rebind_template_asset_furniture
+    from services.svg_templates.frame_fonts import build_font_manifest
+
+    assets = bundled_font_assets()
+    regular = next(asset for asset in assets if asset.weight == 400)
+    bold = next(asset for asset in assets if asset.family == regular.family and asset.weight == 700)
+    source = tmp_path / "font-authority.pptx"
+    _portable_source(source, regular.family)
+
+    def materials(package):
+        frame = package.frames[0]
+        adaptation = adapt_frame(frame, frame.source_canvas)
+        selection = {"schema_version": "svg-template-selection/v1", "mode": "template-redesign",
+                     "package": package.model_dump(mode="json"), "frame_map": {"1": frame.frame_id},
+                     "adaptations": {frame.frame_id: adaptation.model_dump(mode="json")}}
+        selection["digest"] = canonical_json_digest(selection)
+        snapshot = {"svg_template": selection}
+        page = template_page_context(snapshot, 0, 1, "## Current page")
+        body = ('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+                f'<text id="body-export-probe" x="300" y="300" font-family="{regular.family}" '
+                'font-size="24" fill="#202020">Body content</text></svg>')
+        svg = compose_frame_svg(adaptation, body, dynamic_values=page["dynamic_values"])
+        receipt = template_furniture_receipt(svg, snapshot, width=1280, height=720, index=0, count=1, page_context=page)
+        return frame, snapshot, svg, receipt
+
+    with font_validation_scope():
+        package = extract_template_package(source, font_assets=(regular,), native_fixed_text_layout=True)
+        frame, snapshot, svg, receipt = materials(package)
+        original = deepcopy(receipt)
+        target = build_font_manifest((regular, bold), required_families=frame.font_manifest.required_families)
+        with pytest.raises(ValueError, match="svg_template_native_fixed_text_unsupported"):
+            NativeFixedTextExport([svg], [receipt], frame.source_canvas, target)
+        rebound = rebind_template_furniture_font_manifest(svg, snapshot, receipt, target)
+        NativeFixedTextExport([svg], [rebound], frame.source_canvas, target)
+        assert receipt == original and rebound is not receipt
+        original_binding, sealed_binding = receipt["generated_template_frame"], rebound["generated_template_frame"]
+        assert sealed_binding["font_manifest_digest"] == target.digest
+        assert sealed_binding["binding_digest"] != original_binding["binding_digest"]
+        assert {key: value for key, value in original_binding.items() if key not in {"font_manifest_digest", "binding_digest"}} == {
+            key: value for key, value in sealed_binding.items() if key not in {"font_manifest_digest", "binding_digest"}}
+        assert {key: value for key, value in receipt.items() if key != "generated_template_frame"} == {
+            key: value for key, value in rebound.items() if key != "generated_template_frame"}
+        asset_binding = {"sourceManifest": {"digest": "source-cas"}, "placementManifest": {"digest": "placement-cas"},
+                         "sourceLineage": {"digest": "lineage"}, "systemFurniture": receipt}
+        asset_original = deepcopy(asset_binding)
+        sealed_assets = rebind_template_asset_furniture([asset_binding], [receipt], [rebound])
+        assert sealed_assets[0]["systemFurniture"] is rebound
+        assert asset_binding == asset_original
+        assert {key: value for key, value in sealed_assets[0].items() if key != "systemFurniture"} == {
+            key: value for key, value in asset_binding.items() if key != "systemFurniture"}
+        assert rebind_template_asset_furniture(None, [receipt], [rebound]) is None
+        assert rebind_template_asset_furniture([None], [receipt], [rebound]) == [None]
+        assert rebind_template_asset_furniture([{}], [receipt], [rebound]) == [{}]
+        assert rebind_template_asset_furniture([{"systemFurniture": None}], [receipt], [rebound]) == [{"systemFurniture": None}]
+        with pytest.raises(ValueError, match="svg_template_export_font_binding_mismatch"):
+            rebind_template_asset_furniture([{**asset_binding, "systemFurniture": rebound}], [receipt], [rebound])
+        assert rebind_template_furniture_font_manifest(svg, snapshot, receipt, frame.font_manifest) is receipt
+        missing = build_font_manifest((bold,))
+        changed = build_font_manifest((bold.model_copy(update={"asset_id": regular.asset_id}),))
+        candidates = [missing, changed]
+        for extra in (regular, regular.model_copy(update={"asset_id": "alias-collision"})):
+            candidate = target.model_copy(update={"assets": (regular, extra, bold), "digest": ""})
+            candidates.append(candidate.model_copy(update={"digest": artifact_digest(candidate)}))
+        for candidate in candidates:
+            with pytest.raises(ValueError):
+                rebind_template_furniture_font_manifest(svg, snapshot, receipt, candidate)
+        for variant in ("wrong_source_manifest", "stale_binding", "tampered_mapping"):
+            tampered = deepcopy(receipt)
+            binding = tampered["generated_template_frame"]
+            if variant == "wrong_source_manifest":
+                binding["font_manifest_digest"] = target.digest
+                binding["binding_digest"] = artifact_digest({key: value for key, value in binding.items() if key != "binding_digest"})
+            elif variant == "stale_binding":
+                binding["binding_digest"] = "sha256:" + "0" * 64
+            else:
+                identity = next(iter(binding["native_fixed_text"]))
+                binding["native_fixed_text"][identity]["text_digest"] = "sha256:" + "0" * 64
+            with pytest.raises(ValueError):
+                rebind_template_furniture_font_manifest(svg, snapshot, tampered, target)
+        deck = Presentation(source)
+        fields = {str(shape.shape_id): {"key": "title" if index == 0 else "page_number"}
+                  for index, shape in enumerate(deck.slides[0].shapes)}
+        dynamic_package = extract_template_package(source, font_assets=(regular,), native_fixed_text_layout=True,
+                                                   frame_reviews={"frame-1": {"header_fields": fields}})
+        dynamic_frame, dynamic_snapshot, dynamic_svg, dynamic_receipt = materials(dynamic_package)
+        assert dynamic_receipt["generated_template_frame"]["native_fixed_text"] == {}
+        dynamic_rebound = rebind_template_furniture_font_manifest(dynamic_svg, dynamic_snapshot, dynamic_receipt, target)
+        NativeFixedTextExport([dynamic_svg], [dynamic_rebound], dynamic_frame.source_canvas, target)
+        legacy = {"generated_template_frame": {"schema_version": "svg-template-furniture/v1"}}
+        assert rebind_template_furniture_font_manifest(svg, snapshot, legacy, target) is legacy
 
 
 def test_reviewed_header_typography_native_contract(tmp_path):

@@ -1,0 +1,49 @@
+{
+  "schema_version": "native-fixed-text-normalization-completion/v1",
+  "task_id": "task_6e453d7a6f51",
+  "dispatch_id": "ctx_2c6228d8e785",
+  "base_commit": "db9201aedfcabdfd82b41356b8cc1accb4cf2520",
+  "base_alignment": "Coordinator corrected initial checkout base 06b8022; all five owned files were preserved in 706d3bd07 and cherry-picked as 7eec73318 onto a new branch based exactly on db9201aed. Initial obsolete-base diagnosis and test do not describe integrated admission.",
+  "implementation": "Optional receipt and post-extraction hookup implemented; original source admission and validated_parts are unchanged.",
+  "helper_provenance": {
+    "source": "C:/Users/ibiz/orca/workspaces/ppt-agent/template-normalization-20261202/servers/fastapi/services/svg_templates/frame_normalization.py",
+    "destination": "servers/fastapi/services/svg_templates/frame_normalization.py",
+    "source_dispatch": "ctx_f75b0ef9d261",
+    "source_and_destination_sha256": "44c72e75f92067c016b8f6bb44689d0485608bf928fa7e30361f4428f23287c2",
+    "lines": 123,
+    "copy": "Byte-identical copy; source read only; helper not redesigned."
+  },
+  "rule": {
+    "code": "native_fixed_text_remove_empty_u_fill_tx_v1",
+    "scope": "Only one empty, attribute-free, child-free uFillTx in an otherwise eligible run with explicit u=none; whitespace tail retained.",
+    "preserved": "Duplicates, malformed markers, other underline modes, implicit underline and other formatting remain unchanged. The u=none attribute itself is retained."
+  },
+  "digest_semantics": {
+    "source_digest": "Original PPTX source digest remains unchanged.",
+    "source_xml_digest": "Existing SHA256 of C14N original source shape XML remains unchanged on both element and native record; it is never recalculated from normalized XML.",
+    "legacy_digest": "Receipt stores the admitted native record digest immediately before normalization. It is the original artifact_digest over native JSON excluding digest and omitting the absent receipt, not the PPTX source digest or the shape XML digest.",
+    "source_tx_body_digest": "sha256: plus SHA256 of the exact UTF-8 pre-normalization native.tx_body_xml string, including namespace serialization and whitespace.",
+    "normalized_tx_body_digest": "sha256: plus SHA256 of the exact UTF-8 normalized tx_body_xml serialized by lxml as unicode with_tail=False; this is not C14N.",
+    "normalized_native_digest": "Existing artifact_digest over the updated native record excluding digest; includes normalized tx_body_xml and the full receipt. JSON keys are sorted, separators are compact and ensure_ascii is false.",
+    "no_removal": "Return the same native record, omit normalization_receipt from serialized JSON and preserve its legacy digest. Rerun validated_parts even on this path.",
+    "removal": "Attach receipt, recompute native digest, then rerun unchanged validated_parts before returning to frame extraction."
+  },
+  "validation": {
+    "command": "C:/project/PPT-agent/ppt-agent/servers/fastapi/.venv/Scripts/python.exe -m pytest tests/unit/test_svg_template_native_fixed_text.py -k 'post_admission_normalization or preserves_only_explicit_neutral_ooxml_forms' -q --tb=short",
+    "working_directory": "servers/fastapi",
+    "exit_code": 0,
+    "result": "2 passed, 6 deselected in 4.92s",
+    "coverage": "Offline portable source admission through production extraction and normalization; real validated_parts before and after normalization without stubs; legacy-v1 package JSON roundtrip; absent-receipt native digest compatibility; no-op identity; exact helper removal and input immutability; idempotence; eight unchanged malformed/duplicate/other formatting cases; receipt roundtrip and hashes; original source XML C14N digest; original admitted record digest reconstruction; paragraph-end uFillTx preserved; existing invalid source forms remain rejected.",
+    "rerun_reason": "Exactly one focused command after integrated-base alignment and corresponding test edits. Earlier obsolete-base command passed 1 test but was superseded after coordinator-directed code/base change."
+  },
+  "limitations": [
+    "Admission depends on the integrated semantic-no-op native support already present at db9201aed. This task did not change the original source admission rules or add a source-admission bypass. Results do not apply to the obsolete initial base 06b8022.",
+    "No private SNET source admission, new template publication/version, generation, service E2E, visual comparison or PPTX export was performed or established.",
+    "Existing published SNET revision1 pin/export and all frozen evidence remain unchanged. Parent must distinguish any newly admitted normalization version from that old pin; no source-quality fields were fabricated.",
+    "No new long-term policy decision was made; this implements the supplied approved boundary. The compiled-spec-memory skill was absent from the available catalog and standard local skill searches; no spec memory record was fabricated."
+  ],
+  "reference_only": [
+    "C:/Users/ibiz/orca/workspaces/ppt-agent/design-quality-integration-20261202/evidence/template-quality-20261202",
+    "C:/Users/ibiz/AppData/Local/Temp/cj-v10-template-20261202/integration-paired/snet"
+  ]
+}

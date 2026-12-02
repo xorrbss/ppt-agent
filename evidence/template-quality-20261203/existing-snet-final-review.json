@@ -1,0 +1,40 @@
+{
+  "presentationId": "d9f751b2-7e48-4501-bf38-7c2ab7a1e613",
+  "sourceRevision": 1,
+  "reviewOperationId": "a090b937-5800-4e5e-b2e1-7d72b8c1436e",
+  "reviewOperationStatus": "succeeded",
+  "reviewedPages": 3,
+  "confirmedIssues": 0,
+  "remainingIssues": 0,
+  "currentArtifactFidelity": {
+    "artifactId": "3549437c-2520-4b52-9dcc-28f754f8ade9",
+    "artifactDigest": "sha256:28327a26240942b12f99f6ceb90a6390ee129f4d129ff3fba535858796a50bbf",
+    "sourceRevision": 1,
+    "exportOperationId": "50b05cd6-6758-4967-a2ec-43b6dd96a7b2",
+    "reviewOperationId": "a090b937-5800-4e5e-b2e1-7d72b8c1436e",
+    "reviewDigest": "sha256:3cd4434eba348af062c641580894e747d4b58bb38a8a19b8c418f40f980b3142",
+    "status": "passed",
+    "reasonCode": null
+  },
+  "sourceDesignFindings": {
+    "status": "flagged",
+    "flaggedPages": [
+      0
+    ]
+  },
+  "historicalExportReleaseReadiness": [
+    "blocked"
+  ],
+  "historicalReceiptWasNotOverwritten": true,
+  "newLifecycleDeckCovered": false,
+  "newMaskedImagePinCovered": false,
+  "preflight": {
+    "available_bytes": 9150808064,
+    "minimum_bytes": 8589934592,
+    "powerpoint_processes_before": 0,
+    "admitted": true,
+    "id": "workspace-quality-a090b937-5800-4e5e-b2e1-7d72b8c1436e",
+    "status": "pending",
+    "error": null
+  }
+}

@@ -494,7 +494,7 @@ def test_a_render_that_cannot_be_stored_is_left_out_and_the_registration_goes_on
 
 
 def test_registration_renders_nothing_while_the_knob_is_off(monkeypatch, tmp_path):
-    """Off (the default): no conversion, masking, OCR or store; the package comes back unchanged."""
+    """Explicit off or an invalid value performs no conversion, masking, OCR or storage."""
     def forbidden(*a, **k):
         raise AssertionError("the renderer must not run with SVG_TEMPLATE_BODY_RENDERS off")
 
@@ -502,17 +502,15 @@ def test_registration_renders_nothing_while_the_knob_is_off(monkeypatch, tmp_pat
     monkeypatch.setattr(renders, "render_exemplar_pages", forbidden)
     monkeypatch.setattr("services.artifact_store.configured_public_artifact_service", forbidden)
     package = SimpleNamespace(body_composition=_composition(_exemplar(0, region_x=BODY[0], region_y=BODY[1])))
-    for value in (None, "off", "bogus"):
-        if value is None:
-            monkeypatch.delenv("SVG_TEMPLATE_BODY_RENDERS", raising=False)
-        else:
-            monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", value)
+    for value in ("", "off", "false", "0", "bogus"):
+        monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", value)
         result = asyncio.run(renders.registration_body_renders(None, package, tmp_path / "deck.pptx",
                                                                captured_pdf=None, operation_id=None))
         assert result == (package, [], None, None)
 
 
-def test_registration_renders_with_the_knob_on_and_shares_one_pdf(monkeypatch, tmp_path):
+@pytest.mark.parametrize("setting", [None, "on"])
+def test_registration_renders_with_the_knob_on_and_shares_one_pdf(monkeypatch, tmp_path, setting):
     composition = _composition(_exemplar(0, region_x=BODY[0], region_y=BODY[1]))
     package = _Package(body_composition=composition, source_canvas=SimpleNamespace(width_px=CANVAS_W), digest="old")
     masked = mask.mask_pdf_page(_deck(), 0, canvas_width_px=CANVAS_W, crop=BODY, ocr=None, ocr_name="unavailable")
@@ -526,7 +524,10 @@ def test_registration_renders_with_the_knob_on_and_shares_one_pdf(monkeypatch, t
 
     monkeypatch.setattr(renders, "attach_body_renders", attach)
     monkeypatch.setattr(renders, "shared_libreoffice_pdf", lambda source, pkg: ("LibreOffice 24.2", b"%PDF-shared"))
-    monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", "on")
+    if setting is None:
+        monkeypatch.delenv("SVG_TEMPLATE_BODY_RENDERS", raising=False)
+    else:
+        monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", setting)
     updated, ids, receipt, shared = asyncio.run(renders.registration_body_renders(
         _Session(), package, tmp_path / "deck.pptx", captured_pdf=None, operation_id=uuid.uuid4()))
     assert updated.body_composition.exemplars[0].render is not None and len(ids) == 1
@@ -705,6 +706,56 @@ def test_the_prompt_block_binds_each_sent_image_to_its_exemplar():
         {"image_index": 3, "template_exemplar": 0}, {"image_index": 4, "template_exemplar": 1}]}
 
 
+def test_free_body_images_share_the_merged_style_example_and_ignore_legacy_gate(monkeypatch):
+    shown = _png((10, 20, 30))
+    exemplars = [{"render": _render(shown)}, {"render": _render(shown)}]
+    _stub_page(monkeypatch, exemplars)
+    monkeypatch.setattr("services.svg_templates.body_composition.page_style_exemplars", lambda *a: ["style"])
+    monkeypatch.setattr("services.svg_templates.catalog.principal", lambda: (OWNER, TENANT))
+    monkeypatch.setenv("SVG_TEMPLATE_BODY_EXEMPLARS", "off")
+    renders.clear_render_cache()
+    renders._remember((str(OWNER), TENANT, exemplars[0]["render"]["sha256"]), shown)
+    snapshot = {"template_body_style_revision": generation.TEMPLATE_BODY_STYLE_REVISION,
+                "template_body_renders": True}
+    context = {"page_index": 1, "page_count": 3}
+    pages = renders.page_body_renders(snapshot, context, "content")
+    assert [entry["style_example"] for entry in pages] == [0, 0]
+    block = renders.render_prompt_block(pages, first_image_index=2)
+    assert "style evidence, not content or a layout target" in block
+    assert json.loads(block.split("\n", 3)[3]) == {"template_body_renders": [
+        {"image_index": 2, "template_style_example": 0}, {"image_index": 3, "template_style_example": 0}]}
+    assert renders.page_body_renders({k: v for k, v in snapshot.items() if k != "template_body_renders"}, context, "content") == []
+    assert renders.page_body_renders(snapshot, context, "content", source_preserved=True) == []
+    monkeypatch.setattr("services.svg_templates.catalog.principal", lambda: (uuid.uuid4(), TENANT))
+    assert [entry["png"] for entry in renders.page_body_renders(snapshot, context, "content")] == [None, None]
+    monkeypatch.setattr("services.svg_templates.body_composition.page_style_exemplars", lambda *a: [])
+    assert renders.page_body_renders(snapshot, context, "content") == []
+
+
+def test_free_body_images_use_the_resolved_page_context_role(monkeypatch):
+    _stub_page(monkeypatch, [], role="cover")
+    monkeypatch.setattr(generation, "template_selection", lambda snapshot: {"mode": "template-redesign", "page_context_revision": 3})
+    monkeypatch.setattr(generation, "context_frame", lambda snapshot, context: SimpleNamespace(role="body"))
+    monkeypatch.setattr("services.svg_templates.body_composition.page_style_exemplars", lambda *a: ["style"])
+    shown = _png((1, 2, 3))
+    monkeypatch.setattr("services.svg_templates.body_composition.choose_exemplars", lambda *a: [{"render": _render(shown)}])
+    snapshot = {"template_body_style_revision": generation.TEMPLATE_BODY_STYLE_REVISION, "template_body_renders": True}
+    pages = renders.page_body_renders(snapshot, {"page_index": 0, "page_count": 3}, "content")
+    assert len(pages) == 1 and pages[0]["style_example"] == 0
+
+
+def test_free_body_rule_uses_style_evidence_without_legacy_density_targets(monkeypatch):
+    monkeypatch.setattr(generation, "template_selection", lambda snapshot: {"mode": "template-redesign"})
+    monkeypatch.setattr(generation, "template_package", lambda selection: {})
+    monkeypatch.setenv("SVG_TEMPLATE_BODY_EXEMPLARS", "off")
+    base = {"composition_guidance": [], "template_body_style_revision": generation.TEMPLATE_BODY_STYLE_REVISION}
+    plain = generation.body_author_rules("BASE", base)
+    rules = generation.body_author_rules("BASE", {**base, "template_body_renders": True})
+    assert renders.STYLE_BODY_RENDER_RULE not in plain
+    assert renders.STYLE_BODY_RENDER_RULE in rules and renders.BODY_RENDER_RULE not in rules
+    assert "never copy source arrangements or target source density" in rules
+
+
 def test_the_rule_sentence_joins_the_template_rules_only_for_a_deck_with_renders(monkeypatch):
     monkeypatch.setattr(generation, "template_selection", lambda snapshot: {"mode": "template-redesign"})
     monkeypatch.setattr(generation, "template_package", lambda selection: {"body_composition": None})
@@ -734,9 +785,9 @@ def test_the_knob_is_frozen_into_a_template_snapshot_and_absent_when_off(monkeyp
         generation.apply_template_snapshot(value, request)
         return value
 
-    monkeypatch.delenv("SVG_TEMPLATE_BODY_RENDERS", raising=False)
+    monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", "off")
     off = snapshot()
-    monkeypatch.setenv("SVG_TEMPLATE_BODY_RENDERS", "on")
+    monkeypatch.delenv("SVG_TEMPLATE_BODY_RENDERS", raising=False)
     on = snapshot()
     assert "template_body_renders" not in off and on["template_body_renders"] is True
     assert {k: v for k, v in on.items() if k not in {"template_body_renders", "digest"}} == \
@@ -747,7 +798,8 @@ def test_the_knob_is_frozen_into_a_template_snapshot_and_absent_when_off(monkeyp
     assert "template_body_renders" not in json.dumps(svg_prompt_design({**on, "svg_template": None}))
 
 
-def test_the_author_sends_the_render_images_and_their_block(monkeypatch):
+@pytest.mark.parametrize("free_body", [False, True])
+def test_the_author_sends_the_render_images_and_their_block(monkeypatch, free_body):
     from services.svg_authoring_profile import ART_DIRECTION_PROFILE_V9
     from tests.unit.test_svg_author_prompt_cache import PAGES, SLIDE_COUNT, _Wire, _snapshot, _stub
     from services.generation_core.authoring import author_slide_svg as module
@@ -759,6 +811,8 @@ def test_the_author_sends_the_render_images_and_their_block(monkeypatch):
     shown = _png((40, 50, 60))
     entries = [{"exemplar": 0, "sha256": hashlib.sha256(shown).hexdigest(), "png": shown},
                {"exemplar": 1, "sha256": "f" * 64, "png": None}]
+    if free_body:
+        entries = [{**entry, "style_example": 0} for entry in entries]
     monkeypatch.setattr(generation, "template_selection",
                         lambda snapshot: {"mode": "template-redesign"} if snapshot.get("svg_template") else None)
     monkeypatch.setattr(generation, "template_page_context", lambda *a, **k: {"page_index": 1, "page_count": 3})
@@ -788,6 +842,7 @@ def test_the_author_sends_the_render_images_and_their_block(monkeypatch):
 
     assert len(images(body)) == len(images(plain_body)) + 1
     assert "TEMPLATE BODY RENDERS" in texts(body) and "TEMPLATE BODY RENDERS" not in texts(plain_body)
+    assert ("template_style_example" in texts(body)) is free_body
     assert receipt["template_body_renders"] == {"offered": 2, "sent": 1, "missing": 1, "digests": [entries[0]["sha256"]]}
     assert "template_body_renders" not in plain_receipt
     # Nothing sent: no block and no image, but the receipt says what was missing.

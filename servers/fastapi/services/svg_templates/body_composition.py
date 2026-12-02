@@ -44,7 +44,7 @@ from services.source_content.pptx_extraction_constants import NS
 from services.source_content.pptx_package_parts import _relationship_map
 from services.source_content.pptx_typography import placeholder_of
 from services.svg_templates import component_style as style
-from services.svg_templates.frame_ooxml import group_leaves, shape_bounds
+from services.svg_templates.frame_ooxml import group_leaves, shape_bounds, shape_id
 
 #: Exemplars kept on a package, and per content kind.
 MAX_EXEMPLARS = 10
@@ -176,12 +176,13 @@ def _sp_item(context, shape, part, bounds):
     return measured
 
 
-def _top_items(context, top, part, region, page_tables):
+def _top_items(context, top, part, region, page_tables, excluded_shape_ids=()):
     """Outline items of one top-level shape tree element (groups flattened or merged)."""
     local = etree.QName(top).localname
     if local == "grpSp":
         leaves = [(leaf, bounds) for leaf, bounds, failure in group_leaves(top, context.scale)
-                  if failure is None and bounds is not None and style._inside(bounds, region)]
+                  if failure is None and bounds is not None and shape_id(leaf) not in excluded_shape_ids
+                  and style._inside(bounds, region)]
         if not leaves:
             return []
         if not any(any(True for _ in style._runs(leaf)) for leaf, _ in leaves) and len(leaves) >= 2:
@@ -195,6 +196,8 @@ def _top_items(context, top, part, region, page_tables):
         for leaf, bounds in leaves:
             result.extend(_leaf_items(context, leaf, part, bounds, region, page_tables))
         return result
+    if shape_id(top) in excluded_shape_ids:
+        return []
     try:
         bounds = shape_bounds(top, context.typography, part, context.scale)
     except ValueError:
@@ -306,7 +309,7 @@ def _merge_small_shapes(items):
     return result
 
 
-def _page(context, part, region):
+def _page(context, part, region, excluded_shape_ids=()):
     """``(items, table_text_cells)`` of one source page's body, or ``None``."""
     context.source_slide_part = part
     tree = context.root(part).find("p:cSld/p:spTree", NS)
@@ -322,7 +325,7 @@ def _page(context, part, region):
         if marker is not None and marker.get("hidden", "0") in {"1", "true"}:
             continue
         try:
-            raw.extend(_top_items(context, top, part, region, tables))
+            raw.extend(_top_items(context, top, part, region, tables, excluded_shape_ids))
         except style._ERRORS:
             continue
     measured = [item for item in raw if "shape_name" in item]
@@ -473,19 +476,23 @@ def _signature(features, items) -> tuple:
             tuple(sorted(Counter(item.kind for item in items).items())))
 
 
-def extract_body_composition(context, slides, regions: dict) -> SvgTemplateBodyComposition | None:
+def extract_body_composition(context, slides, regions: dict, *, slide_regions: dict | None = None,
+                             excluded_shape_ids: dict | None = None) -> SvgTemplateBodyComposition | None:
     """The composition grammar and exemplar outlines of ``slides`` whose layout is in ``regions``.
 
     ``regions`` maps a slide layout part to its body frame's region (as for
-    :func:`component_style.extract_component_style`). ``None`` when no page has body content.
+    :func:`component_style.extract_component_style`). ``slide_regions`` overrides it by exact slide
+    part, with ``None`` excluding the page. ``excluded_shape_ids`` maps slide parts to fixed leaf IDs.
+    ``None`` when no page has body content.
     """
     pages = []
     for index, part in enumerate(slides):
-        region = regions.get(context.related(part, "/slideLayout"))
+        region = (slide_regions[part] if slide_regions is not None and part in slide_regions
+                  else regions.get(context.related(part, "/slideLayout")))
         if region is None or region.width <= 0 or region.height <= 0:
             continue
         try:
-            raw, table_cells = _page(context, part, region)
+            raw, table_cells = _page(context, part, region, (excluded_shape_ids or {}).get(part, ()))
         except style._ERRORS:
             continue
         items = sorted((_relative(item, region) for item in raw), key=lambda item: (item.y, item.x, item.kind))
@@ -590,6 +597,33 @@ _HIERARCHY_WORDS = re.compile(r"(조직|계층|레이어|아키텍처|구성도|
 _LIST_LINE = re.compile(r"^\s*(?:[-*•·▪◦]|\d{1,2}[.)])\s+\S")
 _NUMBERED_LINE = re.compile(r"^\s*\d{1,2}[.)]\s+\S")
 _HEADING_LINE = re.compile(r"^\s*(?:#{2,6}\s+\S|\*\*[^*]{2,80}\*\*\s*:?\s*$)")
+_QUARTER_COUNT = re.compile(
+    r"(?:Q([1-4])|([1-4])\s*분기)\s*(?::|=|\s)\s*[-+]?\d+\b", re.IGNORECASE)
+_PERCENT_BULLET = re.compile(
+    r"^\s*[-*•·▪◦]\s+([^:%％\n]+):\s*[-+]?\d+(?:\.\d+)?\s*(?:%|％|퍼센트)\s*$")
+
+
+def _explicit_numeric_series(content: str) -> bool:
+    """Recognize bounded label/value blocks, without treating prose integers as data."""
+    quarters, percent_labels = [], set()
+    for line in content.splitlines():
+        quarter_matches = list(_QUARTER_COUNT.finditer(line))
+        remainder = _QUARTER_COUNT.sub("", line).strip()
+        remainder = re.sub(r"^[-*•·▪◦]\s*", "", remainder)
+        if quarter_matches and not remainder.strip(" ,;|\t"):
+            quarters.extend(int(match.group(1) or match.group(2)) for match in quarter_matches)
+            if len(quarters) == 4 and set(quarters) == {1, 2, 3, 4}:
+                return True
+        else:
+            quarters = []
+        percent = _PERCENT_BULLET.fullmatch(line)
+        if percent and any(character.isalpha() for character in percent.group(1)):
+            percent_labels.add(percent.group(1).strip().casefold())
+            if len(percent_labels) >= 4:
+                return True
+        else:
+            percent_labels = set()
+    return False
 
 
 def _figures(line: str) -> list[str]:
@@ -604,7 +638,8 @@ def content_kinds(content: str) -> tuple[tuple[str, ...], int]:
     """``(kinds, sections)`` of an outline page's markdown, by cheap deterministic signals.
 
     Tables are Markdown table rows (or tab-separated rows); a chart is a series (a line with four or
-    more figures of one unit, or three or more periods with four or more figures); KPIs are three or
+    more figures of one unit, three or more periods with four or more figures, an explicit four-quarter
+    integer block, or consecutive labeled percentage bullets); KPIs are three or
     more figures with units next to target or result words; flows are stage words, arrows or a
     numbered sequence; hierarchies are organisation, role and layer words; cards are three or more
     list items or sub-headings. ``sections`` counts sub-headings (at least 1).
@@ -619,7 +654,7 @@ def content_kinds(content: str) -> tuple[tuple[str, ...], int]:
     figures = [_figures(line) for line in plain]
     series = any(max(Counter(units).values(), default=0) >= 4 for units in figures)
     periods = sum(len(_PERIOD.findall(line)) for line, units in zip(plain, figures, strict=True) if units)
-    if series or (periods >= 3 and sum(len(units) for units in figures) >= 4):
+    if series or (periods >= 3 and sum(len(units) for units in figures) >= 4) or _explicit_numeric_series(content):
         kinds.append("chart")
     text = "\n".join(body)
     with_units = sum(1 for units in figures for unit in units if unit)

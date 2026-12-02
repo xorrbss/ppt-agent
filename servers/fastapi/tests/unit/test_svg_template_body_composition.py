@@ -215,6 +215,28 @@ def test_outline_pages_are_classified_by_cheap_signals(content, expected):
         assert kinds == ("list",)
 
 
+@pytest.mark.parametrize("content, chart", [
+    ("# Counts\nQ1: 12, Q2: 18, Q3: 21, Q4: 25", True),
+    ("# Counts\n- Q1 12\n- Q2 18\n- Q3 21\n- Q4 25", True),
+    ("# Counts\n1분기: 12\n2분기: 18\n3분기: 21\n4분기: 25", True),
+    ("# Share\n- Alpha: 10%\n- Beta: 20%\n- Gamma: 30%\n- Delta: 40%", True),
+    ("# Share\n- Alpha: 10%\n- Beta: 20％\n- Gamma: 30퍼센트\n- Delta: 40%", True),
+    ("# Counts\nQ1: 12\nQ1: 18\nQ1: 21\nQ1: 25", False),
+    ("# Counts\nQ1: 12\nQ2: 18\n\nQ3: 21\nQ4: 25", False),
+    ("# Counts\nQ1: 12 items\nQ2: 18 days\nQ3: 21 people\nQ4: 25 teams", False),
+    ("# Notes\nIn Q1 12 tasks were discussed.\nIn Q2 18 days passed.\nIn Q3 21 people joined.\nIn Q4 25 IDs were assigned.", False),
+    ("# Years\n2023\n2024\n2025\n2026", False),
+    ("# Share\n- Alpha: 10%\n- Beta: 20%\n- Gamma: 30%", False),
+    ("# Share\n- Alpha: 10%\n- Alpha: 20%\n- Alpha: 30%\n- Alpha: 40%", False),
+    ("# Values\n- Alpha: 10%\n- Beta: 20ms\n- Gamma: 30건\n- Delta: 40명", False),
+    ("# Share\n- Alpha: 10%\n- Beta: 20%\n\n- Gamma: 30%\n- Delta: 40%", False),
+    ("# Notes\n- Alpha: 10% is a target\n- Beta: 20% is a discount\n- Gamma: 30% is uncertain\n- Delta: 40% is a result", False),
+])
+def test_explicit_quantitative_series_requires_structured_values(content, chart):
+    kinds, _ = composition.content_kinds(content)
+    assert ("chart" in kinds) is chart
+
+
 def _exemplar(page, kinds, sections=2, text_items=40):
     return {"source_page": page, "region_width": 1000, "region_height": 600, "kinds": list(kinds),
             "sections": sections, "text_items": text_items,
