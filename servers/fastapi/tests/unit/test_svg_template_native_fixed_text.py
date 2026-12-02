@@ -480,6 +480,7 @@ def test_reviewed_header_typography_native_contract(tmp_path):
     from models.svg_template_frame import SvgTemplateHeaderField
     from services.svg_master_furniture import attested_svg_furniture
     from services.svg_templates.frame_composition import render_frame_svg
+    from services.svg_templates.header_fields import bind_header_fields, field_dependencies, uses_chapters
 
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()
@@ -584,6 +585,19 @@ def test_reviewed_header_typography_native_contract(tmp_path):
                                             frame_reviews={"frame-1": review})
         frame = package.frames[0]
         assert not any(issue.severity == "blocked" for issue in frame.issues)
+        rich_source = next(element for element in frame.elements if element.source_part + "#" + element.source_shape_id == breadcrumb_id)
+        dependency_field = SvgTemplateHeaderField(key="breadcrumb", run_templates=(
+            "{chapter_number}", " / ", "{chapter_title} {requirement_id}"))
+        assert field_dependencies(dependency_field) == {"chapter_number", "chapter_title", "requirement_id"}
+        dependency_frame = frame.model_copy(update={"elements": (
+            rich_source.model_copy(update={"header_field": dependency_field}),)})
+        assert uses_chapters(dependency_frame)
+        bound = bind_header_fields(dependency_frame, content="RFP ID: TEST-100", title="New title",
+                                   chapter={"number": "III", "title": "Fresh chapter"}, explicit_requirements=True)
+        assert bound["requirement_id"] == "TEST-100" and bound["chapter_number"] == "III"
+        assert bound["chapter_title"] == "Fresh chapter"
+        assert field_dependencies(SvgTemplateHeaderField(key="title")) == {"title"}
+        assert field_dependencies(SvgTemplateHeaderField(key="breadcrumb", text_template="{chapter_title} / {title}")) == {"chapter_title", "title"}
         assert len([element for element in frame.elements if element.native_fixed_text]) == 2
         source_preview = etree.fromstring(render_frame_svg(frame).encode())
         assert len(source_preview.findall(f".//{{http://www.w3.org/2000/svg}}text")) == 6
