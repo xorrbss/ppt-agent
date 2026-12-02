@@ -310,11 +310,38 @@ async def list_fonts():
         )
 
 
+def extract_font_family_aliases(file_path: str) -> list[str]:
+    """Return declared family names, including typographic/localized aliases."""
+    if not FONTTOOLS_AVAILABLE:
+        return []
+    try:
+        with TTFont(file_path, lazy=True) as font:
+            name_table = font.get("name")
+            if name_table is None:
+                return []
+            aliases = []
+            # OpenType family, typographic family and WWS family names.
+            # Full/PostScript names and filename heuristics are not aliases.
+            for name_id in (16, 1, 21):
+                for record in name_table.names:
+                    if record.nameID != name_id:
+                        continue
+                    try:
+                        name = record.toUnicode().strip()
+                    except Exception:
+                        continue
+                    if name and name not in aliases:
+                        aliases.append(name)
+            return aliases
+    except Exception:
+        return []
+
+
 @FONTS_ROUTER.get("/uploaded", response_model=UploadedFontsResponse)
 async def get_uploaded_fonts():
     """
     Compatibility endpoint used by frontend theme flow.
-    Returns uploaded fonts as a compact list with id/name/url fields.
+    Returns id/name/url plus family aliases declared in each font's name table.
     """
     try:
         fonts_dir = get_fonts_directory()
@@ -335,6 +362,7 @@ async def get_uploaded_fonts():
                     {
                         "id": filename,
                         "name": font_name,
+                        "family_aliases": extract_font_family_aliases(file_path),
                         "url": absolute_fastapi_asset_url(f"/app_data/fonts/{filename}"),
                     }
                 )

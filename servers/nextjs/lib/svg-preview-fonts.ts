@@ -110,7 +110,7 @@ export function previewFontSrc(origin: string, faces: readonly SvgPreviewFontFac
   return [...new Set(faces.map((face) => face.dataUrl ? "data:" : previewFontUrl(origin, face)))].join(" ");
 }
 
-interface UploadedFontMetadata { name: string; url: string }
+interface UploadedFontMetadata { name: string; url: string; family_aliases?: unknown }
 const MAX_FONT_BYTES = 12 * 1024 * 1024;
 const uploadedFontBytes = new Map<string, Promise<string>>();
 let uploadedFontMetadata: { origin: string; expires: number; request: Promise<UploadedFontMetadata[]> } | null = null;
@@ -203,18 +203,22 @@ export async function loadSvgPreviewUploadedFonts(svg: string, origin: string): 
   try {
     // The compact API has no weight metadata. Use one face per family rather
     // than register several unknown weights under the same 400 descriptor.
-    const fonts = new Map<string, UploadedFontMetadata>();
+    const fonts = new Map<string, { font: UploadedFontMetadata; family: string }>();
     const metadata = await uploadedFonts(origin);
     if (epoch !== fontCacheEpoch) return [];
     for (const font of metadata) {
-      const family = normalizeBundledFamilyName(font.name);
-      if (used.has(family) && !fonts.has(family)) fonts.set(family, font);
+      const aliases = Array.isArray(font.family_aliases)
+        ? font.family_aliases.filter((name): name is string => typeof name === "string") : [];
+      for (const name of [font.name, ...aliases]) {
+        const family = normalizeBundledFamilyName(name);
+        if (used.has(family) && !fonts.has(family)) fonts.set(family, { font, family: name });
+      }
     }
-    const faces = await Promise.all([...fonts.values()].slice(0, 8).map(async (font): Promise<SvgPreviewFontFace | null> => {
+    const faces = await Promise.all([...fonts.values()].slice(0, 8).map(async ({ font, family }): Promise<SvgPreviewFontFace | null> => {
       const asset = uploadedPreviewFontAsset(font.url, origin);
       if (!asset) return null;
       try {
-        return { family: font.name, path: asset.url, format: asset.format, weight: "400", dataUrl: await uploadedFontData(asset.url) };
+        return { family, path: asset.url, format: asset.format, weight: "400", dataUrl: await uploadedFontData(asset.url) };
       } catch { return null; }
     }));
     return epoch === fontCacheEpoch ? faces.filter((face): face is SvgPreviewFontFace => face !== null) : [];
