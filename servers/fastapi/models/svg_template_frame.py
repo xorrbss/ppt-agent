@@ -452,6 +452,17 @@ class SvgTemplateCleanupSelection(FrameModel):
     role: Literal["redundant_empty_band", "redundant_empty_box"]
 
 
+class SvgTemplateCleanupCandidate(FrameModel):
+    """Eligible for explicit review; eligibility never proves redundancy."""
+
+    source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_part: str = Field(min_length=1, max_length=256)
+    shape_id: str = Field(min_length=1, max_length=128)
+    shape_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    bounds: FrameRect
+    geometry: Literal["rect", "roundRect"]
+
+
 class SvgTemplateCleanupReceipt(FrameModel):
     """Server-derived omission evidence; source PPTX bytes are never modified."""
 
@@ -480,6 +491,7 @@ class SvgTemplateFrame(FrameModel):
     digest: str
     fixed_glyph_preview: SvgTemplateFixedGlyphPreview | None = None
     cleanup_receipts: tuple[SvgTemplateCleanupReceipt, ...] = Field(default=(), max_length=2000)
+    cleanup_candidates: tuple[SvgTemplateCleanupCandidate, ...] | None = Field(default=None, max_length=2000)
 
     @model_serializer(mode="wrap")
     def serialize_glyph_authority(self, handler):
@@ -488,6 +500,8 @@ class SvgTemplateFrame(FrameModel):
             value.pop("fixed_glyph_preview", None)
         if not self.cleanup_receipts:
             value.pop("cleanup_receipts", None)
+        if self.cleanup_candidates is None:
+            value.pop("cleanup_candidates", None)
         return value
 
     @model_validator(mode="after")

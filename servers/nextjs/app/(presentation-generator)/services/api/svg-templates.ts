@@ -31,9 +31,21 @@ export interface SvgTemplateRasterPreservation { renderer: string; renderer_vers
 /** An explicit replacement for a source font the server cannot use (wire shape). */
 export interface SvgTemplateFontSubstitution { sourceFamily: string; targetFamily: string; targetWeight: number }
 export interface SvgTemplateUnavailableFont { source_family: string; source_weight: number; suggested_family: string; suggested_weight: number }
+export interface SvgTemplateCleanupSelection {
+  source_digest: string; source_part: string; shape_id: string; shape_digest: string;
+  role: "redundant_empty_band" | "redundant_empty_box";
+}
+export interface SvgTemplateCleanupCandidate extends Omit<SvgTemplateCleanupSelection, "role"> {
+  bounds: { x: number; y: number; width: number; height: number }; geometry: "rect" | "roundRect";
+}
+export interface SvgTemplateCleanupReceipt extends Omit<SvgTemplateCleanupSelection, "role"> {
+  reason: "proven_nonrendering" | SvgTemplateCleanupSelection["role"];
+  bounds?: SvgTemplateCleanupCandidate["bounds"] | null;
+}
 export interface SvgTemplateFrameReview {
   frameId: string; fixedShapeIds: string[]; bodyRegion: { x: number; y: number; width: number; height: number }; role: SvgTemplatePageRole;
   headerFields?: Record<string, SvgTemplateHeaderField>; sharedBodyHeader?: boolean;
+  cleanupRemovals?: SvgTemplateCleanupSelection[] | null;
 }
 export interface SvgTemplateHeaderField {
   key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id" | "governing";
@@ -48,6 +60,8 @@ export interface SvgTemplateFrame {
   elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; header_typography?: { paragraphs: Array<{ run_count: number }> }; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
   source_canvas?: import("@/lib/document-canvas").DocumentCanvas;
   preview_url?: string; body_region?: { x: number; y: number; width: number; height: number };
+  cleanup_candidates?: SvgTemplateCleanupCandidate[] | null;
+  cleanup_receipts?: SvgTemplateCleanupReceipt[];
 }
 export interface SvgTemplateDraft {
   template: SvgTemplateCard; operationId: string;
