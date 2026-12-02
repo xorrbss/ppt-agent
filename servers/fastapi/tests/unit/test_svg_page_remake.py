@@ -518,8 +518,59 @@ def test_remeasure_source_publish_preserves_native_sidecars_and_old_author_recei
 
 
 @pytest.mark.parametrize("assets", [False, True])
-def test_publication_keeps_all_cas_predicates_and_canonical_measurement(monkeypatch, assets):
+@pytest.mark.parametrize("refreshed_use", [None, "used", "missing"])
+def test_publication_keeps_all_cas_predicates_and_canonical_measurement(monkeypatch, assets, refreshed_use):
     session, presentation, target, task, capture = _harness(monkeypatch, assets=assets, readability=True)
+    if refreshed_use is not None:
+        from services import svg_remake_vector_offer as refresh
+        from services.generation_core.assets.offer import AssetOffer
+        snapshot = {"asset_projection_revision": "svg-asset-projection/v2",
+            "template_pictures": True, "template_picture_use": "svg-template-picture-use/v2"}
+        from utils.hashing import canonical_json_digest
+        snapshot["digest"] = canonical_json_digest(snapshot, allow_nan=True)
+        presentation.instructions = None
+        presentation.theme["svg"]["styleSnapshot"] = snapshot
+        previous = {"slots": {}, "vectorIcons": {"offered": ["source-slot-old"],
+            "requiredOneOf": {"figure": "kpi", "slots": {},
+                "pictures": {"source-slot-old": "old generated picture"}}}}
+        target.content["svgReceipt"]["assetOffer"] = deepcopy(previous)
+        projected = SimpleNamespace(vector=[{"source-slot-new": {
+            "kind": "spot", "vector": object(), "description": "fresh generated picture"}}],
+            slots=[{"source-slot-new": {"kind": "spot", "mode": "drawing", "origin": "pictograph"}}],
+            receipt={"figureArchetypes": {"0": "kpi"}})
+        build = AsyncMock(return_value=AssetOffer(receipt={"status": "resolved"}))
+        project = AsyncMock(return_value=projected)
+        monkeypatch.setattr(refresh, "build_asset_offer", build)
+        monkeypatch.setattr(refresh, "project_offer", project)
+        monkeypatch.setattr(refresh, "resolve_svg_runtime_profile", lambda **_: SimpleNamespace(
+            illustration_budget=2, illustration_timeout_seconds=3))
+        target.content["svgReceipt"]["assetOffer"]["vectorIcons"].pop("requiredOneOf")
+        assert asyncio.run(refresh.refresh_remake_vectors(
+            session, presentation, target, snapshot, target.content["source"])) is None
+        build.assert_not_awaited()
+        target.content["svgReceipt"]["assetOffer"] = deepcopy(previous)
+        fresh = asyncio.run(refresh.refresh_remake_vectors(
+            session, presentation, target, snapshot, target.content["source"]))
+        assert build.await_args.kwargs["outline"].slides[0].content == target.content["source"]
+        assert project.await_args.kwargs["presentation_id"] == presentation.id
+        assert fresh["requirement"]["pictures"] == {"source-slot-new": "fresh generated picture"}
+        used = ["source-slot-new"] if refreshed_use == "used" else []
+        offer_receipt = refresh.remake_offer_receipt(fresh, {"vector_icons_used": used})
+        task.data["generated_asset_offer"] = offer_receipt
+        task.data["candidate_digest"] = remake._candidate_digest(
+            task.data["candidate_svg"], task.data["candidate_image"], None, generated_offer=offer_receipt)
+        tampered = deepcopy(offer_receipt)
+        tampered["vectorIcons"]["requiredOneOf"]["pictures"] = {}
+        assert task.data["candidate_digest"] != remake._candidate_digest(
+            task.data["candidate_svg"], task.data["candidate_image"], None, generated_offer=tampered)
+        task.data["source_digest"] = authored_page_source_digest(target)
+        if refreshed_use == "missing":
+            unchanged = deepcopy(target.content)
+            with pytest.raises(AuthoredPageRemakeError, match="svg_source_quality_failed"):
+                asyncio.run(remake.publish_svg_candidate(session, presentation, [target], 0, task, snapshot=False))
+            session.execute.assert_not_awaited()
+            assert target.content == unchanged
+            return
     baseline = deepcopy((target.svg_content, target.content, target.properties))
     from services.generation_core.quality.advisory_record import advisory_record
     from services.svg_export_visual_review import svg_visual_review
@@ -533,6 +584,11 @@ def test_publication_keeps_all_cas_predicates_and_canonical_measurement(monkeypa
     assert params["svg_content"] == task.data["candidate_svg"]
     assert params["content"]["svgReceipt"]["quality"]["source_digest"] == source_digest(params["svg_content"])
     receipt = params["content"]["svgReceipt"]
+    if refreshed_use is not None:
+        assert receipt["assetOffer"] == task.data["generated_asset_offer"]
+        assert receipt["assetOffer"] != previous
+        assert receipt["quality"]["assetOffer"]["used"] == ["source-slot-new"]
+        assert params["content"]["source"] == baseline[1]["source"]
     assert receipt["png_sha256"] == sha256_hex(capture.return_value.png)
     assert receipt["png_path"].endswith(f"{receipt['png_sha256']}.png")
     assert receipt["raw_response_sha256"] == sha256_hex(task.data["raw_response"].encode())
