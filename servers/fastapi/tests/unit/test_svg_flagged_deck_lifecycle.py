@@ -682,6 +682,41 @@ def test_source_summary_projects_only_current_sealed_blocking_axes(monkeypatch, 
         assert projected == []
 
 
+@pytest.mark.parametrize("partial", ["page", "flow"])
+@pytest.mark.parametrize("failed", [True, False])
+def test_source_summary_preserves_evaluated_failures_in_a_partial_gate(monkeypatch, partial, failed):
+    from services.svg_authoring_profile import REVIEW_CONTRACT_VERSION
+    from services.generation_core.quality.vision_advisory_prompt import DESIGN_REVIEW_PROMPT_VERSION
+    from services.svg_export_visual_review import split_page_advisories, source_review_findings, svg_quality_status
+    _, presentation, slides = _publish_deck(monkeypatch)
+    prepared = _prepare(monkeypatch, presentation, slides)
+    context = {**prepared["context"], "reviewContractVersion": REVIEW_CONTRACT_VERSION, "reviewScope": "full"}
+    vision = _answer(prepared, {0: _FAILED_STRUCTURE} if failed else None)
+    vision["promptVersion"] = DESIGN_REVIEW_PROMPT_VERSION
+    page = vision["designReview"]["pages"][1]
+    if partial == "page":
+        page["evaluated"] = False
+    else:
+        page["axes"]["repetition_deck_flow"].update(verdict="unreviewed", severity="none", repairScope="none")
+    gate = deck_quality._seal_design_gate(context, prepared["pages"], prepared["pngs"], vision)
+    assert gate["pageCoverageComplete"] is False
+    assert gate["pages"][0]["evaluated"] is True
+    assert gate["blockingPages"] == ([0] if failed else [])
+    assert (1 in gate["unreviewedPages"]) if partial == "page" else (1 in gate["flowUnreviewedPages"])
+    vision["designGate"] = gate
+    record = advisory_record(vision, gate["pageDigests"])
+    record["pageAdvisories"] = split_page_advisories(vision, slides, range(len(slides)))
+    findings = source_review_findings(slides, record)
+    status = svg_quality_status(slides, record)
+    if failed:
+        assert findings[0]["issues"] == ["design:information_structure"]
+        assert sum(len(entry["issues"]) for entry in findings) == 1
+        assert status["designFindings"] == {"status": "flagged", "flaggedPages": [0]}
+    else:
+        assert all(entry["issues"] == [] for entry in findings)
+        assert status["designFindings"] == {"status": "unavailable", "flaggedPages": []}
+
+
 def test_source_summary_deduplicates_model_issues_without_changing_gate(monkeypatch):
     from services.svg_export_visual_review import split_page_advisories, source_review_findings
     from services.generation_core.quality.advisory_record import advisory_record
