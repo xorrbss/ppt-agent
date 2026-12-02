@@ -160,6 +160,11 @@ CONVERTER_LEDGER = VerifierRevisionLedger(
         "services/svg_templates/frame_native_text.py": ("b57abe55abdbca5f630fa6b02c764495526368ab2ca987de854e25544f24e390", "60ba8d5262f13abb7df3d8f198121218478b1497b6d35318595cbb138a124ddf"),
     }),
     reviewed=MappingProxyType({
+        # 2026-12-02 integration of independently reviewed component fixes:
+        # trusted bar source labels/baseline with source stacking, table source
+        # insets, and named-face intrinsic weights. This records their combined
+        # revision-4 state; whole-deck Office acceptance remains separate evidence.
+        "e9f2fc27c89d5012b0a7e9a47b95e422d6db8aaaf5a011e3da3fa8c15edd5276": "svg-pptx-converter/4",
         # Verified unique legacy named faces admit intrinsic weights beyond400/700;
         # existing standard-weight conversion remains unchanged. Canonical SVG is retained.
         "6ad41ae0b16ac025825b3d34608f7acb2880c328fa22557a2bd7df8251585b25": "svg-pptx-converter/4",
