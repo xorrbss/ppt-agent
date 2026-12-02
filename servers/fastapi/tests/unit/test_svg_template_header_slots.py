@@ -513,6 +513,64 @@ def test_governing_has_no_fallback_for_missing_or_ambiguous_plain_lead(content):
     assert value == "" and proof["status"] == "absent" and proof["source_span"] is None
 
 
+@pytest.mark.parametrize("title,section", [("#", "##"), ("##", "###")])
+@pytest.mark.parametrize("body", ["section", "list", "table", "end"])
+def test_governing_v2_binds_only_the_first_exact_plain_lead(title, section, body):
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+    from utils.hashing import canonical_json_digest
+
+    lead = "현재 원문 37% — 그대로 유지"
+    boundary = {"section": f"{section} Section\r\n- Body", "list": "1. Body\r\nFooter",
+                "table": "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |", "end": ""}[body]
+    content = f"{title} Current title\r\n\r\n  {lead}  \r\n\r\n{boundary}"
+    value, proof = governing_source(content, revision=GOVERNING_SOURCE_V2)
+    assert value == lead and proof["status"] == "bound" and proof["revision"] == GOVERNING_SOURCE_V2
+    assert content[proof["source_span"]["start"]:proof["source_span"]["end"]] == lead
+    assert proof["content_digest"] == canonical_json_digest({"content": content})
+    assert proof["value_digest"] == canonical_json_digest({"value": lead})
+
+
+@pytest.mark.parametrize("body", [
+    "## Section\nA later paragraph", "- First item\nA later paragraph",
+    "1. First item\n2. Second item\nA later paragraph",
+    "| A | B |\n| --- | --- |\n| 1 | 2 |\nA later paragraph",
+    "A | B\n--- | ---\n1 | 2\nA later paragraph", "",
+])
+def test_governing_v2_structured_first_block_has_no_lead_or_later_fallback(body):
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+
+    value, proof = governing_source("# Current title\n" + body, revision=GOVERNING_SOURCE_V2)
+    assert value == "" and proof["status"] == "absent" and proof["reason"] == "missing_lead"
+    assert proof["source_span"] is None and "value_digest" not in proof
+
+
+@pytest.mark.parametrize("content,reason", [
+    ("# One\nLead\n# Two\n## Section", "ambiguous_title"),
+    ("## One\nLead\n## Two\n### Section", "ambiguous_title"),
+    ("## One\nLead\n# Higher title", "ambiguous_title"),
+    ("Preamble\n# Title\nLead\n## Section", "ambiguous_title"),
+    ("# Title\nFirst\nSecond\n## Section", "multiple_lead_lines"),
+    ("# Title\nFirst\n\nSecond\n## Section", "multiple_lead_lines"),
+    ("# Title\n**Bold**\n## Section", "not_plain_paragraph"),
+    ("# Title\n> Quote\n## Section", "not_plain_paragraph"),
+    ("# Title\n    Indented code\n## Section", "not_plain_paragraph"),
+])
+def test_governing_v2_preserves_title_and_plain_lead_ambiguity_guards(content, reason):
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+
+    value, proof = governing_source(content, revision=GOVERNING_SOURCE_V2)
+    assert value == "" and proof["status"] == "absent" and proof["reason"] == reason
+
+
+def test_governing_parser_rejects_unknown_revision_and_v2_overflow():
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+
+    with pytest.raises(ValueError, match="svg_template_governing_revision_invalid"):
+        governing_source("# Title\nLead", revision="governing-lead/v999")
+    with pytest.raises(ValueError, match="svg_template_governing_overflow"):
+        governing_source("# Title\n" + "a" * 501, revision=GOVERNING_SOURCE_V2)
+
+
 @pytest.mark.parametrize("fields", [
     {"text_template": "Prefix {governing}"}, {"text_template": "{title}"}, {"text_template": ""},
     {"text_template": "{governing}{governing}"}, {"text_template": "{governing!s}"},
@@ -557,6 +615,56 @@ def governing_template(tmp_path_factory):
                                  for item in package.frames}}
     selection["digest"] = canonical_json_digest(selection)
     return frame, {"svg_template": selection}
+
+
+def test_governing_admission_freezes_v2_without_changing_legacy_contexts(governing_template):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from services.svg_templates.generation import apply_template_snapshot, template_page_context
+    from utils.hashing import canonical_json_digest
+
+    _, legacy = governing_template
+    selection = deepcopy(legacy["svg_template"])
+    selection.update(template_pin={"templateId": "reviewed-template", "revision": 1, "digest": "sha256:" + "a" * 64},
+                     style_projection={})
+    selection["digest"] = canonical_json_digest({key: value for key, value in selection.items() if key != "digest"})
+    request = SimpleNamespace(svg_template_pin=selection["template_pin"], _svg_template_selection=selection)
+    fresh = {"provenance": {}, "tokens": {}}
+    apply_template_snapshot(fresh, request)
+    assert fresh["template_governing_source_revision"] == "governing-lead/v2"
+    assert "template_governing_source_revision" not in legacy
+    content = "# Current title\n1. First step\nA later paragraph"
+    old_context = template_page_context(legacy, 1, 3, content)
+    assert old_context["governing_source"]["revision"] == "governing-lead/v1"
+    assert old_context["governing_source"]["reason"] == "missing_title"
+    assert template_page_context(legacy, 1, 3, content, saved_context=old_context) == old_context
+    new_context = template_page_context(fresh, 1, 3, content)
+    assert new_context["governing_source"]["revision"] == "governing-lead/v2"
+    assert new_context["governing_source"]["reason"] == "missing_lead"
+    assert new_context["dynamic_values"]["governing"] == ""
+    assert template_page_context(fresh, 1, 3, content, saved_context=new_context) == new_context
+    with pytest.raises(ValueError, match="svg_template_governing_revision_invalid"):
+        template_page_context({**fresh, "template_governing_source_revision": "unknown"}, 1, 3, content)
+
+
+@pytest.mark.parametrize("content", [
+    "# Current title\n## First section\nA section paragraph\n## Second section\n- Body",
+    "# Current title\n1. First step\n2. Second step\nA later paragraph",
+    "# Current title\n## First section\n| A | B |\n| --- | --- |\n| 1 | 2 |",
+])
+def test_governing_v2_optional_first_structured_body_hides_without_fallback(governing_template, content):
+    from services.svg_templates.generation import template_page_context
+
+    frame, snapshot = governing_template
+    current = {**snapshot, "template_governing_source_revision": "governing-lead/v2"}
+    context = template_page_context(current, 1, 3, content)
+    assert context["dynamic_values"]["governing"] == ""
+    assert context["governing_source"]["status"] == "absent"
+    assert context["governing_source"]["source_span"] is None
+    svg = etree.fromstring(render_frame_svg(frame, dynamic_values=context["dynamic_values"]).encode())
+    governing_ids = {element.element_id for element in frame.elements
+                     if element.header_field is not None and element.header_field.key == "governing"}
+    assert all(not "".join(node.itertext()).strip() for node in svg.iter() if node.get("id") in governing_ids)
 
 
 def test_governing_storage_binding_and_replay_use_current_page_source(governing_template):
@@ -693,10 +801,13 @@ def test_optional_governing_absence_hides_and_replays_without_fallback(governing
         validate_template_publication_page(snapshot, {"svg_template_page": tampered}, index=1, count=3, content=content)
 
 
-def test_required_governing_absence_still_fails_before_authoring(governing_template, monkeypatch):
+@pytest.mark.parametrize("source_revision", [None, "governing-lead/v2"])
+def test_required_governing_absence_still_fails_before_authoring(governing_template, monkeypatch, source_revision):
     from services.svg_templates import generation
 
     frame, snapshot = governing_template
+    if source_revision is not None:
+        snapshot = {**snapshot, "template_governing_source_revision": source_revision}
     elements = tuple(element.model_copy(update={"header_field": element.header_field.model_copy(
         update={"hide_when_missing": False})}) if element.header_field is not None
         and element.header_field.key == "governing" else element for element in frame.elements)
