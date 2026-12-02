@@ -882,10 +882,11 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 context, typography, package, slide_part, canvas, variable_slots, repeats,
                 len(all_slides), path_places)
             from services.svg_templates.frame_normalization import template_cleanup_receipts
+            cleanup_candidates = []
             cleanup = template_cleanup_receipts(context, ancestry, source_digest=source_digest,
                 protected_refs={*header_fields, *explicit_header_holders,
                                 *(slide_part + "#" + key for key in header_holders)},
-                selections=review.get("cleanup_removals") or ())
+                selections=review.get("cleanup_removals") or (), candidates=cleanup_candidates)
             runs.dynamic_shape_refs.update(slide_part + "#" + key for key in header_roles
                                            if slide_part + "#" + key not in header_fields)
             for part in reversed(ancestry):
@@ -1071,7 +1072,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,
-                                required_families=required_families, cleanup=cleanup))
+                                required_families=required_families, cleanup=cleanup,
+                                cleanup_candidates=cleanup_candidates))
         _apply_raster_runs(raster_renderer, path, canvas, context, pending)
         for state in pending:
             slide_part, page_index, frame_id, review = (state["slide_part"], state["page_index"],
@@ -1120,7 +1122,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                     if not observed[slide_part] or any(family.casefold() in {name.casefold() for name in (asset.family, *asset.family_aliases)}
                            for family, _ in observed[slide_part])),
                     required_families=tuple(required_families)),
-                issues=tuple(issues), cleanup_receipts=tuple(state["cleanup"].values()), digest="")
+                issues=tuple(issues), cleanup_receipts=tuple(state["cleanup"].values()),
+                cleanup_candidates=tuple(state["cleanup_candidates"]), digest="")
             frames.append(frame)
             evidence.append(SvgTemplateBodyEvidence(source_page=page_index, source_part=slide_part,
                 source_digest=xml_digest(context.root(slide_part)), body_shape_ids=tuple(body_ids),

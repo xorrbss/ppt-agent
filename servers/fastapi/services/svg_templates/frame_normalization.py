@@ -13,7 +13,7 @@ _MAX_RUNS = 100
 NORMALIZATION_RULE_CODE = "native_fixed_text_remove_empty_u_fill_tx_v1"
 
 
-def template_cleanup_receipts(context, ancestry, *, source_digest, protected_refs=(), selections=()):
+def template_cleanup_receipts(context, ancestry, *, source_digest, protected_refs=(), selections=(), candidates=None):
     """Classify top-level shapes before extraction, without editing source XML.
 
     No SVG is pruned: definitions, inherited paint, clips and raster groups stay
@@ -21,7 +21,8 @@ def template_cleanup_receipts(context, ancestry, *, source_digest, protected_ref
     selection. An absent fill, an empty-band warning or an empty text slot is
     never deletion authority. Groups are deliberately retained as a unit.
     """
-    from models.svg_template_frame import SvgTemplateCleanupSelection, SvgTemplateCleanupReceipt
+    from models.svg_template_frame import (SvgTemplateCleanupCandidate, SvgTemplateCleanupSelection,
+                                           SvgTemplateCleanupReceipt)
     from services.source_content.pptx_extraction_constants import NS, R_NS
     from services.source_content.pptx_typography import placeholder_of
     from services.svg_templates.frame_ooxml import shape_bounds, shape_id, xml_digest
@@ -82,17 +83,22 @@ def template_cleanup_receipts(context, ancestry, *, source_digest, protected_ref
                 bounds = shape_bounds(shape, context.typography, part, context.scale)
             except ValueError:
                 bounds = None
+            geometry = properties.find("a:prstGeom", NS)
+            eligible = (geometry is not None and geometry.get("prst") in {"rect", "roundRect"}
+                        and bounds is not None and bounds.width > 0 and bounds.height > 0
+                        and not (bounds.width >= context.canvas.width_px - 1
+                                 and bounds.height >= context.canvas.height_px - 1))
+            if eligible and candidates is not None and len(candidates) < 2000:
+                candidates.append(SvgTemplateCleanupCandidate(source_digest=source_digest,
+                    source_part=part, shape_id=identity, shape_digest=xml_digest(shape),
+                    bounds=bounds, geometry=geometry.get("prst")))
             if selection is not None:
                 if selection.shape_digest != xml_digest(shape):
                     raise ValueError("svg_template_cleanup_selection_stale")
-                geometry = properties.find("a:prstGeom", NS)
                 # Keep page backgrounds and actual text/image objects. The
                 # reviewed removable object can underlay an independent header
                 # slot; omitting its paint does not move or delete that slot.
-                if (geometry is None or geometry.get("prst") not in {"rect", "roundRect"}
-                        or bounds is None or bounds.width <= 0 or bounds.height <= 0
-                        or (bounds.width >= context.canvas.width_px - 1
-                            and bounds.height >= context.canvas.height_px - 1)):
+                if not eligible:
                     raise ValueError("svg_template_cleanup_role_invalid")
                 reason = selection.role
             else:

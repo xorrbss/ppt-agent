@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import type { SvgTemplateDraft, SvgTemplateFrameReview } from "../../services/api/svg-templates";
 import { frameElementShapeRefs, templateIssueText } from "../../services/api/svg-template-status";
 import SvgTemplateHeaderField from "./SvgTemplateHeaderField";
+import SvgTemplateCleanupReview from "./SvgTemplateCleanupReview";
 
 export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }: {
   draft: SvgTemplateDraft; busy: boolean;
@@ -24,6 +25,10 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
     role: saved?.role ?? frame.role ?? "body",
     headerFields,
     sharedBodyHeader: saved?.sharedBodyHeader ?? draft.package?.shared_body_frame_id === frame.frame_id,
+    cleanupRemovals: saved?.cleanupRemovals ?? (frame.cleanup_receipts ?? []).flatMap(receipt =>
+      receipt.reason === "proven_nonrendering" ? [] : [{ source_digest: receipt.source_digest,
+        source_part: receipt.source_part, shape_id: receipt.shape_id, shape_digest: receipt.shape_digest,
+        role: receipt.reason }]),
   }; }));
   // Omit an untouched representative so unrelated edits preserve the saved choice.
   const [representative, setRepresentative] = useState(draft.representativeFrameId ?? undefined);
@@ -62,6 +67,9 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
         {review.role === "body" ? <label className="flex gap-2 text-xs"><input type="checkbox" disabled={busy} checked={review.sharedBodyHeader ?? false} onChange={event => { const checked = event.target.checked; setReviews(previous => previous.map(item => ({ ...item, sharedBodyHeader: item.frameId === review.frameId && checked }))); setChanged(true); onDirtyChange(true); }} />{t("headerSharedBody")}</label> : null}
         <p className="text-xs text-slate-500">{t("headerFieldHelp")}</p>
         <p className="text-xs text-slate-500">{t("reviewFreeBodyHelp")}</p>
+        {frame ? <SvgTemplateCleanupReview frame={frame} removals={review.cleanupRemovals ?? []}
+          preview={preview} disabled={busy} onChange={cleanupRemovals => update(review.frameId, { cleanupRemovals })}
+          canRefresh={!busy && !invalidRegion} onRefresh={() => onSave(reviews, representativeChanged ? representative : undefined)} /> : null}
         {(frame?.issues ?? []).map((issue, index) => <p key={index} role={issue.severity === "blocked" ? "alert" : "status"} className="text-xs text-amber-800">{templateIssueText(issue)}</p>)}
         {preview && source ? <div className="relative w-full" style={{ maxWidth: source.width / source.height * 288 }}><img src={resolveBackendAssetUrl(preview)} alt={t("reviewSourceImageAlt")} className="block w-full" /><span role="img" aria-label={t("bodyRegionAria")} className="pointer-events-none absolute border-2 border-blue-500 bg-blue-300/10" style={{ left: `${review.bodyRegion.x / source.width * 100}%`, top: `${review.bodyRegion.y / source.height * 100}%`, width: `${review.bodyRegion.width / source.width * 100}%`, height: `${review.bodyRegion.height / source.height * 100}%` }} />{candidates.map((id, index) => {
           const bounds = boundsFor(id);

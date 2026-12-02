@@ -88,6 +88,15 @@ def test_a_short_deck_is_analysed_whole(tmp_path):
                      if s.find("p:nvSpPr/p:cNvPr", NS).get("id") == band_id)
         selection = dict(source_digest=bytes_digest(original), source_part="ppt/slides/slide1.xml",
                          shape_id=band_id, shape_digest=xml_digest(shape), role="redundant_empty_band")
+    candidate = next(item for item in first.cleanup_candidates
+                     if item.source_part == selection["source_part"] and item.shape_id == band_id)
+    assert candidate.model_dump(exclude={"bounds", "geometry"}) == {
+        key: value for key, value in selection.items() if key != "role"}
+    assert candidate.geometry == "rect"
+    assert candidate.bounds == next(e.bounds for e in first.elements if e.source_shape_id == band_id)
+    assert first.model_dump()["cleanup_candidates"]
+    legacy_frame = first.model_dump(exclude={"cleanup_candidates"})
+    assert type(first).model_validate(legacy_frame).model_dump() == legacy_frame
     reviews = {"frame-1": {"fixed_shape_ids": fixed_ids, "cleanup_removals": [selection]}}
     payload = revised_registration_payload({"source_snapshot_id": "retained-source"}, frame_reviews=reviews,
                                            expected_head_revision=3)
@@ -103,6 +112,7 @@ def test_a_short_deck_is_analysed_whole(tmp_path):
     assert not any(e.source_shape_id in {band_id, invisible_id} for e in after.elements)
     assert after.body_region.y < first.body_region.y
     assert len(after.cleanup_receipts) == 2 and after.digest != first.digest
+    assert candidate in after.cleanup_candidates  # the original remains available for deselection
     assert cleaned.frames[1].digest == package.frames[1].digest
     assert after.source_digest == first.source_digest == bytes_digest(original)
     assert {(e.source_part, e.source_shape_id) for e in after.elements} == {
