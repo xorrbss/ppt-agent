@@ -577,9 +577,8 @@ def _named_weight_export_contract(tmp_path):
           expected_fixed_family={family: aliases[400], **{name: name for name in aliases.values()}})
 
 
-def test_native_fixed_text_post_admission_normalization(tmp_path, monkeypatch):
+def test_native_fixed_text_post_admission_normalization(tmp_path):
     from models.svg_template_frame import SvgTemplateNativeFixedText, SvgTemplateNativeFixedTextNormalization
-    from services.svg_templates import frame_native_text
     from services.svg_templates.frame_fonts import bytes_digest
     from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
     from services.svg_templates.frame_ooxml import _normalize_admitted_native_text
@@ -605,7 +604,7 @@ def test_native_fixed_text_post_admission_normalization(tmp_path, monkeypatch):
         body = etree.fromstring(native.tx_body_xml.encode())
         properties = body.find("a:p/a:r/a:rPr", NS)
         properties.set("u", "none")
-        etree.SubElement(properties, f"{{{A}}}uFillTx")
+        properties.insert(1, etree.Element(f"{{{A}}}uFillTx"))
         original = etree.tostring(body)
         normalized, receipt = normalize_native_fixed_text_body(body)
         assert receipt.removal_count == 1
@@ -641,17 +640,10 @@ def test_native_fixed_text_post_admission_normalization(tmp_path, monkeypatch):
 
         marked = native.model_copy(update={"tx_body_xml": original.decode()})
         marked = marked.model_copy(update={"digest": artifact_digest(marked)})
-        # The unchanged closed validator rejects this input before any production hookup.
-        with pytest.raises(ValueError, match="native_fixed_text_unsupported"):
-            validated_parts(marked, package.source_canvas, package.font_manifest)
-        with pytest.raises(ValueError, match="native_fixed_text_unsupported"):
-            _normalize_admitted_native_text(marked, package.source_canvas, package.font_manifest)
-
-        # Synthetic receipt plumbing only: this stub does not prove source admission.
-        checked = []
-        monkeypatch.setattr(frame_native_text, "validated_parts", lambda record, *_: checked.append(record))
+        # Integrated source admission accepts only the explicit neutral form.
+        validated_parts(marked, package.source_canvas, package.font_manifest)
         result = _normalize_admitted_native_text(marked, package.source_canvas, package.font_manifest)
-        assert checked == [result]
+        validated_parts(result, package.source_canvas, package.font_manifest)
         evidence = result.normalization_receipt
         assert isinstance(evidence, SvgTemplateNativeFixedTextNormalization)
         assert evidence.legacy_digest == marked.digest and evidence.removal_count == 1
@@ -706,6 +698,8 @@ def test_native_fixed_text_versioned_contract(tmp_path):
 
 def test_native_fixed_text_preserves_only_explicit_neutral_ooxml_forms(tmp_path):
     from services.svg_templates.frame_native_text import _validate_neutral_shape_style
+    from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
+    from services.svg_templates.frame_fonts import bytes_digest
 
     assets = tuple(asset for asset in bundled_font_assets() if asset.weight == 400)
     source = tmp_path / "neutral.pptx"
@@ -741,13 +735,21 @@ def test_native_fixed_text_preserves_only_explicit_neutral_ooxml_forms(tmp_path)
         frame = extracted.frames[0]
         assert not any(issue.severity == "blocked" for issue in frame.issues)
         record = next(element.native_fixed_text for element in frame.elements if element.source_shape_id == shape_id)
-        assert record.sp_pr_xml == expected_sp and record.tx_body_xml == expected_body
+        expected_normalized, normalized_receipt = normalize_native_fixed_text_body(etree.fromstring(expected_body.encode()))
+        assert record.sp_pr_xml == expected_sp
+        assert record.tx_body_xml == etree.tostring(expected_normalized, encoding="unicode", with_tail=False)
+        assert normalized_receipt.removal_count == record.normalization_receipt.removal_count == 1
+        assert record.normalization_receipt.source_tx_body_digest == bytes_digest(expected_body.encode())
+        assert record.source_xml_digest == bytes_digest(etree.tostring(actual, method="c14n"))
+        admitted = record.model_copy(update={"tx_body_xml": expected_body, "normalization_receipt": None})
+        assert record.normalization_receipt.legacy_digest == artifact_digest(admitted)
+        assert record.tx_body_xml.count("uFillTx") == 1  # Paragraph-end marker is preserved.
         assert source.read_bytes() == original
         restored = SvgTemplatePackage.model_validate_json(extracted.model_dump_json())
         assert restored.digest == extracted.digest and restored.frames[0].digest == frame.digest
         validated_parts(record, frame.source_canvas, frame.font_manifest)
         for variant in ("active_underline", "inherited_underline", "nonempty_effect", "attributed_effect", "nonempty_underline_fill"):
-            changed = etree.fromstring(record.tx_body_xml.encode())
+            changed = etree.fromstring(expected_body.encode())
             props = changed.find("a:p/a:r/a:rPr", NS)
             if variant == "active_underline":
                 props.set("u", "sng")
