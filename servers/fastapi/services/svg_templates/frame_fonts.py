@@ -406,7 +406,7 @@ def named_family_weight(family: str, weight: int, assets) -> int:
         if family.casefold() not in {name.casefold() for name in asset.family_aliases}:
             continue
         cache = _FONT_VALIDATION_CACHE.get()
-        key = ("named-families", asset.digest)
+        key = ("named-families", asset.digest, asset.collection_index)
         names = cache.get(key) if cache is not None else None
         if names is None:
             with TTFont(BytesIO(verify_font_asset(asset)), fontNumber=asset.collection_index, lazy=True) as font:
@@ -414,7 +414,7 @@ def named_family_weight(family: str, weight: int, assets) -> int:
             if cache is not None:
                 cache[key] = names
         if family.casefold() in names:
-            matches.add((asset.weight, asset.digest))
+            matches.add((asset.weight, asset.digest, asset.collection_index))
     if len(matches) > 1:
         raise ValueError("svg_template_font_named_face_ambiguous")
     return next(iter(matches))[0] if matches else weight

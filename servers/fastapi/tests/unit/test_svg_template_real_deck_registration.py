@@ -140,12 +140,34 @@ def test_legacy_named_family_keeps_generic_bold_and_explicit_requests_exact(tmp_
 
 
 def test_legacy_named_family_ambiguity_fails_closed(tmp_path, monkeypatch):
+    from io import BytesIO
+    from fontTools.ttLib import TTCollection, TTFont
     from services.svg_templates import frame_fonts
 
     fonts = tuple(_installed_named_face(tmp_path, weight=weight) for weight in (500, 800))
     monkeypatch.setattr(frame_fonts, "_installed_font_paths", lambda: fonts)
     with pytest.raises(ValueError, match="svg_template_font_named_face_ambiguous"):
         extract_template_package(_deck(tmp_path / "ambiguous.pptx", pages=1, font="Acceptance Named Face"))
+
+    first = fonts[0].read_bytes()
+    second = _installed_named_face(tmp_path, weight=500, alias="Acceptance Other Face").read_bytes()
+
+    def collection_assets(contents):
+        collection = TTCollection()
+        collection.fonts = [TTFont(BytesIO(content)) for content in contents]
+        output = BytesIO()
+        collection.save(output)
+        collection.close()
+        return tuple(frame_fonts.font_asset_from_bytes(output.getvalue(), collection_index=index)
+                     for index in range(len(contents)))
+
+    separate = collection_assets((first, second))
+    with frame_fonts.font_validation_scope():
+        assert frame_fonts.named_family_weight("Acceptance Named Face", 400, separate) == 500
+        assert frame_fonts.named_family_weight("Acceptance Other Face", 400, separate) == 500
+    conflicting = collection_assets((first, first))
+    with pytest.raises(ValueError, match="svg_template_font_named_face_ambiguous"):
+        frame_fonts.named_family_weight("Acceptance Named Face", 400, conflicting)
 
 
 # --- fixed text the real deck needs ------------------------------------------------
