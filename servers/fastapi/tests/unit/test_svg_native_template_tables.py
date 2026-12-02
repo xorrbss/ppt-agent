@@ -82,14 +82,21 @@ def _compose(drawn: str) -> str:
 
 # --- wrapped cell lines ---------------------------------------------------------------
 
-def test_a_cell_drawn_one_text_per_line_is_folded_and_accepted():
-    payload, drawn, declarations = _authored(_group(WRAPPED))
+@pytest.mark.parametrize("anchor", ["start", "middle", "end"])
+@pytest.mark.parametrize("scale", [1, 0.5])
+def test_a_cell_drawn_one_text_per_line_is_folded_and_accepted(anchor, scale):
+    body = ET.fromstring(_group(WRAPPED))
+    for text in body.iter("text"):
+        left, right = (100, 300) if float(text.get("x")) < 300 else (300, 700)
+        text.set("x", str({"start": left + 12, "middle": (left + right) / 2, "end": right - 12}[anchor]))
+        text.set("text-anchor", anchor)
+    payload, drawn, declarations = _authored(ET.tostring(body, encoding="unicode"))
     [declared] = declarations["objects"]
     assert declared["raw"]["rows"][1][1] == "주문, 재고,\n출하 모듈"
     validate_svg(drawn)
     root = ET.fromstring(drawn)
     [folded] = [node for node in root.iter(f"{{{NS}}}text") if node.text == "주문, 재고,"]
-    assert [(tspan.get("x"), tspan.get("y"), tspan.text) for tspan in folded] == [("312", "306", "출하 모듈")]
+    assert [(tspan.get("x"), tspan.get("y"), tspan.text) for tspan in folded] == [(folded.get("x"), "306", "출하 모듈")]
     assert len(list(root.iter(f"{{{NS}}}text"))) == 6
     wire, summary = page_native_objects(payload, pt_per_px=0.75)
     assert summary == {"declared": 1, "accepted": 1, "dropped": []}
@@ -100,6 +107,37 @@ def test_a_cell_drawn_one_text_per_line_is_folded_and_accepted():
     apply_requested_native_quality(quality, payload, drawn, SOURCE, pt_per_px=0.75)
     assert quality == {"passed": True, "requestedNativeObjects": quality["requestedNativeObjects"]}
     assert quality["requestedNativeObjects"]["passed"] is True
+
+    from services.generation_core.drivers.svg.export_projection import converter_payload
+    from services.generation_core.drivers.svg.native_table import apply_drawn_table_style
+    from services.generation_core.native_objects import NativeAnchor, NativeObject
+
+    # Export fitting scales both the drawn anchors and grid; margins stay in
+    # those canvas units until the converter applies its physical-unit context.
+    fitted = ET.Element(f"{{{NS}}}svg")
+    group = ET.SubElement(fitted, f"{{{NS}}}g", {"transform": f"matrix({scale} 0 0 {scale} 40 30)"})
+    group.extend(deepcopy(list(root)))
+    item = NativeObject(entry["id"], "table", NativeAnchor(
+        100 * scale + 40, 200 * scale + 30, 600 * scale, 180 * scale), entry["payload"])
+    frozen_payload = deepcopy(item.payload)
+    projected = converter_payload(item, pt_per_px=0.75 / scale)
+    frozen = deepcopy(projected)
+    apply_drawn_table_style(projected, item, fitted)
+    for row in projected["rows"]:
+        for cell in row:
+            horizontal = {side: cell.get("padding", {})[side] for side in ("left", "right")
+                          if side in cell.get("padding", {})}
+            expected = {} if anchor == "middle" else {
+                "left" if anchor == "start" else "right": pytest.approx(12 * scale)}
+            assert horizontal == expected
+    assert projected["column_widths"] == frozen["column_widths"]
+    assert projected["row_heights"] == frozen["row_heights"]
+    assert item.payload == frozen_payload
+    if anchor != "middle":
+        side = "left" if anchor == "start" else "right"
+        projected["rows"][0][0]["padding"][side] = 9
+        apply_drawn_table_style(projected, item, fitted)
+        assert projected["rows"][0][0]["padding"][side] == 9
 
 
 def test_without_the_fold_the_same_drawing_was_rejected():
