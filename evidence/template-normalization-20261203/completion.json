@@ -2,7 +2,8 @@
   "schema_version": "native-fixed-text-normalization-completion/v1",
   "task_id": "task_6e453d7a6f51",
   "dispatch_id": "ctx_2c6228d8e785",
-  "base_commit": "06b8022ae9dc731d6e763b6e539debcc5bd6dec8",
+  "base_commit": "db9201aedfcabdfd82b41356b8cc1accb4cf2520",
+  "base_alignment": "Coordinator corrected initial checkout base 06b8022; all five owned files were preserved in 706d3bd07 and cherry-picked as 7eec73318 onto a new branch based exactly on db9201aed. Initial obsolete-base diagnosis and test do not describe integrated admission.",
   "implementation": "Optional receipt and post-extraction hookup implemented; original source admission and validated_parts are unchanged.",
   "helper_provenance": {
     "source": "C:/Users/ibiz/orca/workspaces/ppt-agent/template-normalization-20261202/servers/fastapi/services/svg_templates/frame_normalization.py",
@@ -28,17 +29,17 @@
     "removal": "Attach receipt, recompute native digest, then rerun unchanged validated_parts before returning to frame extraction."
   },
   "validation": {
-    "command": "C:/project/PPT-agent/ppt-agent/servers/fastapi/.venv/Scripts/python.exe -m pytest tests/unit/test_svg_template_native_fixed_text.py -k post_admission_normalization -q --tb=short",
+    "command": "C:/project/PPT-agent/ppt-agent/servers/fastapi/.venv/Scripts/python.exe -m pytest tests/unit/test_svg_template_native_fixed_text.py -k 'post_admission_normalization or preserves_only_explicit_neutral_ooxml_forms' -q --tb=short",
     "working_directory": "servers/fastapi",
     "exit_code": 0,
-    "result": "1 passed, 5 deselected in 7.11s",
-    "coverage": "Offline portable native extraction; legacy-v1 package JSON roundtrip; absent-receipt native digest compatibility; no-op identity; exact helper removal and input immutability; idempotence; eight unchanged malformed/duplicate/other formatting cases; unchanged validator rejection; synthetic receipt plumbing, hashes and source identity preservation.",
-    "synthetic_boundary": "Receipt success branch uses a local validated_parts stub only after real validator rejection was asserted. That branch establishes plumbing only, not production source admission or successful normalized export."
+    "result": "2 passed, 6 deselected in 4.92s",
+    "coverage": "Offline portable source admission through production extraction and normalization; real validated_parts before and after normalization without stubs; legacy-v1 package JSON roundtrip; absent-receipt native digest compatibility; no-op identity; exact helper removal and input immutability; idempotence; eight unchanged malformed/duplicate/other formatting cases; receipt roundtrip and hashes; original source XML C14N digest; original admitted record digest reconstruction; paragraph-end uFillTx preserved; existing invalid source forms remain rejected.",
+    "rerun_reason": "Exactly one focused command after integrated-base alignment and corresponding test edits. Earlier obsolete-base command passed 1 test but was superseded after coordinator-directed code/base change."
   },
   "limitations": [
-    "Existing original native admission rejects both rPr u=none and uFillTx; consequently this strictly post-admission hook cannot newly admit affected SNET shapes. Even removing uFillTx leaves u=none, which the unchanged validator rejects. No source-admission bypass or additional removal rule was added.",
+    "Admission depends on the integrated semantic-no-op native support already present at db9201aed. This task did not change the original source admission rules or add a source-admission bypass. Results do not apply to the obsolete initial base 06b8022.",
     "No private SNET source admission, new template publication/version, generation, service E2E, visual comparison or PPTX export was performed or established.",
-    "Existing published SNET revision1 pin/export and all frozen evidence remain unchanged. Parent must resolve admission authorization and distinguish any future newly admitted normalization version from that old pin.",
+    "Existing published SNET revision1 pin/export and all frozen evidence remain unchanged. Parent must distinguish any newly admitted normalization version from that old pin; no source-quality fields were fabricated.",
     "No new long-term policy decision was made; this implements the supplied approved boundary. The compiled-spec-memory skill was absent from the available catalog and standard local skill searches; no spec memory record was fabricated."
   ],
   "reference_only": [
