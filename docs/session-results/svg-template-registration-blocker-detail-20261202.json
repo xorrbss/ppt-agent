@@ -1,0 +1,316 @@
+{
+  "source_digest": "sha256:6ed654153df5a1790525fe107970d426333d1878bf709a46c831002715c480fa",
+  "frames": [
+    {
+      "frame_id": "frame-1",
+      "source_page": 0,
+      "role": "cover",
+      "element_count": 2,
+      "dynamic_fields": [
+        "title"
+      ],
+      "body_region": {
+        "x": 64.0,
+        "y": 150.44575744856624,
+        "width": 1152.0,
+        "height": 681.5542425514337
+      },
+      "issues": [
+        {
+          "reason_code": "svg_template_fullslide_raster_forbidden",
+          "severity": "blocked",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": "156",
+          "shape_type": "pic",
+          "paint_tags": {
+            "blipFill": 1,
+            "noFill": 2
+          },
+          "color_transforms": [],
+          "paragraphs": 0,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide1.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-2",
+      "source_page": 1,
+      "role": "body",
+      "element_count": 4,
+      "dynamic_fields": [
+        "title"
+      ],
+      "body_region": {
+        "x": 64.0,
+        "y": 203.52425556005255,
+        "width": 1152.0,
+        "height": 628.4757444399474
+      },
+      "issues": [
+        {
+          "reason_code": "svg_template_color_transform_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout11.xml",
+          "shape_id": "88",
+          "shape_type": "sp",
+          "paint_tags": {
+            "solidFill": 2,
+            "noFill": 1
+          },
+          "color_transforms": [
+            {
+              "name": "alpha",
+              "val": "42000"
+            },
+            {
+              "name": "shade",
+              "val": "50000"
+            }
+          ],
+          "paragraphs": 1,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "svg_template_paint_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout11.xml",
+          "shape_id": "91",
+          "shape_type": "sp",
+          "paint_tags": {
+            "gradFill": 1,
+            "noFill": 1,
+            "solidFill": 1
+          },
+          "color_transforms": [
+            {
+              "name": "alpha",
+              "val": "70000"
+            },
+            {
+              "name": "alpha",
+              "val": "40000"
+            },
+            {
+              "name": "alpha",
+              "val": "0"
+            },
+            {
+              "name": "shade",
+              "val": "15000"
+            }
+          ],
+          "paragraphs": 1,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide2.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide2.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-9",
+      "source_page": 8,
+      "role": "body",
+      "element_count": 1,
+      "dynamic_fields": [],
+      "body_region": {
+        "x": 64.0,
+        "y": 177.53968534309502,
+        "width": 1152.0,
+        "height": 654.460314656905
+      },
+      "issues": [
+        {
+          "reason_code": "svg_template_fullslide_raster_forbidden",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout16.xml",
+          "shape_id": "129",
+          "shape_type": "pic",
+          "paint_tags": {
+            "blipFill": 1,
+            "noFill": 2
+          },
+          "color_transforms": [],
+          "paragraphs": 0,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "svg_template_paint_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout16.xml",
+          "shape_id": "130",
+          "shape_type": "sp",
+          "paint_tags": {
+            "gradFill": 1,
+            "noFill": 1,
+            "solidFill": 1
+          },
+          "color_transforms": [
+            {
+              "name": "alpha",
+              "val": "50000"
+            },
+            {
+              "name": "alpha",
+              "val": "0"
+            },
+            {
+              "name": "shade",
+              "val": "15000"
+            }
+          ],
+          "paragraphs": 1,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "svg_template_dynamic_rich_text_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": "355",
+          "shape_type": "sp",
+          "paint_tags": {
+            "noFill": 2,
+            "solidFill": 8
+          },
+          "color_transforms": [],
+          "paragraphs": 2,
+          "run_count": 6,
+          "run_style_signatures": [
+            "{\"b\": \"0\", \"lang\": \"en-US\", \"strike\": \"noStrike\", \"sz\": \"1800\", \"u\": \"none\"}",
+            "{\"b\": \"0\", \"lang\": \"ko-KR\", \"strike\": \"noStrike\", \"sz\": \"1800\", \"u\": \"none\"}"
+          ]
+        },
+        {
+          "reason_code": "svg_template_fixed_furniture_missing",
+          "severity": "blocked",
+          "source_part": "",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide9.xml",
+          "shape_id": ""
+        }
+      ]
+    },
+    {
+      "frame_id": "frame-10",
+      "source_page": 9,
+      "role": "body",
+      "element_count": 5,
+      "dynamic_fields": [
+        "title"
+      ],
+      "body_region": {
+        "x": 64.0,
+        "y": 251.3973061075507,
+        "width": 1152.0,
+        "height": 546.4444127523909
+      },
+      "issues": [
+        {
+          "reason_code": "svg_template_color_transform_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout4.xml",
+          "shape_id": "32",
+          "shape_type": "sp",
+          "paint_tags": {
+            "solidFill": 2,
+            "noFill": 1
+          },
+          "color_transforms": [
+            {
+              "name": "alpha",
+              "val": "42000"
+            },
+            {
+              "name": "shade",
+              "val": "50000"
+            }
+          ],
+          "paragraphs": 1,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "svg_template_paint_unsupported",
+          "severity": "blocked",
+          "source_part": "ppt/slideLayouts/slideLayout4.xml",
+          "shape_id": "35",
+          "shape_type": "sp",
+          "paint_tags": {
+            "gradFill": 1,
+            "noFill": 1,
+            "solidFill": 1
+          },
+          "color_transforms": [
+            {
+              "name": "alpha",
+              "val": "70000"
+            },
+            {
+              "name": "alpha",
+              "val": "40000"
+            },
+            {
+              "name": "alpha",
+              "val": "0"
+            },
+            {
+              "name": "shade",
+              "val": "15000"
+            }
+          ],
+          "paragraphs": 1,
+          "run_count": 0,
+          "run_style_signatures": []
+        },
+        {
+          "reason_code": "source_render_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide10.xml",
+          "shape_id": ""
+        },
+        {
+          "reason_code": "classification_review_required",
+          "severity": "review-required",
+          "source_part": "ppt/slides/slide10.xml",
+          "shape_id": ""
+        }
+      ]
+    }
+  ]
+}

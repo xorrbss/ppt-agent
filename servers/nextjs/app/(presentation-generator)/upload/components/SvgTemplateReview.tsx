@@ -45,7 +45,16 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
       const bodyIds = bodyEvidence?.body_shape_ids ?? [];
       const preview = draft.source_previews?.[String(frame?.source_page)];
       const source = frame?.source_canvas?.logicalSize;
-      const candidates = [...new Set([...(frame?.elements ?? []).flatMap(frameElementShapeRefs), ...bodyIds])];
+      const emittedCandidates = new Set([...(frame?.elements ?? []).flatMap(frameElementShapeRefs), ...bodyIds]);
+      const recoveryRefs = new Set((frame?.issues ?? []).flatMap(issue => {
+        if ((issue.reason_code ?? issue.code) !== "svg_template_dynamic_rich_text_unsupported"
+          || typeof issue.source_part !== "string" || typeof issue.shape_id !== "string") return [];
+        const ref = `${issue.source_part}#${issue.shape_id}`;
+        if (!/^ppt\/(?:slides\/slide|slideLayouts\/slideLayout|slideMasters\/slideMaster)[0-9]+\.xml#[0-9]+$/.test(ref)
+          || /\s/.test(ref) || emittedCandidates.has(ref)) return [];
+        return [ref];
+      }));
+      const candidates = [...emittedCandidates, ...recoveryRefs];
       const boundsFor = (id: string) => frame?.elements?.find(item => frameElementShapeRefs(item).includes(id))?.bounds ?? bodyEvidence?.body_bounds?.[bodyIds.indexOf(id)];
       return <fieldset key={review.frameId} disabled={busy} className="mt-3 space-y-2 rounded border p-3 disabled:opacity-60"><legend className="px-1 text-xs">{t("reviewSourceLegend", { page: (frame?.source_page ?? 0) + 1 })}</legend>
         <label className="flex gap-2 text-xs"><input type="radio" name={representativeGroup} checked={representative === review.frameId} onChange={() => { setRepresentative(review.frameId); setRepresentativeChanged(true); setChanged(true); onDirtyChange(true); }} />{t("reviewRepresentative")}</label>
@@ -60,9 +69,9 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
         })}</div> : null}
         <div className="space-y-1"><p className="text-xs font-medium">{t("reviewPreservedHeading")}</p>{candidates.map((id, index) => {
           const element = frame?.elements?.find(item => item.source_part + "#" + item.source_shape_id === id);
-          const textCandidate = element?.kind === "text" || bodyEvidence?.body_kinds?.[bodyIds.indexOf(id)] === "sp";
+          const textCandidate = element?.kind === "text" || bodyEvidence?.body_kinds?.[bodyIds.indexOf(id)] === "sp" || recoveryRefs.has(id);
           const issues = (frame?.issues ?? []).filter(issue => issue.source_part && issue.shape_id && `${issue.source_part}#${issue.shape_id}` === id);
-          return <div key={id}><label className="flex gap-2 text-xs"><input type="checkbox" disabled={busy || !!review.headerFields?.[id]} checked={review.fixedShapeIds.includes(id) || !!review.headerFields?.[id]} onChange={event => update(review.frameId, { fixedShapeIds: event.target.checked ? [...review.fixedShapeIds, id] : review.fixedShapeIds.filter(value => value !== id) })} />{t("reviewElementLabel", { index: index + 1, classification: bodyIds.includes(id) ? t("reviewClassifiedBody") : t("reviewClassifiedPreserved") })}</label>
+          return <div key={id}><label className="flex gap-2 text-xs"><input type="checkbox" disabled={busy || !!review.headerFields?.[id]} checked={review.fixedShapeIds.includes(id) || !!review.headerFields?.[id]} onChange={event => update(review.frameId, { fixedShapeIds: event.target.checked ? [...review.fixedShapeIds, id] : review.fixedShapeIds.filter(value => value !== id) })} />{t("reviewElementLabel", { index: index + 1, classification: recoveryRefs.has(id) ? templateIssueText("svg_template_dynamic_rich_text_unsupported") : bodyIds.includes(id) ? t("reviewClassifiedBody") : t("reviewClassifiedPreserved") })}</label>
             {issues.map((issue, index) => <p key={index} className="ml-5 text-xs text-amber-800">{templateIssueText(issue)}</p>)}
             {textCandidate ? <SvgTemplateHeaderField value={review.headerFields?.[id]} disabled={busy} runCounts={element?.header_typography?.paragraphs.map(paragraph => paragraph.run_count)} onChange={field => { const fields = { ...review.headerFields }; if (field) fields[id] = field; else delete fields[id]; update(review.frameId, { headerFields: fields, fixedShapeIds: field ? [...new Set([...review.fixedShapeIds, id])] : review.fixedShapeIds }); }} /> : null}
           </div>;
