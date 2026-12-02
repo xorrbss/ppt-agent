@@ -213,6 +213,13 @@ async def preview_svg(presentation, slides, index, request, task, session):
         raise ValueError("svg_page_remake_source_changed")
     if local_edit:
         _local_svg_supported(presentation, target)
+    review_operation_id = getattr(request, "review_operation_id", None)
+    if review_operation_id:
+        from services.svg_review_remake_context import resolve_review_remake_context
+        try:
+            await resolve_review_remake_context(session, presentation, slides, review_operation_id, [index])
+        except ValueError as error:
+            raise AuthoredPageRemakeError(str(error), stage="review_validation") from error
     from services.svg_templates.selection_material import ensure_snapshot_material
     await ensure_snapshot_material(session, (presentation.theme.get("svg", {}) or {}).get("styleSnapshot"))
     snapshot, template_page = _template_context(presentation, slides, index)
@@ -323,10 +330,28 @@ async def preview_svg(presentation, slides, index, request, task, session):
         except Exception as error:
             reject(error, "local_candidate_validation")
     else:
+        author_instruction = instruction
+        if review_operation_id:
+            # Re-read after preview preparation; the candidate must bind the
+            # same source that the saved page review describes.
+            from sqlalchemy import select
+            from models.sql.slide import SlideModel
+            await session.refresh(presentation)
+            fresh_slides = list((await session.scalars(select(SlideModel).where(
+                SlideModel.presentation == presentation.id).order_by(SlideModel.index)
+                .execution_options(populate_existing=True))).all())
+            try:
+                advice = await resolve_review_remake_context(
+                    session, presentation, fresh_slides, review_operation_id, [index])
+                if authored_page_source_digest(fresh_slides[index]) != baseline_digest:
+                    raise ValueError("svg_review_remake_stale")
+            except ValueError as error:
+                raise AuthoredPageRemakeError(str(error), stage="review_validation") from error
+            author_instruction = "\n\n".join(value for value in (instruction, advice[index]) if value)
         try:
             with generation_model_context(presentation.theme["svg"].get("codexGenerationPreset")):
                 result = await author_slide_svg(source, snapshot, target.content.get("role", "content"), index, len(slides),
-                                                instructions=instruction, source_images=manifest,
+                                                instructions=author_instruction, source_images=manifest,
                                                 **({"previous_svg": target.svg_content} if recovery_policy or template_page is not None else {}),
                                                 canonical_source_images=assets is not None, **physical_kwargs, **header_kwargs,
                                                 **({"template_chapter": chapter_from_context(template_page)}
@@ -432,6 +457,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
         "presentation_id": str(presentation.id), "slide_id": str(target.id), "slide_index": index,
         "source_digest": baseline_digest, "candidate_digest": digest,
         "source_revision": presentation.revision,
+        **({"review_operation_id": review_operation_id} if review_operation_id else {}),
         "mode": mode,
         **({"remeasure_source_digest": source_binding} if local_measurement else {}),
         **({"local_source_digest": source_binding} if local_edit else {}),

@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants.user_messages import UserMessageKey, set_record_message, user_message
-from models.authored_batch_remake import AuthoredBatchRemakePreviewRequest
+from models.authored_batch_remake import AuthoredBatchRemakePreviewRequest, ReviewPageRemakePreviewRequest
 from models.presentation_from_template import AuthoredPageRemakePreviewRequest
 from models.sql.async_presentation_generation_status import (
     AsyncPresentationGenerationTaskModel,
@@ -160,7 +160,11 @@ async def _run_batch_preview_background(
     parent_task_id: str,
     pairs: tuple[tuple[int, str], ...],
 ) -> None:
-    page_request = AuthoredPageRemakePreviewRequest(instruction=request.instruction)
+    page_request = (
+        ReviewPageRemakePreviewRequest(instruction=request.instruction,
+                                      review_operation_id=request.review_operation_id)
+        if request.review_operation_id else AuthoredPageRemakePreviewRequest(instruction=request.instruction)
+    )
     semaphore = _get_preview_semaphore()
     # Parent-task updates only.  Candidate generation stays parallel; the
     # progress envelope is a single row and must be written one writer at a time.
@@ -252,6 +256,13 @@ async def queue_authored_batch_remake_preview(
     presentation = await session.get(PresentationModel, presentation_id)
     if presentation is None:
         raise HTTPException(status_code=404, detail="Presentation not found")
+    if request.review_operation_id:
+        from services.svg_review_remake_context import resolve_review_remake_context
+        try:
+            await resolve_review_remake_context(session, presentation, slides,
+                                               request.review_operation_id, slide_indexes)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
     parent = await admit_workspace_authored_task(
         session,
         presentation_id=presentation_id,
@@ -261,6 +272,7 @@ async def queue_authored_batch_remake_preview(
         context={
             "slide_indexes": slide_indexes,
             "instruction": request.instruction,
+            **({"review_operation_id": request.review_operation_id} if request.review_operation_id else {}),
         },
         task_id_prefix="workspace-batch-preview",
         pending_message=user_message(

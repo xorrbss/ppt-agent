@@ -1,6 +1,6 @@
 import { getApiUrl } from "@/utils/api";
 
-import { ApiResponseHandler } from "./api-error-handler";
+import { ApiError, ApiResponseHandler } from "./api-error-handler";
 import { getHeader } from "./header";
 
 /** The parent fan-out task; its id is what the dialog polls for progress. */
@@ -19,7 +19,14 @@ export async function previewAuthoredPageRemakeBatch(
   presentationId: string,
   slideIndexes: number[],
   instruction?: string | null,
+  reviewOperationId?: string,
 ): Promise<AuthoredBatchRemakePreviewTask> {
+  if (reviewOperationId !== undefined && !reviewOperationId.trim()) {
+    throw new ApiError("svg_review_remake_unavailable", {
+      status: 409,
+      code: "svg_review_remake_unavailable",
+    });
+  }
   const response = await fetch(
     getApiUrl(
       `/api/v1/ppt/presentation/${presentationId}/slides/remake/preview-batch`,
@@ -30,6 +37,9 @@ export async function previewAuthoredPageRemakeBatch(
       body: JSON.stringify({
         slide_indexes: slideIndexes,
         instruction: instruction ?? null,
+        ...(reviewOperationId !== undefined
+          ? { review_operation_id: reviewOperationId }
+          : {}),
       }),
     },
   );

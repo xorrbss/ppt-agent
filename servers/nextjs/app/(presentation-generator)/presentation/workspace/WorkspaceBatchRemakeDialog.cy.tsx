@@ -167,9 +167,16 @@ describe("WorkspaceBatchRemakeDialog", () => {
   it("submits only the candidates left ticked", () => {
     interceptStart();
     interceptStatus(envelope([slide(4, "previewed"), slide(7, "previewed")]));
-    mountDialog({ slideIndexes: [4, 7] });
+    mountDialog({
+      slideIndexes: [4, 7],
+      reviewOperationId: "3f04626b-c9b4-4a62-b785-b396dc8b579d",
+    });
 
-    cy.wait("@startBatch");
+    cy.wait("@startBatch").its("request.body").should("deep.equal", {
+      slide_indexes: [4, 7],
+      instruction: null,
+      review_operation_id: "3f04626b-c9b4-4a62-b785-b396dc8b579d",
+    });
     // The polling loop schedules its first poll only after the start request
     // settles. Ticking before that boundary fires nothing, and the loop then
     // waits on a frozen clock that never advances again, so no status request

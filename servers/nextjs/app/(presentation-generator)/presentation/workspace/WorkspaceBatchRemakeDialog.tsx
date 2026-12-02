@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 
 import { previewAuthoredPageRemakeBatch } from "../../services/api/authored-batch-remake";
+import { ApiError, getApiErrorDisplayMessage } from "../../services/api/api-error-handler";
 import { PresentationGenerationApi } from "../../services/api/presentation-generation";
 import { PageRemakePreviewImage } from "../components/PageRemakePreviewImage";
 import {
@@ -34,12 +35,14 @@ function placeholderSlides(slideIndexes: number[]): BatchRemakeSlide[] {
 export function WorkspaceBatchRemakeDialog({
   presentationId,
   slideIndexes,
+  reviewOperationId,
   disabled = false,
   onWorkspaceCommand,
   onDismiss,
 }: {
   presentationId: string;
   slideIndexes: number[];
+  reviewOperationId?: string;
   disabled?: boolean;
   onWorkspaceCommand: WorkspaceCommandDispatcher;
   onDismiss: () => void;
@@ -48,6 +51,7 @@ export function WorkspaceBatchRemakeDialog({
   const [batchTaskId, setBatchTaskId] = useState<string | null>(null);
   const [payload, setPayload] = useState<BatchRemakePayload | null>(null);
   const [error, setError] = useState<BatchRemakeError | null>(null);
+  const [startErrorMessage, setStartErrorMessage] = useState<string | null>(null);
   const [excluded, setExcluded] = useState<Set<number>>(() => new Set());
   const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -61,12 +65,19 @@ export function WorkspaceBatchRemakeDialog({
   useEffect(() => {
     const runId = ++runIdRef.current;
     const requested = slideKey.split(",").map(Number);
+    setBatchTaskId(null);
+    setPayload(null);
+    setError(null);
+    setStartErrorMessage(null);
+    setExcluded(new Set());
 
     const poll = async () => {
       try {
         const started = await previewAuthoredPageRemakeBatch(
           presentationId,
           requested,
+          null,
+          reviewOperationId,
         );
         if (runIdRef.current !== runId) return;
         const taskId = started?.id;
@@ -109,8 +120,11 @@ export function WorkspaceBatchRemakeDialog({
           }
         }
         setError("timeout");
-      } catch {
-        if (runIdRef.current === runId) setError("start");
+      } catch (cause) {
+        if (runIdRef.current === runId) {
+          setStartErrorMessage(getApiErrorDisplayMessage(cause, t("startFailed")));
+          setError("start");
+        }
       }
     };
 
@@ -118,7 +132,7 @@ export function WorkspaceBatchRemakeDialog({
     return () => {
       runIdRef.current += 1;
     };
-  }, [presentationId, slideKey, attempt]);
+  }, [presentationId, slideKey, reviewOperationId, attempt, t]);
 
   const slides = payload?.slides.length
     ? payload.slides
@@ -138,6 +152,7 @@ export function WorkspaceBatchRemakeDialog({
   /** Re-run the fan-out for the pages that never finished. */
   const restart = () => {
     setError(null);
+    setStartErrorMessage(null);
     setPayload(null);
     setAttempt((current) => current + 1);
   };
@@ -255,7 +270,12 @@ export function WorkspaceBatchRemakeDialog({
             {/* A skipped page still has to say why, or the batch looks lossy. */}
             {slide.status === "failed" && slide.reasonCode && (
               <p className="mt-2 text-xs leading-5 text-rose-700">
-                {t("failureReason", { reason: slide.reasonCode })}
+                {t("failureReason", {
+                  reason: getApiErrorDisplayMessage(
+                    new ApiError(slide.reasonCode, { code: slide.reasonCode }),
+                    slide.reasonCode,
+                  ),
+                })}
               </p>
             )}
           </li>
@@ -282,7 +302,7 @@ export function WorkspaceBatchRemakeDialog({
               ? t("stalled")
               : error === "timeout"
                 ? t("timeout")
-                : t("startFailed")}
+                : startErrorMessage ?? t("startFailed")}
           </p>
           {error === "stalled" && (
             <Button

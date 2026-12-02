@@ -117,6 +117,14 @@ def test_batch_request_rejects_duplicates_negatives_and_oversize():
         AuthoredBatchRemakePreviewRequest(slide_indexes=[-1])
     with pytest.raises(ValidationError):
         AuthoredBatchRemakePreviewRequest(slide_indexes=list(range(21)))
+    review_id = str(uuid.uuid4())
+    assert AuthoredBatchRemakePreviewRequest(
+        slide_indexes=[1], review_operation_id=review_id
+    ).review_operation_id == review_id
+    with pytest.raises(ValidationError):
+        AuthoredBatchRemakePreviewRequest(slide_indexes=[1], review_operation_id="invalid")
+    with pytest.raises(ValidationError):
+        AuthoredBatchRemakePreviewRequest(slide_indexes=[1], page_findings={1: ["untrusted"]})
 
 
 @async_test
@@ -197,16 +205,20 @@ async def test_queue_creates_durable_parent_and_children_without_background_task
 
 @async_test
 async def test_queue_accepts_svg_targets_without_html_content(tmp_path, monkeypatch):
+    from models.sql.workspace import WorkspaceConversation, WorkspaceOperation, get_workspace_owner_scope
+    from services.generation_core.quality.advisory_record import advisory_record
+    from services.svg_contract import source_digest
+    from services.svg_export_visual_review import split_page_advisories, slide_page_digests
+    from services.svg_review_remake_context import review_remake_binding, resolve_review_remake_context
+    from tests.support.minimal_svg_deck import minimal_svg_slide, minimal_svg_theme
+
     engine = await _engine(tmp_path / "svg.sqlite")
     async with AsyncSession(engine, expire_on_commit=False) as session:
-        presentation = await _seed_deck(session, 2)
-        svg_slide = (
-            await session.execute(select(SlideModel).where(SlideModel.index == 1))
-        ).scalars().one()
-        svg_slide.html_content = None
-        svg_slide.svg_content = "<svg xmlns='http://www.w3.org/2000/svg'></svg>"
-        svg_slide.source_format = "svg"
-        session.add(svg_slide)
+        presentation = PresentationModel(content="Deck", n_slides=2, language="Korean",
+            title="Deck", mode="svg", theme=minimal_svg_theme())
+        session.add(presentation)
+        await session.flush()
+        session.add_all([minimal_svg_slide(presentation.id, index, properties={}) for index in range(2)])
         await session.commit()
         _patch_durable_admission(monkeypatch)
 
@@ -218,6 +230,73 @@ async def test_queue_accepts_svg_targets_without_html_content(tmp_path, monkeypa
         )
         assert parent.status == "processing"
         assert parent.data["total"] == 1
+
+        slides = list((await session.scalars(select(SlideModel).where(
+            SlideModel.presentation == presentation.id).order_by(SlideModel.index))).all())
+        for index, slide in enumerate(slides):
+            slide.html_content = None
+            slide.svg_content = f"<svg xmlns='http://www.w3.org/2000/svg'><text>Page {index}</text></svg>"
+            slide.source_format = "svg"
+            png = str(index + 1) * 64
+            slide.content = {"svgReceipt": {"png_sha256": png, "quality": {
+                "measurement_complete": True, "source_digest": source_digest(slide.svg_content),
+                "png_digest": "sha256:" + png}}}
+        conversation = WorkspaceConversation(presentation_id=presentation.id)
+        session.add(conversation)
+        await session.flush()
+        operation = WorkspaceOperation(conversation_id=conversation.id, presentation_id=presentation.id,
+            anchor_position=1, kind="quality.review", state="succeeded", idempotency_key_hash="1" * 64,
+            request_hash="2" * 64, request_payload={"context": {"target": "source_svg"}}, result={})
+        session.add(operation)
+        await session.flush()
+        vision = {"slides": [{"index": 0, "issues": []},
+                             {"index": 1, "issues": ["Move the overlapping heading"]}],
+                  "slideCount": 2, "reviewedPageIndices": [0, 1],
+                  "reviewedPngDigests": ["1" * 64, "2" * 64]}
+        records = split_page_advisories(vision, slides, [0, 1])
+        advisory = advisory_record(vision, slide_page_digests(slides))
+        binding = review_remake_binding(presentation, slides, records, operation.id, get_workspace_owner_scope())
+        presentation.theme = {**presentation.theme, "svg": {**presentation.theme["svg"],
+            "pageAdvisories": records, "lastReview": {
+            "operationId": str(operation.id), "target": "source_svg", "advisory": advisory,
+            "remakeBinding": binding}}}
+        session.add(AsyncPresentationGenerationTaskModel(id=f"workspace-quality-{operation.id}",
+            status="completed", data={"advisory_digest": advisory["digest"],
+                                      "remake_binding_digest": binding["digest"]}))
+        await session.commit()
+
+        contexts = await resolve_review_remake_context(session, presentation, slides, str(operation.id), [1])
+        assert set(contexts) == {1}
+        assert "Move the overlapping heading" in contexts[1]
+        with pytest.raises(ValueError, match="svg_review_remake_findings_missing"):
+            await resolve_review_remake_context(session, presentation, slides, str(operation.id), [0])
+        with pytest.raises(ValueError, match="svg_review_remake_stale"):
+            await resolve_review_remake_context(session, presentation, list(reversed(slides)), str(operation.id), [1])
+        operation.owner_scope = "another-owner"
+        with pytest.raises(ValueError, match="svg_review_remake_unavailable"):
+            await resolve_review_remake_context(session, presentation, slides, str(operation.id), [1])
+        operation.owner_scope = get_workspace_owner_scope()
+        saved_svg = slides[1].svg_content
+        slides[1].svg_content += " "
+        with pytest.raises(ValueError, match="svg_review_remake_stale"):
+            await resolve_review_remake_context(session, presentation, slides, str(operation.id), [1])
+        slides[1].svg_content = saved_svg
+        # An unrelated page/revision change does not invalidate the selected page.
+        presentation.revision += 1
+        slides[0].svg_content += " "
+        admission = batch.admit_workspace_authored_task
+        admitted = {}
+
+        async def capture_admission(*args, **kwargs):
+            admitted.update(kwargs["context"])
+            return await admission(*args, **kwargs)
+
+        monkeypatch.setattr(batch, "admit_workspace_authored_task", capture_admission)
+        parent = await batch.queue_authored_batch_remake_preview(presentation.id,
+            AuthoredBatchRemakePreviewRequest(slide_indexes=[1], review_operation_id=str(operation.id)),
+            BackgroundTasks(), session)
+        assert parent.status == "processing"
+        assert admitted["review_operation_id"] == str(operation.id)
     await engine.dispose()
 
 

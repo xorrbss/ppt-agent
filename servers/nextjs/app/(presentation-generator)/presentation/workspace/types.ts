@@ -330,6 +330,7 @@ export type WorkspaceQualityReviewRequester = (
 /** A number requests one page; an array requests the batch preview dialog. */
 export type WorkspacePageRemakeRequester = (
   slides: number | number[],
+  options?: { reviewOperationId: string },
 ) => void;
 
 export interface WorkspaceOperationActionRequest {
