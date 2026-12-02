@@ -413,3 +413,103 @@ def test_static_repair_asks_the_author_to_correct_a_measured_overflow(loop_harne
     assert hint["kind"] == "svg_text_layout_repair"
     assert hint["witnesses"][0]["overflow_px"] == 4.3
     assert h.saved[0]["quality"]["passed"] is True
+
+
+@pytest.mark.parametrize("pitch", [12.0, 22.0, 80.0])
+def test_spacing_observes_multiline_ink_without_imposing_aesthetic_gate(pitch):
+    svg = _svg('<text><tspan>First line</tspan><tspan>Second line</tspan></text>')
+    quality = _quality(_text("svg-2", 100, 100, 120, "First line"),
+                       _text("svg-3", 100, 100 + pitch, 120, "Second line"))
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    record = quality["text_spacing_diagnostics"]
+    [gap] = record["observations"]
+    assert gap["relation"] == "multiline_text"
+    assert gap["ink_gap_px"] == round(pitch - 12.8, 2)
+    assert gap["ink_gap_em"] == round((pitch - 12.8) / 16, 3)
+    assert gap["ink_top_pitch_px"] == pitch
+    assert record["mode"] == "advisory"
+    assert quality["passed"] and quality["failures"] == []
+    assert layout.text_layout_repair_hint(quality) is None
+
+
+def test_spacing_measures_wrapped_owner_fragments_and_separate_blocks():
+    svg = _svg('<g><text>First block</text><text>Second block</text></g>')
+    first = _text("svg-2", 100, 100, 120, "First block")
+    second_line = _text("svg-2", 100, 122, 90, "continued")
+    first["text_fragments"] += second_line["text_fragments"]
+    first["text_ink_fragments"] += second_line["text_ink_fragments"]
+    quality = _quality(first, _text("svg-3", 100, 160, 120, "Second block"))
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    records = quality["text_spacing_diagnostics"]["observations"]
+    assert [(item["relation"], item["ink_gap_px"]) for item in records] == [
+        ("multiline_text", 9.2), ("aligned_text_blocks", 25.2),
+    ]
+    assert "paragraph_and_label_semantics_unproven" in quality["text_spacing_diagnostics"]["limitations"]
+
+
+@pytest.mark.parametrize("body", [
+    '<text>Left column</text><text>Right column</text>',
+    '<g><text>Left column</text></g><g><text>Right column</text></g>',
+])
+def test_spacing_does_not_join_unscoped_or_separately_grouped_text(body):
+    svg = _svg(body)
+    indices = (1, 2) if body.startswith("<text") else (2, 4)
+    quality = _quality(_text(f"svg-{indices[0]}", 100, 100, 100, "Left column"),
+                       _text(f"svg-{indices[1]}", 100, 122, 100, "Right column"))
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    assert quality["text_spacing_diagnostics"]["observations"] == []
+
+
+@pytest.mark.parametrize("attributes,line_box,reason", [
+    ("", False, "glyph_ink_unavailable"),
+    ('transform="rotate(30)"', True, "text_axes_unsupported"),
+    ('transform="scale(2)"', True, "text_axes_unsupported"),
+    ('writing-mode="vertical-rl"', True, "text_axes_unsupported"),
+])
+def test_spacing_does_not_normalize_unproven_ink_or_text_axes(attributes, line_box, reason):
+    svg = _svg(f'<text {attributes}><tspan>First</tspan><tspan>Second</tspan></text>')
+    quality = _quality(_text("svg-2", 100, 100, 100, "First", line_box=line_box),
+                       _text("svg-3", 100, 122, 100, "Second", line_box=line_box))
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    record = quality["text_spacing_diagnostics"]
+    assert record["observations"] == []
+    assert record["skipped_counts"] == {reason: 2}
+
+
+def test_spacing_witnesses_are_bounded_without_copying_source_text():
+    svg = _svg('<text>' + ''.join('<tspan>Confidential sentence.</tspan>' for _ in range(12)) + '</text>')
+    quality = _quality(*[_text(f"svg-{index + 2}", 100, 100 + index * 22, 100, "Confidential sentence.")
+                         for index in range(12)])
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    record = quality["text_spacing_diagnostics"]
+    assert record["observation_count"] == 11
+    assert len(record["observations"]) == 8 and record["omitted_count"] == 3
+    assert "Confidential" not in json.dumps(record)
+
+
+def test_spacing_does_not_bridge_a_line_whose_ink_is_unknown():
+    svg = _svg('<text><tspan>First.</tspan><tspan>Middle.</tspan><tspan>Last.</tspan></text>')
+    quality = _quality(_text("svg-2", 100, 100, 100, "First."),
+                       _text("svg-3", 100, 122, 100, "Middle.", line_box=False),
+                       _text("svg-4", 100, 144, 100, "Last."))
+    layout.apply_text_layout_quality(quality, svg, width=W, height=H)
+    assert quality["text_spacing_diagnostics"]["observations"] == []
+
+
+@pytest.mark.parametrize("text_width,passed", [(200, True), (224.3, False)])
+def test_spacing_observer_failure_preserves_existing_verdict(monkeypatch, text_width, passed):
+    from services.generation_core.drivers.svg import text_spacing
+
+    def broken_observer(*args, **kwargs):
+        raise RuntimeError("private observer exception details")
+
+    monkeypatch.setattr(text_spacing, "text_spacing_diagnostics", broken_observer)
+    quality = _quality(_rect("svg-1", 956, 394, 234, 101),
+                       _text("svg-2", 970, 420, text_width, "Body text"))
+    layout.apply_text_layout_quality(quality, CARD, width=W, height=H)
+    assert quality["passed"] is passed
+    assert _kinds(quality) == ([] if passed else [layout.CONTAINER_OVERFLOW_KIND])
+    assert quality["text_spacing_diagnostics"] == {
+        "version": "svg-text-spacing-observation/v1", "mode": "advisory",
+        "unavailable_reason": "observer_failed",
+    }

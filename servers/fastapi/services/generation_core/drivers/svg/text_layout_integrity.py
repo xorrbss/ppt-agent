@@ -513,6 +513,19 @@ def apply_text_layout_quality(quality: dict, svg: str, *, width: float, height: 
                                         readability_policy=readability_policy, membership=membership)
     except ET.ParseError:
         return
+    try:
+        from services.generation_core.drivers.svg.text_spacing import DIAGNOSTIC_KEY, text_spacing_diagnostics
+
+        quality[DIAGNOSTIC_KEY] = text_spacing_diagnostics(
+            svg, metrics, width=width, height=height, membership=membership,
+        )
+    except Exception:
+        # An advisory observer must never interrupt the established verdict.
+        # Persist only a bounded reason, never exception text or source content.
+        quality["text_spacing_diagnostics"] = {
+            "version": "svg-text-spacing-observation/v1", "mode": "advisory",
+            "unavailable_reason": "observer_failed",
+        }
     if not failures:
         return
     quality.setdefault("failures", []).extend(failures)

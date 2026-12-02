@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -365,16 +366,33 @@ def test_conversation_models_enforce_state_revision_and_typed_command_rules():
         )
 
 
-@pytest.mark.parametrize("with_tool", [False, True, "quality_failure", "exact_failure", "exception"])
+@pytest.mark.parametrize("with_tool", [
+    False, True, "quality_failure", "exact_failure", "exception",
+    "single_ko", "single_en", "compound", "other_slide", "other_label",
+    "two_edits", "prior_mutation", "read_then_exact", "cancel", "missing_saved",
+])
 def test_production_runtime_forwards_stream_chunks_to_event_sink(
     monkeypatch, tmp_path: Path, with_tool: bool | str
 ):
     async def scenario() -> None:
+        cancelled = False
+        exact_cases = {"single_ko", "single_en", "compound", "other_slide", "other_label",
+                       "two_edits", "prior_mutation", "read_then_exact", "cancel", "missing_saved"}
+        request_cases = exact_cases | {"quality_failure", "exact_failure", "exception"}
+        single_request = '3번 슬라이드에서 "Old label"를 "New label"로 바꿔줘.'
+
         class Tools:
             def get_tool_definitions(self):
                 return []
 
             async def execute_tool_call(self, _call):
+                nonlocal cancelled
+                if with_tool == "cancel":
+                    cancelled = True
+                if _call.name == "getSvgSlideBody":
+                    return {"ok": True, "result": {"index": 2}}
+                if with_tool == "missing_saved":
+                    return {"ok": True, "result": {"index": 2}}
                 if with_tool == "quality_failure":
                     return {"ok": True, "result": {"saved": False,
                         "error_code": "svg_body_edit_quality_failed", "validation": {
@@ -411,9 +429,19 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
         async def events(_client, **_kwargs):
             nonlocal rounds
             rounds += 1
-            if with_tool and rounds == 1:
+            if with_tool in {"prior_mutation", "read_then_exact"} and rounds == 1:
+                name = "saveSlide" if with_tool == "prior_mutation" else "getSvgSlideBody"
                 yield SimpleNamespace(type="completion", content=[], messages=[], tool_calls=[
-                    SimpleNamespace(id="call-1", name="replaceSvgSlideText", arguments="{}")])
+                    SimpleNamespace(id="read-1", name=name, arguments="{}")])
+                return
+            edit_round = 2 if with_tool in {"prior_mutation", "read_then_exact"} else 1
+            if with_tool and rounds == edit_round:
+                args = json.dumps({"index": 2, "oldText": "Old label", "newText": "New label"})
+                calls = [SimpleNamespace(id="call-1", name="replaceSvgSlideText",
+                                         arguments=args if with_tool in request_cases else "{}")]
+                if with_tool == "two_edits":
+                    calls.append(SimpleNamespace(id="call-2", name="replaceSvgSlideText", arguments=args))
+                yield SimpleNamespace(type="completion", content=[], messages=[], tool_calls=calls)
                 return
             yield SimpleNamespace(type="content", chunk="Hel")
             yield SimpleNamespace(type="content", chunk="lo")
@@ -442,35 +470,66 @@ def test_production_runtime_forwards_stream_chunks_to_event_sink(
         monkeypatch.setattr(
             "services.chat.service.get_generate_kwargs", lambda **kwargs: kwargs
         )
+        request = single_request if with_tool in request_cases else "hello"
+        if with_tool == "single_en":
+            request = 'On slide 3, replace "Old label" with "New label".'
+        elif with_tool == "compound":
+            request += " 그리고 제목도 수정해줘."
+        elif with_tool == "other_slide":
+            request = request.replace("3번", "4번")
+        elif with_tool == "other_label":
+            request = request.replace("New label", "Different label")
+
+        async def check_cancelled():
+            if cancelled:
+                from services.workspace_operation_handler_registry import WorkspaceOperationCancelled
+                raise WorkspaceOperationCancelled()
+
         context = RunContext(
             run_id=uuid.uuid4(),
             presentation_id=uuid.uuid4(),
             conversation_id=uuid.uuid4(),
-            user_message="hello",
+            user_message=request,
             expected_revision=1,
             generation_mode="standard",
             artifact_scope=OperationArtifactScope(tmp_path),
+            cancellation_check=check_cancelled,
         )
         sink = Sink()
 
         payload = {}
         with chat_operation_timing_scope():
+            if with_tool == "cancel":
+                from services.workspace_operation_handler_registry import WorkspaceOperationCancelled
+                with pytest.raises(WorkspaceOperationCancelled):
+                    await service._run_agent_with_tools([], context=context, event_sink=sink)
+                assert rounds == 1
+                assert sink.deltas == []
+                return
             result = await service._run_agent_with_tools(
                 [], context=context, event_sink=sink
             )
             attach_chat_timing(payload)
 
-        assert result[0] == "Hello"
-        assert sink.deltas == ["Hel", "lo"]
+        finished_exactly = with_tool in {"single_ko", "single_en", "read_then_exact"}
+        expected_text = ("Updated the text on slide 3." if with_tool == "single_en"
+                         else "3번 슬라이드의 텍스트를 변경했습니다.") if finished_exactly else "Hello"
+        assert result[0] == expected_text
+        assert sink.deltas == ([expected_text] if finished_exactly else ["Hel", "lo"])
         stages = payload["metrics"]["chatTiming"]["stages"]
-        assert stages["providerRoundWallMillis"]["count"] == (2 if with_tool else 1)
+        expected_rounds = (2 if with_tool else 1) - int(finished_exactly)
+        if with_tool in {"prior_mutation", "read_then_exact"}:
+            expected_rounds += 1
+        assert stages["providerRoundWallMillis"]["count"] == expected_rounds
         assert ("toolWallMillis" in stages) == bool(with_tool)
         if with_tool:
-            assert stages["toolWallMillis"]["count"] == 1
-        if with_tool is True:
-            assert result[3][0].kind == "slide.update"
-            assert result[3][0].tool == "replaceSvgSlideText"
-            assert result[3][0].slide_index == 2
+            expected_calls = 2 if with_tool in {"two_edits", "prior_mutation", "read_then_exact"} else 1
+            assert stages["toolWallMillis"]["count"] == expected_calls
+        if with_tool is True or with_tool in exact_cases:
+            mutation = result[3][-1]
+            assert mutation.kind == "slide.update"
+            assert mutation.tool == "replaceSvgSlideText"
+            assert mutation.slide_index == 2
             assert result[2][0].diagnostic is None
         elif with_tool:
             from services.agent_runtime import AgentRunResult
