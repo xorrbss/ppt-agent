@@ -33,15 +33,15 @@ ET.register_namespace("p", NS_P)
 ET.register_namespace("r", NS_R)
 
 
-def manifest_office_font_bindings(font_manifest):
-    """Bind declared family/weight pairs to the verified face's Office family."""
+def _manifest_office_faces(font_manifest):
+    """Select Office's physical family only from byte-verified name metadata."""
     from io import BytesIO
     from fontTools.ttLib import TTFont
-    from services.svg_templates.frame_fonts import resolve_font_manifest
+    from services.svg_templates.frame_fonts import resolve_font_manifest, _named_family_names
 
-    bindings = {}
+    bindings, lookup, physical_faces = {}, {}, {}
     for asset, payload in resolve_font_manifest(font_manifest):
-        if asset.collection_index != 0 or asset.weight not in _WEIGHT_SLOT:
+        if asset.collection_index != 0 or payload[:4] == b"ttcf":
             raise ValueError("svg_template_export_font_face_unsupported")
         with TTFont(BytesIO(payload), fontNumber=asset.collection_index) as font:
             names = [record for record in font["name"].names if record.nameID == 1
@@ -50,15 +50,79 @@ def manifest_office_font_bindings(font_manifest):
             names.sort(key=lambda record: (record.platformID != 3, record.langID != 0x409,
                                            record.platEncID != 1))
             physical = names[0].toUnicode() if names else ""
+            named = _named_family_names(font)
         if not physical or "\0" in physical:
             raise ValueError("svg_template_export_font_legacy_name_unavailable")
-        for family in (asset.family, *asset.family_aliases, physical):
-            key = (family.casefold(), asset.weight)
-            value = (physical, asset.digest)
-            if key in bindings and bindings[key] != value:
+        if asset.weight not in _WEIGHT_SLOT and physical.casefold() not in named:
+            raise ValueError("svg_template_export_font_face_unsupported")
+        slots = {_WEIGHT_SLOT.get(asset.weight, "regular")}
+        if physical.casefold() in named:
+            slots.add("regular")
+        for slot in slots:
+            physical_key = (physical.casefold(), slot)
+            if physical_key in physical_faces and physical_faces[physical_key] != asset.digest:
                 raise ValueError("svg_template_font_face_conflict")
-            bindings[key] = value
-    return bindings
+            physical_faces[physical_key] = asset.digest
+        keys = {(family.casefold(), asset.weight) for family in (asset.family, *asset.family_aliases, physical)}
+        # An unbold legacy name identifies its intrinsic face. It never implies
+        # that an explicit bold request may select that same intrinsic face.
+        keys.update((family, 400) for family in named)
+        for key in keys:
+            if key in lookup and lookup[key][0].digest != asset.digest:
+                raise ValueError("svg_template_font_face_conflict")
+            bindings[key] = (physical, asset.digest)
+            lookup[key] = (asset, payload)
+    return bindings, lookup
+
+
+def manifest_office_font_bindings(font_manifest):
+    """Bind declared pairs and unique unbold legacy names to verified faces."""
+    return _manifest_office_faces(font_manifest)[0]
+
+
+def project_office_svg_text(source, font_manifest, *, native_text_ids=()):
+    """Project a conversion copy; source-owned native text stays byte-equivalent."""
+    bindings, _lookup = _manifest_office_faces(font_manifest)
+    root = ET.fromstring(source)
+    native_ids = set(native_text_ids)
+
+    def weight_value(value):
+        return {"normal": 400, "bold": 700}.get(str(value).lower(),
+            int(value) if str(value).isdigit() else None)
+
+    def visit(node, family=None, weight=400):
+        if node.get("id") in native_ids:
+            return
+        style = {}
+        for part in node.get("style", "").split(";"):
+            if ":" in part:
+                key, value = part.split(":", 1)
+                style[key.strip().lower()] = value.strip()
+        if ("font-weight" in style and node.get("font-weight") is not None
+                and weight_value(style["font-weight"]) != weight_value(node.get("font-weight"))):
+            raise ValueError("svg_template_export_font_weight_conflict")
+        family = style.get("font-family", node.get("font-family", family))
+        weight = weight_value(style.get("font-weight", node.get("font-weight", weight)))
+        if node.tag.rsplit("}", 1)[-1] in {"text", "tspan"}:
+            name = family.strip().strip("\"'") if isinstance(family, str) else ""
+            bound = bindings.get((name.casefold(), weight))
+            if bound is None and (node.text or "").strip():
+                raise ValueError("svg_template_font_unavailable")
+            projected = ({"font-family": bound[0], "font-weight": "400"}
+                         if bound is not None and weight not in _WEIGHT_SLOT else {})
+            for key, value in projected.items():
+                if key in style:
+                    style[key] = value
+                    if key in node.attrib:
+                        node.set(key, value)
+                else:
+                    node.set(key, value)
+            if style:
+                node.set("style", ";".join(f"{key}:{value}" for key, value in style.items()))
+        for child in node:
+            visit(child, family, weight)
+    visit(root)
+    return ET.tostring(root, encoding="unicode")
 
 
 def project_office_font_identity(root, bindings):
@@ -192,34 +256,20 @@ def _insert_embedded_font_list(presentation_root: ET.Element, embedded_font_lst:
 def trusted_export_font_faces(font_usage=None, *, font_manifest=None):
     """Return only bounded trusted faces, keyed by actual OOXML family/slot."""
     if font_manifest is not None:
-        from services.svg_templates.frame_fonts import resolve_font_manifest
-        entries = resolve_font_manifest(font_manifest)
-        if not entries:
+        bindings, lookup = _manifest_office_faces(font_manifest)
+        if not lookup:
             raise ValueError("svg_template_font_manifest_invalid")
-        lookup = {}
-        for asset, payload in entries:
-            if asset.collection_index != 0 or asset.weight not in _WEIGHT_SLOT:
-                raise ValueError("svg_template_export_font_face_unsupported")
-            for name in (asset.family, *asset.family_aliases):
-                key = (name.casefold(), asset.weight)
-                if key in lookup and lookup[key][0].digest != asset.digest:
-                    raise ValueError("svg_template_font_face_conflict")
-                lookup[key] = (asset, payload)
-        result = []
-        seen = set()
-        requested = ([(family, weight) for family, weights in font_usage.items() for weight in weights]
-                     if font_usage is not None else
-                     [(name, asset.weight) for asset, _ in entries for name in (asset.family, *asset.family_aliases)])
-        for family, weight in sorted(requested):
-            key = (family.casefold(), weight)
-            if key in seen:
-                continue
+        requested = ([(family.casefold(), weight) for family, weights in font_usage.items() for weight in weights]
+                     if font_usage is not None else list(lookup))
+        result = {}
+        for key in sorted(requested):
             if key not in lookup:
                 raise ValueError("svg_template_font_unavailable")
             asset, payload = lookup[key]
-            seen.add(key)
-            result.append((family, _WEIGHT_SLOT[weight], asset.digest, payload))
-        return tuple(result)
+            physical = bindings[key][0]
+            slot = _WEIGHT_SLOT.get(key[1], "regular")
+            result[physical, slot] = (physical, slot, asset.digest, payload)
+        return tuple(result.values())
     if font_usage is None:
         return tuple((FONT_FAMILY, _WEIGHT_SLOT[weight], digest, payload)
             for weight, digest, payload in read_trusted_pretendard_faces())
@@ -287,14 +337,36 @@ def export_font_faces(target: Path, font_usage=None, *, font_manifest=None, subs
 
     faces = trusted_export_font_faces(font_usage, font_manifest=font_manifest)
     if font_manifest is not None:
-        bindings = manifest_office_font_bindings(font_manifest)
-        physical_faces = {}
-        for family, slot, digest, payload in faces:
-            physical = bindings[family.casefold(), 700 if slot == "bold" else 400][0]
-            key = (physical, slot)
-            if key in physical_faces and physical_faces[key][2] != digest:
-                raise ValueError("svg_template_font_face_conflict")
-            physical_faces[key] = (physical, slot, digest, payload)
+        bindings, lookup = _manifest_office_faces(font_manifest)
+        physical_faces = {(family, slot): (family, slot, digest, payload)
+                          for family, slot, digest, payload in faces}
+        # Native source runs can name an intrinsic face without b=1, while
+        # ordinary SVG bold runs request its bold slot. Embed the actual slots.
+        with zipfile.ZipFile(target) as archive:
+            for name in archive.namelist():
+                if not _SLIDE_TEXT_PART.fullmatch(name):
+                    continue
+                root = ET.fromstring(archive.read(name))
+                parents = {child: parent for parent in root.iter() for child in parent}
+                for props in root.iter():
+                    if props.tag not in {f"{{{NS_A}}}rPr", f"{{{NS_A}}}defRPr"}:
+                        continue
+                    bold = props.get("b")
+                    if bold is None:
+                        paragraph = parents.get(props)
+                        while paragraph is not None and paragraph.tag != f"{{{NS_A}}}p":
+                            paragraph = parents.get(paragraph)
+                        default = None if paragraph is None else paragraph.find(f"{{{NS_A}}}pPr/{{{NS_A}}}defRPr")
+                        bold = None if default is None else default.get("b")
+                    weight = 700 if bold in {"1", "true"} else 400
+                    for script in ("latin", "ea", "cs"):
+                        face = props.find(f"{{{NS_A}}}{script}")
+                        key = ((face.get("typeface") or "").casefold(), weight) if face is not None else None
+                        if key in bindings:
+                            asset, payload = lookup[key]
+                            physical = bindings[key][0]
+                            slot = _WEIGHT_SLOT[weight]
+                            physical_faces[physical, slot] = (physical, slot, asset.digest, payload)
         faces = tuple(physical_faces.values())
     if not subset:
         return faces
