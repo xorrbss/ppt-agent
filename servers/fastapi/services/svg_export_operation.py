@@ -505,6 +505,7 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
     from models.sql.workspace import WorkspaceOperation, get_workspace_owner_scope
     from models.sql.public_admission import PublicOperationAdmission
     from models.sql.presentation_version import PresentationVersionModel
+    from models.sql.user import User
     from fastapi import HTTPException
     from services.svg_templates.presentation_apply import HISTORY_KEY, SNAPSHOT_KEY, previous_snapshot, target_snapshot
     from services.svg_templates.selection_material import ensure_snapshot_material
@@ -521,6 +522,7 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
     snapshot = deepcopy(generation_snapshot)
     previous_revision = parent.result_revision
     previous_history = None
+    account_generation = None
     applied = False
     for operation in operations:
         payload = operation.request_payload or {}
@@ -528,6 +530,27 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
             continue
         admission = await session.scalar(select(PublicOperationAdmission).where(
             PublicOperationAdmission.operation_id == operation.id))
+        if admission is None:
+            # Ordinary workspace commands bind their principal and account fence
+            # in the durable payload; they do not create a public admission row.
+            if (operation.contract_version is not None or operation.execution_profile_version is not None
+                    or operation.phase is not None or operation.deadline_at is not None
+                    or payload.get("principal_tenant_id") != str(get_current_tenant_id())
+                    or type(payload.get("expected_revision")) is not int
+                    or payload["expected_revision"] != operation.expected_revision
+                    or type(payload.get("account_deletion_generation")) is not int
+                    or payload["account_deletion_generation"] < 0):
+                return False
+            if account_generation is None:
+                account_generation = await session.scalar(select(User.deletion_generation).where(
+                    User.id == presentation.owner_id, User.is_active.is_(True),
+                    User.deletion_state == "active", User.deletion_requested_at.is_(None)))
+            admission_valid = (type(account_generation) is int
+                               and payload["account_deletion_generation"] == account_generation)
+        else:
+            admission_valid = (admission.owner_id == presentation.owner_id
+                and admission.tenant_id == str(get_current_tenant_id()) and admission.state == "succeeded"
+                and admission.fence == operation.fencing_token)
         result = operation.result or {}
         if (operation.owner_id != presentation.owner_id or operation.presentation_id != presentation.id
                 or operation.owner_scope != get_workspace_owner_scope()
@@ -538,9 +561,7 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
                 or operation.result_revision > presentation.revision
                 or operation.completed_at is None or operation.cancel_requested_at is not None
                 or operation.attempt_token is not None or operation.fencing_token < 1
-                or admission is None or admission.owner_id != presentation.owner_id
-                or admission.tenant_id != str(get_current_tenant_id()) or admission.state != "succeeded"
-                or admission.fence != operation.fencing_token
+                or not admission_valid
                 or result.get("kind") != "template.apply" or result.get("target") != "template_header"):
             return False
         try:
