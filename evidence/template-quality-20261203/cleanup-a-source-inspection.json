@@ -1,0 +1,89 @@
+{
+  "schema": "template-cleanup-source-inspection/v1",
+  "scope": "source_only_not_runtime_acceptance",
+  "samples": [
+    {
+      "sample": "snet",
+      "source_digest": "sha256:6ed654153df5a1790525fe107970d426333d1878bf709a46c831002715c480fa",
+      "source_pages": [
+        1,
+        9,
+        10
+      ],
+      "inspection": "bounded_source_xml_only",
+      "pages": [
+        {
+          "page": 1,
+          "top_level_shape_count": 6,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        },
+        {
+          "page": 9,
+          "top_level_shape_count": 22,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        },
+        {
+          "page": 10,
+          "top_level_shape_count": 113,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        }
+      ],
+      "reviewed_cleanup_selection": {
+        "source_digest": "sha256:6ed654153df5a1790525fe107970d426333d1878bf709a46c831002715c480fa",
+        "source_part": "ppt/slideLayouts/slideLayout4.xml",
+        "shape_id": "32",
+        "shape_digest": "sha256:6ed0e67a858a2089ea64b14634fa49a09810286f4a376afa24ad5e4bec26e7f7",
+        "role": "redundant_empty_band"
+      },
+      "basis": {
+        "frame_id": "frame-10",
+        "paired_office_page_count": 5,
+        "shape_text_characters": 0,
+        "geometry": "rect",
+        "header_holders_preserved": [
+          "502",
+          "503",
+          "504",
+          "505"
+        ],
+        "source_design": "standalone_pale_cyan_underlay_below_dark_title_header",
+        "actual_new_version_structural_and_visual_acceptance": "pending_coordinator_scheduled_run"
+      },
+      "source_hash_unchanged": true
+    },
+    {
+      "sample": "cj",
+      "source_digest": "sha256:cac0b002ac96795649ea0345df6de986e9c7907c934b2fce0e7850b751bb1bc0",
+      "source_pages": [
+        1,
+        2,
+        3
+      ],
+      "inspection": "bounded_source_xml_only",
+      "pages": [
+        {
+          "page": 1,
+          "top_level_shape_count": 22,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        },
+        {
+          "page": 2,
+          "top_level_shape_count": 45,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        },
+        {
+          "page": 3,
+          "top_level_shape_count": 90,
+          "explicit_no_paint_empty_candidates": [],
+          "candidate_status": "not_deletion_proof_effects_references_and_header_binding_still_require_extraction"
+        }
+      ],
+      "source_hash_unchanged": true
+    }
+  ]
+}

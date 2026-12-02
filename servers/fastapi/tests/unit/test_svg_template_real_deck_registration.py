@@ -52,8 +52,68 @@ def test_explicit_pages_are_analysed_and_validated(tmp_path):
 
 
 def test_a_short_deck_is_analysed_whole(tmp_path):
-    package = extract_template_package(_deck(tmp_path / "deck.pptx", pages=4))
+    from zipfile import ZipFile
+    from lxml import etree
+    from services.svg_templates.frame_fonts import bytes_digest
+    from services.svg_templates.frame_ooxml import xml_digest
+    from services.source_content.pptx_extraction_constants import NS
+    from services.svg_templates.registration import revised_registration_payload, frame_reviews_wire
+
+    path = _deck(tmp_path / "deck.pptx", pages=4)
+    deck = Presentation(path)
+    for slide in deck.slides:
+        band = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, Emu(700000), Emu(12192000), Emu(350000))
+        band.fill.solid()
+        band.fill.fore_color.rgb = RGBColor(190, 230, 240)
+        band.line.fill.background()
+        band_id = str(band.shape_id)
+    invisible = deck.slides[0].shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, Emu(1100000), Emu(400000), Emu(400000))
+    invisible.fill.background()
+    invisible.line.fill.background()
+    invisible._element.find("p:style/a:effectRef", NS).set("idx", "0")
+    invisible_id = str(invisible.shape_id)
+    fixed_ids = ["ppt/slides/slide1.xml#" + str(shape.shape_id) for shape in deck.slides[0].shapes]
+    deck.save(path)
+    original = path.read_bytes()
+    package = extract_template_package(path, frame_reviews={"frame-1": {"fixed_shape_ids": fixed_ids}})
     assert [frame.source_page for frame in package.frames] == [0, 1, 2, 3]
+    first = package.frames[0]
+    assert any(e.source_shape_id == band_id for e in first.elements)
+    assert [receipt.shape_id for receipt in first.cleanup_receipts] == [invisible_id]
+    assert first.cleanup_receipts[0].reason == "proven_nonrendering"
+    assert "ppt/slides/slide1.xml#" + invisible_id not in package.body_evidence[0].body_shape_ids
+    with ZipFile(path) as archive:
+        root = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        shape = next(s for s in root.findall("p:cSld/p:spTree/p:sp", NS)
+                     if s.find("p:nvSpPr/p:cNvPr", NS).get("id") == band_id)
+        selection = dict(source_digest=bytes_digest(original), source_part="ppt/slides/slide1.xml",
+                         shape_id=band_id, shape_digest=xml_digest(shape), role="redundant_empty_band")
+    reviews = {"frame-1": {"fixed_shape_ids": fixed_ids, "cleanup_removals": [selection]}}
+    payload = revised_registration_payload({"source_snapshot_id": "retained-source"}, frame_reviews=reviews,
+                                           expected_head_revision=3)
+    assert frame_reviews_wire(payload["frame_reviews"])[0]["cleanupRemovals"] == [selection]
+    rereview = revised_registration_payload(payload, frame_reviews={"frame-1": {"cleanup_removals": None}},
+                                            expected_head_revision=4)
+    assert rereview["frame_reviews"]["frame-1"]["cleanup_removals"] == [selection]
+    cleared = revised_registration_payload(payload, frame_reviews={"frame-1": {"cleanup_removals": []}},
+                                           expected_head_revision=4)
+    assert cleared["frame_reviews"]["frame-1"]["cleanup_removals"] == []
+    cleaned = extract_template_package(path, frame_reviews=payload["frame_reviews"])
+    after = cleaned.frames[0]
+    assert not any(e.source_shape_id in {band_id, invisible_id} for e in after.elements)
+    assert after.body_region.y < first.body_region.y
+    assert len(after.cleanup_receipts) == 2 and after.digest != first.digest
+    assert cleaned.frames[1].digest == package.frames[1].digest
+    assert after.source_digest == first.source_digest == bytes_digest(original)
+    assert {(e.source_part, e.source_shape_id) for e in after.elements} == {
+        (e.source_part, e.source_shape_id) for e in first.elements if e.source_shape_id != band_id}
+    assert path.read_bytes() == original
+    assert payload["source_snapshot_id"] == "retained-source"
+    assert after.model_dump()["cleanup_receipts"][0]["source_digest"] == first.source_digest
+    assert "cleanup_receipts" not in package.frames[1].model_dump()
+    with pytest.raises(ValueError, match="svg_template_cleanup_selection_stale"):
+        extract_template_package(path, frame_reviews={"frame-1": {"cleanup_removals": [
+            {**selection, "shape_digest": "sha256:" + "0" * 64}]}})
 
 
 def test_unavailable_fonts_block_until_explicitly_substituted(tmp_path, monkeypatch):
