@@ -56,7 +56,8 @@ def test_a_short_deck_is_analysed_whole(tmp_path):
     assert [frame.source_page for frame in package.frames] == [0, 1, 2, 3]
 
 
-def test_unavailable_fonts_block_until_explicitly_substituted(tmp_path):
+def test_unavailable_fonts_block_until_explicitly_substituted(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.svg_templates.frame_fonts._installed_font_paths", lambda: ())
     path = _deck(tmp_path / "deck.pptx", pages=3, font="Paperlogy 7 Bold")
     blocked = extract_template_package(path)
     assert any(issue.reason_code == "svg_template_font_unavailable"
@@ -77,6 +78,74 @@ def test_unavailable_fonts_block_until_explicitly_substituted(tmp_path):
         extract_template_package(path, font_substitutions=[
             {"source_family": "A", "target_family": "Pretendard", "target_weight": 400},
             {"source_family": "a", "target_family": "Pretendard", "target_weight": 700}])
+
+
+def _installed_named_face(tmp_path, *, weight, alias="Acceptance Named Face"):
+    from io import BytesIO
+    from fontTools.ttLib import TTFont
+    from services.svg_trusted_fonts import read_trusted_pretendard_faces
+
+    content = next(content for actual, _digest, content in read_trusted_pretendard_faces() if actual == 400)
+    with TTFont(BytesIO(content)) as font:
+        names = {1: alias, 2: "Regular", 16: "Acceptance Sans", 17: f"Face {weight}"}
+        for record in list(font["name"].names):
+            if record.nameID in names:
+                font["name"].setName(names[record.nameID], record.nameID,
+                                     record.platformID, record.platEncID, record.langID)
+        font["OS/2"].usWeightClass = weight
+        font["OS/2"].fsSelection = (font["OS/2"].fsSelection & ~(1 | 32 | 512)) | 64
+        font["head"].macStyle &= ~3
+        path = tmp_path / f"named-{weight}.ttf"
+        font.save(path)
+    return path
+
+
+@pytest.mark.parametrize("weight", [500, 700, 800])
+def test_legacy_named_family_uses_installed_intrinsic_weight(tmp_path, monkeypatch, weight):
+    from services.svg_templates import frame_fonts
+    from tests.unit.test_svg_template_native_fixed_text import _portable_source
+
+    font = _installed_named_face(tmp_path, weight=weight)
+    monkeypatch.setattr(frame_fonts, "_installed_font_paths", lambda: (font,))
+    source = tmp_path / "named.pptx"
+    _portable_source(source, "Acceptance Named Face")
+    package = extract_template_package(source, native_fixed_text_layout=True)
+    assert not package.unavailable_fonts
+    assert not any(issue.severity == "blocked" for frame in package.frames for issue in frame.issues)
+    assert not package.model_dump(mode="json").get("font_substitutions")
+    asset, = package.font_manifest.assets
+    assert asset.weight == weight and asset.digest == frame_fonts.bytes_digest(font.read_bytes())
+    frame_fonts.resolve_font_manifest(package.font_manifest)
+    texts = [element.svg for element in package.frames[0].elements if element.kind == "text"]
+    assert texts and all(f'font-weight="{weight}"' in text for text in texts)
+
+
+def test_legacy_named_family_keeps_generic_bold_and_explicit_requests_exact(tmp_path, monkeypatch):
+    from services.svg_templates import frame_fonts
+    from services.svg_templates.frame_ooxml import OoxmlFrameContext
+
+    font = _installed_named_face(tmp_path, weight=500)
+    monkeypatch.setattr(frame_fonts, "_installed_font_paths", lambda: (font,))
+    generic = extract_template_package(_deck(tmp_path / "generic.pptx", pages=1, font="Acceptance Sans"))
+    assert generic.unavailable_fonts
+    named = _deck(tmp_path / "explicit.pptx", pages=1, font="Requested Original")
+    explicit = extract_template_package(named, font_substitutions=[{
+        "source_family": "Requested Original", "target_family": "Acceptance Named Face", "target_weight": 400}])
+    assert explicit.unavailable_fonts
+    asset = frame_fonts.font_asset_from_bytes(font.read_bytes())
+    context = OoxmlFrameContext.__new__(OoxmlFrameContext)
+    context.font_substitutions = {}
+    context.font_manifest = frame_fonts.build_font_manifest((asset,))
+    assert context.resolve_face("Acceptance Named Face", True) == ("Acceptance Named Face", 700)
+
+
+def test_legacy_named_family_ambiguity_fails_closed(tmp_path, monkeypatch):
+    from services.svg_templates import frame_fonts
+
+    fonts = tuple(_installed_named_face(tmp_path, weight=weight) for weight in (500, 800))
+    monkeypatch.setattr(frame_fonts, "_installed_font_paths", lambda: fonts)
+    with pytest.raises(ValueError, match="svg_template_font_named_face_ambiguous"):
+        extract_template_package(_deck(tmp_path / "ambiguous.pptx", pages=1, font="Acceptance Named Face"))
 
 
 # --- fixed text the real deck needs ------------------------------------------------
@@ -230,7 +299,8 @@ def test_the_slide_contract_admits_bounded_letter_spacing():
 
 # --- explicit font substitution: suggestion and revision --------------------------
 
-def test_unavailable_fonts_are_listed_with_a_suggested_substitute(tmp_path):
+def test_unavailable_fonts_are_listed_with_a_suggested_substitute(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.svg_templates.frame_fonts._installed_font_paths", lambda: ())
     from services.svg_templates.frame import suggested_substitute_weight
     assert [suggested_substitute_weight(name, 400) for name in (
         "Paperlogy 3 Light", "Paperlogy 5 Medium", "Paperlogy 6 SemiBold", "Paperlogy 8 ExtraBold")] == [400, 400, 700, 700]

@@ -10,7 +10,7 @@ from lxml import etree
 
 from models.svg_template_frame import SvgTemplateNativeFixedText
 from services.source_content.security import secure_xml
-from services.svg_templates.frame_fonts import artifact_digest, bytes_digest, font_asset_for, resolve_font_manifest
+from services.svg_templates.frame_fonts import artifact_digest, bytes_digest, font_asset_for, named_family_weight, resolve_font_manifest
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -99,7 +99,8 @@ def validated_parts(record, canvas, font_manifest):
     _require(len(color) == 0 and re.fullmatch(r"[0-9A-Fa-f]{6}", color.get("val")) is not None)
     family = run_props[1].get("typeface")
     _require(family and all(len(face) == 0 and face.get("typeface") == family for face in run_props[1:]))
-    asset = font_asset_for(font_manifest, family, 700 if run_props.get("b") == "1" else 400)
+    weight = named_family_weight(family, 700 if run_props.get("b") == "1" else 400, font_manifest.assets)
+    asset = font_asset_for(font_manifest, family, weight)
     _require(record.font_asset_ids == (asset.asset_id,) and record.font_digests == (asset.digest,))
     text = text_node.text or ""
     _require(text.strip() == text and text and len(text) <= 2000 and not any(char in text for char in "\r\n\t"))

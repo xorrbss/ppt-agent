@@ -21,7 +21,7 @@ from services.source_content.security import admit_pptx_package
 from services.svg_templates.frame_fonts import (
     artifact_digest, build_font_manifest, bundled_font_assets, bytes_digest,
     embedded_font_assets, font_asset_for, verified_server_font_assets,
-    font_validation_scope,
+    font_validation_scope, named_family_weight,
 )
 from services.svg_templates.frame_ooxml import (
     OoxmlFrameContext, group_leaves, shape_bounds, shape_id, svg_node, xml_digest,
@@ -789,6 +789,11 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         font_discovery_diagnostics = {}
         installed = verified_server_font_assets(missing_faces, diagnostics=font_discovery_diagnostics)
         acquired = (*candidates, *installed, *embedded)
+        explicit_targets = {record.target_family.casefold() for record in substitutions.values()}
+        observed = {part: {(family, weight if family.casefold() in explicit_targets else
+                            named_family_weight(family, weight, acquired)) for family, weight in faces}
+                    for part, faces in observed.items()}
+        required_faces = set().union(*observed.values()) if observed else set()
         unique = {}
         for asset in acquired:
             aliases = {name.casefold() for name in (asset.family, *asset.family_aliases)}
