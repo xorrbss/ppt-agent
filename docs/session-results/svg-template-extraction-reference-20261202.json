@@ -1,0 +1,146 @@
+{
+  "scope": "offline extraction only; no registration or publication",
+  "source_sha256": "sha256:6ed654153df5a1790525fe107970d426333d1878bf709a46c831002715c480fa",
+  "frames": 4,
+  "frame_role_counts": {
+    "cover": 1,
+    "body": 3
+  },
+  "body_pages_sampled": 132,
+  "type_ladder": [
+    {
+      "size_px": 16.5,
+      "weight": 400,
+      "colors": [
+        "#243B7C"
+      ],
+      "share": 0.12
+    },
+    {
+      "size_px": 14.5,
+      "weight": 400,
+      "colors": [
+        "#FFFFFF",
+        "#243B7C"
+      ],
+      "share": 0.08
+    },
+    {
+      "size_px": 13.0,
+      "weight": 400,
+      "colors": [
+        "#262626",
+        "#243B7C"
+      ],
+      "share": 0.14
+    },
+    {
+      "size_px": 12.5,
+      "weight": 400,
+      "colors": [
+        "#262626",
+        "#4E5B6E"
+      ],
+      "share": 0.55
+    },
+    {
+      "size_px": 11.0,
+      "weight": 400,
+      "colors": [
+        "#4E5B6E",
+        "#262626"
+      ],
+      "share": 0.05
+    }
+  ],
+  "component_kinds": [
+    "number_chip",
+    "label",
+    "bar",
+    "bar",
+    "step",
+    "card",
+    "panel",
+    "panel",
+    "accent_bar",
+    "tile",
+    "divider"
+  ],
+  "table_style_count": 1,
+  "composition_grammar": {
+    "pages_sampled": 118,
+    "key_message_bar": 0.07,
+    "numbered_headings": 0.79,
+    "sections": [
+      2,
+      3,
+      3
+    ],
+    "content_kinds_per_page": [
+      2,
+      2,
+      2
+    ],
+    "text_items": [
+      40,
+      50,
+      62
+    ],
+    "ink_coverage": 0.93,
+    "bottom_reach": 1.0,
+    "kind_shares": [
+      [
+        "cards",
+        0.94
+      ],
+      [
+        "table",
+        0.44
+      ],
+      [
+        "flow",
+        0.3
+      ],
+      [
+        "kpi",
+        0.25
+      ],
+      [
+        "hierarchy",
+        0.06
+      ],
+      [
+        "picture",
+        0.06
+      ],
+      [
+        "chart",
+        0.01
+      ],
+      [
+        "list",
+        0.01
+      ]
+    ],
+    "text_sizes": [
+      16.0,
+      12.5,
+      12.0
+    ]
+  },
+  "style_exemplar_count": 10,
+  "asset_count": 1,
+  "required_font_count": 4,
+  "unavailable_font_count": 0,
+  "issue_counts": {
+    "svg_template_fullslide_raster_forbidden": 2,
+    "source_render_review_required": 4,
+    "classification_review_required": 4,
+    "svg_template_color_transform_unsupported": 2,
+    "svg_template_paint_unsupported": 3,
+    "svg_template_dynamic_rich_text_unsupported": 1,
+    "svg_template_fixed_furniture_missing": 1
+  },
+  "package_issues": [],
+  "registration_state": "review-required"
+}
