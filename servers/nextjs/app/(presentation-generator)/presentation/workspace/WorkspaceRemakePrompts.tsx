@@ -12,6 +12,7 @@ import type { WorkspaceCommandDispatcher } from "./types";
 export interface WorkspaceRemakeRequest {
   slideIndexes: number[];
   batch: boolean;
+  reviewOperationId?: string;
 }
 
 export function WorkspaceRemakePrompts({
@@ -34,6 +35,7 @@ export function WorkspaceRemakePrompts({
       <WorkspaceBatchRemakeDialog
         presentationId={presentationId}
         slideIndexes={request.slideIndexes}
+        reviewOperationId={request.reviewOperationId}
         disabled={disabled}
         onWorkspaceCommand={onWorkspaceCommand}
         onDismiss={onDismiss}

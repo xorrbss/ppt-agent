@@ -309,6 +309,7 @@ class WorkspaceBatchRemakePreviewOperationHandler:
             request = AuthoredBatchRemakePreviewRequest(
                 slide_indexes=list(slide_indexes),
                 instruction=instruction,
+                review_operation_id=command_context.get("review_operation_id"),
             )
         except ValueError as error:
             raise NonRetryableWorkspaceOperationError(

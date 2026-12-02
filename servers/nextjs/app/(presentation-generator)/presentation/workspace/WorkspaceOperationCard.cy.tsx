@@ -413,7 +413,9 @@ describe("WorkspaceOperationCard quality review", () => {
     cy.get('[data-testid^="quality-review-select-slide-"]').should("have.length", 1);
     cy.get('[data-testid="quality-review-select-slide-7"]').check();
     cy.get('[data-testid="quality-review-batch-remake"]').click();
-    cy.get("@remakePage").should("have.been.calledOnceWith", [6]);
+    cy.get("@remakePage").should("have.been.calledOnceWith", [6], {
+      reviewOperationId: "quality-batch-remake-one-page",
+    });
   });
 
   it("sends every residual page once when the reviewer selects them all", () => {
@@ -450,7 +452,9 @@ describe("WorkspaceOperationCard quality review", () => {
     cy.get('[data-testid="quality-review-batch-remake"]')
       .should("contain.text", "선택한 2개 페이지 다시 만들기")
       .click();
-    cy.get("@remakePage").should("have.been.calledOnceWith", [2, 8]);
+    cy.get("@remakePage").should("have.been.calledOnceWith", [2, 8], {
+      reviewOperationId: "quality-batch-remake-select-all",
+    });
   });
 
   it("says why an unfixed slide was left alone, not just that nothing was applied", () => {

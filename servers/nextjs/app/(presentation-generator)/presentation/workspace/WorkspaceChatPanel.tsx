@@ -226,10 +226,14 @@ export default function WorkspaceChatPanel({
   }, [onQualityReviewRequesterReady, qualityReviewRequester]);
 
   const pageRemakeRequester = useCallback<WorkspacePageRemakeRequester>(
-    (requested) => {
+    (requested, options) => {
       const slideIndexes = Array.isArray(requested) ? requested : [requested];
       setQualityReviewPrompt(null);
-      setPageRemakePrompt({ slideIndexes, batch: Array.isArray(requested) });
+      setPageRemakePrompt({
+        slideIndexes,
+        batch: Array.isArray(requested),
+        reviewOperationId: options?.reviewOperationId,
+      });
       shouldFollowLatestRef.current = true;
       setFollowingLatest(true);
     },

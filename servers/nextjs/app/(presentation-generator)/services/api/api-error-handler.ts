@@ -91,6 +91,12 @@ const IDEMPOTENCY_ERROR_MESSAGES: Record<string, string> = {
 };
 
 const SOURCE_SVG_ERROR_MESSAGES: Record<string, string> = {
+  svg_review_remake_stale:
+    "품질 검토 이후 페이지나 검토 결과가 변경되었습니다. 품질 검토를 다시 실행한 뒤 페이지를 선택해 주세요.",
+  svg_review_remake_unavailable:
+    "저장된 품질 검토 결과를 사용할 수 없습니다. 품질 검토를 다시 실행한 뒤 페이지를 선택해 주세요.",
+  svg_review_remake_findings_missing:
+    "선택한 페이지에 다시 만들기에 필요한 검토 내용이 없습니다. 품질 검토를 다시 실행해 주세요.",
   svg_common_header_title_unresolved:
     "상단에 넣을 페이지 제목을 확정하지 못했습니다. 각 페이지의 제목을 확인한 뒤 다시 시도해 주세요.",
   svg_common_header_title_overflow:

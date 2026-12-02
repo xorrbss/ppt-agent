@@ -395,6 +395,10 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
             target=request.target, artifactId=str(request.artifact_id) if request.artifact_id else None,
             sourceRevision=claim.expected_revision, operationId=str(claim.operation_id), advisory=subset,
             reviewedAt=get_current_utc_datetime().isoformat())
+        if request.target == "source_svg":
+            from services.svg_review_remake_context import review_remake_binding
+            svg_theme["lastReview"]["remakeBinding"] = review_remake_binding(
+                presentation, current_slides, new_records, claim.operation_id, claim.owner_scope)
         # Status uses the same owned evidence projection as export and source
         # review; the stored historical page/receipt remains unchanged.
         from services.svg_export_operation import (
@@ -434,6 +438,8 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
                                   for issue in entry.get("issues", [])])
                 for index in indices],
             advisory_only=True, qualityStatus=review_status, advisory_digest=subset["digest"])
+        if request.target == "source_svg":
+            result["remake_binding_digest"] = svg_theme["lastReview"]["remakeBinding"]["digest"]
         result["stage_timings_ms"] = {
             "preflight": (vqa_started_at - started_at) * 1000,
             "vqa": (vqa_finished_at - vqa_started_at) * 1000,

@@ -981,7 +981,9 @@ export function WorkspaceOperationCard({
             )}
             disabled={disabled}
             onFocusSlide={onFocusSlide}
-            onRemakePage={onRemakePage}
+            onRemakePage={onRemakePage ? (slides) => onRemakePage(slides, {
+              reviewOperationId: operation.operationId ?? "",
+            }) : undefined}
           />
           <QualityReviewHistoryList items={qualityHistory} />
         </section>
