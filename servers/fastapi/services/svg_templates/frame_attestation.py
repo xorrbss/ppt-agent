@@ -45,6 +45,19 @@ def template_furniture_receipt(svg, snapshot, *, width, height, index, count, pa
         mapping = native_frame_mapping(frame)
         validate_mapping(root, mapping, frame.source_canvas, frame.font_manifest)
         binding.update(schema_version="svg-template-furniture/v2", compiler_version="ooxml-frame/2", native_fixed_text=mapping)
+        dynamic = {}
+        for element in frame.elements:
+            if element.dynamic_key is None:
+                continue
+            nodes = [node for group in groups for node in group.iter() if node.get("id") == element.element_id]
+            if len(nodes) != 1 or element.native_fixed_text is not None:
+                raise ValueError("svg_template_native_layout_binding_mismatch")
+            dynamic[element.element_id] = {
+                "key": element.dynamic_key, "source_part": element.source_part,
+                "source_shape_id": element.source_shape_id, "source_xml_digest": element.source_xml_digest,
+                "text_ids": [node.get("id") for node in nodes[0].iter() if node.tag == "{http://www.w3.org/2000/svg}text"]}
+        if dynamic:
+            binding["dynamic_text_elements"] = dynamic
         if frame.schema_version.endswith("/v3"):
             from services.svg_templates.frame_glyphs import validate_frame_glyph_authority
             authority = validate_frame_glyph_authority(frame)
@@ -80,8 +93,32 @@ def validate_template_furniture_binding(root, receipt):
         from models.svg_template_frame import SvgTemplateNativeFixedText
         from services.svg_templates.frame_native_text import _structure as native_structure
         version = binding["schema_version"].rsplit("/v", 1)[1]
+        dynamic = binding.get("dynamic_text_elements", {})
+        dynamic_ids = set()
+        if not isinstance(dynamic, dict) or version == "3" and dynamic:
+            raise ValueError("svg_template_native_layout_binding_mismatch")
+        from models.svg_template_frame import HEADER_TEXT_KEYS, OPTIONAL_HEADER_KEYS
+        allowed_keys = HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}
+        for element_id, metadata in dynamic.items():
+            nodes = [node for node in root.iter() if node.get("id") == element_id]
+            if (not isinstance(metadata, dict) or set(metadata) != {
+                    "key", "source_part", "source_shape_id", "source_xml_digest", "text_ids"}
+                    or metadata["key"] not in allowed_keys or len(nodes) != 1
+                    or not all(isinstance(metadata[key], str) and metadata[key] for key in (
+                        "source_part", "source_shape_id", "source_xml_digest"))
+                    or not any(nodes[0] in list(group.iter()) for group in root if group.get("id") in expected_ids)):
+                raise ValueError("svg_template_native_layout_binding_mismatch")
+            from services.svg_templates.frame_header_typography import dynamic_source_identity, validate_dynamic_element_id
+            validate_dynamic_element_id(element_id, dynamic_source_identity(metadata["key"],
+                metadata["source_part"], metadata["source_shape_id"], metadata["source_xml_digest"]))
+            identities = [node.get("id") for node in nodes[0].iter() if node.tag == "{http://www.w3.org/2000/svg}text"]
+            if (metadata["text_ids"] != identities or len(identities) != len(set(identities))
+                    or dynamic_ids.intersection(identities)):
+                raise ValueError("svg_template_native_layout_binding_mismatch")
+            dynamic_ids.update(identities)
         if (binding.get("compiler_version") != "ooxml-frame/" + version
-                or not isinstance(mapping, dict) or not mapping or set(mapping) != owned_text_ids):
+                or not isinstance(mapping, dict) or not (mapping or dynamic)
+                or set(mapping) & dynamic_ids or set(mapping) | dynamic_ids != owned_text_ids):
             raise ValueError("svg_template_native_layout_binding_mismatch")
         for identity, value in mapping.items():
             record = SvgTemplateNativeFixedText.model_validate(value)
@@ -96,7 +133,7 @@ def validate_template_furniture_binding(root, receipt):
                 raise ValueError("svg_template_glyph_binding_mismatch")
         elif glyph_digest is not None:
             raise ValueError("svg_template_glyph_version_mismatch")
-    elif mapping is not None:
+    elif mapping is not None or "dynamic_text_elements" in binding:
         raise ValueError("svg_template_native_layout_version_mismatch")
     children = list(root)
     body_indices = [i for i, node in enumerate(children) if node.get("id") == "svg-system-template-body"]
