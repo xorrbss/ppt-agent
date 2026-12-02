@@ -1053,6 +1053,14 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             elements[:] = [element.model_copy(update={"header_field": header_fields[ref]})
                            if (ref := element.source_part + "#" + element.source_shape_id) in header_fields
                            else element for element in elements]
+            from services.svg_templates.frame_header_typography import validate_header_typography
+            for element in elements:
+                if element.header_typography is not None:
+                    try:
+                        validate_header_typography(element)
+                    except ValueError as error:
+                        issues.append(FrameIssue(reason_code=str(error), severity="blocked",
+                            source_part=element.source_part, shape_id=element.source_shape_id))
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,

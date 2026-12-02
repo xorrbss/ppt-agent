@@ -111,6 +111,7 @@ class SvgTemplateHeaderField(FrameModel):
     key: Literal["fixed", "title", "page_number", "section_number", "chapter_number", "chapter_title",
                  "breadcrumb", "breadcrumb_number", "requirement_id"]
     text_template: str | None = Field(default=None, max_length=500)
+    run_templates: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=100)
     hide_when_missing: bool = False
     fit_policy: Literal["shrink-wrap/v1"] | None = None
 
@@ -121,6 +122,8 @@ class SvgTemplateHeaderField(FrameModel):
             value.pop("hide_when_missing", None)
         if self.fit_policy is None:
             value.pop("fit_policy", None)
+        if self.run_templates is None:
+            value.pop("run_templates", None)
         return value
 
     @model_validator(mode="after")
@@ -128,6 +131,24 @@ class SvgTemplateHeaderField(FrameModel):
         from string import Formatter
         allowed = HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}
         page_number_specs = {"02d", "03d", "04d", "05d", "06d"}
+        if self.run_templates is not None:
+            if self.key == "fixed" or self.text_template is not None:
+                raise ValueError("svg_template_header_format_invalid")
+            fields = []
+            for pattern in self.run_templates:
+                if len(pattern) > 500 or any(char in pattern for char in "\n\r\t"):
+                    raise ValueError("svg_template_header_format_invalid")
+                try:
+                    parts = list(Formatter().parse(pattern))
+                except ValueError as error:
+                    raise ValueError("svg_template_header_format_invalid") from error
+                for _, field, spec, conversion in parts:
+                    if field is not None:
+                        if field not in allowed or conversion or (spec and not (field == "page_number" and spec in page_number_specs)):
+                            raise ValueError("svg_template_header_format_invalid")
+                        fields.append(field)
+            if not fields:
+                raise ValueError("svg_template_header_format_invalid")
         if self.text_template is not None:
             if self.key == "fixed" or "\n" in self.text_template or not self.text_template.strip():
                 raise ValueError("svg_template_header_format_invalid")
@@ -145,6 +166,21 @@ class SvgTemplateHeaderField(FrameModel):
         return self
 
 
+class SvgTemplateHeaderParagraph(FrameModel):
+    line_spacing: float = Field(gt=0, le=10)
+    line_height: float | None = Field(default=None, gt=0, le=2000)
+    space_before: float = Field(ge=0, le=2000)
+    space_after: float = Field(ge=0, le=2000)
+    offset: float = Field(ge=0, le=2000)
+    alignment: Literal["l", "ctr", "r"]
+    run_count: int = Field(ge=1, le=100)
+
+
+class SvgTemplateHeaderTypography(FrameModel):
+    paragraphs: tuple[SvgTemplateHeaderParagraph, ...] = Field(min_length=1, max_length=32)
+    anchor: Literal["t", "ctr", "b"]
+
+
 class SvgTemplateFrameElement(FrameModel):
     element_id: str
     source_part: str
@@ -160,6 +196,7 @@ class SvgTemplateFrameElement(FrameModel):
     dynamic_key: Literal["title", "page_number", "section_number", "chapter_number", "chapter_title",
                           "breadcrumb", "breadcrumb_number", "requirement_id"] | None = None
     header_field: SvgTemplateHeaderField | None = None
+    header_typography: SvgTemplateHeaderTypography | None = None
     font_asset_ids: tuple[str, ...] = ()
     text_region: FrameRect | None = None
     text_align: Literal["l", "ctr", "r"] = "l"
@@ -176,6 +213,8 @@ class SvgTemplateFrameElement(FrameModel):
             value.pop("raster_preservation", None)
         if self.header_field is None:
             value.pop("header_field", None)
+        if self.header_typography is None:
+            value.pop("header_typography", None)
         return value
 
 
@@ -401,7 +440,7 @@ class SvgTemplateFrame(FrameModel):
         for element in self.elements:
             owned = element.native_fixed_text is not None
             if (self.schema_version.endswith("/v1") and owned) or (
-                self.schema_version.endswith(("/v2", "/v3")) and owned != (element.kind == "text")
+                self.schema_version.endswith(("/v2", "/v3")) and owned != (element.kind == "text" and element.dynamic_key is None)
             ):
                 raise ValueError("svg_template_native_layout_version_mismatch")
         if (self.schema_version.endswith("/v3")) != (self.fixed_glyph_preview is not None):

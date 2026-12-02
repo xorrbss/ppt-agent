@@ -392,6 +392,9 @@ def _element_node(element, frame, values, *, require_dynamic):
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
             return node
+        if element.header_typography is not None:
+            from services.svg_templates.frame_header_typography import compose_reviewed_header
+            return compose_reviewed_header(element, node, frame, values)
         texts = list(node.iter(f"{{{SVG_NS}}}text"))
         if len(texts) != 1:
             raise ValueError("svg_template_dynamic_text_invalid")

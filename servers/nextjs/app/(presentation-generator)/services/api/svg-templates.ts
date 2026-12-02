@@ -38,13 +38,14 @@ export interface SvgTemplateFrameReview {
 export interface SvgTemplateHeaderField {
   key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id";
   text_template?: string | null;
+  run_templates?: string[] | null;
   hide_when_missing?: boolean;
   fit_policy?: "shrink-wrap/v1";
 }
 export interface SvgTemplateFrame {
   issues?: SvgTemplateIssue[];
   frame_id: string; source_page?: number; role?: SvgTemplatePageRole; dynamic_fields?: string[];
-  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
+  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; header_typography?: { paragraphs: Array<{ run_count: number }> }; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
   source_canvas?: import("@/lib/document-canvas").DocumentCanvas;
   preview_url?: string; body_region?: { x: number; y: number; width: number; height: number };
 }

@@ -13,7 +13,8 @@ from zipfile import ZipFile
 from lxml import etree
 from PIL import Image
 
-from models.svg_template_frame import HEADER_TEXT_KEYS, FrameRect, SvgTemplateAsset, SvgTemplateFrameElement
+from models.svg_template_frame import (HEADER_TEXT_KEYS, FrameRect, SvgTemplateAsset, SvgTemplateFrameElement,
+                                       SvgTemplateHeaderParagraph, SvgTemplateHeaderTypography)
 from services.source_content.pptx_extraction_constants import NS, R_NS
 from services.source_content.pptx_geometry import _geometry
 from services.source_content.pptx_package_parts import _relationship_map
@@ -590,6 +591,7 @@ class OoxmlFrameContext:
         # space after plus this one's space before), the line-box height set by the
         # paragraph's own line spacing, and the x offset of marL + indent.
         line_extras = []
+        header_paragraphs = []
         used = set()
         for paragraph in paragraphs:
             ppr = paragraph.find("a:pPr", NS)
@@ -644,19 +646,11 @@ class OoxmlFrameContext:
                 runs.append((text, size, asset, width, ascent, descent, color, spacing))
             if not runs:
                 continue
-            if (dynamic_key in HEADER_TEXT_KEYS or header_text) and len(paragraphs) == 1 and len(runs) > 1:
+            if not header_text and dynamic_key in HEADER_TEXT_KEYS and len(paragraphs) == 1 and len(runs) > 1:
                 # A page's own title or path replaces the source's text as a whole:
                 # it keeps the first run's face, size and colour.
-                if header_text:
-                    # A reviewed slot retains its whole source value for the
-                    # registration preview, until a page supplies its value.
-                    text = "".join(run[0] for run in runs)
-                    _, size, asset, _, _, _, color, spacing = runs[0]
-                    width, ascent, descent = measure_text(asset, text, size)
-                    runs = [(text, size, asset, width + spacing * len(text), ascent, descent, color, spacing)]
-                else:
-                    runs = runs[:1]
-            if dynamic_key and (len(paragraphs) != 1 or len(runs) != 1):
+                runs = runs[:1]
+            if dynamic_key and not header_text and (len(paragraphs) != 1 or len(runs) != 1):
                 raise ValueError("svg_template_dynamic_rich_text_unsupported")
             layout = context.paragraph_layout(paragraph)
             align = layout.get("alignment") or "l"
@@ -678,6 +672,12 @@ class OoxmlFrameContext:
                 return natural * percent / 100 if percent else 0.0
 
             lines.append((runs, align))
+            header_paragraphs.append(SvgTemplateHeaderParagraph(
+                line_spacing=(line_pct or 100.0) / 100 * line_scale,
+                line_height=line_pt * 12700 / self.scale * line_scale if line_pt else None,
+                space_before=gap(layout.get("spaceBeforePt"), layout.get("spaceBeforePct")),
+                space_after=gap(layout.get("spaceAfterPt"), layout.get("spaceAfterPct")),
+                offset=indent_emu / self.scale if indent_emu else 0.0, alignment=align, run_count=len(runs)))
             line_extras.append({
                 "before": gap(layout.get("spaceBeforePt"), layout.get("spaceBeforePct")),
                 "after": gap(layout.get("spaceAfterPt"), layout.get("spaceAfterPct")),
@@ -701,6 +701,8 @@ class OoxmlFrameContext:
         anchor = body_layout["anchor"]
         if anchor not in {"t", "ctr", "b"}:
             raise ValueError("svg_template_text_anchor_unsupported")
+        if header_text:
+            self.header_typography = SvgTemplateHeaderTypography(paragraphs=tuple(header_paragraphs), anchor=anchor)
         y = bounds.y + top + ({"t": 0, "ctr": .5, "b": 1}[anchor] * (available_height - total_height))
         group = svg_node("g")
         for index, ((runs, align), height) in enumerate(zip(lines, line_heights, strict=True)):
@@ -754,10 +756,15 @@ class OoxmlFrameContext:
     def emit(self, shape, part, *, element_id, dynamic_key=None, bounds=None, text_only=False, header_text=False):
         """One fixed shape as an SVG element; ``text_only`` draws only the text of
         a shape whose paint is preserved separately (as an image)."""
+        self.header_typography = None
         if bounds is None:
             bounds = shape_bounds(shape, self.typography, part, self.scale)
         if dynamic_key is None and slide_number_field(shape):
             dynamic_key = "page_number"
+        if self.native_fixed_text_layout and dynamic_key is not None:
+            from services.svg_templates.frame_header_typography import dynamic_element_id, dynamic_source_identity
+            element_id = dynamic_element_id(dynamic_source_identity(
+                dynamic_key, part, shape_id(shape), xml_digest(shape)))
         kind = etree.QName(shape).localname
         for name in ("effectLst", "effectDag", "scene3d", "sp3d", "custGeom"):
             if shape.find(".//a:" + name, NS) is not None:
@@ -873,12 +880,15 @@ class OoxmlFrameContext:
             source_shape_id=shape_id(shape), source_xml_digest=xml_digest(shape), kind=output_kind,
             bounds=bounds, svg=etree.tostring(node, encoding="unicode"), dynamic_key=dynamic_key,
             font_asset_ids=used, text_region=text_region, text_align=text_align,
+            header_typography=self.header_typography,
             anchor_x="right" if bounds.x > self.canvas.width_px * .65 else "left",
             anchor_y="bottom" if bounds.y >= self.canvas.height_px * .7 else "top",
             size_policy="span-between-anchors" if output_kind in {"rect", "line"} and bounds.width >= self.canvas.width_px * .65
                 else "aspect-locked" if output_kind == "image" else "physical-fixed")
-        if self.native_fixed_text_layout and output_kind == "text":
+        if self.native_fixed_text_layout and output_kind == "text" and dynamic_key is None:
             from services.svg_templates.frame_native_text import extract_native_fixed_text
-            native = extract_native_fixed_text(shape, element, self.canvas, self.font_manifest, self.source_digest)
+            source_context = self.typography.shape_context(shape, part_name=getattr(self, "source_slide_part", part))
+            native = extract_native_fixed_text(shape, element, self.canvas, self.font_manifest, self.source_digest,
+                source_paragraph_layout=source_context.paragraph_layout(shape.find("p:txBody/a:p", NS)))
             element = element.model_copy(update={"native_fixed_text": native})
         return element

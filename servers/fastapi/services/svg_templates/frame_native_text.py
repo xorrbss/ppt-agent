@@ -22,12 +22,17 @@ _ALLOWED = {
     (A, "prstGeom"): {"prst"}, (A, "avLst"): set(), (A, "noFill"): set(),
     (A, "bodyPr"): {"wrap", "anchor", "lIns", "rIns", "tIns", "bIns"},
     (A, "noAutofit"): set(), (A, "lstStyle"): set(), (A, "p"): set(),
-    (A, "pPr"): {"algn"}, (A, "lnSpc"): set(), (A, "spcPct"): {"val"},
+    (A, "pPr"): {"algn", "defTabSz"}, (A, "lnSpc"): set(), (A, "spcPct"): {"val"},
     (A, "spcBef"): set(), (A, "spcAft"): set(), (A, "spcPts"): {"val"},
-    (A, "r"): set(), (A, "rPr"): {"sz", "b", "i"}, (A, "solidFill"): set(),
+    (A, "r"): set(), (A, "rPr"): {"sz", "b", "i", "lang", "strike", "spc"}, (A, "solidFill"): set(),
     (A, "srgbClr"): {"val"}, (A, "latin"): {"typeface"},
-    (A, "ea"): {"typeface"}, (A, "cs"): {"typeface"}, (A, "t"): set(),
+    (A, "ea"): {"typeface"}, (A, "cs"): {"typeface"},
+    (A, "t"): {"{http://www.w3.org/XML/1998/namespace}space"},
+    (A, "ln"): {"w"}, (A, "tabLst"): set(), (A, "tab"): {"pos", "algn"},
+    (A, "endParaRPr"): {"sz", "b", "i", "lang", "strike", "spc"},
 }
+_REQUIRED = {"bodyPr": {"anchor", "lIns", "rIns", "tIns", "bIns"}, "pPr": set(),
+             "rPr": {"sz"}, "endParaRPr": {"sz"}, "t": set(), "ln": set()}
 
 
 def _require(value):
@@ -47,7 +52,7 @@ def _xml(value):
         _require(isinstance(child.tag, str))
         name = etree.QName(child)
         allowed = _ALLOWED.get((name.namespace, name.localname))
-        _require(allowed is not None and set(child.attrib) == allowed)
+        _require(allowed is not None and _REQUIRED.get(name.localname, allowed) <= set(child.attrib) <= allowed)
         _require(name.localname == "t" or not (child.text or "").strip())
         _require(not (child.tail or "").strip())
         _require(not any(ord(char) < 32 and char not in "\t\r\n" for char in (child.text or "")))
@@ -58,6 +63,23 @@ def _children(node, names):
     _require([etree.QName(child).localname for child in node] == names)
 
 
+def _run_asset(properties, manifest):
+    _require(properties.get("b", "0") in {"0", "1"} and properties.get("i", "0") == "0")
+    _require(properties.get("strike", "noStrike") == "noStrike")
+    _require(100 <= int(properties.get("sz", "0")) <= 40000)
+    _require(-2000 <= int(properties.get("spc", "0")) <= 2000)
+    _require(re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", properties.get("lang", "en-US")) is not None)
+    names = [etree.QName(child).localname for child in properties]
+    _require(names in (["solidFill", "latin", "ea"], ["solidFill", "latin", "ea", "cs"]))
+    _children(properties[0], ["srgbClr"])
+    color = properties[0][0]
+    _require(len(color) == 0 and re.fullmatch(r"[0-9A-Fa-f]{6}", color.get("val", "")) is not None)
+    family = properties[1].get("typeface")
+    _require(family and all(len(face) == 0 and face.get("typeface") == family for face in properties[1:]))
+    weight = named_family_weight(family, 700 if properties.get("b") == "1" else 400, manifest.assets)
+    return font_asset_for(manifest, family, weight)
+
+
 def validated_parts(record, canvas, font_manifest):
     """Validate the complete closed subset again at every trust boundary."""
     record = SvgTemplateNativeFixedText.model_validate(record)
@@ -65,8 +87,13 @@ def validated_parts(record, canvas, font_manifest):
     _require(record.source_canvas_digest == artifact_digest(canvas))
     sp, body = _xml(record.sp_pr_xml), _xml(record.tx_body_xml)
     _require(sp.tag == f"{{{P}}}spPr" and body.tag == f"{{{P}}}txBody")
-    _children(sp, ["xfrm", "prstGeom", "noFill"])
-    transform, geometry, _paint = sp
+    _require([etree.QName(child).localname for child in sp] in (
+        ["xfrm", "prstGeom", "noFill"], ["xfrm", "prstGeom", "noFill", "ln"]))
+    transform, geometry, _paint = sp[:3]
+    if len(sp) == 4:
+        _require(sp[3].get("w", "0") == "0")
+        _children(sp[3], ["noFill"])
+        _require(len(sp[3][0]) == 0)
     _children(transform, ["off", "ext"])
     _children(geometry, ["avLst"])
     _require(geometry.get("prst") == "rect" and len(geometry[0]) == 0)
@@ -76,57 +103,88 @@ def validated_parts(record, canvas, font_manifest):
              and x + cx <= canvas.physical_size.width_emu and y + cy <= canvas.physical_size.height_emu)
     _children(body, ["bodyPr", "lstStyle", "p"])
     props, listing, paragraph = body
-    _require(props.get("wrap") == "none" and props.get("anchor") in {"t", "ctr", "b"})
+    # Missing wrap is DrawingML's square default. Extraction separately proves
+    # that this one paragraph fits without a wrap; the original XML is retained.
+    _require(props.get("wrap", "square") in {"none", "square"} and props.get("anchor") in {"t", "ctr", "b"})
     _require(all(0 <= int(props.get(key)) for key in ("lIns", "rIns", "tIns", "bIns")))
     _require(int(props.get("lIns")) + int(props.get("rIns")) < cx
              and int(props.get("tIns")) + int(props.get("bIns")) < cy)
     _children(props, ["noAutofit"])
     _require(len(props[0]) == 0 and len(listing) == 0)
-    _children(paragraph, ["pPr", "r"])
-    paragraph_props, run = paragraph
-    _require(paragraph_props.get("algn") in {"l", "ctr", "r"})
-    _children(paragraph_props, ["lnSpc", "spcBef", "spcAft"])
-    for spacing, unit in zip(paragraph_props, ("spcPct", "spcPts", "spcPts"), strict=True):
-        _children(spacing, [unit])
-        _require(len(spacing[0]) == 0 and 0 <= int(spacing[0].get("val")) <= 1000000)
-    _children(run, ["rPr", "t"])
-    run_props, text_node = run
-    _require(len(text_node) == 0 and run_props.get("b") in {"0", "1"} and run_props.get("i") == "0")
-    _require(100 <= int(run_props.get("sz")) <= 40000)
-    _children(run_props, ["solidFill", "latin", "ea", "cs"])
-    _children(run_props[0], ["srgbClr"])
-    color = run_props[0][0]
-    _require(len(color) == 0 and re.fullmatch(r"[0-9A-Fa-f]{6}", color.get("val")) is not None)
-    family = run_props[1].get("typeface")
-    _require(family and all(len(face) == 0 and face.get("typeface") == family for face in run_props[1:]))
-    weight = named_family_weight(family, 700 if run_props.get("b") == "1" else 400, font_manifest.assets)
-    asset = font_asset_for(font_manifest, family, weight)
-    _require(record.font_asset_ids == (asset.asset_id,) and record.font_digests == (asset.digest,))
-    text = text_node.text or ""
-    _require(text.strip() == text and text and len(text) <= 2000 and not any(char in text for char in "\r\n\t"))
+    paragraph_props = paragraph.find("a:pPr", NS)
+    _require(paragraph_props is not None and paragraph[0] is paragraph_props)
+    _require(paragraph_props.get("algn", "l") in {"l", "ctr", "r"})
+    if paragraph_props.get("defTabSz") is not None:
+        _require(0 <= int(paragraph_props.get("defTabSz")) <= 91440000)
+    names = [etree.QName(child).localname for child in paragraph_props]
+    _require(len(names) == len(set(names)) and names == [name for name in ("lnSpc", "spcBef", "spcAft", "tabLst") if name in names])
+    for spacing in paragraph_props:
+        name = etree.QName(spacing).localname
+        if name == "tabLst":
+            for tab in spacing:
+                _require(tab.tag == f"{{{A}}}tab" and len(tab) == 0
+                         and tab.get("algn") in {"l", "ctr", "r", "dec"}
+                         and 0 <= int(tab.get("pos", "-1")) <= 91440000)
+        else:
+            _children(spacing, ["spcPct" if name == "lnSpc" else "spcPts"])
+            _require(len(spacing[0]) == 0 and 0 <= int(spacing[0].get("val", "-1")) <= 1000000)
+    runs = paragraph.findall("a:r", NS)
+    _require(1 <= len(runs) <= 100)
+    expected = ["pPr"] + ["r"] * len(runs)
+    end = paragraph.find("a:endParaRPr", NS)
+    _children(paragraph, expected + (["endParaRPr"] if end is not None else []))
+    used, values = {}, []
+    for run in runs:
+        _children(run, ["rPr", "t"])
+        run_props, text_node = run
+        asset = _run_asset(run_props, font_manifest)
+        used[asset.asset_id] = asset.digest
+        _require(len(text_node) == 0 and text_node.get("{http://www.w3.org/XML/1998/namespace}space", "default") in {"default", "preserve"})
+        values.append(text_node.text or "")
+    if end is not None:
+        _require(_run_asset(end, font_manifest).asset_id in used)
+    _require(record.font_asset_ids == tuple(sorted(used)) and record.font_digests == tuple(used[key] for key in sorted(used)))
+    text = "".join(values)
+    _require(text.strip() and len(text) <= 2000 and not any(char in text for char in "\r\n\t"))
     _require(record.text_digest == bytes_digest(text.encode()))
     # Every childless structural node must remain empty; reject hidden nested payloads.
-    for node in (transform[0], transform[1], sp[2], text_node, *run_props[1:]):
+    for node in (transform[0], transform[1], sp[2]):
         _require(len(node) == 0)
     return record, sp, body, (x, y, x + cx, y + cy)
 
 
-def extract_native_fixed_text(shape, element, canvas, manifest, source_digest):
+def _validate_paragraph_defaults(body, layout):
+    """Omitted properties must mean the same thing in source and export decks."""
+    _require(isinstance(layout, dict))
+    props = body.find("a:p/a:pPr", NS)
+    _require(props is not None)
+    _require(not layout.get("marginLeftEmu") and not layout.get("indentEmu"))
+    if props.get("algn") is None:
+        _require((layout.get("alignment") or "l") == "l")
+    if props.find("a:lnSpc", NS) is None:
+        _require(layout.get("lineSpacingPt") is None and layout.get("lineSpacingPct") in {None, 100})
+    for name, prefix in (("spcBef", "spaceBefore"), ("spcAft", "spaceAfter")):
+        if props.find("a:" + name, NS) is None:
+            _require(layout.get(prefix + "Pt") in {None, 0} and layout.get(prefix + "Pct") in {None, 0})
+
+
+def extract_native_fixed_text(shape, element, canvas, manifest, source_digest, *, source_paragraph_layout):
     _require(element.kind == "text" and element.dynamic_key is None)
     _require(shape.getparent() is not None and etree.QName(shape.getparent()).localname == "spTree")
     _require(shape.find("p:style", NS) is None and shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is None)
     sp, body = shape.find("p:spPr", NS), shape.find("p:txBody", NS)
     _require(sp is not None and body is not None)
+    _validate_paragraph_defaults(body, source_paragraph_layout)
     svg = secure_xml(element.svg.encode(), part_name="fixed-text.svg")
     texts = list(svg.iter(f"{{{S}}}text"))
-    _require(len(texts) == 1 and len(texts[0]) == 0)
+    _require(len(texts) == 1 and all(child.tag == f"{{{S}}}tspan" and len(child) == 0 for child in texts[0]))
     _require(not any(node.get("transform") for node in svg.iter()))
     text = texts[0]
     assets = {asset.asset_id: asset for asset in manifest.assets}
     record = SvgTemplateNativeFixedText(
         source_digest=source_digest, source_xml_digest=element.source_xml_digest,
         source_canvas_digest=artifact_digest(canvas), svg_text_id=text.get("id"),
-        svg_text_digest=artifact_digest(_structure(text)), text_digest=bytes_digest((text.text or "").encode()),
+        svg_text_digest=artifact_digest(_structure(text)), text_digest=bytes_digest("".join(text.itertext()).encode()),
         font_asset_ids=element.font_asset_ids,
         font_digests=tuple(assets[key].digest for key in element.font_asset_ids),
         sp_pr_xml=etree.tostring(sp, encoding="unicode", with_tail=False),
@@ -139,6 +197,12 @@ def extract_native_fixed_text(shape, element, canvas, manifest, source_digest):
 def native_frame_mapping(frame):
     result = {}
     for element in frame.elements:
+        if element.dynamic_key is not None:
+            _require(element.kind == "text" and element.native_fixed_text is None)
+            from services.svg_templates.frame_header_typography import dynamic_source_identity, validate_dynamic_element_id
+            validate_dynamic_element_id(element.element_id, dynamic_source_identity(element.dynamic_key,
+                element.source_part, element.source_shape_id, element.source_xml_digest))
+            continue
         if element.kind != "text":
             _require(element.native_fixed_text is None)
             continue
@@ -175,12 +239,12 @@ class NativeFixedTextExport:
             if binding.get("schema_version") in {"svg-template-furniture/v2", "svg-template-furniture/v3"}:
                 from services.svg_master_furniture import attested_svg_furniture
                 attested_svg_furniture(source, receipt, width=canvas.width_px, height=canvas.height_px)
-                _require(binding.get("font_manifest_digest") == manifest.digest and bool(mapping))
+                _require(binding.get("font_manifest_digest") == manifest.digest
+                         and bool(mapping or binding.get("dynamic_text_elements")))
                 validate_mapping(source, mapping, canvas, manifest)
             else:
                 _require(not mapping)
             self.pages.append(mapping)
-        _require(any(self.pages))
 
     def convert(self, element, context):
         page = context.slide_num - 1
@@ -208,6 +272,9 @@ class NativeFixedTextExport:
     def verify(self, target):
         _require(self.used == {(index, key) for index, page in enumerate(self.pages) for key in page})
         with ZipFile(target) as archive:
+            from services.source_content.pptx_package_parts import _relationship_map
+            from services.source_content.pptx_typography import PptxTypographyResolver
+            typography = PptxTypographyResolver(archive, relationship_map=_relationship_map)
             for (page, identity), shape_id in self.emitted.items():
                 root = secure_xml(archive.read(f"ppt/slides/slide{page + 1}.xml"), part_name="fixed-text-readback.xml")
                 matches = [shape for shape in root.iter(f"{{{P}}}sp")
@@ -227,6 +294,8 @@ class NativeFixedTextExport:
                              {key: int(value) for key, value in child_ext.items()}
                              and all(int(value) > 0 for value in ext.values()))
                 _record, sp, body, _bounds = validated_parts(self.pages[page][identity], self.canvas, self.manifest)
+                context = typography.shape_context(matches[0], part_name=f"ppt/slides/slide{page + 1}.xml")
+                _validate_paragraph_defaults(body, context.paragraph_layout(matches[0].find("p:txBody/a:p", NS)))
                 from services.svg_pptx_font_embedding import project_office_font_identity
                 project_office_font_identity(body, self.office_font_bindings)
                 _require(_structure(matches[0].find("p:spPr", NS)) == _structure(sp)
