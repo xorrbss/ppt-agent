@@ -9,6 +9,7 @@ import { ApiError, apiErrorFromPayload, ApiResponseHandler } from "./api-error-h
 import { getApiUrl, resolveBackendAssetUrl } from "@/utils/api";
 import { fetchWithNetworkRetry } from "@/utils/fetchWithNetworkRetry";
 import { getWorkspaceTimeline } from "./workspace-commands";
+import { decideSlideLifecycleApproval, mutateStoredTemplateSlides, waitForSlideLifecycleOperation } from "./slide-lifecycle";
 import {
   canonicalUploadAdmissionKey,
   cleanupCanonicalDocumentAdmission,
@@ -32,6 +33,7 @@ import type {
 } from "./presentation-generation-types";
 
 export type { GenerationPreferences, PresentationThemePayload } from "./presentation-generation-options";
+export type { SlideLifecycleBody, SlideLifecycleResult } from "./slide-lifecycle";
 
 export type {
   BlankPresentationResponse,
@@ -91,6 +93,10 @@ function waitForDecomposePoll(delayMs: number, signal?: AbortSignal) {
 const generationPreferencesPayload = (body: GenerationPreferences) => ({ language: body.language ?? null, ...(body.tone ? { tone: body.tone } : {}), ...(body.verbosity ? { verbosity: body.verbosity } : {}), ...(body.instructions !== undefined ? { instructions: body.instructions } : {}), ...(body.include_table_of_contents !== undefined ? { include_table_of_contents: body.include_table_of_contents } : {}), ...(body.include_title_slide !== undefined ? { include_title_slide: body.include_title_slide } : {}), ...(body.web_search !== undefined ? { web_search: body.web_search } : {}), ...(body.codex_generation_preset ? { codex_generation_preset: body.codex_generation_preset } : {}) });
 
 export class PresentationGenerationApi {
+  static mutateStoredTemplateSlides = mutateStoredTemplateSlides;
+  static waitForSlideLifecycleOperation = waitForSlideLifecycleOperation;
+  static decideSlideLifecycleApproval = decideSlideLifecycleApproval;
+
   static async uploadDoc(
     documents: File[],
     admissionScope: string,

@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, exists, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -28,6 +28,7 @@ from constants.documents import (
     UPLOAD_ACCEPTED_MIME_TYPES,
 )
 from utils.env_settings.workspace_maintenance import get_workspace_asset_settings
+from models.sql.image_asset import ImageAsset
 from models.sql.workspace import (
     WorkspaceAsset,
     WorkspaceConversation,
@@ -1029,6 +1030,12 @@ async def expire_orphan_workspace_assets(
     from services.svg_templates.retention import asset_unretained, retention_schema_available
     template_retention = await retention_schema_available(session)
     now = now or get_current_utc_datetime()
+    canonical_image_unretained = ~exists(
+        select(ImageAsset.id).where(
+            ImageAsset.canonical_asset_id == WorkspaceAsset.id,
+            ImageAsset.owner_id.is_not_distinct_from(WorkspaceAsset.owner_id),
+        )
+    )
     older_than = older_than or now
     eligible_expiry = or_(
         WorkspaceAsset.expires_at <= now,
@@ -1044,6 +1051,7 @@ async def expire_orphan_workspace_assets(
                 .where(
                     WorkspaceAsset.conversation_id.is_(None),
                     asset_unretained(WorkspaceAsset.id, schema_available=template_retention),
+                canonical_image_unretained,
                     WorkspaceAsset.state.notin_({"expired", "deleted"}),
                     eligible_expiry,
                 )
@@ -1060,6 +1068,7 @@ async def expire_orphan_workspace_assets(
                 .where(
                     WorkspaceAsset.id == asset.id,
                     asset_unretained(WorkspaceAsset.id, schema_available=template_retention),
+                    canonical_image_unretained,
                     WorkspaceAsset.conversation_id.is_(None),
                     WorkspaceAsset.state.notin_({"expired", "deleted"}),
                     WorkspaceAsset.version == asset.version,

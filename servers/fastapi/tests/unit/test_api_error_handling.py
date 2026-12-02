@@ -47,7 +47,11 @@ def _test_app() -> FastAPI:
 
     @app.get("/unexpected")
     async def unexpected():
-        raise RuntimeError("provider secret response")
+        def fail(depth):
+            if depth:
+                return fail(depth - 1)
+            raise RuntimeError("provider secret response")
+        fail(12)
 
     @app.get("/uploaded-reference-failure")
     async def uploaded_reference_failure():
@@ -121,7 +125,7 @@ def test_model_validator_error_is_a_serializable_clear_422():
     assert "stale" not in str(body["detail"][0].get("input", ""))
 
 
-def test_unhandled_error_does_not_expose_internal_exception_text():
+def test_unhandled_error_does_not_expose_internal_exception_text(caplog, monkeypatch):
     client = TestClient(_test_app(), raise_server_exceptions=False)
 
     response = client.get("/unexpected")
@@ -131,6 +135,29 @@ def test_unhandled_error_does_not_expose_internal_exception_text():
     assert response.json()["error"]["code"] == "internal_server_error"
     assert "provider secret response" not in response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
+    records = [record for record in caplog.records if record.name == "api.error_handling"]
+    assert len(records) == 1
+    record = records[0]
+    assert record.args[0] == response.json()["request_id"]
+    assert record.args[1] == "RuntimeError"
+    assert len(record.args[2]) == 8
+    assert all(site["file"] == "test_api_error_handling.py" for site in record.args[2])
+    assert all(site["function"] == "fail" and isinstance(site["line"], int)
+               for site in record.args[2])
+    assert not record.exc_info and record.stack_info is None
+    assert "provider secret response" not in record.getMessage()
+    assert str(__file__) not in record.getMessage()
+
+    def unavailable_logging(*args, **kwargs):
+        raise OSError("diagnostic disk unavailable")
+
+    monkeypatch.setattr("api.error_handling._LOGGER.error", unavailable_logging)
+    unavailable_response = client.get("/unexpected")
+    expected = response.json()
+    expected["request_id"] = unavailable_response.headers["X-Request-ID"]
+    expected["error"]["request_id"] = expected["request_id"]
+    assert unavailable_response.status_code == response.status_code
+    assert unavailable_response.json() == expected
 
 
 def test_owner_context_refusal_is_a_403_and_not_an_internal_error():

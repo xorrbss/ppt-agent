@@ -35,7 +35,12 @@ from services.agent_runtime import (
     RunViewport,
 )
 from services.chat import PresentationChatService
-from services.chat.service import ChatTurnResult
+from services.chat.service import ChatTurnResult, sanitize_svg_tool_failure_diagnostic
+from services.chat_operation_timing import (
+    attach_chat_timing,
+    chat_operation_timing_scope,
+    observe_chat_timing,
+)
 from services.compatibility_migration.runtime import (
     FrozenCompatibilityError,
     require_svg_mutation_evidence,
@@ -124,6 +129,8 @@ def chat_turn_result_payload(turn: ChatTurnResult | AgentRunResult, replacements
                 "tool": summary.name,
                 "status": summary.status,
                 "summary": summary.summary,
+                **({"diagnostic": diagnostic} if summary.status == "failed" and (
+                    diagnostic := sanitize_svg_tool_failure_diagnostic(summary.name, summary.diagnostic)) else {}),
             }
             for summary in turn.tool_summaries
         ]
@@ -383,6 +390,10 @@ class PresentationChatOperationHandler:
         self._service_factory = service_factory
 
     async def execute(self, context: WorkspaceOperationExecutionContext) -> WorkspaceOperationResult:
+        with chat_operation_timing_scope():
+            return await self._execute(context)
+
+    async def _execute(self, context: WorkspaceOperationExecutionContext) -> WorkspaceOperationResult:
         claim = context.claim
         command = claim.request_payload.get("command")
         if not isinstance(command, str) or not command.strip():
@@ -440,7 +451,7 @@ class PresentationChatOperationHandler:
                 # Autoflush would defeat the buffer: any read the tools issue
                 # after their first mutation would flush it to the connection
                 # and take the writer lock for the rest of the provider call.
-                with session.sync_session.no_autoflush:
+                with session.sync_session.no_autoflush, observe_chat_timing("runtimeWallMillis"):
                     turn = await runtime.run(run_context, event_sink)
                 await context.raise_if_cancelled()
                 # Announce the stage while the turn is still buffered.  Artifact
@@ -450,28 +461,32 @@ class PresentationChatOperationHandler:
                 # local work, so that lock is held for milliseconds rather than
                 # across the provider call.
                 await context.progress(stage="publishing_revision", percent=90)
-                from services.svg_chat_body_edit import finalize_svg_body_edits
-                await finalize_svg_body_edits(session, operation_id=claim.operation_id,
-                    attempt_token=claim.attempt_token, expected_revision=claim.expected_revision)
-                # Sample the finalized edit before promotion adds artifact rows.
-                deck_changed = _turn_changed_the_deck(session)
-                promoted = await promote_workspace_chat_image_artifacts(
-                    session,
-                    staging,
-                )
-                _rewrite_pending_artifact_paths(session, promoted.replacements)
+                with observe_chat_timing("publicationPreparationWallMillis"):
+                    from services.svg_chat_body_edit import finalize_svg_body_edits
+                    await finalize_svg_body_edits(session, operation_id=claim.operation_id,
+                        attempt_token=claim.attempt_token, expected_revision=claim.expected_revision)
+                    # Sample the finalized edit before promotion adds artifact rows.
+                    deck_changed = _turn_changed_the_deck(session)
+                    promoted = await promote_workspace_chat_image_artifacts(
+                        session,
+                        staging,
+                    )
+                    _rewrite_pending_artifact_paths(session, promoted.replacements)
 
-                # `advance_revision` below splits "record this attempt's result"
-                # from "advance the publication token" inside the one fence, so
-                # a turn that only answered reports it without invalidating
-                # every other client's expected_revision.
-                result_payload = chat_turn_result_payload(turn, promoted.replacements)
-                assistant_message = await _append_canonical_assistant_message(
-                    session,
-                    context=run_context,
-                    result=turn,
-                )
-                result_payload["assistant_message_id"] = str(assistant_message.id)
+                    # `advance_revision` below splits "record this attempt's result"
+                    # from "advance the publication token" inside the one fence, so
+                    # a turn that only answered reports it without invalidating
+                    # every other client's expected_revision.
+                    result_payload = chat_turn_result_payload(turn, promoted.replacements)
+                    assistant_message = await _append_canonical_assistant_message(
+                        session,
+                        context=run_context,
+                        result=turn,
+                    )
+                    result_payload["assistant_message_id"] = str(assistant_message.id)
+                # CAS serializes this snapshot into the result and terminal event.
+                # It deliberately excludes CAS/commit; diagnostics add no writes.
+                attach_chat_timing(result_payload)
                 revision = await publish_presentation_revision(
                     session,
                     presentation_id=claim.presentation_id,
@@ -479,6 +494,7 @@ class PresentationChatOperationHandler:
                     operation_id=claim.operation_id,
                     attempt_token=claim.attempt_token,
                     result=result_payload,
+                    operation_kind="presentation.edit",
                     advance_revision=deck_changed,
                 )
                 await stage_workspace_chat_artifacts_for_publication(

@@ -33,6 +33,7 @@ export const KNOWN_OPERATION_TYPES = [
   "presentation.generate",
   "presentation.edit",
   "presentation.delete",
+  "presentation.slides.reorder",
   "slide.edit",
   "slide.regenerate",
   "slide.regenerate.batch",

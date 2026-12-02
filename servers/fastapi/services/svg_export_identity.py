@@ -80,6 +80,7 @@ class SvgExportRequest:
     font_embedding: bool = False
     font_manifest: Any = None
     system_furniture: Any = None
+    pdf_fixed_glyph_previews: Any = None
     advisory: Any = None
     quality_policy: str | None = None
 
@@ -120,6 +121,9 @@ def build_svg_export_identity(claim, *, tenant_id, request: SvgExportRequest,
     quality_inputs = svg_quality_inputs(slides=request.slides, advisory=request.advisory,
                                         quality_policy=request.quality_policy)
     quality_inputs = {**quality_inputs, "wholePageVerifierDigest": whole_page_verifier_digest()}
+    if request.export_format == "pdf":
+        from workers.public_svg_pdf_export import PDF_FONT_READBACK_SCHEMA
+        quality_inputs["pdfFontReadbackSchema"] = PDF_FONT_READBACK_SCHEMA
     if request.font_manifest is not None:
         from models.svg_template_frame import SvgTemplateFontManifest
         from services.svg_templates.frame_fonts import resolve_font_manifest
@@ -130,6 +134,12 @@ def build_svg_export_identity(claim, *, tenant_id, request: SvgExportRequest,
         quality_inputs["svgTemplateVerifierDigest"] = template_export_verifier_digest()
     if request.system_furniture is not None:
         quality_inputs["templateSystemFurniture"] = request.system_furniture
+    if request.pdf_fixed_glyph_previews is not None:
+        if request.export_format != "pdf":
+            raise ValueError("svg_pdf_glyph_previews_context_missing")
+        from services.svg_pdf_glyph_export import validate_pdf_glyph_previews
+        quality_inputs["pdfFixedGlyphPreviews"] = validate_pdf_glyph_previews(
+            request.pdf_fixed_glyph_previews, slide_count=len(request.svgs))
     header_bindings = [
         ((slide.content or {}).get("svgReceipt") or {}).get("system_furniture") for slide in request.slides]
     if any(isinstance(value, dict) and

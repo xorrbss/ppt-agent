@@ -92,7 +92,7 @@ async def load_adaptation_material(session, envelope):
 
 
 async def template_frame_preview(session, version, material) -> bytes | None:
-    """The retained review render of the template's own cover frame (else its first frame).
+    """The retained review render of the selected representative, cover, or first frame.
 
     A template whose source deck could not be rendered for the design reference
     (for example a deck with embedded content) has no reference picture, but every
@@ -104,7 +104,9 @@ async def template_frame_preview(session, version, material) -> bytes | None:
     entries = {entry.get("frame_id"): entry for entry in (version.review_evidence or {}).get("frames", [])
                if isinstance(entry, dict)}
     frames = material["package"].get("frames", [])
-    ordered = sorted(frames, key=lambda frame: frame.get("role") != "cover")
+    representative = (version.review_evidence or {}).get("representative_frame_id")
+    ordered = sorted(frames, key=lambda frame: (
+        frame.get("frame_id") != representative, frame.get("role") != "cover"))
     service = configured_public_artifact_service()
     for frame in ordered:
         ref = (entries.get(frame.get("frame_id")) or {}).get("frame_image_ref")

@@ -183,7 +183,8 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
     if expected_fixed_family is not None:
         for face in original.iter():
             if face.tag in {f"{{{A}}}{script}" for script in ("latin", "ea", "cs")}:
-                face.set("typeface", expected_fixed_family)
+                face.set("typeface", (expected_fixed_family.get(face.get("typeface"), face.get("typeface"))
+                                      if isinstance(expected_fixed_family, dict) else expected_fixed_family))
     with ZipFile(target) as archive:
         native = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
     verifier = NativeFixedTextExport([source], [receipt], frame.source_canvas, frame.font_manifest)
@@ -204,6 +205,7 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
         first_native = first_native if first_native is not None else matches[0]
     if expected_fixed_family is not None:
         face = first_native.find("p:txBody/a:p/a:r/a:rPr/a:ea", NS)
+        previous_face = face.get("typeface")
         face.set("typeface", "Unverified Office Face")
         wrong_face = output / "font-tampered.pptx"
         with ZipFile(target) as original_archive, ZipFile(wrong_face, "w") as changed_archive:
@@ -211,7 +213,7 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
                 changed_archive.writestr(member, etree.tostring(native) if member.filename == "ppt/slides/slide1.xml" else original_archive.read(member))
         with pytest.raises(ValueError, match="native_fixed_text"):
             verifier.verify(wrong_face)
-        face.set("typeface", expected_fixed_family)
+        face.set("typeface", previous_face)
     group = next(first_native.iterancestors(f"{{{P}}}grpSp"))
     offset = group.find("p:grpSpPr/a:xfrm/a:off", NS)
     offset.set("x", str(int(offset.get("x")) + 1))
@@ -435,6 +437,146 @@ def _declared_font_export_contract(tmp_path):
     assert hashlib.sha256(chart_patch.read_bytes()).hexdigest() == manifest['patches'][chart_patch.name]
 
 
+
+def _named_weight_export_contract(tmp_path):
+    """Verified intrinsic weights survive admission, dynamic and native export."""
+    from fontTools.ttLib import TTFont
+    from services.document_canvas import document_canvas_for_orientation
+    from services.svg_templates.frame_fonts import build_font_manifest, font_asset_from_bytes, verify_font_asset
+    from services.svg_templates.font_admission import validate_template_export_fonts
+    from services.svg_pptx_font_embedding import project_office_svg_text, embed_trusted_fonts
+
+    family = "Metadata Weighted Family"
+    aliases = {400: "Metadata Base", 500: "Metadata Medium", 700: "Metadata Bold", 800: "Metadata Heavy"}
+    base = next(asset for asset in bundled_font_assets() if asset.weight == 400)
+    assets = []
+    for weight, legacy in aliases.items():
+        with TTFont(BytesIO(verify_font_asset(base))) as font:
+            font["OS/2"].usWeightClass = weight
+            for record in font["name"].names:
+                value = legacy if record.nameID == 1 else family if record.nameID == 16 else None
+                if record.nameID in {2, 17}:
+                    value = legacy.removeprefix("Metadata ")
+                if value is not None:
+                    record.string = value.encode(record.getEncoding())
+            content = BytesIO()
+            font.save(content)
+        assets.append(font_asset_from_bytes(content.getvalue()))
+    manifest = build_font_manifest(tuple(assets))
+    assert validate_template_export_fonts(manifest) == manifest
+    canvas = document_canvas_for_orientation("landscape")
+    source = tmp_path / "named-weights.svg"
+    source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" height="{canvas.height_px}" viewBox="0 0 {canvas.width_px} {canvas.height_px}">'
+        + ''.join(f'<text x="80" y="{100 + i * 70}" font-family="{family}" font-weight="{weight}" '
+                  f'font-size="24"><tspan>Face {weight}</tspan></text>' for i, weight in enumerate(aliases))
+        + f'<text x="80" y="400" style="font-family:{family};font-weight:bold;font-size:24px">Explicit bold</text></svg>',
+        encoding="utf-8")
+    canonical = source.read_bytes()
+    target = tmp_path / "named-weights.pptx"
+    convert_pptx([source], target, [""], canvas, font_manifest=manifest)
+    digests = embed_trusted_fonts(target, font_manifest=manifest,
+        font_usage={family: set(aliases)}, subset=False)
+    assert source.read_bytes() == canonical
+    assert set(digests) == {asset.digest for asset in assets}
+    with ZipFile(target) as archive:
+        slide = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        runs = slide.findall(".//a:r", NS)
+        assert [run.find("a:rPr/a:latin", NS).get("typeface") for run in runs] == [
+            aliases[400], aliases[500], aliases[700], aliases[800], aliases[700]]
+        assert [run.find("a:rPr", NS).get("b") == "1" for run in runs] == [False, False, True, False, True]
+        assert {archive.read(name) for name in archive.namelist() if name.startswith("ppt/fonts/")} == {
+            verify_font_asset(asset) for asset in assets}
+    conflict = canonical.decode().replace('font-weight="500"', 'font-weight="500" style="font-weight:bold"')
+    with pytest.raises(ValueError, match="font_weight_conflict"):
+        project_office_svg_text(conflict, manifest)
+    explicit_wrong_face = canonical.decode().replace(f'font-family="{family}" font-weight="800"',
+        f'font-family="{aliases[800]}" font-weight="bold"')
+    with pytest.raises(ValueError, match="font_unavailable"):
+        project_office_svg_text(explicit_wrong_face, manifest)
+    no_named_faces = []
+    for asset in assets:
+        if asset.weight != 500:
+            continue
+        with TTFont(BytesIO(verify_font_asset(asset))) as font:
+            for record in font["name"].names:
+                if record.nameID == 1:
+                    record.string = family.encode(record.getEncoding())
+            content = BytesIO()
+            font.save(content)
+        no_named_faces.append(font_asset_from_bytes(content.getvalue()))
+    with pytest.raises(ValueError, match="font_face_unsupported"):
+        validate_template_export_fonts(build_font_manifest(tuple(no_named_faces)))
+    with TTFont(BytesIO(verify_font_asset(assets[1]))) as font:
+        for record in font["name"].names:
+            if record.nameID == 1:
+                record.string = aliases[800].encode(record.getEncoding())
+        content = BytesIO()
+        font.save(content)
+    collision = font_asset_from_bytes(content.getvalue())
+    with pytest.raises(ValueError, match="font_face_conflict"):
+        validate_template_export_fonts(build_font_manifest((collision, assets[3])))
+    from fontTools.ttLib import TTCollection
+    collection = TTCollection()
+    collection.fonts = [TTFont(BytesIO(verify_font_asset(assets[1])))]
+    content = BytesIO()
+    collection.save(content)
+    ttc = font_asset_from_bytes(content.getvalue(), collection_index=0)
+    with pytest.raises(ValueError, match="font_face_unsupported"):
+        validate_template_export_fonts(build_font_manifest((ttc,)))
+
+    # Native policy verifies original source before a500/800-weight header is projected.
+    from tests.unit.test_svg_native_objects_export_scene import _chart_group, _chart_object, _table_group, _table_object, _sidecar
+    from services.generation_core.drivers.svg.export_native_wire import PageNativeObjects
+    from services.svg_source_charts import SOURCE_CHART_CONTRACT, chart_semantics
+    from services.source_content.digests import digest_json
+    from services.svg_contract import source_digest
+    object_paths, pages, originals = [], [], []
+    for index, (group, item) in enumerate(((_chart_group("weighted-chart", "Chart"), _chart_object("weighted-chart", "Chart")),
+                                          (_table_group("weighted-table"), _table_object("weighted-table")))):
+        object_source = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" height="{canvas.height_px}" '
+            f'viewBox="0 0 {canvas.width_px} {canvas.height_px}"><text x="80" y="60" font-family="{family}" '
+            f'font-size="24" font-weight="{800 if index == 0 else 500}">Header</text>'
+            + group.replace('Noto Sans KR', family) + '</svg>')
+        path = tmp_path / f"weighted-object-{index}.svg"
+        path.write_text(object_source, encoding="utf-8")
+        page = _sidecar(item)
+        if index == 0:
+            chart = page.sidecar.by_id()["weighted-chart"]
+            policy = {"contract": SOURCE_CHART_CONTRACT, "svgDigest": source_digest(object_source),
+                      "charts": [{"id": chart.id, "numericDigest": digest_json(chart_semantics(chart.payload))}]}
+            page = PageNativeObjects(sidecar=page.sidecar, source_chart_policy=policy)
+        object_paths.append(path)
+        originals.append(object_source)
+        pages.append(page)
+    readback = convert_pptx(object_paths, tmp_path / "weighted-native-objects.pptx", ["", ""], canvas,
+        font_manifest=manifest, font_embedding=True, native_objects=pages, native_coverage_sources=originals)
+    assert readback["nativeObjects"]["native"] == 2 and readback["nativeObjects"]["fellBack"] == 0
+    assert readback["genericNativeCoverageOoxml"]["passed"] is True
+    assert [path.read_text(encoding="utf-8") for path in object_paths] == originals
+    tampered = tmp_path / "weighted-object-tampered.svg"
+    tampered.write_text(originals[0].replace('Header', 'Changed'), encoding="utf-8")
+    with pytest.raises(ValueError, match="source_chart_export_svg_mismatch"):
+        convert_pptx([tampered], tmp_path / "weighted-native-rejected.pptx", [""], canvas,
+            font_manifest=manifest, native_objects=pages[:1])
+
+    native_source = tmp_path / "named-fixed-source.pptx"
+    _portable_source(native_source, family)
+    deck = Presentation(native_source)
+    paragraph = deck.slides[0].shapes[0]._element.find("p:txBody/a:p", NS)
+    first = paragraph.find("a:r", NS)
+    for index, weight in enumerate((500, 800, 700)):
+        run = first if index == 0 else deepcopy(first)
+        for face in run.find("a:rPr", NS):
+            if face.tag in {f"{{{A}}}{script}" for script in ("latin", "ea", "cs")}:
+                face.set("typeface", aliases[weight])
+        run.find("a:t", NS).text = f"Native{weight}"
+        if index:
+            paragraph.append(run)
+    deck.save(native_source)
+    _case(native_source, tuple(assets), tmp_path / "named-native-fixed",
+          expected_fixed_family={family: aliases[400], **{name: name for name in aliases.values()}})
+
+
 def test_native_fixed_text_versioned_contract(tmp_path):
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()
@@ -446,6 +588,7 @@ def test_native_fixed_text_versioned_contract(tmp_path):
     _portable_source(source, assets[0].family)
     with font_validation_scope():
         _declared_font_export_contract(tmp_path)
+        _named_weight_export_contract(tmp_path)
         results = {"portable": _case(source, assets, tmp_path / "portable")}
         baseline_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_BASELINE")
         source_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_SOURCE")
@@ -473,6 +616,244 @@ def test_native_fixed_text_versioned_contract(tmp_path):
             with Path(proof_path).open("x", encoding="utf-8") as stream:
                 json.dump({"schema_version": "native-fixed-text-offline-contract-proof/v1", "cases": results,
                            "old_pin_reinterpreted": False, "live_execution": False}, stream, indent=2)
+
+
+def test_reviewed_header_typography_native_contract(tmp_path):
+    """Actual OOXML -> reviewed values -> strict receipt -> editable native PPTX."""
+    from models.svg_template_frame import SvgTemplateHeaderField
+    from services.svg_master_furniture import attested_svg_furniture
+    from services.svg_templates.frame_composition import render_frame_svg
+    from services.svg_templates.header_fields import bind_header_fields, field_dependencies, uses_chapters
+
+    legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
+    stored = legacy.read_bytes()
+    assert _bytes(SvgTemplatePackage.model_validate_json(stored).model_dump(mode="json")) == stored
+
+    assets = bundled_font_assets()
+    family = next(asset.family for asset in assets if asset.weight == 400)
+    assets = tuple(asset for asset in assets if asset.family == family and asset.weight in {400, 700})
+    assert {asset.weight for asset in assets} == {400, 700}
+    source = tmp_path / "reviewed.pptx"
+    _portable_source(source, family)
+    deck = Presentation(source)
+    slide = deck.slides[0]
+    header = slide.shapes[0]
+    body = header._element.find("p:txBody", NS)
+    body.find("a:bodyPr", NS).attrib.pop("wrap")  # square default, explicit zero insets
+    paragraph = body.find("a:p", NS)
+    paragraph.find("a:pPr", NS).attrib.pop("algn")
+    for name in ("spcBef", "spcAft"):
+        paragraph.find("a:pPr", NS).remove(paragraph.find("a:pPr/a:" + name, NS))
+    paragraph.find("a:pPr", NS).set("defTabSz", "914400")
+    tabs = etree.SubElement(paragraph.find("a:pPr", NS), f"{{{A}}}tabLst")
+    etree.SubElement(tabs, f"{{{A}}}tab", pos="0", algn="l")
+    first = paragraph.find("a:r", NS)
+    first.find("a:t", NS).text = "Brand "
+    props = first.find("a:rPr", NS)
+    props.attrib.pop("i"); props.set("lang", "en-US"); props.set("strike", "noStrike"); props.set("spc", "-1")
+    props.remove(props.find("a:cs", NS))
+    second = deepcopy(first)
+    second.find("a:t", NS).text = "Identity"
+    second.find("a:rPr", NS).set("b", "1")
+    second.find("a:rPr/a:solidFill/a:srgbClr", NS).set("val", "0070C0")
+    paragraph.append(second)
+    end = deepcopy(second.find("a:rPr", NS)); end.tag = f"{{{A}}}endParaRPr"
+    end.remove(end.find("a:ea", NS))
+    end.find("a:latin", NS).set("typeface", "Arial")
+    end.find("a:solidFill/a:srgbClr", NS).set("val", "000000")
+    paragraph.append(end)
+    line = etree.SubElement(header._element.find("p:spPr", NS), f"{{{A}}}ln", w="0")
+    etree.SubElement(line, f"{{{A}}}noFill")
+    style = etree.Element(f"{{{P}}}style")
+    for kind in ("lnRef", "fillRef", "effectRef"):
+        reference = etree.SubElement(style, f"{{{A}}}" + kind, idx="0")
+        etree.SubElement(reference, f"{{{A}}}scrgbClr", r="0", g="0", b="0")
+    etree.SubElement(style, f"{{{A}}}fontRef", idx="minor")
+    header._element.insert(header._element.index(body), style)
+
+    def add_dynamic(y, lines):
+        shape = slide.shapes.add_textbox(457200, y, 7315200, 1371600 if len(lines) > 1 else 457200)
+        sp = deepcopy(header._element.find("p:spPr", NS))
+        sp.find("a:xfrm/a:off", NS).set("y", str(y))
+        sp.find("a:xfrm/a:ext", NS).set("cy", str(1371600 if len(lines) > 1 else 457200))
+        tx = deepcopy(body)
+        for child in tx.findall("a:p", NS):
+            tx.remove(child)
+        for values in lines:
+            p = etree.SubElement(tx, f"{{{A}}}p")
+            ppr = deepcopy(paragraph.find("a:pPr", NS))
+            ppr.find("a:lnSpc/a:spcPct", NS).set("val", "112000")
+            p.append(ppr)
+            for index, value in enumerate(values):
+                run = deepcopy(first)
+                run.find("a:t", NS).text = value
+                run.find("a:rPr", NS).set("b", "1" if len(values) > 1 and index == 0 else "0")
+                if len(values) > 1 and index == 2:
+                    run.find("a:rPr/a:solidFill/a:srgbClr", NS).set("val", "0070C0")
+                p.append(run)
+        for old in list(shape._element):
+            if old.tag in {f"{{{P}}}spPr", f"{{{P}}}txBody"}:
+                shape._element.remove(old)
+        shape._element.extend((sp, tx))
+        return f"ppt/slides/slide1.xml#{shape.shape_id}"
+
+    breadcrumb_id = add_dynamic(731520, [["Old", " / ", "Chapter"]])
+    title_id = add_dynamic(1371600, [["Old cover"], ["Second line"], ["Third line"]])
+    deck.save(source)
+    original = source.read_bytes()
+    refs = [f"ppt/slides/slide1.xml#{shape.shape_id}" for shape in slide.shapes]
+    review = {"fixed_shape_ids": refs, "body_region": {"x": 48, "y": 330, "width": 1180, "height": 270},
+              "role": "body", "header_fields": {
+                  breadcrumb_id: {"key": "breadcrumb", "run_templates": ["{chapter_number}", " / ", "{chapter_title}"]},
+                  title_id: {"key": "title", "fit_policy": "shrink-wrap/v1"}}}
+    with font_validation_scope():
+        inherited = tmp_path / "inherited.pptx"
+        with ZipFile(BytesIO(original)) as incoming, ZipFile(inherited, "w") as outgoing:
+            for info in incoming.infolist():
+                content = incoming.read(info.filename)
+                if info.filename == "ppt/slideMasters/slideMaster1.xml":
+                    master = etree.fromstring(content)
+                    defaults = master.find("p:txStyles/p:otherStyle/a:lvl1pPr", NS)
+                    spacing = defaults.find("a:spcAft", NS)
+                    if spacing is not None:
+                        defaults.remove(spacing)
+                    spacing = etree.SubElement(defaults, f"{{{A}}}spcAft")
+                    etree.SubElement(spacing, f"{{{A}}}spcPts", val="100")
+                    content = etree.tostring(master)
+                outgoing.writestr(info, content)
+        inherited_package = extract_template_package(inherited, font_assets=assets, native_fixed_text_layout=True,
+                                                      frame_reviews={"frame-1": review})
+        assert any(issue.reason_code == "svg_template_native_fixed_text_unsupported" for issue in inherited_package.frames[0].issues)
+        for variant in ("effect", "marker_size", "visible_marker_face", "marker_only"):
+            invalid_source = tmp_path / (variant + ".pptx")
+            with ZipFile(BytesIO(original)) as incoming, ZipFile(invalid_source, "w") as outgoing:
+                for info in incoming.infolist():
+                    content = incoming.read(info.filename)
+                    if info.filename == "ppt/slides/slide1.xml":
+                        xml = etree.fromstring(content)
+                        shape = xml.findall("p:cSld/p:spTree/p:sp", NS)[0]
+                        if variant == "effect":
+                            shape.find("p:style/a:effectRef", NS).set("idx", "1")
+                        elif variant == "marker_size":
+                            shape.find("p:txBody/a:p/a:endParaRPr", NS).set("sz", "40000")
+                        elif variant == "visible_marker_face":
+                            props = shape.find("p:txBody/a:p/a:r/a:rPr", NS)
+                            props.find("a:latin", NS).set("typeface", "Arial")
+                            props.remove(props.find("a:ea", NS))
+                        else:
+                            for value in shape.findall("p:txBody/a:p/a:r/a:t", NS):
+                                value.text = None
+                        content = etree.tostring(xml)
+                    outgoing.writestr(info, content)
+            rejected = extract_template_package(invalid_source, font_assets=assets, native_fixed_text_layout=True,
+                                                frame_reviews={"frame-1": review})
+            assert any(issue.severity == "blocked" and issue.shape_id == str(header.shape_id)
+                       for issue in rejected.frames[0].issues)
+        for patterns, reason in ((None, "run_template_required"), (["{chapter_number}"], "run_inventory_mismatch")):
+            bad = deepcopy(review)
+            bad["header_fields"][breadcrumb_id]["run_templates"] = patterns
+            rejected = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True,
+                                                frame_reviews={"frame-1": bad})
+            assert any(issue.severity == "blocked" and reason in issue.reason_code for issue in rejected.frames[0].issues)
+        for invalid in ({"key": "breadcrumb", "run_templates": ["{unknown}"]},
+                        {"key": "breadcrumb", "text_template": "{breadcrumb}", "run_templates": ["{breadcrumb}"]}):
+            with pytest.raises(ValueError, match="header_format_invalid"):
+                SvgTemplateHeaderField.model_validate(invalid)
+        package = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True,
+                                            frame_reviews={"frame-1": review})
+        frame = package.frames[0]
+        assert not any(issue.severity == "blocked" for issue in frame.issues)
+        rich_source = next(element for element in frame.elements if element.source_part + "#" + element.source_shape_id == breadcrumb_id)
+        dependency_field = SvgTemplateHeaderField(key="breadcrumb", run_templates=(
+            "{chapter_number}", " / ", "{chapter_title} {requirement_id}"))
+        assert field_dependencies(dependency_field) == {"chapter_number", "chapter_title", "requirement_id"}
+        dependency_frame = frame.model_copy(update={"elements": (
+            rich_source.model_copy(update={"header_field": dependency_field}),)})
+        assert uses_chapters(dependency_frame)
+        bound = bind_header_fields(dependency_frame, content="RFP ID: TEST-100", title="New title",
+                                   chapter={"number": "III", "title": "Fresh chapter"}, explicit_requirements=True)
+        assert bound["requirement_id"] == "TEST-100" and bound["chapter_number"] == "III"
+        assert bound["chapter_title"] == "Fresh chapter"
+        assert field_dependencies(SvgTemplateHeaderField(key="title")) == {"title"}
+        assert field_dependencies(SvgTemplateHeaderField(key="breadcrumb", text_template="{chapter_title} / {title}")) == {"chapter_title", "title"}
+        assert len([element for element in frame.elements if element.native_fixed_text]) == 2
+        assert all(asset.family != "Arial" for asset in frame.font_manifest.assets)
+        source_preview = etree.fromstring(render_frame_svg(frame).encode())
+        assert len(source_preview.findall(f".//{{http://www.w3.org/2000/svg}}text")) == 6
+        adaptation = adapt_frame(frame, frame.source_canvas)
+        selection = {"schema_version": "svg-template-selection/v1", "mode": "template-redesign",
+                     "package": package.model_dump(mode="json"), "frame_map": {"1": frame.frame_id},
+                     "adaptations": {frame.frame_id: adaptation.model_dump(mode="json")}}
+        selection["digest"] = canonical_json_digest(selection)
+        snapshot = {"svg_template": selection}
+        values = {"title": "Reviewed complete header " * 12, "breadcrumb": "Chapter", "chapter_number": "03", "chapter_title": "New topic"}
+        context = template_page_context(snapshot, 0, 1, "# New topic")
+        context["dynamic_values"] = values
+        context["digest"] = canonical_json_digest({key: value for key, value in context.items() if key != "digest"})
+        body_svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+                    f'<text id="body-test" x="300" y="450" font-family="{family}" font-size="24" fill="#202020">'
+                    'New body content</text></svg>')
+        svg = compose_frame_svg(adaptation, body_svg, dynamic_values=values)
+        root = etree.fromstring(svg.encode())
+        identities = [node.get("id") for node in root.iter() if node.get("id")]
+        assert len(identities) == len(set(identities)) and all(len(identity) <= 101 for identity in identities)
+        assert svg == compose_frame_svg(adaptation, body_svg, dynamic_values=values)
+        rich = next(element for element in frame.elements if element.source_part + "#" + element.source_shape_id == breadcrumb_id)
+        rich_node = next(node for node in root.iter() if node.get("id") == rich.element_id)
+        text = next(rich_node.iter("{http://www.w3.org/2000/svg}text"))
+        assert [text.text, *[child.text for child in text]] == ["03", " / ", "New topic"]
+        assert text.get("font-weight") == "700" and text[0].get("font-weight") == "400"
+        assert text[1].get("fill") == "#0070C0"
+        assert all(float(run.get("letter-spacing")) < 0 for run in (text, *text))
+        uniform = next(element for element in frame.elements if element.source_part + "#" + element.source_shape_id == title_id)
+        uniform_node = next(node for node in root.iter() if node.get("id") == uniform.element_id)
+        title = next(uniform_node.iter("{http://www.w3.org/2000/svg}text"))
+        assert "".join(title.itertext()) == values["title"] and len(title) > 1
+        from services.svg_templates.frame_fonts import measure_text
+        asset = next(asset for asset in assets if asset.weight == 400)
+        _, ascent, descent = measure_text(asset, title[0].text, float(title.get("font-size")))
+        assert float(title[1].get("y")) - float(title[0].get("y")) == pytest.approx((ascent + descent) * 1.12)
+        receipt = template_furniture_receipt(svg, snapshot, width=1280, height=720, index=0, count=1, page_context=context)
+        attested_svg_furniture(svg, receipt, width=1280, height=720)
+        binding = receipt["generated_template_frame"]
+        assert len(binding["native_fixed_text"]) == 2 and len(binding["dynamic_text_elements"]) == 2
+        for kind in ("missing", "overlap", "noncanonical", "source_part", "source_shape_id", "source_xml_digest", "key", "ancestor"):
+            forged = deepcopy(receipt)
+            changed = forged["generated_template_frame"]
+            identity = next(iter(changed["dynamic_text_elements"]))
+            if kind == "missing":
+                changed["native_fixed_text"].pop(next(iter(changed["native_fixed_text"])))
+            elif kind == "overlap":
+                changed["dynamic_text_elements"][identity]["text_ids"].append(next(iter(changed["native_fixed_text"])))
+            elif kind == "noncanonical":
+                changed["dynamic_text_elements"][identity]["key"] = "fixed"
+            elif kind == "ancestor":
+                metadata = changed["dynamic_text_elements"].pop(identity)
+                metadata["text_ids"] = [node.get("id") for node in root[2].iter() if node.tag == "{http://www.w3.org/2000/svg}text"]
+                changed["dynamic_text_elements"][root[2].get("id")] = metadata
+                changed["native_fixed_text"] = {}
+            else:
+                changed["dynamic_text_elements"][identity][kind] = "title" if kind == "key" else "changed"
+            changed["binding_digest"] = artifact_digest({key: value for key, value in changed.items() if key != "binding_digest"})
+            with pytest.raises(ValueError, match="native_layout_binding_mismatch"):
+                attested_svg_furniture(svg, forged, width=1280, height=720)
+        svg_path = tmp_path / "composed.svg"; svg_path.write_text(svg, encoding="utf-8")
+        from services.svg_renderer import _template_manifest_materials
+        _, _, used = _template_manifest_materials(frame.font_manifest.model_dump(mode="json"), svg)
+        usage = {}
+        for name, weight, _asset in used:
+            usage.setdefault(name, set()).add(weight)
+        target = tmp_path / "reviewed-export.pptx"
+        result = convert_pptx([svg_path], target, [""], frame.source_canvas, font_embedding=True,
+            font_manifest=frame.font_manifest.model_dump(mode="json"), font_usage=usage,
+            native_coverage_sources=[svg], system_furniture=[receipt])
+        assert result["nativeFixedText"]["converted"] == 2 and result["nativeFixedText"]["complete"]
+        with ZipFile(target) as archive:
+            output = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        brand = [shape for shape in output.iter(f"{{{P}}}sp")
+                 if "".join(shape.itertext()).find("Brand Identity") >= 0]
+        assert len(brand) == 1
+        assert source.read_bytes() == original
 
 
 def test_fixed_glyph_preview_versioned_contract(tmp_path, monkeypatch):

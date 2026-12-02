@@ -494,6 +494,19 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
     placed = _place(prims.texts, xs, ys, cells, spans, blocks)
     for (row, column), text in placed.items():
         cell = projected["rows"][row][column]
+        column_span = blocks.get((row, column), (1, spans.get((row, column), 1)))[1]
+        right = xs[min(column + column_span, len(xs) - 1)]
+        # The collected anchors and grid edges already share final canvas units,
+        # including an export-stage scale/translation. Preserve their difference
+        # before Office substitutes its default horizontal cell margin.
+        if text.anchor in {"start", "end"} and all(
+                abs(point[0] - text.points[0][0]) <= 1e-6 for point in text.points):
+            side = "left" if text.anchor == "start" else "right"
+            inset = (text.points[0][0] - xs[column] if side == "left"
+                     else right - text.points[0][0])
+            if math.isfinite(inset) and 0 <= inset < right - xs[column]:
+                padding = cell.setdefault("padding", {})
+                padding.setdefault(side, inset)
         bottom_row = min(row + blocks.get((row, column), (1, 1))[0], len(ys) - 1)
         # A multi-paragraph cell keeps its own hard paragraph breaks: the drawn lines of
         # one declared paragraph stay one paragraph whose drawn wraps are soft line

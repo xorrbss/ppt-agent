@@ -299,3 +299,179 @@ async def test_reorder_of_a_pre_existing_authored_deck_is_refused_at_admission(h
     async with maker() as session:
         presentation = await session.get(PresentationModel, presentation_id)
         assert presentation.revision == 1
+
+
+@pytest.fixture
+def template_lifecycle_pages(tmp_path, monkeypatch):
+    """Real frame/context/furniture contracts, with deterministic renderer input."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    import xml.etree.ElementTree as ET
+    from services.svg_templates.frame import extract_template_package
+    from services.svg_templates.frame_composition import adapt_frame
+    from services.svg_templates.generation import (
+        apply_template_body_quality, compose_template_page, template_page_context,
+    )
+    from services.svg_master_furniture import master_furniture_receipt
+    from services.svg_template_page_lifecycle import _body_structure
+    from tests.unit.test_svg_template_header_slots import _deck
+    from utils.hashing import canonical_json_digest, sha256_hex
+
+    package = extract_template_package(_deck(tmp_path / "lifecycle-template.pptx"))
+    adaptations = {frame.frame_id: adapt_frame(frame, frame.source_canvas).model_dump(mode="json")
+                   for frame in package.frames}
+    selection = dict(schema_version="svg-template-selection/v1", mode="template-redesign",
+        page_context_revision=3, package=package.model_dump(mode="json"), adaptations=adaptations,
+        frame_map={"1": "frame-2", "2": "frame-3", "3": "frame-2"})
+    selection["digest"] = canonical_json_digest(selection)
+    snapshot = {"svg_template": selection, "template_header_binding_revision": "svg-template-header-binding/v2"}
+    snapshot["digest"] = canonical_json_digest(snapshot)
+    chapter = {"number": "1", "title": "Plan"}
+
+    def capture(svg, **kwargs):
+        root = ET.fromstring(svg)
+        metrics = []
+        for index, node in enumerate(root.iter()):
+            metrics.append(dict(qid=f"svg-{index}", css_visible=True, effective_opacity=1,
+                has_owned_text=False, bbox=dict(x=float(node.get("x", 300)),
+                    y=float(node.get("y", 300)), width=float(node.get("width", 150)),
+                    height=float(node.get("height", 30)))))
+        return SimpleNamespace(png=b"measured-test-png", quality=dict(passed=True, measurement_complete=True,
+            source_digest=source_digest(svg), browser_metrics={"elements": metrics}, failures=[]))
+
+    async def render(svg, **kwargs):
+        return capture(svg, **kwargs)
+    monkeypatch.setattr("services.svg_template_page_lifecycle.render_svg_with_metrics", render)
+    monkeypatch.setattr("services.svg_template_page_lifecycle._save_slide_pngs", lambda *_: ["/test/page.png"])
+    monkeypatch.setattr("services.svg_presentation_checkpoint._write_png",
+        lambda png: {"png_sha256": sha256_hex(png), "png_path": "test/page.png"})
+    slides = []
+    for index in range(3):
+        source = f"# Plan {chr(65 + index)}\nVisible body {index}\nRFP ID: REQ-{index}"
+        page = template_page_context(snapshot, index, 3, source, chapter=chapter, role="body")
+        face = page["font_faces"][0]
+        body = ('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+                '<rect id="body-shape" x="300" y="300" width="150" height="30" fill="#2457D6"/>'
+                f'<text id="body-text" x="300" y="350" font-family="{face["family"]}" '
+                f'font-weight="{face["weight"]}" font-size="24" fill="#202020">Visible body {index}</text></svg>')
+        svg = compose_template_page(snapshot, body, page)
+        rendered = capture(svg)
+        apply_template_body_quality(rendered.quality, svg, snapshot, page)
+        assert rendered.quality["passed"] is True
+        furniture = master_furniture_receipt(svg, snapshot, index=index, n=3,
+            width=1280, height=720, template_page_context=page)
+        slide = SlideModel(presentation=uuid.uuid4(), owner_id=OWNER_ID, layout_group="svg", layout="svg",
+            index=index, content={"source": source, "svgReceipt": {"svg_template_page": page,
+                "system_furniture": furniture}})
+        set_svg_page(slide, svg_content=svg, content=slide.content, quality=rendered.quality)
+        slides.append(slide)
+    return snapshot, slides, deepcopy([_body_structure(slide.svg_content) for slide in slides])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["reorder", "duplicate", "add", "delete"])
+async def test_template_lifecycle_preserves_body_and_rebinds_frames(action, template_lifecycle_pages, caplog):
+    import json
+    import logging
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from services.workspace_slide_order_operation_handler import _prepare_template_structure
+    from services.svg_template_page_lifecycle import _body_structure
+    from services.svg_document_mutations import validate_saved_template_pages
+    from services.svg_document_mutations import _refresh_template_pages
+    from services.svg_lifecycle_timing import lifecycle_clock, lifecycle_timing_scope, observe_lifecycle_stage
+    from utils.hashing import canonical_json_digest
+
+    snapshot, slides, bodies = template_lifecycle_pages
+    original = deepcopy(snapshot)
+    presentation = SimpleNamespace(id=uuid.uuid4(), owner_id=OWNER_ID, instructions=None,
+        theme={"mode": "svg", "svg": {"styleSnapshot": snapshot}}, n_slides=3,
+        outlines={"slides": [{"content": slide.content["source"], "chapter": {"number": "1", "title": "Plan"}}
+                              for slide in slides]})
+    class Session:
+        def add(self, _value):
+            pass
+        async def delete(self, _value):
+            pass
+    claim = SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", attempt_number=1, expected_revision=1)
+    context = {"action": action}
+    if action == "reorder":
+        context["slide_ids"] = [str(slide.id) for slide in reversed(slides)]
+    if action in {"delete", "duplicate"}:
+        context["slide_id"] = str(slides[1].id)
+    caplog.set_level(logging.INFO, logger="services.svg_lifecycle_timing")
+    with lifecycle_timing_scope(claim):
+        ordered, result = await _prepare_template_structure(Session(), presentation, slides, context, claim)
+        with observe_lifecycle_stage("publicationWallMillis", phase="publication"):
+            await _refresh_template_pages(Session(), presentation, ordered,
+                presentation.theme["svg"]["styleSnapshot"], operation_id=claim.operation_id,
+                attempt_token=claim.attempt_token, expected_revision=claim.expected_revision)
+    assert lifecycle_clock() is None
+    timings = [json.loads(record.args[0]) for record in caplog.records
+               if record.name == "services.svg_lifecycle_timing"]
+    assert timings and all(item["operationId"] == str(claim.operation_id) for item in timings)
+    assert all(item["completed"] == 1 and item["inclusive"] == 1 and item["wallMillis"] >= 0 for item in timings)
+    prepared = [item for item in timings if item["stage"] == "pagePrepareWallMillis"]
+    assert len(prepared) == len(ordered) * 2
+    refreshed = [item for item in prepared if item["phase"] == "publication"]
+    assert len(refreshed) == len(ordered) and all(item["reused"] == 1 for item in refreshed)
+    renders = [item for item in timings if item["stage"] == "renderValidationWallMillis"]
+    assert renders and all(item["phase"] == "prepare" for item in renders)
+    parents = {item["span"]: item for item in timings}
+    assert all(parents[item["parentSpan"]]["stage"] == "pagePrepareWallMillis" for item in renders)
+    assert all(parents[item["parentSpan"]]["stage"] == "publicationWallMillis" for item in refreshed)
+    assert result["changed"] is True and result["action"] == action
+    assert snapshot == original  # the old stored snapshot is never edited in place
+    new_snapshot = presentation.theme["svg"]["styleSnapshot"]
+    assert new_snapshot["digest"] == canonical_json_digest({k: v for k, v in new_snapshot.items() if k != "digest"}, allow_nan=True)
+    validate_saved_template_pages(new_snapshot, ordered, presentation.outlines)
+    for index, slide in enumerate(ordered):
+        page = slide.content["svgReceipt"]["svg_template_page"]
+        assert page["page_index"] == index and page["page_count"] == len(ordered)
+        assert page["dynamic_values"]["page_number"] == str(index + 1)
+        if slide.id in {item.id for item in slides}:
+            old_index = next(i for i, item in enumerate(slides) if item.id == slide.id)
+            assert _body_structure(slide.svg_content) == bodies[old_index]
+        assert presentation.outlines["slides"][index]["content"] == slide.content["source"]
+
+
+@pytest.mark.anyio
+async def test_template_lifecycle_failed_measurement_changes_no_page(template_lifecycle_pages, monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from services.workspace_slide_order_operation_handler import _prepare_template_structure
+    from services.svg_lifecycle_timing import lifecycle_clock, lifecycle_timing_scope
+    snapshot, slides, _ = template_lifecycle_pages
+    before = [deepcopy(slide.model_dump()) for slide in slides]
+    presentation = SimpleNamespace(id=uuid.uuid4(), owner_id=OWNER_ID, instructions=None,
+        theme={"mode": "svg", "svg": {"styleSnapshot": deepcopy(snapshot)}}, n_slides=3,
+        outlines={"slides": [{"content": slide.content["source"], "chapter": {"number": "1", "title": "Plan"}}
+                              for slide in slides]})
+    async def reject(*_, **__):
+        raise ValueError("svg_template_preservation_unverified")
+    def diagnostic_failure(*_, **__):
+        raise RuntimeError("diagnostic failure must not replace the quality rejection")
+    monkeypatch.setattr("services.svg_template_page_lifecycle.render_svg_with_metrics", reject)
+    monkeypatch.setattr("services.svg_lifecycle_timing.LOGGER.info", diagnostic_failure)
+    claim = SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", attempt_number=1, expected_revision=1)
+    with pytest.raises(ValueError, match="svg_template_preservation_unverified"), lifecycle_timing_scope(claim):
+        await _prepare_template_structure(None, presentation, slides,
+            {"action": "reorder", "slide_ids": [str(item.id) for item in reversed(slides)]}, claim)
+    assert lifecycle_clock() is None
+    assert before == [slide.model_dump() for slide in slides]
+    assert presentation.theme["svg"]["styleSnapshot"] == snapshot
+
+
+def test_template_lifecycle_native_wire_survives_only_exact_body():
+    from services.svg_template_page_lifecycle import rebind_preserved_native_body
+    from services.generation_core.native_objects import NativeObject, NativeObjects
+    item = NativeObject.build(id="body-native-table", kind="table",
+        anchor={"x": 300, "y": 300, "width": 150, "height": 60},
+        payload={"rows": [[{"text": "Header"}], [{"text": "Cell"}]], "headerRows": 1})
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg"><g id="svg-system-template-background"><text>1</text></g>'
+           '<g id="svg-system-template-body"><g id="body-native-table"><rect x="300" y="300" '
+           'width="150" height="60" fill="#FFFFFF"/></g></g><g id="svg-system-template-foreground"/></svg>')
+    content = {"nativeObjects": NativeObjects((item,)).to_wire()}
+    assert rebind_preserved_native_body(content, svg, svg.replace(">1<", ">2<"), width=1280, height=720) == content
+    with pytest.raises(ValueError, match="svg_template_page_body_changed"):
+        rebind_preserved_native_body(content, svg, svg.replace('width="150"', 'width="151"'), width=1280, height=720)

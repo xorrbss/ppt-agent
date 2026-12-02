@@ -14,6 +14,7 @@ import { AUTH_SESSION_EXPIRED_EVENT } from "../../services/api/api-error-handler
 import { templateReason, templateIssueText, templateFontText, templateRoleText, templateOperationText, templateActionText, frameReviewBlockReason, rasterPreservationLines, frameHasChapterTab } from "../../services/api/svg-template-status";
 import SvgTemplateReview from "./SvgTemplateReview";
 import SvgTemplateFontSubstitutions from "./SvgTemplateFontSubstitutions";
+import SvgTemplateManagement from "./SvgTemplateManagement";
 import type { PresentationConfig } from "../type";
 import { templateSourceCanvasSelector } from "../../services/api/svg-template-canvas";
 import { beginEpochRequest } from "../utils/requestEpoch";
@@ -37,6 +38,8 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   const selection = useMemo(() => storedSelection ?? (config.svgTemplatePin && config.svgTemplateMode ? {
     pin: config.svgTemplatePin, mode: config.svgTemplateMode, name: config.svgTemplateName ?? t("savedTemplateName"), kind: config.svgTemplateKind ?? "framed" as const,
   } : null), [storedSelection, config.svgTemplatePin, config.svgTemplateMode, config.svgTemplateName, config.svgTemplateKind, t]);
+  const currentSelection = useRef(selection);
+  currentSelection.current = selection;
   const [available, setAvailable] = useState<boolean | null>(null);
   const [cards, setCards] = useState<SvgTemplateCard[]>([]);
   const [pinnedCard, setPinnedCard] = useState<SvgTemplateCard | null>(null);
@@ -59,6 +62,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   const capabilityEpoch = useRef(0);
   const ownerEpoch = useRef(0);
   const preparationEpoch = useRef(0);
+  const managementEpoch = useRef(0);
   const draftEpoch = useRef(0);
   const ownerAlive = useRef(true);
   const [ownerInvalidated, setOwnerInvalidated] = useState(false);
@@ -263,7 +267,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       && currentDraft.current?.operationId === operationId;
     setBusy(true);
     try {
-      const result = await SvgTemplatesApi.publish(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.pin?.revision ?? 0, selectedFrameIds: selectedFrames, confirmReview: confirmed, ...(styleOnly ? { styleOnly: true } : {}) });
+      const result = await SvgTemplatesApi.publish(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.headRevision ?? draft.template.pin?.revision ?? 0, selectedFrameIds: selectedFrames, confirmReview: confirmed, ...(styleOnly ? { styleOnly: true } : {}) });
       if (!current()) return;
       setBusy(false);
       setDraft(null); setRefresh(value => value + 1); if (result.template) choose(result.template);
@@ -273,7 +277,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   if (ownerInvalidated) return <p role="status" className="mt-4 text-sm text-slate-500">{t("sessionChanged")}</p>;
   if (available === false && !selection) return null;
   return <section className="mt-4 space-y-4 rounded-xl border border-slate-200 p-4" aria-label={t("sectionTitle")}>
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t("sectionTitle")}</h3><Button type="button" size="sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}>{t("refresh")}</Button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t("sectionTitle")}</h3><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setRefresh(value => value + 1)}>{t("refresh")}</Button></div>
     {loading ? <p role="status" className="text-xs text-slate-500">{t("loading")}</p> : null}
     {error ? <p role="alert" className="text-sm text-rose-700">{t("loadFailed")}</p> : null}
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -293,12 +297,34 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         {card.previewUrl ? <img src={resolveBackendAssetUrl(card.previewUrl)} alt={t("cardPreviewAlt", { name: card.name })} className="mb-2 aspect-video w-full rounded object-contain" /> : null}
         <p className="text-sm font-medium">{card.name}</p><p className="mt-1 text-xs text-slate-500">{t("cardMeta", { kind: card.kind === "framed" ? t("kindFramed") : t("kindStyle"), state: stateLabels[card.registrationState] })}</p>
         <p className="mt-1 text-xs text-slate-500">{t("fontState", { state: templateFontText(card.fontState) })}</p>
-        <div className="mt-2 flex gap-2">{card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" aria-pressed={selection?.pin.templateId === card.templateId} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}</div>
+        <div className="mt-2 flex gap-2">{card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" disabled={busy} aria-pressed={selection?.pin.templateId === card.templateId} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}</div>
+        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}`} card={card} busy={busy || reviewDirty} beginRequest={() => {
+          const owner = ownerEpoch.current;
+          const epoch = ++managementEpoch.current;
+          const isCurrent = () => live(owner) && epoch === managementEpoch.current;
+          setBusy(true);
+          return { isCurrent, finish: () => { if (isCurrent()) setBusy(false); } };
+        }} onChanged={event => {
+          if (!ownerAlive.current) return;
+          const latestSelection = currentSelection.current;
+          setRefresh(value => value + 1);
+          if (event.kind === "deleted") {
+            if (latestSelection?.pin.templateId === event.templateId) {
+              dispatch(setPptGenUploadState({ svgTemplateSelection: null }));
+              onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
+              onConfigChange("svgTemplateName", undefined); onConfigChange("svgTemplateKind", undefined);
+              onConfigChange("svgTemplateFrameMap", undefined); onConfigChange("svgTemplateCapabilityState", undefined);
+            }
+            if (draft?.template.templateId === event.templateId) { draftEpoch.current += 1; setDraft(null); setReviewDirty(false); setConfirmed(false); }
+          }
+          if (event.kind === "updated" && event.name && latestSelection?.pin.templateId === event.templateId) dispatch(setPptGenUploadState({ svgTemplateSelection: { ...latestSelection, name: event.name } }));
+          if (event.kind === "draft") void openDraft(event.templateId);
+        }} />
       </div>)}
     </div>
     {selection ? <div className="space-y-3 rounded-lg bg-slate-50 p-3">
-      <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{selection.name}</p><Button type="button" variant="ghost" size="sm" onClick={() => dispatch(setPptGenUploadState({ svgTemplateSelection: null }))}>{t("clearSelection")}</Button></div>
-      {selection.kind === "framed" ? <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{t("generationMode")}</legend>{(["template-redesign", "free-design"] as const).map(mode => <label key={mode} className="flex gap-2 text-sm"><input type="radio" name="svg-template-mode" value={mode} checked={selection.mode === mode} disabled={available !== true || (selected ? !selected.supportedModes.includes(mode) : true)} onChange={() => changeMode(mode)} /><span>{modeLabels[mode]}<span className="mt-1 block text-xs text-slate-500">{modeDescriptions[mode]}</span></span></label>)}</fieldset> : null}
+      <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{selection.name}</p><Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => dispatch(setPptGenUploadState({ svgTemplateSelection: null }))}>{t("clearSelection")}</Button></div>
+      {selection.kind === "framed" ? <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{t("generationMode")}</legend>{(["template-redesign", "free-design"] as const).map(mode => <label key={mode} className="flex gap-2 text-sm"><input type="radio" name="svg-template-mode" value={mode} checked={selection.mode === mode} disabled={busy || available !== true || (selected ? !selected.supportedModes.includes(mode) : true)} onChange={() => changeMode(mode)} /><span>{modeLabels[mode]}<span className="mt-1 block text-xs text-slate-500">{modeDescriptions[mode]}</span></span></label>)}</fieldset> : null}
       <p role="status" className={`text-xs ${capability?.state === "available" ? "text-emerald-700" : "text-amber-800"}`}>{!capability ? t("capabilityChecking") : capability.state === "available" ? t("capabilityAvailable") : capability.state === "preparation-required" ? t("capabilityPreparationRequired") : t("capabilityBlocked")}</p>
       {available === true && capability?.state === "preparation-required" ? <Button type="button" size="sm" variant="outline" disabled={busy || Boolean(preparation && ["queued", "running", "pending"].includes(preparation.state))} onClick={() => void prepare()}>{t("prepareCanvas")}</Button> : null}
       {preparation ? <p role="status" className="text-xs text-slate-600">{t("preparationStatus", { state: templateOperationText(preparation.state), reason: preparation.errorCode ? localReasonText(preparation.errorCode) : "" })}</p> : null}
@@ -324,7 +350,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         const current = beginDraftRequest();
         setBusy(true);
         try {
-          const result = await SvgTemplatesApi.review(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.pin?.revision ?? 0, frameReviews: [], fontSubstitutions });
+          const result = await SvgTemplatesApi.review(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.headRevision ?? draft.template.pin?.revision ?? 0, frameReviews: [], fontSubstitutions });
           if (!current()) return false;
           setDraft({ template: { ...draft.template, registrationState: "analyzing" }, operationId: result.operationId, package: null });
           setConfirmed(false); setRefresh(value => value + 1);
@@ -337,7 +363,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         const current = beginDraftRequest();
         setBusy(true);
         try {
-          const result = await SvgTemplatesApi.review(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.pin?.revision ?? 0, frameReviews: frames, representativeFrameId });
+          const result = await SvgTemplatesApi.review(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.headRevision ?? draft.template.pin?.revision ?? 0, frameReviews: frames, representativeFrameId });
           if (!current()) return;
           setReviewDirty(false);
           setDraft({ template: { ...draft.template, registrationState: "analyzing" }, operationId: result.operationId, package: null });
@@ -348,7 +374,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       {reviewDirty ? <p role="status" className="text-xs text-amber-800">{t("reviewDirty")}</p> : null}
       <p className="text-xs text-slate-500">{t("reviewGuide")}</p>
       <label className="flex gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={reviewDirty} onChange={event => setConfirmed(event.target.checked)} />{draft.package?.frames.some(frame => !frameReviewBlockReason(draft, frame)) ? t("confirmCompared") : t("confirmReference")}</label>
-      <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void openDraft(draft.template.templateId)}>{t("checkStatus")}</Button><Button type="button" size="sm" disabled={busy || reviewDirty || !confirmed || !selectedFrames.length || selectedFrames.some(id => { const frame = draft.package?.frames.find(item => item.frame_id === id); return !frame || Boolean(frameReviewBlockReason(draft, frame)); })} onClick={() => void publish()}>{t("registerSelected")}</Button>{draft.template.registrationState === "failed" || draft.template.registrationState === "review-required" ? <Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{t("registerReferenceOnly")}</Button> : null}<Button type="button" size="sm" variant="ghost" onClick={() => { draftEpoch.current += 1; setDraft(null); setBusy(false); }}>{t("close")}</Button></div>
+      <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void openDraft(draft.template.templateId)}>{t("checkStatus")}</Button><Button type="button" size="sm" disabled={busy || reviewDirty || !confirmed || !selectedFrames.length || selectedFrames.some(id => { const frame = draft.package?.frames.find(item => item.frame_id === id); return !frame || Boolean(frameReviewBlockReason(draft, frame)); })} onClick={() => void publish()}>{t("registerSelected")}</Button>{draft.template.registrationState === "failed" || draft.template.registrationState === "review-required" ? <Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{t("registerReferenceOnly")}</Button> : null}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { draftEpoch.current += 1; setDraft(null); setBusy(false); }}>{t("close")}</Button></div>
     </div> : null}
   </section>;
 }

@@ -4,8 +4,9 @@ import { ApiResponseHandler } from "./api-error-handler";
 import { documentCanvasRequestForConfig, type PresentationConfig, type DocumentCanvasRequest } from "../../upload/type";
 
 export type SvgTemplateMode = "free-design" | "template-redesign";
+export type SvgTemplatePageRole = "cover" | "contents" | "section" | "body" | "ending";
 export interface SvgTemplatePin { templateId: string; revision: number; digest: string }
-export interface SvgTemplateIssue { code?: string; reason_code?: string; message?: string; severity?: "blocked" | "review-required" }
+export interface SvgTemplateIssue { code?: string; reason_code?: string; message?: string; severity?: "blocked" | "review-required"; source_part?: string; shape_id?: string }
 export interface SvgTemplateReviewEvidence {
   status?: string; reason?: string;
   renderer?: { kind?: string; version?: string; approximate?: boolean };
@@ -17,6 +18,7 @@ export interface SvgTemplateCard {
   registrationState: "analyzing" | "review-required" | "ready" | "failed" | "archived";
   fontState: string; sourceCanvas: import("@/lib/document-canvas").DocumentCanvas | null;
   pin: SvgTemplatePin | null; previewUrl?: string; styleId?: string;
+  headRevision?: number;
   issues: Array<string | SvgTemplateIssue>; operationId?: string;
 }
 export interface SvgTemplateOperation { state: string; progress?: unknown; result?: unknown; errorCode?: string }
@@ -30,23 +32,28 @@ export interface SvgTemplateRasterPreservation { renderer: string; renderer_vers
 export interface SvgTemplateFontSubstitution { sourceFamily: string; targetFamily: string; targetWeight: number }
 export interface SvgTemplateUnavailableFont { source_family: string; source_weight: number; suggested_family: string; suggested_weight: number }
 export interface SvgTemplateFrameReview {
-  frameId: string; fixedShapeIds: string[]; bodyRegion: { x: number; y: number; width: number; height: number }; role: "cover" | "section" | "body";
+  frameId: string; fixedShapeIds: string[]; bodyRegion: { x: number; y: number; width: number; height: number }; role: SvgTemplatePageRole;
   headerFields?: Record<string, SvgTemplateHeaderField>; sharedBodyHeader?: boolean;
 }
 export interface SvgTemplateHeaderField {
   key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id";
   text_template?: string | null;
+  run_templates?: string[] | null;
   hide_when_missing?: boolean;
+  fit_policy?: "shrink-wrap/v1";
 }
 export interface SvgTemplateFrame {
   issues?: SvgTemplateIssue[];
-  frame_id: string; source_page?: number; role?: "cover" | "section" | "body"; dynamic_fields?: string[];
-  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
+  frame_id: string; source_page?: number; role?: SvgTemplatePageRole; dynamic_fields?: string[];
+  elements?: Array<{ element_id: string; source_part: string; source_shape_id: string; kind: string; layer: string; bounds: { x: number; y: number; width: number; height: number }; raster_preservation?: SvgTemplateRasterPreservation; header_field?: SvgTemplateHeaderField; header_typography?: { paragraphs: Array<{ run_count: number }> }; dynamic_key?: SvgTemplateHeaderField["key"] | null }>;
   source_canvas?: import("@/lib/document-canvas").DocumentCanvas;
   preview_url?: string; body_region?: { x: number; y: number; width: number; height: number };
 }
 export interface SvgTemplateDraft {
   template: SvgTemplateCard; operationId: string;
+  representativeFrameId?: string | null;
+  frameReviews?: SvgTemplateFrameReview[];
+  fontSubstitutions?: SvgTemplateFontSubstitution[];
   state?: string; errorCode?: string;
   source_previews?: Record<string, string>;
   reviewEvidence?: SvgTemplateReviewEvidence;
@@ -54,8 +61,14 @@ export interface SvgTemplateDraft {
   package: { digest?: string; frames: SvgTemplateFrame[]; shared_body_frame_id?: string; body_evidence?: Array<{ source_page: number; body_shape_ids: string[]; body_bounds?: Array<{ x: number; y: number; width: number; height: number }>; body_kinds?: string[] }>; issues?: Array<string | SvgTemplateIssue>; font_manifest?: unknown;
     unavailable_fonts?: SvgTemplateUnavailableFont[]; font_substitutions?: Array<{ source_family: string; target_family: string; target_weight: number }> } | null;
 }
+export type SvgTemplateDetail = Omit<SvgTemplateDraft, "operationId">;
+export interface SvgTemplateRevisionRequest {
+  expectedHeadRevision: number; name?: string; frameReviews?: SvgTemplateFrameReview[];
+  representativeFrameId?: string; fontSubstitutions?: SvgTemplateFontSubstitution[];
+}
+export interface SvgTemplateRevisionResult { template?: SvgTemplateCard; operationId?: string; registrationState?: string }
 const base = "/api/v1/ppt/svg-templates/v1";
-async function request<T>(path: string, body?: unknown, method?: "PATCH"): Promise<T> {
+async function request<T>(path: string, body?: unknown, method?: "PATCH" | "DELETE"): Promise<T> {
   const response = await fetch(getApiUrl(base + path), {
     method: method ?? (body === undefined ? "GET" : "POST"), headers: getHeader(),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: "no-store",
@@ -65,6 +78,10 @@ async function request<T>(path: string, body?: unknown, method?: "PATCH"): Promi
 export const SvgTemplatesApi = {
   availability: () => request<{ enabled: boolean }>("/availability"),
   list: () => request<{ templates: SvgTemplateCard[] }>(""),
+  detail: (id: string) => request<SvgTemplateDetail>(`/${encodeURIComponent(id)}`),
+  update: (id: string, body: SvgTemplateRevisionRequest) => request<SvgTemplateRevisionResult>(`/${encodeURIComponent(id)}`, body, "PATCH"),
+  clone: (id: string, body: { name: string; expectedHeadRevision: number }) => request<{ template: SvgTemplateCard; operationId: string }>(`/${encodeURIComponent(id)}/clone`, body),
+  remove: (id: string, expectedHeadRevision: number) => request<SvgTemplateCard>(`/${encodeURIComponent(id)}?expectedHeadRevision=${expectedHeadRevision}`, undefined, "DELETE"),
   register: (body: { name: string; referenceSnapshotId: string; registrationMode: "framed" | "style-only"; conversationId?: string }) => request<{ template: SvgTemplateCard; operationId: string }>("/register", body),
   version: (pin: SvgTemplatePin) => request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(pin.templateId)}/versions/${pin.revision}`),
   draft: (id: string) => request<SvgTemplateDraft>(`/${encodeURIComponent(id)}/draft`),

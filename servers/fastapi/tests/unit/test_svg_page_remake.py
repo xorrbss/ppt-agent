@@ -17,23 +17,27 @@ from services.svg_contract import source_digest
 from utils.hashing import sha256_hex
 
 
-def _body_edit_harness(monkeypatch, *, empty_assets=False):
+def _body_edit_harness(monkeypatch, *, empty_assets=False, ordinary_assets=False):
     from services import svg_chat_body_edit as edit
     from services.svg_contract import finalize_svg
     from services.workspace_operation_principal import PRINCIPAL_TENANT_PAYLOAD_KEY
     owner, presentation_id, operation_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     snapshot = {"tokens": {"primary": "#2563EB"}}
+    contract = {"source-slot-photo": {"required": True, "allowOmit": False}} if ordinary_assets else None
     source = "# Frozen title\nOld fact\nRetained fact"
     def body(lines):
         from xml.sax.saxutils import escape
         return ('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
                 + ''.join(f'<text x="60" y="{100 + i * 70}" font-size="32" font-family="Pretendard" fill="#111111">{escape(line)}</text>'
-                          for i, line in enumerate(lines)) + '</svg>')
-    svg = finalize_svg(body(["Frozen title", "Old fact", "Retained fact"]), index=0, n=1, style_snapshot=snapshot)
+                          for i, line in enumerate(lines))
+                + ('<image href="source-slot-photo" x="800" y="180" width="240" height="160" '
+                   'preserveAspectRatio="xMidYMid meet"/>' if ordinary_assets else '') + '</svg>')
+    svg = finalize_svg(body(["Frozen title", "Old fact", "Retained fact"]), index=0, n=1,
+                       style_snapshot=snapshot, source_manifest=contract)
     target = SlideModel(presentation=presentation_id, owner_id=owner, index=0,
         layout_group="svg", layout="svg:content", source_format="svg", svg_content=svg,
         content={"source": source, "svgReceipt": {}}, properties={"image": "old.png"})
-    if empty_assets:
+    if empty_assets or ordinary_assets:
         target.content["svgAssetManifest"] = {"sourcePageIndex": 0, "old": True}
     deck = SimpleNamespace(id=presentation_id, owner_id=owner, revision=3,
         theme={"svg": {"styleSnapshot": snapshot}}, outlines={"slides": [{"content": source}]},
@@ -48,9 +52,20 @@ def _body_edit_harness(monkeypatch, *, empty_assets=False):
     monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
     monkeypatch.setattr("services.compatibility_migration.runtime.require_svg_mutation_evidence", AsyncMock())
     assets = (SimpleNamespace(slots=()), SimpleNamespace(placements=()), svg) if empty_assets else None
+    if ordinary_assets:
+        # Pointers and descriptions stay in the owned manifest, outside the tool projection.
+        slot = SimpleNamespace(slot_id="source-slot-photo", source_asset_id="PRIVATE_POINTER",
+            semantic_description="PRIVATE_SOURCE", policy=SimpleNamespace(
+                kind="mandatory", required=True, allow_omit=False))
+        other = SimpleNamespace(slot_id="source-slot-other-page", policy=slot.policy)
+        assets = (SimpleNamespace(slots=(slot, other), offered_pages=(
+            SimpleNamespace(page_index=0, slot_ids=(slot.slot_id,)),
+            SimpleNamespace(page_index=1, slot_ids=(other.slot_id,)))),
+            SimpleNamespace(placements=(SimpleNamespace(slot_id=slot.slot_id),)), svg)
     monkeypatch.setattr("services.svg_document_mutations.read_svg_slide_assets", AsyncMock(return_value=assets))
     monkeypatch.setattr("services.svg_document_mutations.rebound_placement", lambda *args, **kwargs: assets[1])
-    materialize = AsyncMock(side_effect=lambda _s, _p, svg, *args, **kwargs: svg)
+    materialize = AsyncMock(side_effect=lambda _s, _p, svg, *args, **kwargs:
+        svg.replace('href="source-slot-photo"', 'href="data:image/png;base64,OWNED"') if ordinary_assets else svg)
     monkeypatch.setattr("services.svg_document_mutations.materialize_rebound_svg", materialize)
     rebind = AsyncMock(return_value=({"rebound": True}, svg))
     monkeypatch.setattr("services.svg_document_mutations.rebind_svg_assets", rebind)
@@ -74,30 +89,52 @@ def _body_edit_harness(monkeypatch, *, empty_assets=False):
     ["Old fact", "Retained fact", "Explicit assumption: within one minute"],
     ["Revised fact", "Retained fact"], ["Retained fact"],
 ])
-def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypatch, facts):
-    edit, session, deck, target, op, body, args, capture, rebind = _body_edit_harness(monkeypatch, empty_assets=True)
+@pytest.mark.parametrize("asset_kind", ["empty", "ordinary", "ordinary_retry"])
+def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypatch, facts, asset_kind):
+    edit, session, deck, target, op, body, args, capture, rebind = _body_edit_harness(monkeypatch,
+        empty_assets=asset_kind == "empty", ordinary_assets=asset_kind != "empty")
+    # A pinned snapshot is never replaced by a current catalogue/default after a rejected attempt.
+    deck.theme["svg"]["styleSnapshot"]["template_pin"] = {"version_id": "frozen-version"}
+    snapshot_before = deepcopy(deck.theme)
     original = deepcopy(target.content)
     read = asyncio.run(edit.read_svg_body_edit(session, **args))
     proposed = "# Frozen title\n" + "\n".join(facts)
+    if asset_kind == "ordinary_retry":
+        with pytest.raises(edit.SvgBodyEditValidationError):
+            asyncio.run(edit.prepare_svg_body_edit(session, **args,
+                expected_source_digest=read["source_digest"], proposed_source=proposed,
+                candidate_svg=body(["Frozen title", "Invalid replacement"])))
+        assert not session.info.get(edit._PENDING)
     result = asyncio.run(edit.prepare_svg_body_edit(session, **args,
         expected_source_digest=read["source_digest"], proposed_source=proposed,
-        candidate_svg=body(["Frozen title", *facts])))
+        candidate_svg=body(["Frozen title", *facts]).replace('x="800"', 'x="820"')))
     assert result["saved"] is True and result["pending"] is True
     assert target.content == original and deck.outlines["slides"][0]["content"] == original["source"]
     rebind.assert_not_awaited()
     assert capture.await_args.kwargs["required_text"] == ["Frozen title", *facts]
+    assert read["image_assets"] == ({"source-slot-photo": {"required": True, "allowOmit": False}}
+                                    if asset_kind != "empty" else {})
+    assert "PRIVATE" not in str(read) and "source-slot-other-page" not in str(read)
+    if asset_kind != "empty":
+        assert 'href="data:image/png;base64,OWNED"' in capture.await_args.kwargs["materialized_svg"]
+        assert 'x="820"' in capture.await_args.kwargs["materialized_svg"]
     asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3))
     assert target.content["source"] == deck.outlines["slides"][0]["content"] == proposed
     assert target.content["svgReceipt"]["quality"]["source_digest"] == source_digest(target.svg_content)
     assert target.content["svgReceipt"]["bodyEdit"]["baseline_digest"] == read["source_digest"]
     assert target.content["svgAssetManifest"] == {"rebound": True}
     assert rebind.await_count == 1
+    assert deck.theme == snapshot_before
+    assert rebind.await_args.kwargs["expected_revision"] == 3
+    assert rebind.await_args.kwargs["attempt_token"] == op.attempt_token
     assert asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3)) == []
 
 
-@pytest.mark.parametrize("refusal", ["tamper", "stale", "fence", "visibility", "header", "scope"])
+@pytest.mark.parametrize("refusal", ["tamper", "stale", "fence", "visibility", "header", "scope", "pin",
+    "image_url", "image_slot", "image_drop", "source_preservation", "common_header"])
 def test_chat_svg_body_edit_refuses_invalid_candidate_without_publication(monkeypatch, refusal):
-    edit, session, deck, target, op, body, args, capture, rebind = _body_edit_harness(monkeypatch)
+    edit, session, deck, target, op, body, args, capture, rebind = _body_edit_harness(monkeypatch,
+        ordinary_assets=refusal.startswith("image_"))
     original_svg, original_source = target.svg_content, target.content["source"]
     proposed = "# Frozen title\nRevised fact\nRetained fact"
     candidate = body(["Frozen title", "Revised fact", "Retained fact"])
@@ -107,6 +144,16 @@ def test_chat_svg_body_edit_refuses_invalid_candidate_without_publication(monkey
         proposed = proposed.replace("Frozen title", "Changed title")
     if refusal == "scope":
         op.request_payload["context"]["slide_indices"] = [1]
+    if refusal == "source_preservation":
+        deck.theme["svg"]["sourcePreservation"] = {}
+    if refusal == "common_header":
+        deck.theme["svg"]["styleSnapshot"]["common_header"] = {}
+    if refusal == "image_url":
+        candidate = candidate.replace("source-slot-photo", "https://example.invalid/foreign.png")
+    if refusal == "image_slot":
+        candidate = candidate.replace("source-slot-photo", "source-slot-other-page")
+    if refusal == "image_drop":
+        candidate = candidate[:candidate.index("<image")] + "</svg>"
     async def run():
         await edit.prepare_svg_body_edit(session, **args, expected_source_digest=authored_page_source_digest(target),
             proposed_source=proposed, candidate_svg=candidate)
@@ -117,12 +164,42 @@ def test_chat_svg_body_edit_refuses_invalid_candidate_without_publication(monkey
             target.properties = {"image": "concurrent.png"}
         elif refusal == "fence":
             op.attempt_token = "takeover"
+        elif refusal == "pin":
+            deck.theme["svg"]["styleSnapshot"]["template_pin"] = {"version_id": "different-version"}
         await edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token="attempt", expected_revision=3)
-    with pytest.raises(ValueError, match="svg_body_edit_"):
+    with pytest.raises(ValueError, match="svg_body_edit_|svg_local_edit_source_preservation_unsupported|"
+                                         "svg_source_image_unknown_slot|svg_required_source_image_missing"):
         asyncio.run(run())
     assert target.svg_content == original_svg and target.content["source"] == original_source
     assert deck.outlines["slides"][0]["content"] == original_source
     rebind.assert_not_awaited()
+
+
+def test_exact_svg_text_tool_prepares_and_finalizes_without_provider_call(monkeypatch):
+    from services.chat.tools import ChatTools
+    edit, session, deck, target, op, _body, args, capture, rebind = _body_edit_harness(
+        monkeypatch, ordinary_assets=True)
+    def unexpected_provider_call(*_args, **_kwargs):
+        pytest.fail("Exact text replacement must not invoke a provider client")
+    monkeypatch.setattr("utils.llm_config.get_client", unexpected_provider_call)
+    target.content["svgReceipt"]["nativeObjects"] = {"declared": 0, "accepted": 0, "dropped": []}
+    original_svg, original_source = target.svg_content, target.content["source"]
+    registry = ChatTools(SimpleNamespace(sql_session=session, presentation_id=deck.id),
+        driver_id="svg-v1", run_context=SimpleNamespace(run_id=op.id, expected_revision=3))
+    read = asyncio.run(registry._get_svg_slide_body({"index": 0}))
+    result = asyncio.run(registry._replace_svg_slide_text({"index": 0,
+        "expectedSourceDigest": read["source_digest"], "oldText": "Old fact", "newText": "Revised fact"}))
+    assert result["saved"] is True and result["pending"] is True
+    assert target.svg_content == original_svg and target.content["source"] == original_source
+    capture.assert_awaited_once()
+    assert capture.await_args.kwargs["required_text"] == ["Frozen title", "Revised fact", "Retained fact"]
+    rebind.assert_not_awaited()
+    asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id,
+        attempt_token=op.attempt_token, expected_revision=3))
+    assert target.content["source"] == deck.outlines["slides"][0]["content"] == original_source.replace("Old fact", "Revised fact")
+    assert target.content["svgReceipt"]["bodyEdit"]["baseline_digest"] == read["source_digest"]
+    assert target.content["svgAssetManifest"] == {"rebound": True}
+    rebind.assert_awaited_once()
 
 
 def test_chat_svg_body_edit_context_freezes_header_and_only_rebinds_requirement(monkeypatch):
@@ -200,7 +277,8 @@ def test_chat_svg_body_edit_reader_only_returns_current_measured_body_words(stal
         {"visible_body_text": "Visible body", "visible_body_status": "measured_current_svg"})
 
 
-def test_chat_svg_body_edit_verified_template_body_protocol_and_header_paint_refusal(monkeypatch, tmp_path):
+@pytest.mark.parametrize("ordinary_assets", [False, True])
+def test_chat_svg_body_edit_verified_template_body_protocol_and_header_paint_refusal(monkeypatch, tmp_path, ordinary_assets):
     """Use the real frame composer/publication proof, including its body paint gate."""
     import xml.etree.ElementTree as ET
     from services import svg_chat_body_edit as edit
@@ -224,52 +302,70 @@ def test_chat_svg_body_edit_verified_template_body_protocol_and_header_paint_ref
     context = template_page_context(snapshot, 0, 1, source)
     box = frame.body_region
     x, y = box.x + 20, box.y + 20
+    source_manifest = {"source-slot-photo": {"required": True, "allowOmit": False}} if ordinary_assets else None
     face = frame.font_manifest.assets[0]
     body = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
             f'<rect id="body-mark" x="{x}" y="{y}" width="180" height="50" fill="#334455"/>'
             f'<text id="body-label" x="{x + 5}" y="{y + 35}" font-family="{face.family}" '
-            f'font-weight="{face.weight}" font-size="24" fill="#FFFFFF">Body wording</text></svg>')
-    svg = compose_template_page(snapshot, body, context)
+            f'font-weight="{face.weight}" font-size="24" fill="#FFFFFF">Body wording</text>'
+            + (f'<image id="body-photo" href="source-slot-photo" x="{x + 200}" y="{y + 80}" '
+               'width="100" height="80" preserveAspectRatio="xMidYMid meet"/>' if ordinary_assets else '') + '</svg>')
+    svg = compose_template_page(snapshot, body, context, source_manifest=source_manifest)
 
     def measured(svg, top):
         qids = {node.get("id"): f"svg-{i}" for i, node in enumerate(ET.fromstring(svg).iter())}
-        return {"passed": True, "measurement_complete": True, "source_digest": source_digest(svg),
+        result = {"passed": True, "measurement_complete": True, "source_digest": source_digest(svg),
             "browser_metrics": {"elements": [{"qid": qids["body-mark"], "tag": "rect", "css_visible": True,
                 "effective_opacity": 1, "bbox": {"x": x, "y": top, "width": 180, "height": 50}},
                 {"qid": qids["body-label"], "tag": "text", "css_visible": True, "effective_opacity": 1,
                  "has_owned_text": True, "owned_text": "Body wording",
                  "bbox": {"x": x + 5, "y": y + 10, "width": 150, "height": 25},
                  "text_fragments": [{"x": x + 5, "y": y + 10, "width": 150, "height": 25}]}]}}
+        if ordinary_assets:
+            result["browser_metrics"]["elements"].append({"qid": qids["body-photo"], "tag": "image",
+                "css_visible": True, "effective_opacity": 1,
+                "bbox": {"x": x + 200, "y": y + 80, "width": 100, "height": 80}})
+        return result
 
     quality = measured(svg, y)
     apply_template_body_quality(quality, svg, snapshot, context)
     receipt = {"svg_template_page": context, "quality": quality,
         "system_furniture": master_furniture_receipt(svg, snapshot, index=0, n=1,
-            width=1280, height=720, template_page_context=context)}
+            width=1280, height=720, template_page_context=context, source_manifest=source_manifest)}
     target = SimpleNamespace(id=uuid.uuid4(), index=0, svg_content=svg, html_content=None,
         is_svg=lambda: True, properties={}, content={"source": source, "svgReceipt": receipt})
-    stripped = edit._verified_template_body(snapshot, context, target, index=0, count=1)
+    stripped = edit._verified_template_body(snapshot, context, target, index=0, count=1,
+                                            source_manifest=source_manifest)
     assert "svg-system-template-" not in stripped and "body-mark" in stripped
     assert "data:image" not in stripped
-    assert compose_template_page(snapshot, stripped, context) == svg
-    monkeypatch.setattr(edit, "_load", AsyncMock(return_value=(None, None, [target], target, snapshot, context, None)))
+    assert compose_template_page(snapshot, stripped, context, source_manifest=source_manifest) == svg
+    assets = None
+    if ordinary_assets:
+        target.content["svgAssetManifest"] = {"sourcePageIndex": 0}
+        slot = SimpleNamespace(slot_id="source-slot-photo", policy=SimpleNamespace(
+            kind="mandatory", required=True, allow_omit=False))
+        assets = (SimpleNamespace(slots=(slot,), offered_pages=(
+            SimpleNamespace(page_index=0, slot_ids=(slot.slot_id,)),)),
+            SimpleNamespace(placements=(SimpleNamespace(slot_id=slot.slot_id),)), svg)
+    monkeypatch.setattr(edit, "_load", AsyncMock(return_value=(None, None, [target], target, snapshot, context, assets)))
     read = asyncio.run(edit.read_svg_body_edit(None, presentation_id=None, index=0, operation_id=None, expected_revision=1))
     assert read["svg_scope"] == "template_body" and read["svg_content"] == stripped
     assert read["source_digest"] == authored_page_source_digest(target)
+    assert read["image_assets"] == (source_manifest or {})
 
     # A model cannot submit the composed page/system frame as an editable body.
     with pytest.raises(ValueError):
-        compose_template_page(snapshot, svg, context)
+        compose_template_page(snapshot, svg, context, source_manifest=source_manifest)
     receipt["quality"]["template_preservation"]["page_context_digest"] = "tampered"
     with pytest.raises(ValueError, match="svg_template_preservation_unverified"):
-        edit._verified_template_body(snapshot, context, target, index=0, count=1)
+        edit._verified_template_body(snapshot, context, target, index=0, count=1, source_manifest=source_manifest)
     receipt["quality"]["template_preservation"]["page_context_digest"] = context["digest"]
     target.svg_content = svg.replace("svg-system-template-foreground", "body-forged-header")
     with pytest.raises(ValueError):
-        edit._verified_template_body(snapshot, context, target, index=0, count=1)
+        edit._verified_template_body(snapshot, context, target, index=0, count=1, source_manifest=source_manifest)
 
     # Correct body syntax still cannot draw into the fixed header's territory.
-    bad = compose_template_page(snapshot, body.replace(f'y="{y}"', 'y="1"'), context)
+    bad = compose_template_page(snapshot, body.replace(f'y="{y}"', 'y="1"'), context, source_manifest=source_manifest)
     bad_quality = measured(bad, 1)
     apply_template_body_quality(bad_quality, bad, snapshot, context)
     assert bad_quality["passed"] is False

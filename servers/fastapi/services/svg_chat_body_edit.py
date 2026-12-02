@@ -132,8 +132,6 @@ async def _load(session, *, presentation_id, index, operation_id, expected_revis
     content = target.content or {}
     from services.svg_document_mutations import read_svg_slide_assets
     assets = await read_svg_slide_assets(session, presentation, target)
-    if assets is not None and (assets[0].slots or assets[1].placements):
-        raise ValueError("svg_body_edit_asset_strategy_unsupported")
     snapshot = (presentation.theme.get("svg") or {}).get("styleSnapshot")
     if not isinstance(snapshot, dict):
         raise ValueError("svg_style_snapshot_required")
@@ -150,11 +148,25 @@ async def _load(session, *, presentation_id, index, operation_id, expected_revis
     if not isinstance(content.get("source"), str):
         raise ValueError("svg_body_edit_source_invalid")
     if context is not None:
-        _verified_template_body(snapshot, context, target, index=index, count=len(slides))
+        _verified_template_body(snapshot, context, target, index=index, count=len(slides),
+                                source_manifest=_asset_contract(assets, target))
     return operation, presentation, slides, target, snapshot, context, assets
 
 
-def _verified_template_body(snapshot, context, target, *, index, count):
+def _asset_contract(assets, target):
+    """Project only this page's verified slot policies, never artifact references."""
+    from services.svg_asset_resolver import _contract_manifest
+    if assets is None or not assets[0].slots:
+        return None
+    source_index = target.content["svgAssetManifest"].get("sourcePageIndex", target.index)
+    offered = next((page.slot_ids for page in assets[0].offered_pages
+                    if page.page_index == source_index), None)
+    if offered is None:
+        raise ValueError("svg_body_edit_asset_page_invalid")
+    return {slot: policy for slot, policy in _contract_manifest(assets[0]).items() if slot in offered}
+
+
+def _verified_template_body(snapshot, context, target, *, index, count, source_manifest=None):
     """Verify the saved authority before exposing only its editable body."""
     from services.svg_templates.chapters import chapter_from_context
     from services.svg_templates.generation import compose_template_page, validate_template_publication_page
@@ -168,20 +180,24 @@ def _verified_template_body(snapshot, context, target, *, index, count):
     root = ET.fromstring(target.svg_content)
     if sum(node.get("id") == "svg-system-template-body" for node in root) != 1:
         raise ValueError("svg_template_composed_body_invalid")
-    compose_template_page(snapshot, target.svg_content, context, allow_existing=True)
+    compose_template_page(snapshot, target.svg_content, context, allow_existing=True,
+                          source_manifest=source_manifest)
     return strip_template_furniture(target.svg_content)
 
 
 async def read_svg_body_edit(session, *, presentation_id, index, operation_id, expected_revision):
-    _op, _deck, _slides, target, _snapshot, context, _assets = await _load(
+    _op, _deck, _slides, target, _snapshot, context, assets = await _load(
         session, presentation_id=presentation_id, index=index, operation_id=operation_id,
         expected_revision=expected_revision)
     from services.svg_templates.frame_composition import strip_template_furniture
+    placed_slots = {item.slot_id for item in assets[1].placements} if assets else set()
     return {"index": index, "slide_id": str(target.id),
             "source_digest": authored_page_source_digest(target),
             "source": target.content["source"],
             "svg_content": strip_template_furniture(target.svg_content) if context else target.svg_content,
             "svg_scope": "template_body" if context else "page",
+            "image_assets": {slot: policy for slot, policy in (_asset_contract(assets, target) or {}).items()
+                             if slot in placed_slots},
             **_visible_body_wording(target),
             "template_context": ({key: deepcopy(context[key]) for key in (
                 "schema_version", "frame_id", "frame_digest", "adaptation_id", "adaptation_digest",
@@ -305,6 +321,7 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
     if explicit_outline_title(proposed_source) != explicit_outline_title(target.content["source"]):
         raise ValueError("svg_body_edit_frozen_header_changed")
     context = _proposed_context(snapshot, old_context, proposed_source, index, len(slides))
+    source_manifest = _asset_contract(assets, target)
     root = ET.fromstring(candidate_svg)
     declarations = extract_native_declarations(root, chart_literals=chart_literals(snapshot, proposed_source))
     clean = ET.tostring(root, encoding="unicode")
@@ -312,10 +329,11 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
     if context is not None:
         # Only saved, verified pages are stripped. An untrusted candidate is a
         # body, so the composer refuses system nodes and owns the entire frame.
-        final = compose_template_page(snapshot, clean, context)
+        final = compose_template_page(snapshot, clean, context, source_manifest=source_manifest)
     else:
         final = finalize_svg(clean, index=index, n=len(slides), width=canvas.width_px,
-                             height=canvas.height_px, style_snapshot=snapshot)
+                             height=canvas.height_px, style_snapshot=snapshot,
+                             source_manifest=source_manifest)
     if final == target.svg_content:
         raise ValueError("svg_body_edit_unchanged")
     def images(svg):
@@ -328,7 +346,8 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
     objects, summary = remake._native_projection(final, native,
         presentation_canvas_metadata(deck.theme), proposed_source, revision=revision)
     furniture = (master_furniture_receipt(final, snapshot, index=index, n=len(slides),
-        width=canvas.width_px, height=canvas.height_px, template_page_context=context)
+        width=canvas.width_px, height=canvas.height_px, template_page_context=context,
+        source_manifest=source_manifest)
         if context is not None else None)
     physical = parse_canvas_metadata(presentation_canvas_metadata(deck.theme))
     kwargs = {"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}

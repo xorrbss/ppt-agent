@@ -42,6 +42,15 @@ class SvgSlideBodyEditInput(StrictSchemaModel):
     model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
 
 
+class SvgSlideTextReplaceInput(StrictSchemaModel):
+    index: int = Field(ge=0, le=1000)
+    expected_source_digest: str = Field(alias="expectedSourceDigest", pattern=r"^sha256:[a-f0-9]{64}$")
+    old_text: str = Field(alias="oldText", min_length=1, max_length=4000)
+    new_text: str = Field(alias="newText", min_length=1, max_length=4000)
+
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
+
+
 class GetSlideAtIndexInput(StrictSchemaModel):
     index: int = Field(ge=0, le=1000)
     include_full_content: bool = Field(alias="includeFullContent")

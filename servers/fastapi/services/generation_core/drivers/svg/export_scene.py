@@ -272,6 +272,7 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
             _source_table_vertical_padding(root, item, projected, pt_per_px=pt_per_px)
         source_legend = None
         source_underlays = []
+        source_furniture_at_chart = False
         if item.kind == "chart" and "serverChartStyle" not in (item.svg_appearance or {}):
             # A trusted v4 server chart's spec already carries every style its drawing has.
             from services.generation_core.drivers.svg.export_chart_style import apply_drawn_chart_style
@@ -287,6 +288,11 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
             if (index, item.id) in inputs.required_source_charts:
                 from services.svg_source_charts import apply_original_chart_axes
                 apply_original_chart_axes(projected)
+        elif item.kind == "chart":
+            from services.generation_core.drivers.svg.export_chart_style import retain_server_chart_categories
+
+            source_legend = retain_server_chart_categories(projected, item, root, source_underlays=source_underlays)
+            source_furniture_at_chart = True
         element.set("data-pptx-json", json.dumps(projected, ensure_ascii=False, separators=(",", ":")))
         ancestors, node = [], parents.get(element)
         while node is not None:
@@ -304,7 +310,11 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
             parent = parents[element]
             parent.insert(list(parent).index(element), underlay)
         if source_legend is not None:
-            root.append(source_legend)
+            if source_furniture_at_chart:
+                parent = parents[element]
+                parent.insert(list(parent).index(element) + 1, source_legend)
+            else:
+                root.append(source_legend)
         marked += 1
     return marked
 

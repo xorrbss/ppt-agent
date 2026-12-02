@@ -5,7 +5,7 @@ from typing import Literal
 import base64
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, update
 
@@ -98,7 +98,7 @@ class FrameReview(Wire):
     frame_id: str = Field(alias="frameId", min_length=1, max_length=128)
     fixed_shape_ids: list[str] = Field(alias="fixedShapeIds", max_length=500)
     body_region: FrameRect = Field(alias="bodyRegion")
-    role: Literal["cover", "section", "body"] = "body"
+    role: Literal["cover", "contents", "section", "body", "ending"] = "body"
     header_fields: dict[str, SvgTemplateHeaderField] = Field(default_factory=dict, alias="headerFields", max_length=100)
     shared_body_header: bool = Field(default=False, alias="sharedBodyHeader", strict=True)
 
@@ -111,6 +111,26 @@ class DraftRevisionRequest(Wire):
     #: Replaces the draft's explicit font substitutions; omitted keeps them.
     font_substitutions: list[FontSubstitution] | None = Field(default=None, alias="fontSubstitutions",
                                                               max_length=32)
+
+
+class TemplateUpdateRequest(Wire):
+    expected_head_revision: int = Field(alias="expectedHeadRevision", ge=0)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    frame_reviews: list[FrameReview] | None = Field(default=None, alias="frameReviews", max_length=200)
+    representative_frame_id: str | None = Field(default=None, alias="representativeFrameId", min_length=1, max_length=128)
+    font_substitutions: list[FontSubstitution] | None = Field(default=None, alias="fontSubstitutions", max_length=32)
+
+    @model_validator(mode="after")
+    def validate_review_ids(self):
+        reviews = self.frame_reviews or []
+        if len({item.frame_id for item in reviews}) != len(reviews):
+            raise ValueError("svg_template_duplicate_frame_review")
+        return self
+
+
+class TemplateCloneRequest(Wire):
+    expected_head_revision: int = Field(alias="expectedHeadRevision", ge=1)
+    name: str = Field(min_length=1, max_length=160)
 
 
 def public_error(error):
@@ -228,16 +248,15 @@ async def preview(template_id: uuid.UUID, revision: int, session=Depends(get_asy
         SvgTemplateVersion.revision == revision, *scoped(SvgTemplateVersion)))
     if version is None:
         raise HTTPException(404, "svg_template_version_not_found")
-    from services.svg_templates.storage import load_material
+    from services.svg_templates.storage import load_material, template_frame_preview
     material = await load_material(session, version)
-    examples = material["style_projection"].get("references", {}).get("content", [])
-    if not examples:
-        from services.svg_templates.storage import template_frame_preview
-        payload = await template_frame_preview(session, version, material)
-        if payload is None:
-            raise HTTPException(404, "svg_template_preview_unavailable")
+    payload = await template_frame_preview(session, version, material)
+    if payload is not None:
         return Response(payload, media_type="image/png",
             headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+    examples = material["style_projection"].get("references", {}).get("content", [])
+    if not examples:
+        raise HTTPException(404, "svg_template_preview_unavailable")
     data_url = examples[0].get("data_url", "")
     if not data_url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
         raise HTTPException(409, "svg_template_preview_invalid")
@@ -264,3 +283,44 @@ async def archive(template_id: uuid.UUID, session=Depends(get_async_session)):
         archived=True, registration_state="archived"))
     await session.commit()
     return {"templateId": str(template.id), "registrationState": "archived"}
+
+
+@SVG_TEMPLATES_ROUTER.get("/{template_id}")
+async def detail(template_id: uuid.UUID, session=Depends(get_async_session)):
+    from services.svg_templates.lifecycle import published_detail
+    try:
+        return await published_detail(session, template_id)
+    except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, ValueError) as error:
+        raise public_error(error) from error
+
+
+@SVG_TEMPLATES_ROUTER.patch("/{template_id}", status_code=202)
+async def save(template_id: uuid.UUID, request: TemplateUpdateRequest, session=Depends(get_async_session)):
+    from services.svg_templates.lifecycle import update_template
+    try:
+        return await update_template(session, template_id=template_id,
+            expected_head_revision=request.expected_head_revision, name=request.name,
+            frame_reviews={item.frame_id: item.model_dump(exclude={"frame_id"}) for item in request.frame_reviews}
+                if request.frame_reviews is not None else None,
+            representative_frame_id=request.representative_frame_id,
+            font_substitutions=[item.model_dump() for item in request.font_substitutions]
+                if request.font_substitutions is not None else None)
+    except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
+        raise public_error(error) from error
+
+
+@SVG_TEMPLATES_ROUTER.post("/{template_id}/clone", status_code=202)
+async def clone(template_id: uuid.UUID, request: TemplateCloneRequest, session=Depends(get_async_session)):
+    from services.svg_templates.lifecycle import clone_template
+    try:
+        return await clone_template(session, template_id=template_id, name=request.name,
+                                    expected_head_revision=request.expected_head_revision)
+    except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
+        raise public_error(error) from error
+
+
+@SVG_TEMPLATES_ROUTER.delete("/{template_id}")
+async def delete(template_id: uuid.UUID, expected_head_revision: int = Query(alias="expectedHeadRevision", ge=0),
+                 session=Depends(get_async_session)):
+    from services.svg_templates.lifecycle import delete_template
+    return await delete_template(session, template_id=template_id, expected_head_revision=expected_head_revision)

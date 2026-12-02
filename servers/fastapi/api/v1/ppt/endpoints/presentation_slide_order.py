@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.sql.workspace import WorkspaceOperation
@@ -73,10 +75,92 @@ class SlideOrderResponse(BaseModel):
     operation_id: uuid.UUID
 
 
+class SlideLifecycleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["add", "delete", "duplicate"]
+    expected_revision: int = Field(ge=0)
+    slide_id: uuid.UUID | None = None
+    after_slide_id: uuid.UUID | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def validate_action_fields(self):
+        if self.action in {"delete", "duplicate"} and self.slide_id is None:
+            raise ValueError("slide_id_required")
+        if self.action == "delete" and (self.after_slide_id is not None or self.title is not None):
+            raise ValueError("delete_fields_invalid")
+        if self.action != "add" and self.title is not None:
+            raise ValueError("title_only_for_add")
+        if self.action == "add" and self.slide_id is not None:
+            raise ValueError("add_slide_id_invalid")
+        if self.title is not None and (not self.title.strip() or any(char in self.title for char in "\r\n#")):
+            raise ValueError("title_invalid")
+        return self
+
+
 def _raise_service_error(error: WorkspaceServiceError) -> None:
     raise WorkspaceAPIException(
         error.code, status_code=error.status_code, retryable=error.retryable,
     ) from error
+
+
+@PRESENTATION_SLIDE_ORDER_ROUTER.post("/{presentation_id}/slides/lifecycle", response_model=None)
+async def mutate_presentation_slides(
+    presentation_id: uuid.UUID,
+    request: SlideLifecycleRequest,
+    http_request: Request,
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Admit a measured, deterministic structural edit through the existing runner.
+
+    Delete uses the existing durable approval action; this adapter never approves
+    an operation on behalf of the caller.
+    """
+    from services.presentation_access_service import require_live_presentation
+    from services.svg_templates.generation import template_selection
+    from utils.hashing import canonical_json_digest
+
+    owner_id = get_current_owner_id()
+    if owner_id is None:
+        raise HTTPException(401, detail={"code": "slide_order_authenticated_scope_required"})
+    presentation = await require_live_presentation(session, presentation_id)
+    snapshot = ((presentation.theme or {}).get("svg") or {}).get("styleSnapshot") or {}
+    selection = template_selection(snapshot)
+    if presentation.owner_id != owner_id or not presentation.is_svg() or not selection or selection.get("mode") != "template-redesign":
+        raise HTTPException(422, detail={"code": "slide_order_request_invalid"})
+    identity = request.model_dump(mode="json", exclude_none=True)
+    digest = canonical_json_digest({"presentation_id": str(presentation_id), **identity})
+    context = {key: value for key, value in identity.items() if key != "expected_revision"}
+    tenant_id = get_current_tenant_id()
+    if tenant_id:
+        context["tenant_id"] = tenant_id
+    command = WorkspaceCommandRequest(command=f"{request.action.title()} slide",
+        command_type=SLIDE_ORDER_OPERATION_KIND, idempotency_key=f"slide-lifecycle:{digest}",
+        expected_revision=request.expected_revision, context=context)
+    try:
+        operation, _duplicate = await create_workspace_command(session,
+            presentation_id=presentation_id, request=command,
+            allow_local_development=local_development_export_bridge(http_request))
+    except WorkspaceServiceError as error:
+        _raise_service_error(error)
+    if operation.state == "awaiting_approval":
+        return JSONResponse(status_code=202, content={"presentation_id": str(presentation_id),
+            "operation_id": str(operation.id), "state": "awaiting_approval"})
+    wake_workspace_operation_runner()
+    deadline = asyncio.get_running_loop().time() + _POLL_BUDGET_SECONDS
+    while operation.state not in _TERMINAL_STATES and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+        operation = await session.get(WorkspaceOperation, operation.id, populate_existing=True)
+        if operation is None:
+            raise WorkspaceAPIException("presentation_not_found", status_code=404)
+    if operation.state == "succeeded":
+        return SlideOrderResponse(presentation_id=presentation_id,
+            revision=operation.result_revision, order=(operation.result or {})["order"], operation_id=operation.id)
+    if operation.state in _TERMINAL_STATES:
+        raise WorkspaceAPIException(operation.error_code or "slide_order_publish_failed",
+            status_code=409 if (operation.error_code or "").startswith("stale_") else 422)
+    raise WorkspaceAPIException("slide_order_still_running", status_code=503,
+        headers={"X-Workspace-Operation-ID": str(operation.id)})
 
 
 @PRESENTATION_SLIDE_ORDER_ROUTER.patch(

@@ -69,7 +69,7 @@ async def prepare_template_request(request, session) -> None:
     # Freeze the page-context contract for new admissions; existing snapshots
     # retain their historical context bytes and selection digest.
     if frozen is None:
-        selection["page_context_revision"] = 2
+        selection["page_context_revision"] = 3
     elif "page_context_revision" in frozen:
         selection["page_context_revision"] = frozen["page_context_revision"]
     if mode == "template-redesign":
@@ -237,7 +237,8 @@ def source_chapter_ordinal(frame) -> int | None:
     return None
 
 
-def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, shared_body_frame_id=None) -> str:
+def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, shared_body_frame_id=None,
+                       role: str | None = None) -> str:
     """The frame of a page the request's frame map does not name.
 
     Page 1 takes the cover frame. Any other page takes the body frame that shows
@@ -253,7 +254,15 @@ def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, share
     frame is taken. The cover page ignores the chapter. The choice depends on
     the template and the page's chapter only, so every caller recomputes it.
     """
-    if index == 0:
+    if not frames:
+        raise ValueError("svg_template_frame_selection_invalid")
+    if role is not None and role not in {"cover", "contents", "section", "body", "ending"}:
+        raise ValueError("svg_template_page_role_invalid")
+    if role is not None and role != "body":
+        matches = [frame for frame in frames if frame["role"] == role]
+        if matches:
+            return automatic_frame_id(matches, 1, chapter)
+    if index == 0 and role is None:
         cover = next((frame for frame in frames if frame["role"] == "cover"), None)
         if cover is not None:
             return cover["frame_id"]
@@ -285,6 +294,25 @@ def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, share
     return best["frame_id"]
 
 
+def template_page_role(role: str | None, index: int, count: int, content: str = "") -> str:
+    """Canonical page roles without treating source template facts as an outline."""
+    aliases = {"agenda": "contents", "closing": "ending", "content": "body",
+               "data": "body", "timeline": "body", "architecture": "body"}
+    if role in aliases and role != "content":
+        return aliases[role]
+    if role is not None and role not in aliases:
+        if role not in {"cover", "contents", "section", "body", "ending"}:
+            raise ValueError("svg_template_page_role_invalid")
+        return role
+    from utils.outline_utils import explicit_outline_title
+    title = (explicit_outline_title(content) or "").strip().casefold()
+    if title in {"목차", "차례", "contents", "table of contents", "agenda"}:
+        return "contents"
+    if index == count - 1 and title in {"감사합니다", "감사합니다.", "thank you", "thank you!", "thanks", "q&a"}:
+        return "ending"
+    return aliases.get(role, "cover" if index == 0 else "body")
+
+
 def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
                chapter: dict | None = None) -> SvgTemplateFrame:
     """The frame of page ``index``: the frame map's, else :func:`automatic_frame_id`
@@ -298,11 +326,26 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
     selected_id = selection["frame_map"].get(str(index + 1))
     if selected_id is None:
         selected_id = automatic_frame_id(frames, index, chapter,
-                                         shared_body_frame_id=package.get("shared_body_frame_id"))
+                                         shared_body_frame_id=package.get("shared_body_frame_id"),
+                                         role=template_page_role(role, index, count)
+                                         if selection.get("page_context_revision", 1) >= 3 else None)
     if selected_id not in adaptations:
         raise ValueError("svg_template_canvas_preparation_required")
     return SvgTemplateFrameAdaptation.model_validate(unpack_adaptation_fonts(
         adaptations[selected_id], package)).frame
+
+
+def _resolved_template_page_role(snapshot: dict, selection: dict, index: int, count: int, content: str,
+                                 *, role: str | None = None, saved_context: dict | None = None,
+                                 include_title_slide: bool | None = None) -> str:
+    """Resolve v3 page identity before automatic frame or outline inference."""
+    if role is None:
+        role = (saved_context or {}).get("role")
+    if role is None and str(index + 1) in selection["frame_map"]:
+        role = page_frame(snapshot, index, count).role
+    if role is None and include_title_slide is not None:
+        role = "cover" if index == 0 and include_title_slide else "content"
+    return template_page_role(role, index, count, content)
 
 
 def same_frame_after_move(snapshot: dict, old_index: int, old_count: int, new_index: int, new_count: int,
@@ -363,11 +406,14 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     from services.svg_templates.frame_composition import body_background, render_frame_svg
 
     revision = selection.get("page_context_revision", 1)
-    if revision not in {1, 2}:
+    if revision not in {1, 2, 3}:
         raise ValueError("svg_template_page_context_invalid")
     schema = f"svg-template-page/v{revision}"
     if saved_context is not None and saved_context.get("schema_version") != schema:
         raise ValueError("svg_template_page_context_invalid")
+    if revision >= 3:
+        role = _resolved_template_page_role(snapshot, selection, index, count, content,
+                                            role=role, saved_context=saved_context)
     frame = (context_frame(snapshot, {**saved_context, "page_index": index, "page_count": count})
              if saved_context is not None and revision == 1
              else page_frame(snapshot, index, count, role, chapter=chapter))
@@ -378,15 +424,16 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     values = {"title": title or "", "page_number": str(index + 1),
               "section_number": section.group(1) if section else ""}
     from services.svg_templates.chapters import chapter_values, header_values
-    values.update(chapter_values(frame, chapter, cover=index == 0))
+    from services.svg_templates.header_fields import reviewed_chapter_values
+    values.update(reviewed_chapter_values(frame, chapter, cover=index == 0) if revision >= 3
+                  else chapter_values(frame, chapter, cover=index == 0))
     values.update(header_values(frame, title or "", chapter))
     from services.svg_templates.header_fields import bind_header_fields
     values.update(bind_header_fields(
         frame, content=content, title=title or "", chapter=chapter,
         explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION))
-    # The render here still checks that the bound values can be drawn (fonts and glyphs, and
-    # chapter tabs, which fail when too long). An over-wide title or breadcrumb is shrunk and
-    # cut by _fit_header_text instead of failing, so it does not reach this check.
+    # Validate the frozen fitting policy before body authoring. Reviewed text
+    # keeps every character and fails closed if its reserved region cannot fit.
     render_frame_svg(frame, dynamic_values=values)
     adaptation = template_adaptations(selection)[frame.frame_id]
     result = {
@@ -407,6 +454,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if revision >= 3:
+        result["role"] = role
     if revision == 1 and saved_context is not None:
         # v1 had three historical encodings: original regions without background
         # guidance, original regions with it, then inset regions with it. Choose
@@ -563,7 +612,9 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     free_body_style = snapshot_has_free_body_style(snapshot)
     if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
         return {}
-    frame = page_frame(snapshot, context["page_index"], context["page_count"])
+    selection = template_selection(snapshot) or {}
+    frame = (context_frame(snapshot, context) if selection.get("page_context_revision", 1) >= 3
+             else page_frame(snapshot, context["page_index"], context["page_count"]))
     if frame.role != "body":
         return {}
     from services.svg_templates.body_composition import page_exemplars, page_style_exemplars
@@ -578,7 +629,9 @@ def template_text_metrics(snapshot: dict, context: dict) -> list[dict]:
     """:func:`face_text_metrics` of every face the page's frame offers (prompt only)."""
     from services.svg_templates.frame_fonts import face_text_metrics
 
-    frame = page_frame(snapshot, context["page_index"], context["page_count"])
+    selection = template_selection(snapshot) or {}
+    frame = (context_frame(snapshot, context) if selection.get("page_context_revision", 1) >= 3
+             else page_frame(snapshot, context["page_index"], context["page_count"]))
     return [face_text_metrics(asset) for asset in frame.font_manifest.assets]
 
 
@@ -722,7 +775,7 @@ def apply_template_body_quality(quality: dict, svg: str, snapshot: dict, context
         quality["geometry_passed"] = False
 
 
-def preflight_template_outline(snapshot: dict, outline) -> None:
+def preflight_template_outline(snapshot: dict, outline, *, include_title_slide: bool = True) -> None:
     selection = template_selection(snapshot)
     if not selection or selection["mode"] != "template-redesign":
         return
@@ -730,7 +783,11 @@ def preflight_template_outline(snapshot: dict, outline) -> None:
     if any(int(key) > count for key in selection["frame_map"]):
         raise ValueError("svg_template_frame_map_invalid")
     for index, slide in enumerate(outline.slides):
-        template_page_context(snapshot, index, count, slide.content, chapter=getattr(slide, "chapter", None))
+        if selection.get("page_context_revision", 1) >= 3 and getattr(slide, "page_role", None) is None:
+            slide.page_role = _resolved_template_page_role(
+                snapshot, selection, index, count, slide.content, include_title_slide=include_title_slide)
+        template_page_context(snapshot, index, count, slide.content, role=getattr(slide, "page_role", None),
+                              chapter=getattr(slide, "chapter", None))
 
 
 def validate_template_publication(snapshot: dict, pages, outline) -> None:
@@ -741,6 +798,7 @@ def validate_template_publication(snapshot: dict, pages, outline) -> None:
     for index, (payload, _png) in enumerate(pages):
         validate_template_publication_page(snapshot, payload, index=index, count=len(pages),
                                            content=outline.slides[index].content,
+                                           role=getattr(outline.slides[index], "page_role", None),
                                            chapter=getattr(outline.slides[index], "chapter", None))
         if context_frame(snapshot, payload["svg_template_page"]).schema_version == "svg-template-frame/v3":
             from services.svg_presentation_checkpoint import _read_png
@@ -751,11 +809,11 @@ def validate_template_publication(snapshot: dict, pages, outline) -> None:
 
 
 def validate_template_publication_page(snapshot: dict, payload: dict, *, index: int, count: int,
-                                       content: str, chapter: dict | None = None) -> None:
+                                       content: str, chapter: dict | None = None, role: str | None = None) -> None:
     """Share the intact page proof between terminal keep and deck publication."""
     from services.svg_master_furniture import master_furniture_receipt
     canvas = page_frame(snapshot, 0, count).source_canvas
-    expected = template_page_context(snapshot, index, count, content, chapter=chapter,
+    expected = template_page_context(snapshot, index, count, content, role=role, chapter=chapter,
                                      saved_context=payload.get("svg_template_page"))
     if expected != payload.get("svg_template_page"):
         raise ValueError("svg_template_publication_context_mismatch")

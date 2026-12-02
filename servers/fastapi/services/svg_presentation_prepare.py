@@ -361,7 +361,8 @@ async def _pin_owned_svg_style(request, job, *, pin_style, session_maker, owned_
         snapshot = pin_style(request)
         if outline is not None and snapshot.get("svg_template") is not None:
             from services.svg_templates.generation import preflight_template_outline
-            preflight_template_outline(snapshot, outline)
+            preflight_template_outline(snapshot, outline,
+                                       include_title_slide=getattr(request, "include_title_slide", True))
         if outline is not None:
             snapshot, prepared = _prepare_header_outline(snapshot, outline, canvas,
                 mode=getattr(request, "common_header_mode", "free"),
@@ -410,7 +411,8 @@ async def _pin_owned_svg_style(request, job, *, pin_style, session_maker, owned_
         snapshot = pin_style(request)
         if outline is not None and snapshot.get("svg_template") is not None:
             from services.svg_templates.generation import preflight_template_outline
-            preflight_template_outline(snapshot, outline)
+            preflight_template_outline(snapshot, outline,
+                                       include_title_slide=getattr(request, "include_title_slide", True))
         validate_profile_agreement(request, snapshot)
         validate_quality_recovery_agreement(request, snapshot)
         if frozen is not None and frozen != snapshot:
@@ -743,6 +745,8 @@ async def _prepare_generation(request, presentation_id, outline, session, job) -
             raise AuthoredStageError(slide_index=index, stage="author",
                                     code="preflight_failed", retryable=False) from error
     roles = ["cover" if i == 0 and request.include_title_slide else "content" for i in range(count)]
+    if (snapshot.get("svg_template") or {}).get("page_context_revision", 1) >= 3:
+        roles = [getattr(slide, "page_role", None) or roles[i] for i, slide in enumerate(outline.slides)]
     try:
         preflight_svg_style_images(snapshot, roles)
     except (ValueError, KeyError, OSError) as error:

@@ -634,7 +634,7 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
                                  asset_bindings=None, source_preservation=None, deadline_grant=None,
                                  font_embedding=False, native_objects=None, slide_refs=None,
                                  source_manifest=None, source_manifest_encoding=None, io_memo=None,
-                                 _stages=None, font_manifest=None, system_furniture=None):
+                                 _stages=None, font_manifest=None, system_furniture=None, pdf_fixed_glyph_previews=None):
     """Run the svg worker; ``slide_refs`` are pre-persisted slide svg checkpoints
     (``services.svg_export_identity``), otherwise the sources persist ephemeral."""
     if (claim.owner_id is None or claim.kind != f"export.{export_format}"
@@ -698,7 +698,8 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
             export_format=export_format, font_embedding=font_embedding, assets=assets,
             source_preservation=source_preservation, native_objects=native_objects,
             source_manifest=source_manifest, source_manifest_encoding=source_manifest_encoding,
-            font_manifest=font_manifest, system_furniture=system_furniture)
+            font_manifest=font_manifest, system_furniture=system_furniture,
+            pdf_fixed_glyph_previews=pdf_fixed_glyph_previews)
         if "fontManifest" in payload:
             from services.svg_export_font_manifest import encode_font_manifest
             manifest = payload.pop("fontManifest")
@@ -709,6 +710,17 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
             asset_refs.append(font_ref)
             payload["fontManifestRef"] = {
                 "artifactRef": _worker_ref(font_ref).to_wire(), "manifestDigest": manifest["digest"]}
+        if "pdfFixedGlyphPreviews" in payload:
+            from services.svg_pdf_glyph_export import encode_pdf_glyph_previews
+            from utils.hashing import canonical_json_digest
+            previews = payload.pop("pdfFixedGlyphPreviews")
+            glyph_ref = await service.persist_bytes(
+                session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="checkpoint",
+                payload=encode_pdf_glyph_previews(previews), media_type="application/json",
+                created_by_operation_id=claim.operation_id, retention_class="ephemeral")
+            asset_refs.append(glyph_ref)
+            payload["pdfFixedGlyphPreviewsRef"] = {
+                "artifactRef": _worker_ref(glyph_ref).to_wire(), "previewsDigest": canonical_json_digest(previews)}
         bundle = await service.persist_bytes(
             session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="export-bundle",
             payload=json.dumps(payload).encode(), media_type="application/vnd.presenton.export-bundle+json",
@@ -1224,6 +1236,7 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
         template_selection = (svg_meta.get("styleSnapshot") or {}).get("svg_template")
         font_manifest = None
         system_furniture = None
+        pdf_fixed_glyph_previews = None
         if isinstance(template_selection, dict) and template_selection.get("mode") == "template-redesign":
             from services.svg_templates.selection_material import ensure_selection_material, template_package
             async with session_factory() as material_session:
@@ -1248,6 +1261,9 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 if receipt.get("system_furniture") != expected:
                     raise PublicExportOperationError("svg_template_furniture_binding_mismatch")
                 system_furniture.append(expected)
+            if fmt == "pdf":
+                from services.svg_pdf_glyph_export import build_pdf_glyph_previews
+                pdf_fixed_glyph_previews = build_pdf_glyph_previews(snapshot, slides)
             if fmt == "pptx" and not font_embedding:
                 explicitly_disabled = (command_context.get("font_embedding") is False
                     or claim.request_payload.get("font_embedding") is False)
@@ -1280,7 +1296,8 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 source_preservation=source_preservation, deadline_grant=grant, font_embedding=font_embedding,
                 native_objects=native_objects, slide_refs=slide_refs,
                 source_manifest=source_manifest, source_manifest_encoding=manifest_encoding,
-                io_memo=io_memo, _stages=stages, font_manifest=font_manifest, system_furniture=system_furniture)
+                io_memo=io_memo, _stages=stages, font_manifest=font_manifest, system_furniture=system_furniture,
+                pdf_fixed_glyph_previews=pdf_fixed_glyph_previews)
 
         # One export per identity: a completed identity is reused without the
         # worker or asset derivation; only a claimed one runs ``run_worker``.
@@ -1292,7 +1309,8 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 source_assets=source_assets if any(asset is not None for asset in source_assets) else None,
                 source_preservation=source_preservation, native_objects=native_objects,
                 source_manifest=source_manifest, source_manifest_encoding=manifest_encoding,
-                font_embedding=font_embedding, font_manifest=font_manifest, system_furniture=system_furniture, advisory=advisory, quality_policy=quality_policy),
+                font_embedding=font_embedding, font_manifest=font_manifest, system_furniture=system_furniture,
+                pdf_fixed_glyph_previews=pdf_fixed_glyph_previews, advisory=advisory, quality_policy=quality_policy),
             session_factory=session_factory, grant=grant, execute=run_worker)
         # Inclusive of identity lookup/checkpoint persistence and run_worker (nested spans above).
         stages.lap("identity_export_incl_worker")

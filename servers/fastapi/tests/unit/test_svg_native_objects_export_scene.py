@@ -405,7 +405,7 @@ def test_raster_grid_projects_to_the_converter_payload_the_grid_draws(monkeypatc
     cell = spaced["rows"][1][0]
     assert [p["line_spacing"] for p in cell["paragraphs"]] == [30, 30, 30]
     assert [p["space_before"] for p in cell["paragraphs"]] == [0, 62, 72]
-    assert cell["padding"] == {"top": 26, "bottom": 70}
+    assert cell["padding"] == {"left": 24, "top": 26, "bottom": 70}
     assert cell["valign"] == "top"
     assert [p["runs"][0]["text"] for p in cell["paragraphs"]] == spaced_rows[1][0].split("\n")
     assert cell["paragraphs"][-1]["runs"][0]["color"] == "#2563EB"
@@ -450,7 +450,7 @@ def test_raster_grid_projects_to_the_converter_payload_the_grid_draws(monkeypatc
     # exact line spacing and the gap before it keeps the drawn 92 between paragraphs.
     assert [(p["line_spacing"], p["space_before"]) for p in wrapped_cell["paragraphs"]] == [
         (30, 0), (102, pytest.approx(92 - 6 - 102 * 4 / 5))]
-    assert wrapped_cell["padding"] == {"top": 26, "bottom": pytest.approx(430 - 354 - 102 / 5)}
+    assert wrapped_cell["padding"] == {"left": 24, "top": 26, "bottom": pytest.approx(430 - 354 - 102 / 5)}
     assert len(_table_cell_paragraphs(wrapped_cell)) == 2
     wrapped_dir = tmp_path / "paragraph-wrapped-native"
     wrapped_dir.mkdir()

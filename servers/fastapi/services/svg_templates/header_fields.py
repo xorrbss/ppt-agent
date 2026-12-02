@@ -8,7 +8,9 @@ def field_dependencies(field) -> set[str]:
     from string import Formatter
     if field.key == "fixed":
         return set()
-    return {name for _, name, _, _ in Formatter().parse(field.text_template or "{" + field.key + "}")
+    run_templates = getattr(field, "run_templates", None)
+    patterns = run_templates if run_templates is not None else (field.text_template or "{" + field.key + "}",)
+    return {name for pattern in patterns for _, name, _, _ in Formatter().parse(pattern)
             if name is not None}
 
 
@@ -19,6 +21,23 @@ def uses_chapters(frame) -> bool:
         if field is not None and field_dependencies(field) & chapter_fields:
             return True
     return False
+
+
+def reviewed_chapter_values(frame, chapter: dict | None, *, cover: bool = False) -> dict[str, str]:
+    """Reviewed slots can hide missing values; legacy chapter tabs stay strict."""
+    from services.svg_templates.chapters import chapter_values
+
+    fields = {"chapter_number", "chapter_title"} & set(frame.dynamic_fields)
+    if not fields:
+        return {}
+    reviewed = {element.dynamic_key for element in getattr(frame, "elements", ())
+                if element.header_field is not None}
+    legacy = {element.dynamic_key for element in getattr(frame, "elements", ())
+              if element.header_field is None}
+    if not fields <= reviewed or fields & legacy:
+        return chapter_values(frame, chapter, cover=cover)
+    chapter = chapter if isinstance(chapter, dict) else {}
+    return {key: str(chapter.get(key.removeprefix("chapter_")) or "") for key in fields}
 
 
 def explicit_requirement_ids(content: str) -> list[str]:

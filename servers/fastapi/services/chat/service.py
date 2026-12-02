@@ -37,6 +37,7 @@ from services.chat.presentation_context_store import PresentationContextStore
 from services.chat.prompts import build_system_prompt
 from services.chat.llm_tools import build_chat_llm_tools
 from services.chat.tools import ChatTools
+from services.chat_operation_timing import observe_chat_timing
 from models.presentation_profiles import resolve_presentation_profile
 from services.workspace_operation_handler_registry import WorkspaceOperationCancelled
 from utils.llm_client_error_handler import handle_llm_client_exceptions
@@ -73,6 +74,38 @@ def _tool_call_payload(tool_result: object) -> Mapping[str, Any] | None:
         return None
     payload = tool_result.get("result")
     return payload if isinstance(payload, Mapping) else None
+
+
+def sanitize_svg_tool_failure_diagnostic(tool_name: str, value: object) -> dict[str, object] | None:
+    """Persist only closed SVG failure codes/stages and bounded integer counts."""
+    try:
+        if tool_name not in {"updateSvgSlideBody", "replaceSvgSlideText"} or not isinstance(value, Mapping):
+            return None
+        from services.svg_chat_body_edit import _QUALITY_CODES, _QUALITY_REASONS
+
+        code = value.get("code")
+        if not isinstance(code, str):
+            return None
+        if tool_name == "replaceSvgSlideText" and code in {
+            "svg_exact_text_edit_input_invalid", "svg_exact_text_edit_source_ambiguous",
+            "svg_exact_text_edit_frozen_title", "svg_exact_text_edit_svg_invalid",
+            "svg_exact_text_edit_label_ambiguous", "svg_exact_text_edit_protected_label",
+            "svg_exact_text_edit_native_slide_unsupported",
+        }:
+            return {"code": code, "stage": "exact_text", "count": 1}
+        stage, counts = value.get("stage"), value.get("reason_counts")
+        if (code not in _QUALITY_CODES or stage not in {"source_quality", "measured_quality"}
+                or not isinstance(counts, Mapping)):
+            return None
+        reasons = {}
+        for reason in sorted(_QUALITY_REASONS | {"other_quality_failure"}):
+            count = counts.get(reason)
+            if type(count) is int and count > 0:
+                reasons[reason] = min(count, 999)
+        return {"code": code, "stage": stage, "reason_counts": reasons} if reasons else None
+    except Exception:
+        # Diagnostics must not replace the tool's result or control flow.
+        return None
 
 
 class PresentationChatService:
@@ -341,25 +374,26 @@ class PresentationChatService:
                 # across tool rounds are therefore safe. If a scope is ever
                 # added around chat, pass semantic_slot_suffix=f".round-{n}"
                 # (without double-suffixing public_logical_call_key) per round.
-                async for event in stream_generate_events(
-                    client,
-                    **get_generate_kwargs(
-                        model=model,
-                        messages=messages,
-                        tools=tools,
-                        stream=True,
-                    ),
-                ):
-                    await context.raise_if_cancelled()
-                    event_type = getattr(event, "type", None)
-                    if event_type == "content":
-                        chunk = getattr(event, "chunk", None)
-                        if isinstance(chunk, str) and chunk:
-                            content_chunks.append(chunk)
-                            await event_sink.assistant_delta(chunk)
-                    elif event_type == "completion":
-                        completion = event
-                    # thinking/provider trace events are discarded.
+                with observe_chat_timing("providerRoundWallMillis"):
+                    async for event in stream_generate_events(
+                        client,
+                        **get_generate_kwargs(
+                            model=model,
+                            messages=messages,
+                            tools=tools,
+                            stream=True,
+                        ),
+                    ):
+                        await context.raise_if_cancelled()
+                        event_type = getattr(event, "type", None)
+                        if event_type == "content":
+                            chunk = getattr(event, "chunk", None)
+                            if isinstance(chunk, str) and chunk:
+                                content_chunks.append(chunk)
+                                await event_sink.assistant_delta(chunk)
+                        elif event_type == "completion":
+                            completion = event
+                        # thinking/provider trace events are discarded.
             except (RuntimeEventFenceLost, WorkspaceOperationCancelled):
                 raise
             except Exception as exc:
@@ -415,7 +449,8 @@ class PresentationChatService:
                     tool=tool_call.name,
                     summary=self._tool_start_message(tool_call.name),
                 )
-                tool_result = await self._tools.execute_tool_call(tool_call)
+                with observe_chat_timing("toolWallMillis"):
+                    tool_result = await self._tools.execute_tool_call(tool_call)
                 await context.raise_if_cancelled()
                 last_tool_results.append(tool_result)
                 succeeded = self._runtime_tool_succeeded(tool_result)
@@ -431,6 +466,7 @@ class PresentationChatService:
                         status="completed" if succeeded else "failed",
                         summary=summary,
                         round=round_index + 1,
+                        diagnostic=self._runtime_tool_diagnostic(tool_call.name, tool_result) if not succeeded else None,
                     )
                 )
                 if succeeded:
@@ -467,6 +503,16 @@ class PresentationChatService:
         )
 
     @staticmethod
+    def _runtime_tool_diagnostic(tool_name: str, tool_result: Mapping[str, Any]) -> dict[str, object] | None:
+        payload = _tool_call_payload(tool_result) or {}
+        validation = payload.get("validation")
+        validation = validation if isinstance(validation, Mapping) else {}
+        return sanitize_svg_tool_failure_diagnostic(tool_name, {
+            "code": payload.get("error_code"), "stage": validation.get("stage"),
+            "reason_counts": validation.get("reason_counts"),
+        })
+
+    @staticmethod
     def _runtime_tool_succeeded(tool_result: Mapping[str, Any]) -> bool:
         if not tool_result.get("ok"):
             return False
@@ -493,6 +539,7 @@ class PresentationChatService:
         mutation_kinds = {
             "saveSlide": "slide.update",
             "updateSvgSlideBody": "slide.update",
+            "replaceSvgSlideText": "slide.update",
             "deleteSlide": "slide.delete",
             "setPresentationTheme": "presentation.theme.update",
             "addOutline": "outline.create",
@@ -554,13 +601,14 @@ class PresentationChatService:
         public_safe_failure: bool = False,
     ) -> str | None:
         try:
-            response = await asyncio.to_thread(
-                client.generate,
-                **get_generate_kwargs(
-                    model=model,
-                    messages=messages,
-                ),
-            )
+            with observe_chat_timing("providerRoundWallMillis"):
+                response = await asyncio.to_thread(
+                    client.generate,
+                    **get_generate_kwargs(
+                        model=model,
+                        messages=messages,
+                    ),
+                )
         except Exception as error:
             if public_safe_failure:
                 LOGGER.warning(

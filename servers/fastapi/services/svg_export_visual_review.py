@@ -53,13 +53,17 @@ PAGE_ADVISORY_SCHEMA = "svg-page-vision-advisory/v1"
 
 
 def _receipt(slide):
-    return (slide.content or {}).get("svgReceipt") or {}
+    content = slide.content if isinstance(slide.content, Mapping) else {}
+    receipt = content.get("svgReceipt")
+    return receipt if isinstance(receipt, Mapping) else {}
 
 
 def page_measurement_current(slide) -> bool:
     """Bind the completed measurement to both the saved SVG and render."""
     receipt = _receipt(slide)
-    quality = receipt.get("quality") or {}
+    quality = receipt.get("quality")
+    if not isinstance(quality, Mapping):
+        return False
     png = receipt.get("png_sha256")
     return (isinstance(png, str) and len(png) == 64
             and all(c in "0123456789abcdef" for c in png)
@@ -164,12 +168,59 @@ def assemble_page_advisory(slides, records) -> dict | None:
     return result
 
 
+def _delivery_pages(slides) -> dict:
+    """Describe saved page outcomes; never infer source integrity or release approval."""
+    from services.generation_core.quality.flag_classification import FAILURE_PLACEHOLDER_OUTCOME
+    from services.generation_core.quality.page_failure_kind import quality_keeps_content
+
+    groups = {key: [] for key in (
+        "cleanPages", "sourcePreservedWarnings", "layoutWarnings", "reviewWarnings",
+        "fullContentFallbacks", "missingBodyPlaceholders", "unverifiedPages")}
+    source_checks = ("source_ids_exact", "text_exact", "table_structure_exact", "image_occurrences_exact")
+    for index, slide in enumerate(slides):
+        receipt = _receipt(slide)
+        quality = receipt.get("quality")
+        if not isinstance(quality, Mapping):
+            groups["unverifiedPages"].append(index)
+            continue
+        terminal = receipt.get("terminal")
+        outcome = terminal.get("remakeOutcome") if isinstance(terminal, Mapping) else None
+        key = "unverifiedPages"
+        if page_measurement_current(slide):
+            preservation = receipt.get("source_preservation")
+            preserved = (isinstance(preservation, Mapping)
+                and preservation.get("contract_version") == "svg-source-preservation/v1"
+                and preservation.get("svg_digest") == source_digest(slide.svg_content or "")
+                and preservation.get("rendering_verified") is True
+                and isinstance(preservation.get("bindings"), list) and bool(preservation["bindings"])
+                and isinstance(preservation.get("checks"), Mapping)
+                and all(preservation["checks"].get(check) is True for check in source_checks))
+            clean = quality.get("passed") is True and quality.get("verified") is True and terminal is None
+            if outcome == FAILURE_PLACEHOLDER_OUTCOME:
+                key = "missingBodyPlaceholders"
+            elif clean:
+                key = "cleanPages"
+            elif terminal is not None and outcome not in ("verbatim_flag_only", "svg_source_fallback_page",
+                                                          "svg_fallback_page", "svg_template_fallback_page"):
+                pass  # Unknown terminal outcomes carry no content-preservation claim.
+            elif preserved and quality_keeps_content(quality):
+                key = "sourcePreservedWarnings"
+            elif outcome in ("svg_fallback_page", "svg_template_fallback_page") and quality_keeps_content(quality):
+                key = "fullContentFallbacks"
+            elif outcome != "svg_source_fallback_page" and quality_keeps_content(quality):
+                key = "layoutWarnings" if quality.get("passed") is not True else "reviewWarnings"
+        groups[key].append(index)
+    return {key: dict(pageCount=len(indices), pageIndices=indices) for key, indices in groups.items()}
+
+
 def svg_quality_status(slides, advisory, *, page_advisories=None) -> dict:
     """Keep drawing availability, measurements and advisory findings distinct."""
     count = len(slides)
     measured, stale, failed = [], [], []
     for index, slide in enumerate(slides):
-        quality = _receipt(slide).get("quality") or {}
+        quality = _receipt(slide).get("quality")
+        if not isinstance(quality, Mapping):
+            continue
         if quality.get("source_digest") != source_digest(slide.svg_content or ""):
             if quality.get("source_digest"):
                 stale.append(index)
@@ -197,7 +248,7 @@ def svg_quality_status(slides, advisory, *, page_advisories=None) -> dict:
         semanticCurrent=dict(status="current" if count and len(coverage) == count else "partial" if coverage else "stale" if advisory_ran(advisory) else "unavailable",
                              currentPages=coverage),
         designFindings=dict(status="flagged" if flagged else "clear" if coverage else "unavailable", flaggedPages=flagged),
-        reviewedPages=coverage, totalPages=count)
+        reviewedPages=coverage, totalPages=count, deliveryPages=_delivery_pages(slides))
 
 
 def slide_page_digests(slides) -> list[str]:

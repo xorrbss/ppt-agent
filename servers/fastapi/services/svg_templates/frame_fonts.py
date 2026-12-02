@@ -387,6 +387,39 @@ def _installed_font_paths():
     return tuple(sorted(candidates, key=lambda path: str(path).casefold()))
 
 
+def _named_family_names(font) -> set[str]:
+    legacy = {record.toUnicode().casefold() for record in font["name"].names if record.nameID == 1}
+    typographic = {record.toUnicode().casefold() for record in font["name"].names if record.nameID == 16}
+    return legacy - typographic if typographic else set()
+
+
+def named_family_weight(family: str, weight: int, assets) -> int:
+    """An unbold legacy family may name one intrinsic face, rather than weight 400.
+
+    Common typographic families and explicit bold/weight requests keep exact
+    matching. Conflicting installed identities never select an arbitrary face.
+    """
+    if weight != 400:
+        return weight
+    matches = set()
+    for asset in assets:
+        if family.casefold() not in {name.casefold() for name in asset.family_aliases}:
+            continue
+        cache = _FONT_VALIDATION_CACHE.get()
+        key = ("named-families", asset.digest, asset.collection_index)
+        names = cache.get(key) if cache is not None else None
+        if names is None:
+            with TTFont(BytesIO(verify_font_asset(asset)), fontNumber=asset.collection_index, lazy=True) as font:
+                names = _named_family_names(font)
+            if cache is not None:
+                cache[key] = names
+        if family.casefold() in names:
+            matches.add((asset.weight, asset.digest, asset.collection_index))
+    if len(matches) > 1:
+        raise ValueError("svg_template_font_named_face_ambiguous")
+    return next(iter(matches))[0] if matches else weight
+
+
 def verified_server_font_assets(required_faces: set[tuple[str, int]], *,
                                 diagnostics: dict[tuple[str, int], str] | None = None) -> tuple[SvgTemplateFontAsset, ...]:
     """Discover exact installed metadata, then apply unchanged embedding policy.
@@ -417,8 +450,10 @@ def verified_server_font_assets(required_faces: set[tuple[str, int]], *,
             try:
                 with TTFont(str(path), fontNumber=index, lazy=True) as font:
                     names = {record.toUnicode().casefold() for record in font["name"].names if record.nameID in {1, 16}}
+                    named_families = _named_family_names(font)
                     weight = int(font["OS/2"].usWeightClass)
-                    matches = [original for key, original in wanted.items() if key[0] in names and key[1] == weight]
+                    matches = [original for key, original in wanted.items() if key[0] in names
+                               and (key[1] == weight or key[1] == 400 and key[0] in named_families)]
                     if not matches:
                         continue
                     italic = bool(int(font["OS/2"].fsSelection) & (1 | 512)) or bool(getattr(font.get("post"), "italicAngle", 0))

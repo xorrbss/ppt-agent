@@ -458,9 +458,10 @@ def _reserve_source_category_frame(projected, item, root, categories):
     projected["height"] = height
 
 
-def _editable_source_categories(projected, item, categories):
-    """Keep proven edge labels outside Office's chart-frame clipping region."""
-    if (projected["type"] != "column" or "plot_layout" not in projected
+def _editable_source_categories(projected, item, categories, *, source_lines=(), retain_bar=False):
+    """Keep proven edge labels out of Office's clipping and automatic wrapping."""
+    if (projected["type"] not in {"bar", "column"} or "plot_layout" not in projected
+            or (projected["type"] == "bar" and not retain_bar)
             or len(item.payload["series"]) != 1 or not categories
             or projected.get("height") != item.anchor.height):
         return None  # Keep the existing proven panel reservation unchanged.
@@ -470,13 +471,83 @@ def _editable_source_categories(projected, item, categories):
             or any(not text.uniform for text in categories)):
         return None
     size = max(text.size for text in categories)
-    bottom = max(text.box().y1 for text in categories)
-    if size <= 0 or not 0 <= item.anchor.y + item.anchor.height - bottom <= size * .25:
+    if size <= 0:
         return None
+    if projected["type"] == "bar":
+        # A fixed inner plot leaves Office to size a separate category box.
+        # Preserve the source's single-line labels at its left edge instead.
+        left = min(text.box().x0 for text in categories)
+        plot_left = projected["x"] + projected["plot_layout"]["x"] * projected["width"]
+        plot_top = projected["y"] + projected["plot_layout"]["y"] * projected["height"]
+        plot_bottom = plot_top + projected["plot_layout"]["h"] * projected["height"]
+        if (not 0 <= left - item.anchor.x <= size * .25
+                or any(len(text.lines) != 1 or text.box().x1 > plot_left for text in categories)):
+            return None
+        if len(source_lines) > 1 or any(
+                line.box.width > 1 or abs(line.box.x0 - plot_left) > 1
+                or abs(line.box.y0 - plot_top) > 1 or abs(line.box.y1 - plot_bottom) > 1
+                for line in source_lines):
+            return None
+    else:
+        bottom = max(text.box().y1 for text in categories)
+        if not 0 <= item.anchor.y + item.anchor.height - bottom <= size * .25:
+            return None
     source = _editable_source_legend(categories, (), item.anchor)
     if source is not None:
         projected["axes"]["category"]["label_position"] = "none"
+        if projected["type"] == "bar":
+            # The proven source baseline is retained separately; no ticks were drawn.
+            projected["axes"]["category"]["visible"] = False
     return source
+
+
+def retain_server_chart_categories(projected, item, root, *, source_underlays):
+    """Keep a trusted bar's source labels and baseline outside Office's tick layout."""
+    if projected["type"] != "bar":
+        return None
+    found = find_group(root, item.id)
+    if found is None:
+        return None
+    try:
+        prims = collect_primitives(*found, CHART_ELEMENTS)
+        categories = _category_texts(item.payload, prims)
+        bars = [shape for series in _bar_matrix(item.payload, prims, categories) for shape in series]
+    except NativeRejection:
+        return None
+    lines = [shape for shape in prims.shapes
+             if shape.tag == "line" and shape.stroke and shape.stroke_alpha > 0]
+    if (any(shape not in bars and shape not in lines for shape in prims.shapes)
+            or any(shape.tag != "rect" or (shape.stroke and shape.stroke_alpha > 0) for shape in bars)):
+        return None
+    source = _editable_source_categories(projected, item, categories, source_lines=lines, retain_bar=True)
+    if source is None:
+        return None
+    expected = {normalize_text(text.text) for text in categories}
+
+    def retained_parts(*, baseline):
+        # Insert beside the original chart so local transforms, inherited paint,
+        # opacity and later sibling occlusion retain their source meaning.
+        retained = deepcopy(found[0])
+        def prune(node):
+            for child in list(node):
+                tag = child.tag.rsplit("}", 1)[-1]
+                if tag == "g":
+                    prune(child)
+                elif ((baseline and tag == "line") or
+                      (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in expected)):
+                    continue
+                else:
+                    node.remove(child)
+        prune(retained)
+        for node in retained.iter():
+            for key in tuple(node.attrib):
+                if key == "id" or key.startswith("data-"):
+                    node.attrib.pop(key)
+        return retained
+
+    if lines:
+        source_underlays.append(retained_parts(baseline=True))
+    return retained_parts(baseline=False)
 
 
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:

@@ -300,6 +300,67 @@ def _fit_header_text(asset, value, size, spacing, region_width, *, truncate=True
     return value, size, width_of(value, size)
 
 
+def _fit_reviewed_header(asset, value, size, spacing, region):
+    """Fit complete reviewed text inside its reserved box, with a readable floor."""
+    def width_of(text, at):
+        return measure_text(asset, text, at)[0] + spacing * len(text)
+
+    single_floor = size * .6
+    while width_of(value, size) > region.width and size > single_floor:
+        size = max(single_floor, size * .95)
+    if width_of(value, size) <= region.width:
+        return [value], size
+    floor = min(single_floor, 10.0)
+    while True:
+        lines, remaining = [], value
+        while remaining:
+            # Binary search keeps long, unbroken identifiers bounded too. Split
+            # only between code points, and retain every original character.
+            left, right = 0, len(remaining)
+            while left < right:
+                middle = (left + right + 1) // 2
+                if width_of(remaining[:middle], size) <= region.width:
+                    left = middle
+                else:
+                    right = middle - 1
+            if left == 0:
+                break
+            cut = left
+            if cut < len(remaining):
+                boundary = remaining.rfind(" ", 0, cut)
+                if boundary > 0:
+                    cut = boundary + 1
+            lines.append(remaining[:cut])
+            remaining = remaining[cut:]
+        _, ascent, descent = measure_text(asset, value, size)
+        height = ascent + descent
+        if not remaining and height * (1 + 1.1 * (len(lines) - 1)) <= region.height:
+            return lines, size
+        if size <= floor:
+            raise ValueError("svg_template_dynamic_text_overflow")
+        size = max(floor, size * .95)
+
+
+def _set_wrapped_header(text, lines, asset, size, spacing, region, alignment):
+    _, ascent, descent = measure_text(asset, "".join(lines), size)
+    line_height = (ascent + descent) * 1.1
+    top = region.y + (region.height - (ascent + descent + line_height * (len(lines) - 1))) / 2
+    text.text = None
+    text.set("font-size", str(size))
+    text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    for index, line in enumerate(lines):
+        width = measure_text(asset, line, size)[0] + spacing * len(line)
+        x = region.x + {"l": 0, "ctr": .5, "r": 1}[alignment] * (region.width - width)
+        y = top + ascent + index * line_height
+        if not _inside(FrameRect(x=x, y=y - ascent, width=width, height=ascent + descent), region, tolerance=.5):
+            raise ValueError("svg_template_dynamic_text_overflow")
+        span = etree.SubElement(text, f"{{{SVG_NS}}}tspan", id=f"{text.get('id')}-child-{index}",
+                                x=str(x), y=str(y))
+        span.text = line
+    text.set("x", text[0].get("x"))
+    text.set("y", text[0].get("y"))
+
+
 def _adapt_path_data(data, scale, dx, dy):
     """Scale and move absolute ``M``/``L``/``A``/``Z`` path data (the frame's own preset paths)."""
     tokens = re.findall(r"[MLAZ]|-?\d+(?:\.\d+)?(?:e-?\d+)?", data)
@@ -331,6 +392,9 @@ def _element_node(element, frame, values, *, require_dynamic):
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
             return node
+        if element.header_typography is not None:
+            from services.svg_templates.frame_header_typography import compose_reviewed_header
+            return compose_reviewed_header(element, node, frame, values)
         texts = list(node.iter(f"{{{SVG_NS}}}text"))
         if len(texts) != 1:
             raise ValueError("svg_template_dynamic_text_invalid")
@@ -342,7 +406,8 @@ def _element_node(element, frame, values, *, require_dynamic):
             return svg_node("g", id=node.get("id"))
         if pattern is not None:
             from string import Formatter
-            fields = {field for _, field, _, _ in Formatter().parse(pattern) if field is not None}
+            pattern_parts = list(Formatter().parse(pattern))
+            fields = {field for _, field, _, _ in pattern_parts if field is not None}
             if not fields <= values.keys():
                 raise ValueError("svg_template_header_value_missing")
             if element.header_field.hide_when_missing and any(
@@ -352,7 +417,17 @@ def _element_node(element, frame, values, *, require_dynamic):
                 return svg_node("g", id=node.get("id"))
             if not any(str(values[field]).strip() for field in fields):
                 return svg_node("g", id=node.get("id"))
-            value = pattern.format_map(values)
+
+            class ReviewedHeaderFormatter(Formatter):
+                def format_field(self, field_value, format_spec):
+                    if format_spec:
+                        try:
+                            field_value = int(field_value)
+                        except (TypeError, ValueError) as error:
+                            raise ValueError("svg_template_dynamic_value_invalid") from error
+                    return super().format_field(field_value, format_spec)
+
+            value = ReviewedHeaderFormatter().vformat(pattern, (), values)
         if not value.strip() or len(value) > 2000 or "\n" in value:
             raise ValueError("svg_template_dynamic_value_invalid")
         asset = font_asset_for(frame.font_manifest, text.get("font-family"), int(text.get("font-weight", "400")))
@@ -362,8 +437,15 @@ def _element_node(element, frame, values, *, require_dynamic):
         if key in HEADER_TEXT_KEYS or element.header_field is not None:
             for child in list(text):
                 text.remove(child)
-            value, size, width = _fit_header_text(asset, value, size, spacing, region.width,
-                                                 truncate=element.header_field is None)
+            if element.header_field is not None and element.header_field.fit_policy == "shrink-wrap/v1":
+                lines, size = _fit_reviewed_header(asset, value, size, spacing, region)
+                if len(lines) > 1:
+                    _set_wrapped_header(text, lines, asset, size, spacing, region, element.text_align)
+                    return node
+                width = measure_text(asset, value, size)[0] + spacing * len(value)
+            else:
+                value, size, width = _fit_header_text(asset, value, size, spacing, region.width,
+                                                     truncate=element.header_field is None)
             text.set("font-size", str(size))
         else:
             width = measure_text(asset, value, size)[0] + spacing * len(value)

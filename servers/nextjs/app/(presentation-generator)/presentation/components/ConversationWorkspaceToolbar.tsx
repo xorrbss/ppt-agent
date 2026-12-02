@@ -8,7 +8,7 @@ import SidePanel from "./SidePanel";
 export function ConversationWorkspaceToolbar({
   split, activePane, onPaneChange, chatCollapsed, onToggleChat,
   showThumbnails, thumbnailsOpen, onThumbnailsOpenChange,
-  selectedSlide, onSlideClick, presentationId, loading,
+  selectedSlide, onSlideClick, presentationId, loading, lifecycleEnabled = false,
 }: {
   split: boolean;
   activePane: "slides" | "chat";
@@ -22,6 +22,7 @@ export function ConversationWorkspaceToolbar({
   onSlideClick: (index: number) => void;
   presentationId: string;
   loading: boolean;
+  lifecycleEnabled?: boolean;
 }) {
   const t = useTranslations("presentationWorkspaceToolbar");
   return (
@@ -79,7 +80,8 @@ export function ConversationWorkspaceToolbar({
             </SheetHeader>
             <div className="min-h-0 flex-1 overflow-hidden pt-2">
               <SidePanel selectedSlide={selectedSlide} onSlideClick={onSlideClick}
-                presentationId={presentationId} loading={loading} mutationsEnabled={false} displayMode="drawer" />
+                presentationId={presentationId} loading={loading} mutationsEnabled={false}
+                lifecycleEnabled={lifecycleEnabled} displayMode="drawer" />
             </div>
           </SheetContent>
         </Sheet>

@@ -21,7 +21,7 @@ from services.source_content.security import admit_pptx_package
 from services.svg_templates.frame_fonts import (
     artifact_digest, build_font_manifest, bundled_font_assets, bytes_digest,
     embedded_font_assets, font_asset_for, verified_server_font_assets,
-    font_validation_scope,
+    font_validation_scope, named_family_weight,
 )
 from services.svg_templates.frame_ooxml import (
     OoxmlFrameContext, group_leaves, shape_bounds, shape_id, svg_node, xml_digest,
@@ -789,6 +789,11 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         font_discovery_diagnostics = {}
         installed = verified_server_font_assets(missing_faces, diagnostics=font_discovery_diagnostics)
         acquired = (*candidates, *installed, *embedded)
+        explicit_targets = {record.target_family.casefold() for record in substitutions.values()}
+        observed = {part: {(family, weight if family.casefold() in explicit_targets else
+                            named_family_weight(family, weight, acquired)) for family, weight in faces}
+                    for part, faces in observed.items()}
+        required_faces = set().union(*observed.values()) if observed else set()
         unique = {}
         for asset in acquired:
             aliases = {name.casefold() for name in (asset.family, *asset.family_aliases)}
@@ -814,7 +819,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 raise ValueError("svg_template_frame_review_field_invalid")
             header_fields = {
                 key if "#" in key else slide_part + "#" + key: SvgTemplateHeaderField.model_validate(
-                    {"hide_when_missing": value.get("key") != "fixed", **value})
+                    {"hide_when_missing": value.get("key") != "fixed",
+                     "fit_policy": "shrink-wrap/v1" if value.get("key") != "fixed" else None, **value})
                 for key, value in review.get("header_fields", {}).items()
             }
             text_shapes = {part + "#" + shape_id(shape): shape for part in ancestry
@@ -1047,6 +1053,14 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             elements[:] = [element.model_copy(update={"header_field": header_fields[ref]})
                            if (ref := element.source_part + "#" + element.source_shape_id) in header_fields
                            else element for element in elements]
+            from services.svg_templates.frame_header_typography import validate_header_typography
+            for element in elements:
+                if element.header_typography is not None:
+                    try:
+                        validate_header_typography(element)
+                    except ValueError as error:
+                        issues.append(FrameIssue(reason_code=str(error), severity="blocked",
+                            source_part=element.source_part, shape_id=element.source_shape_id))
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,

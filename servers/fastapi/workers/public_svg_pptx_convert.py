@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from pptx import Presentation
@@ -136,13 +137,35 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
     from services.generation_core.drivers.svg.export_scene import prepare_svg_pptx_inputs
     from services.svg_text_advance import text_advance
     sys.path.insert(0, str(VENDOR_ROOT))
+    office_inputs = None
     try:
+        if font_manifest is not None:
+            from services.svg_pptx_font_embedding import project_office_svg_text
+            office_inputs = TemporaryDirectory(prefix="svg-office-fonts-")
+            projected_paths = []
+            for index, path in enumerate(paths):
+                projected = path.read_text(encoding="utf-8")
+                folder = Path(office_inputs.name) / str(index)
+                folder.mkdir()
+                projected_path = folder / path.name
+                projected_path.write_text(projected, encoding="utf-8")
+                projected_paths.append(projected_path)
+            paths = projected_paths
         from svg_to_pptx import create_pptx_with_native_svg
         from svg_to_pptx.conversion_context import ConversionContext
         width_emu, height_emu = canvas_physical_size(canvas)
         source_pt_per_px = (0.75 if isinstance(canvas, AuthoredCanvasMetadata)
                              else width_emu / 12700 / canvas.width_px)
         scene = prepare_svg_pptx_inputs(paths, native_objects, width=canvas.width_px, height=canvas.height_px, pt_per_px=source_pt_per_px)
+        if font_manifest is not None:
+            # Source/sidecar bindings are validated above, before font projection.
+            for index, path in enumerate(paths):
+                native_ids = fixed_text.pages[index] if fixed_text is not None else ()
+                path.write_text(project_office_svg_text(path.read_text(encoding="utf-8"), font_manifest,
+                                                       native_text_ids=native_ids), encoding="utf-8")
+                if path in scene.original_sources:
+                    scene.original_sources[path] = project_office_svg_text(
+                        scene.original_sources[path], font_manifest, native_text_ids=native_ids)
         # Bundled-font metrics keep single-line frames at least as wide as their text.
         context = ConversionContext(
             canvas.width_px, canvas.height_px, width_emu, height_emu,
@@ -184,11 +207,16 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
             target.unlink(missing_ok=True)
             scene.fall_back_all(fallback_reason or "native_object_conversion_failed")
             success = run(False)
+        if capture is not None:
+            from services.svg_contract import source_digest
+            projected_source_digests = [source_digest(path.read_text(encoding="utf-8")) for path in paths]
     finally:
         if capture is not None:
             capture.restore()
         header_export.restore()
         sys.path.remove(str(VENDOR_ROOT))
+        if office_inputs is not None:
+            office_inputs.cleanup()
     if not success or not target.is_file():
         raise ValueError("svg_native_conversion_failed")
     deck = Presentation(str(target))
@@ -244,7 +272,7 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
         coverage["measurements"]["unboundRelationships"] = 0
         coverage.update(schemaVersion="svg-generic-native-ooxml-coverage/v1",
             conversionSourceDigests=[source_digest(source) for source in conversion_sources],
-            projectedSourceDigests=[source_digest(path.read_text(encoding="utf-8")) for path in paths],
+            projectedSourceDigests=projected_source_digests,
             nativeObjectsDigest="sha256:" + canonical_json_sha256(readback["nativeObjects"]),
             officeRenderMeasured=False)
         header_readback = header_export.verify(target)
