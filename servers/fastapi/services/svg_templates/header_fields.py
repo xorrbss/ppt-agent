@@ -63,6 +63,23 @@ def uses_chapters(frame) -> bool:
     return False
 
 
+
+def requires_chapter_plan(frame) -> bool:
+    """Only mandatory chapter slots require creating an outline chapter plan.
+
+    Reviewed optional paths use supplied chapters, or stay hidden when absent.
+    Unreviewed chapter tabs and paths retain their legacy planning contract.
+    """
+    chapter_fields = {"chapter_number", "chapter_title", "breadcrumb", "breadcrumb_number"}
+    for element in frame.elements:
+        field = element.header_field
+        if field is None:
+            if element.dynamic_key in chapter_fields:
+                return True
+        elif not field.hide_when_missing and field_dependencies(field) & chapter_fields:
+            return True
+    return False
+
 def reviewed_chapter_values(frame, chapter: dict | None, *, cover: bool = False) -> dict[str, str]:
     """Reviewed slots can hide missing values; legacy chapter tabs stay strict."""
     from services.svg_templates.chapters import chapter_values
