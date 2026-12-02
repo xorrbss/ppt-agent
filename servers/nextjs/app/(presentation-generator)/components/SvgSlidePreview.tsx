@@ -6,7 +6,12 @@ import {
   LEGACY_AUTHORED_CANVAS,
   type AuthoredCanvasContract,
 } from "@/lib/authored-canvas";
-import { buildSvgPreviewSrcDoc } from "@/lib/svg-preview-fonts";
+import {
+  buildSvgPreviewSrcDoc,
+  loadSvgPreviewUploadedFonts,
+  registerSvgPreviewFontCacheInvalidation,
+  type SvgPreviewFontFace,
+} from "@/lib/svg-preview-fonts";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../services/api/api-error-handler";
 
 interface SvgSlidePreviewProps {
@@ -91,6 +96,8 @@ export function SvgSlidePreview({
   const [resolved, setResolved] = useState<{ key: string; svg: string } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [authInvalidated, setAuthInvalidated] = useState(false);
+  const [uploadedFonts, setUploadedFonts] = useState<{ source: string; faces: SvgPreviewFontFace[] } | null>(null);
+  const fontEpoch = useRef(0);
   const pending = useRef<AbortController | null>(null);
   const wantsFixedGlyph = fixedGlyphPreview != null;
   const fixed = typeof fixedGlyphPreview === "object" && fixedGlyphPreview !== null
@@ -162,10 +169,30 @@ export function SvgSlidePreview({
       : !wantsFixedGlyph ? peekResolvedPreview(slideId, revisionKey) : "");
   const loading = runtime === "unknown" || (runtime === "web" && !authInvalidated
     && shouldResolve && failedKey !== requestKey && !svgSource);
+  useEffect(() => {
+    if (runtime !== "web" || !svgSource || wantsFixedGlyph) return;
+    let active = true;
+    const epoch = fontEpoch.current;
+    void loadSvgPreviewUploadedFonts(svgSource, window.location.origin).then((faces) => {
+      if (active && epoch === fontEpoch.current) setUploadedFonts({ source: svgSource, faces });
+    });
+    return () => { active = false; };
+  }, [runtime, svgSource, wantsFixedGlyph]);
+  useEffect(() => {
+    registerSvgPreviewFontCacheInvalidation([AUTH_SESSION_EXPIRED_EVENT, "presenton:auth-logout"]);
+    const clearFonts = () => { fontEpoch.current += 1; setUploadedFonts(null); };
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, clearFonts);
+    window.addEventListener("presenton:auth-logout", clearFonts);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, clearFonts);
+      window.removeEventListener("presenton:auth-logout", clearFonts);
+    };
+  }, []);
   const srcDoc = useMemo(() => {
     if (!svgSource || runtime !== "web") return "";
-    return buildSvgPreviewSrcDoc(svgSource, window.location.origin, wantsFixedGlyph);
-  }, [runtime, svgSource, wantsFixedGlyph]);
+    return buildSvgPreviewSrcDoc(svgSource, window.location.origin, wantsFixedGlyph,
+      uploadedFonts?.source === svgSource ? uploadedFonts.faces : []);
+  }, [runtime, svgSource, wantsFixedGlyph, uploadedFonts]);
 
   return (
     <div

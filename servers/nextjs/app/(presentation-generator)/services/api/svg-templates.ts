@@ -67,6 +67,12 @@ export interface SvgTemplateRevisionRequest {
   representativeFrameId?: string; fontSubstitutions?: SvgTemplateFontSubstitution[];
 }
 export interface SvgTemplateRevisionResult { template?: SvgTemplateCard; operationId?: string; registrationState?: string }
+export interface SvgTemplateRegistrationRequest {
+  name: string; referenceSnapshotId: string; registrationMode: "framed" | "style-only"; conversationId?: string;
+  nativeFixedTextLayout?: boolean;
+  /** 1-based source pages; omitted uses the server's representative-page selection. */
+  sourcePages?: number[];
+}
 const base = "/api/v1/ppt/svg-templates/v1";
 async function request<T>(path: string, body?: unknown, method?: "PATCH" | "DELETE"): Promise<T> {
   const response = await fetch(getApiUrl(base + path), {
@@ -82,7 +88,7 @@ export const SvgTemplatesApi = {
   update: (id: string, body: SvgTemplateRevisionRequest) => request<SvgTemplateRevisionResult>(`/${encodeURIComponent(id)}`, body, "PATCH"),
   clone: (id: string, body: { name: string; expectedHeadRevision: number }) => request<{ template: SvgTemplateCard; operationId: string }>(`/${encodeURIComponent(id)}/clone`, body),
   remove: (id: string, expectedHeadRevision: number) => request<SvgTemplateCard>(`/${encodeURIComponent(id)}?expectedHeadRevision=${expectedHeadRevision}`, undefined, "DELETE"),
-  register: (body: { name: string; referenceSnapshotId: string; registrationMode: "framed" | "style-only"; conversationId?: string }) => request<{ template: SvgTemplateCard; operationId: string }>("/register", body),
+  register: (body: SvgTemplateRegistrationRequest) => request<{ template: SvgTemplateCard; operationId: string }>("/register", body),
   version: (pin: SvgTemplatePin) => request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(pin.templateId)}/versions/${pin.revision}`),
   draft: (id: string) => request<SvgTemplateDraft>(`/${encodeURIComponent(id)}/draft`),
   review: (id: string, body: { operationId: string; expectedHeadRevision: number; frameReviews: SvgTemplateFrameReview[]; representativeFrameId?: string; fontSubstitutions?: SvgTemplateFontSubstitution[] }) => request<{ operationId: string; registrationState: string }>(`/${encodeURIComponent(id)}/draft`, body, "PATCH"),
