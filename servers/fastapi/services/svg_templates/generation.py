@@ -132,7 +132,7 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
         snapshot["tokens"]["mono_font"] = snapshot["tokens"]["body_font"]
         snapshot["composition_guidance"] = template_composition_guidance(free_body=True)
         from utils.get_env_concurrency import get_svg_template_body_renders_env
-        if get_svg_template_body_renders_env() and not snapshot_has_free_body_style(snapshot):
+        if get_svg_template_body_renders_env():
             # Frozen: every page, retry and remake of this deck follows its admission.
             snapshot["template_body_renders"] = True
         from utils.get_env_concurrency import get_svg_template_content_sizing_env
@@ -530,6 +530,9 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             " Size each component to readable content and appropriate padding; do not stretch it to"
             " match source density or fill the page. Preserve the template header regions.\n"
         )
+        from services.svg_templates.body_renders import STYLE_BODY_RENDER_RULE, snapshot_body_renders
+        if snapshot_body_renders(snapshot):
+            component_rules += STYLE_BODY_RENDER_RULE
     else:
         rules = rules.replace("do not copy their arrangement or substitute their content.",
                               "reuse successful source arrangements when appropriate, but never substitute their content.")

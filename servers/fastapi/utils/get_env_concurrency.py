@@ -306,7 +306,8 @@ def get_svg_common_header_default_env(settings: RuntimeSettings | None = None) -
 def get_svg_template_body_renders_env(settings: RuntimeSettings | None = None) -> bool:
     """Whether template registrations store masked renders of the template's own body pages and newly
     admitted template-redesign decks send them to the author (``SVG_TEMPLATE_BODY_RENDERS``: ``on`` /
-    ``off``; unset or unknown: off). Measured 2026-11-05: no effect on the judge; stays off.
+    ``off``; unset: on, explicit off or unknown: off). New registrations retain verified masked
+    examples for free-body style guidance; this adds the existing masking and OCR cost.
 
     Read at registration (off: no masking, OCR or render artifact; a template registered then has no
     renders, so turning the knob on later needs the template registered again) and once at
@@ -317,8 +318,8 @@ def get_svg_template_body_renders_env(settings: RuntimeSettings | None = None) -
     """
     from utils.get_env import get_setting_env
 
-    value = (get_setting_env("SVG_TEMPLATE_BODY_RENDERS", settings) or "").strip().lower()
-    return value in {"on", "true", "1"}
+    value = get_setting_env("SVG_TEMPLATE_BODY_RENDERS", settings)
+    return value is None or value.strip().lower() in {"on", "true", "1"}
 
 
 def get_svg_template_body_render_excluded_pages_env(settings: RuntimeSettings | None = None) -> frozenset[int]:

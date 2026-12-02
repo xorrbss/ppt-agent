@@ -597,6 +597,33 @@ _HIERARCHY_WORDS = re.compile(r"(조직|계층|레이어|아키텍처|구성도|
 _LIST_LINE = re.compile(r"^\s*(?:[-*•·▪◦]|\d{1,2}[.)])\s+\S")
 _NUMBERED_LINE = re.compile(r"^\s*\d{1,2}[.)]\s+\S")
 _HEADING_LINE = re.compile(r"^\s*(?:#{2,6}\s+\S|\*\*[^*]{2,80}\*\*\s*:?\s*$)")
+_QUARTER_COUNT = re.compile(
+    r"(?:Q([1-4])|([1-4])\s*분기)\s*(?::|=|\s)\s*[-+]?\d+\b", re.IGNORECASE)
+_PERCENT_BULLET = re.compile(
+    r"^\s*[-*•·▪◦]\s+([^:%％\n]+):\s*[-+]?\d+(?:\.\d+)?\s*(?:%|％|퍼센트)\s*$")
+
+
+def _explicit_numeric_series(content: str) -> bool:
+    """Recognize bounded label/value blocks, without treating prose integers as data."""
+    quarters, percent_labels = [], set()
+    for line in content.splitlines():
+        quarter_matches = list(_QUARTER_COUNT.finditer(line))
+        remainder = _QUARTER_COUNT.sub("", line).strip()
+        remainder = re.sub(r"^[-*•·▪◦]\s*", "", remainder)
+        if quarter_matches and not remainder.strip(" ,;|\t"):
+            quarters.extend(int(match.group(1) or match.group(2)) for match in quarter_matches)
+            if len(quarters) == 4 and set(quarters) == {1, 2, 3, 4}:
+                return True
+        else:
+            quarters = []
+        percent = _PERCENT_BULLET.fullmatch(line)
+        if percent and any(character.isalpha() for character in percent.group(1)):
+            percent_labels.add(percent.group(1).strip().casefold())
+            if len(percent_labels) >= 4:
+                return True
+        else:
+            percent_labels = set()
+    return False
 
 
 def _figures(line: str) -> list[str]:
@@ -611,7 +638,8 @@ def content_kinds(content: str) -> tuple[tuple[str, ...], int]:
     """``(kinds, sections)`` of an outline page's markdown, by cheap deterministic signals.
 
     Tables are Markdown table rows (or tab-separated rows); a chart is a series (a line with four or
-    more figures of one unit, or three or more periods with four or more figures); KPIs are three or
+    more figures of one unit, three or more periods with four or more figures, an explicit four-quarter
+    integer block, or consecutive labeled percentage bullets); KPIs are three or
     more figures with units next to target or result words; flows are stage words, arrows or a
     numbered sequence; hierarchies are organisation, role and layer words; cards are three or more
     list items or sub-headings. ``sections`` counts sub-headings (at least 1).
@@ -626,7 +654,7 @@ def content_kinds(content: str) -> tuple[tuple[str, ...], int]:
     figures = [_figures(line) for line in plain]
     series = any(max(Counter(units).values(), default=0) >= 4 for units in figures)
     periods = sum(len(_PERIOD.findall(line)) for line, units in zip(plain, figures, strict=True) if units)
-    if series or (periods >= 3 and sum(len(units) for units in figures) >= 4):
+    if series or (periods >= 3 and sum(len(units) for units in figures) >= 4) or _explicit_numeric_series(content):
         kinds.append("chart")
     text = "\n".join(body)
     with_units = sum(1 for units in figures for unit in units if unit)
