@@ -19,7 +19,7 @@ from services.source_content.pptx_geometry import _geometry
 from services.source_content.pptx_package_parts import _relationship_map
 from services.source_content.pptx_typography import PptxTypographyResolver
 from services.source_content.security import secure_xml
-from services.svg_templates.frame_fonts import bytes_digest, font_asset_for, measure_text
+from services.svg_templates.frame_fonts import bytes_digest, font_asset_for, measure_text, named_family_weight
 
 SVG_NS = "http://www.w3.org/2000/svg"
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
@@ -383,7 +383,8 @@ class OoxmlFrameContext:
         if record is not None:
             self.substituted_families.add(family.casefold())
             return record.target_family, self.substitute_weight(record, bold)
-        return family, 700 if bold else 400
+        weight = named_family_weight(family, 700 if bold else 400, self.font_manifest.assets)
+        return family, weight
 
     def substitute_weight(self, record, bold: bool) -> int:
         """A substitution names one weight per source family; bold text of the family keeps its
