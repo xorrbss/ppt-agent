@@ -1262,7 +1262,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             "expression_advice": selection["expression_advice"], "reference_images": prompt_example_inputs,
             "explicit_reference_images": bool(reference_images),
             "semantics": selection["semantics"],
-            "availability": "image_examples_available" if images else "style_prose_only_no_image_example",
+            # Masked template examples are appended below. They are still visual
+            # evidence when this template has no ordinary style references.
+            "availability": ("image_examples_available" if images else
+                             "masked_template_body_images_available" if any(entry.get("png") for entry in body_renders)
+                             else "style_prose_only_no_image_example"),
         }, ensure_ascii=False)
     reference_receipt = {}
     if selection is not None:
