@@ -78,11 +78,17 @@ async def get_template_fonts(
         formats = {b"\x00\x01\x00\x00": ("ttf", "truetype"), b"true": ("ttf", "truetype"),
                    b"OTTO": ("otf", "opentype"), b"wOFF": ("woff", "woff"), b"wOF2": ("woff2", "woff2")}
         for asset, content in entries:
-            mime, browser_format = formats[content[:4]]
             with TTFont(BytesIO(content), fontNumber=asset.collection_index) as font:
                 weight = int(font["OS/2"].usWeightClass)
                 # resolve_font_manifest rejects variable/italic/oblique faces.
                 style = "normal"
+                if content[:4] == b"ttcf":
+                    # Browser faces must contain the selected collection member,
+                    # while the response digest remains the verified source identity.
+                    standalone = BytesIO()
+                    font.save(standalone)
+                    content = standalone.getvalue()
+            mime, browser_format = formats[content[:4]]
             keys = {(name.casefold(), weight, style) for name in (asset.family, *asset.family_aliases)}
             for key in keys:
                 if key in seen and seen[key] != asset.digest:

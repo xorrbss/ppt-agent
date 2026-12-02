@@ -168,6 +168,44 @@ def template_font_delivery(monkeypatch, tmp_path):
     return state
 
 
+def test_template_fonts_deliver_selected_collection_faces(template_font_delivery):
+    import base64
+    import hashlib
+    import json
+    from io import BytesIO
+    from fontTools.ttLib import TTCollection, TTFont
+    from models.sql.public_artifact import artifact_storage_key
+    from services.svg_templates.frame_fonts import build_font_manifest, font_asset_from_bytes, bytes_digest
+
+    state = template_font_delivery
+    collection = TTCollection()
+    collection.fonts = [TTFont(BytesIO(base64.b64decode(asset["data_base64"])))
+                        for asset in state.manifest["assets"]]
+    output = BytesIO()
+    collection.save(output)
+    content = output.getvalue()
+    manifest = build_font_manifest(tuple(font_asset_from_bytes(content, collection_index=index)
+                                         for index in range(2))).model_dump(mode="json")
+    raw = json.dumps({"schema_version": "svg-template-material/v1",
+        "package": {"font_manifest": manifest}, "style_projection": {}}).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    state.ref = state.ref.model_copy(update={"sha256": sha, "size_bytes": len(raw),
+        "storage_key": artifact_storage_key(owner_id=state.owner, tenant_id="font-test", digest=sha)})
+    state.version.package["artifact_ref"] = state.ref.model_dump(mode="json", by_alias=True)
+    asyncio.run(state.store.put_bytes(state.ref, raw))
+
+    response = asyncio.run(fonts.get_template_fonts(state.template_id, 1, state.digest, state.session))
+    faces = json.loads(response.body)["fonts"]
+    assert [face["weight"] for face in faces] == [400, 700]
+    for face in faces:
+        delivered = base64.b64decode(face["data_url"].split(",", 1)[1])
+        assert delivered[:4] == b"\x00\x01\x00\x00"
+        assert face["format"] == "truetype"
+        assert face["digest"] == bytes_digest(content)
+        with TTFont(BytesIO(delivered)) as font:
+            assert font["OS/2"].usWeightClass == face["weight"]
+
+
 def test_template_fonts_deliver_verified_intrinsic_faces_without_paths(template_font_delivery):
     import json
     state = template_font_delivery
