@@ -1118,15 +1118,31 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             evidence.append(SvgTemplateBodyEvidence(source_page=page_index, source_part=slide_part,
                 source_digest=xml_digest(context.root(slide_part)), body_shape_ids=tuple(body_ids),
                 body_bounds=tuple(body_bounds), body_kinds=tuple(body_kinds)))
-        # Body component styles over every page whose layout has a body frame (style only).
-        regions = {}
+        # Body pages keep their own region; only explicit reviews can exclude non-body pages.
+        regions, slide_regions, excluded_shape_ids = {}, {}, {}
         for state, frame in zip(pending, frames, strict=True):
+            part = state["slide_part"]
             if frame.role == "body":
-                regions.setdefault(context.related(state["slide_part"], "/slideLayout"), frame.body_region)
+                slide_regions[part] = frame.body_region
+                regions.setdefault(context.related(part, "/slideLayout"), frame.body_region)
+            elif "role" in state["review"]:
+                slide_regions[part] = None
+            # Native group furniture is already flattened to leaves. Never treat a mixed
+            # group's ID as authority to omit its unselected body siblings.
+            excluded = set()
+            for element in frame.elements:
+                if element.raster_preservation is not None:
+                    excluded.update(ref.split("#", 1)[1] for ref in element.raster_preservation.shape_refs
+                                    if ref.startswith(part + "#"))
+                elif element.source_part == part:
+                    excluded.add(element.source_shape_id)
+            excluded_shape_ids[part] = excluded
         from services.svg_templates.component_style import extract_component_style
-        component_style = extract_component_style(context, all_slides, regions)
+        component_style = extract_component_style(context, all_slides, regions,
+            slide_regions=slide_regions, excluded_shape_ids=excluded_shape_ids)
         from services.svg_templates.body_composition import extract_body_composition
-        body_composition = extract_body_composition(context, all_slides, regions)
+        body_composition = extract_body_composition(context, all_slides, regions,
+            slide_regions=slide_regions, excluded_shape_ids=excluded_shape_ids)
         # The manifest records every required family, including unresolved ones.
         font_manifest = build_font_manifest(font_manifest.assets,
             required_families=tuple({family for frame in frames for family in frame.font_manifest.required_families}))

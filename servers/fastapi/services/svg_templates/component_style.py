@@ -28,7 +28,7 @@ from models.svg_template_frame import (
 )
 from services.source_content.pptx_extraction_constants import NS
 from services.source_content.pptx_typography import placeholder_of
-from services.svg_templates.frame_ooxml import group_leaves, shape_bounds
+from services.svg_templates.frame_ooxml import group_leaves, shape_bounds, shape_id
 
 MIN_COUNT = 3
 MIN_PAGES = 2
@@ -234,10 +234,13 @@ def _ladder(characters: Counter) -> tuple[SvgTemplateTextStyle, ...]:
     return tuple(result[:5])
 
 
-def extract_component_style(context, slides, regions: dict) -> SvgTemplateComponentStyle | None:
+def extract_component_style(context, slides, regions: dict, *, slide_regions: dict | None = None,
+                            excluded_shape_ids: dict | None = None) -> SvgTemplateComponentStyle | None:
     """The recurring body components of ``slides`` (slide parts) whose layout is in ``regions``.
 
-    ``regions`` maps a slide layout part to the body region of its body frame. A shape that does
+    ``regions`` maps a slide layout part to the body region of its body frame. ``slide_regions``
+    overrides it by exact slide part; an explicit ``None`` excludes that page. ``excluded_shape_ids``
+    maps exact slide parts to fixed leaf IDs to omit. A shape that does
     not resolve (unsupported paint, a rotated group, an unresolved colour) is left out; nothing
     is guessed. ``None`` when no page qualifies or nothing recurs.
     """
@@ -246,10 +249,12 @@ def extract_component_style(context, slides, regions: dict) -> SvgTemplateCompon
     tables: dict[tuple, dict] = {}
     sampled = 0
     for page, part in enumerate(slides):
-        region = regions.get(context.related(part, "/slideLayout"))
+        region = (slide_regions[part] if slide_regions is not None and part in slide_regions
+                  else regions.get(context.related(part, "/slideLayout")))
         if region is None:
             continue
         sampled += 1
+        excluded = (excluded_shape_ids or {}).get(part, ())
         context.source_slide_part = part
         items = []
         root = context.root(part)
@@ -265,7 +270,7 @@ def extract_component_style(context, slides, regions: dict) -> SvgTemplateCompon
             if marker is not None and marker.get("hidden", "0") in {"1", "true"}:
                 continue
             for shape, bounds in _leaves(top, context, part):
-                if not _inside(bounds, region):
+                if shape_id(shape) in excluded or not _inside(bounds, region):
                     continue
                 try:
                     item = _measure(context, shape, bounds, part, page, tables)
