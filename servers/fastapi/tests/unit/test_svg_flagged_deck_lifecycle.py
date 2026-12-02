@@ -21,7 +21,7 @@ from services.generation_core.drivers.svg import quality as deck_quality
 from services.generation_core.drivers.svg.quality import (
     REVIEW_FLAG_KEY, _candidate_local_valid, apply_quality_recovery_publication,
 )
-from services.generation_core.quality.advisory_record import content_digest
+from services.generation_core.quality.advisory_record import content_digest, advisory_record
 from services.generation_core.quality.flag_classification import (
     FAILURE_PLACEHOLDER_OUTCOME, REVIEW_REQUIRED, SOURCE_VISIBILITY_REASON,
 )
@@ -638,6 +638,64 @@ def test_a_completed_review_replaces_the_design_flag(monkeypatch, axes, expected
     # The page evidence the review sealed still describes the flagged pages.
     assert record["savedPageReviewEvidence"] == saved_review.seal_saved_page_evidence(
         slides, prepared["snapshot"], gate, runtime=prepared["runtime"])
+
+
+@pytest.mark.parametrize("tamper", [None, "seal", "svg", "png", "record", "owner", "document"])
+def test_source_summary_projects_only_current_sealed_blocking_axes(monkeypatch, tamper):
+    from services.svg_export_visual_review import (
+        split_page_advisories, svg_quality_status, source_review_findings,
+    )
+    from services.workspace_operation_runner import sanitize_workspace_event_payload
+    _, presentation, slides = _publish_deck(monkeypatch)
+    prepared = _prepare(monkeypatch, presentation, slides)
+    record, _ = saved_review.seal_saved_review(prepared, slides, _answer(prepared, {1: _FAILED_STRUCTURE}),
+        SimpleNamespace(expected_revision=1, operation_id=uuid.uuid4()))
+    gate = record["vision"]["designGate"]
+    saved_review.apply_saved_review_flags(slides, gate)
+    assert gate["blockingPages"] == [1] and gate["pages"][1]["failedAxes"] == ["information_structure"]
+    assert slides[1].content["svgReceipt"]["quality"]["passed"] is True
+    assert slides[1].content["svgReceipt"]["quality"]["verified"] is False
+    if tamper in {"owner", "document"}:
+        gate["binding"]["ownerId" if tamper == "owner" else "presentationId"] = str(uuid.uuid4())
+        gate["digest"] = content_digest({key: value for key, value in gate.items() if key != "digest"})
+        record = {**record, **advisory_record(
+            record["vision"], record["pageDigests"])}
+    records = split_page_advisories(record["vision"], slides, range(len(slides)))
+    record["pageAdvisories"] = records
+    if tamper == "seal": gate["digest"] = "sha256:" + "0" * 64
+    elif tamper == "svg": slides[1].svg_content += " "
+    elif tamper == "png": slides[1].content["svgReceipt"]["png_sha256"] = "0" * 64
+    elif tamper == "record": records[1]["digest"] = "sha256:" + "0" * 64
+    status = svg_quality_status(slides, record, page_advisories=records)
+    findings = source_review_findings(slides, record, page_advisories=records)
+    projected = [entry["index"] for entry in findings if entry["issues"]]
+    if tamper is None:
+        assert status["semanticCurrent"]["status"] == "current"
+        assert status["designFindings"] == {"status": "flagged", "flaggedPages": [1]}
+        assert projected == [1]
+        assert findings[1]["issues"] == ["design:information_structure"]
+        safe = sanitize_workspace_event_payload({"slide_results": [dict(slide_index=1,
+            remaining_issues=findings[1]["issues"])]}, operation_kind="quality.review")
+        assert safe["slide_results"][0]["remaining_issues"]
+    else:
+        assert status["designFindings"] == {"status": "unavailable", "flaggedPages": []}
+        assert projected == []
+
+
+def test_source_summary_deduplicates_model_issues_without_changing_gate(monkeypatch):
+    from services.svg_export_visual_review import split_page_advisories, source_review_findings
+    from services.generation_core.quality.advisory_record import advisory_record
+    _, presentation, slides = _publish_deck(monkeypatch)
+    prepared = _prepare(monkeypatch, presentation, slides)
+    record, _ = saved_review.seal_saved_review(prepared, slides, _answer(prepared, {1: _FAILED_STRUCTURE}),
+        SimpleNamespace(expected_revision=1, operation_id=uuid.uuid4()))
+    original_gate = deepcopy(record["vision"]["designGate"])
+    record["vision"]["slides"] = [dict(index=1, issues=["illegible", "illegible", "design:information_structure"])]
+    record = advisory_record(record["vision"], record["pageDigests"])
+    record["pageAdvisories"] = split_page_advisories(record["vision"], slides, range(len(slides)))
+    findings = source_review_findings(slides, record)
+    assert findings[1]["issues"] == ["illegible", "design:information_structure"]
+    assert record["vision"]["designGate"] == original_gate
 
 
 def test_a_review_that_judged_no_page_keeps_every_page_verdict(monkeypatch):
