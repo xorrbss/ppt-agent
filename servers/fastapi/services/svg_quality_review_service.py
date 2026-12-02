@@ -26,7 +26,7 @@ from services.provider_usage_instrumentation import (
 )
 from services.svg_contract import source_digest
 from services.svg_export_visual_review import (
-    assemble_page_advisory, current_page_advisories,
+    assemble_page_advisory, current_page_advisories, source_review_findings,
     slide_page_digests, split_page_advisories, svg_quality_status, page_measurement_current,
 )
 from services.svg_presentation_checkpoint import _read_png
@@ -432,13 +432,15 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
         theme["svg"] = svg_theme
         presentation.theme = theme
         session.add(presentation)
-        findings = ([entry for record in new_records for entry in review_coverage(record["vision"]).findings()]
+        findings = ([entry for entry in source_review_findings(
+                        status_slides, svg_theme.get("advisory"), page_advisories=records)
+                     if recovery_review is not None or entry["index"] in indices]
                     if request.target == "source_svg" else review_coverage(vision).findings())
         issue_indices = sorted({entry["index"] for entry in findings if entry.get("issues")})
         detailed = sum(len(entry.get("issues") or []) for entry in findings)
         if recovery_review is not None:
             issue_indices = sorted(set(issue_indices) | set(gate["blockingPages"]) | set(gate["unreviewedPages"]))
-            detailed += sum(len(page["failedAxes"]) + (page["status"] == "unreviewed") for page in gate["pages"])
+            detailed += sum(page["status"] == "unreviewed" for page in gate["pages"])
         result = dict(kind="quality.review", mode="analyze_only", source_format="svg", scope=request.scope,
             slide_indices=indices, inspected_revision=claim.expected_revision,
             reviewed_count=len(current_slides) if recovery_review is not None else len(indices),
