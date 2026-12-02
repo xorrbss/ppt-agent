@@ -1053,6 +1053,18 @@ def advisory_json_schema(*, slide_count: int | None = None) -> dict[str, Any]:
 
 PAIRED_FIDELITY_PROMPT_VERSION = "svg-final-paired-fidelity/v1"
 
+EMPTY_REGION_REVIEW_RULES = (
+    "Distinguish purposeful whitespace, backgrounds, decoration and containers from visibly unused regions. "
+    "Space that supports grouping, emphasis, breathing room or a meaningful container is valid; an object "
+    "without text and low occupancy alone do not establish a defect. For source design, flag empty_band "
+    "only for an unexplained dead area or unused visible band or box that materially weakens reading flow; "
+    "ground the judgment in the visible composition and supplied source evidence. Admitted template geometry "
+    "alone neither establishes purpose nor exempts a visible source defect. A nonrendering, hidden, transparent "
+    "or fully occluded object cannot be identified or proven removed from page images alone; do not invent "
+    "a visible issue for it or treat its absence from an image as deletion evidence. A review finding is not "
+    "authorization to delete an object; removal requires separate source-bound semantic and structural evidence. "
+)
+
 
 def paired_fidelity_json_schema(*, slide_count: int) -> dict[str, Any]:
     schema = advisory_json_schema(slide_count=slide_count)
@@ -1544,6 +1556,7 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
             "An unchanged reserved template area is not evidence of conversion loss; inspect actual body "
             "whitespace and preserve any source design issue separately. Other conversion issues include "
             "new crowding, imbalance, unreadable text, colour changes, broken figures or inconsistent rendering. "
+            + EMPTY_REGION_REVIEW_RULES +
             "Use only the schema issue vocabulary. Return every page exactly once, with empty arrays only "
             "after inspecting both images. No unavailable or missing image can establish fidelity. "
             "Return JSON matching this schema: " + json.dumps(paired_fidelity_json_schema(slide_count=slide_count))
@@ -1568,6 +1581,7 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
         SystemMessage(content=(
             "Review every numbered slide for layout balance, readable text, intact charts, tables and images, "
             "and consistent design. Use only these issue words: " + ", ".join(ISSUE_VOCABULARY) + ". "
+            + EMPTY_REGION_REVIEW_RULES +
             f"Return JSON with a slides array containing exactly one entry for every index 1 through {slide_count}. "
             "Each entry must have index and issues; return an empty issues array for a slide only after inspecting it. "
             "Never omit a clean page or return an empty slides array."
