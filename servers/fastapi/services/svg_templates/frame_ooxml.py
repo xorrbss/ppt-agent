@@ -889,6 +889,6 @@ class OoxmlFrameContext:
             from services.svg_templates.frame_native_text import extract_native_fixed_text
             source_context = self.typography.shape_context(shape, part_name=getattr(self, "source_slide_part", part))
             native = extract_native_fixed_text(shape, element, self.canvas, self.font_manifest, self.source_digest,
-                source_paragraph_layout=source_context.paragraph_layout(shape.find("p:txBody/a:p", NS)))
+                source_text_context=source_context)
             element = element.model_copy(update={"native_fixed_text": native})
         return element
