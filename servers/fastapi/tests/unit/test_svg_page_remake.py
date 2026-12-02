@@ -175,13 +175,35 @@ def test_chat_svg_body_edit_refuses_invalid_candidate_without_publication(monkey
     rebind.assert_not_awaited()
 
 
-def test_exact_svg_text_tool_prepares_and_finalizes_without_provider_call(monkeypatch):
+@pytest.mark.parametrize("numbered_heading_delimiter,paint_delimiter", [
+    (None, False), (".", False), (")", False), (".", True), (")", True)])
+def test_exact_svg_text_tool_prepares_and_finalizes_without_provider_call(
+        monkeypatch, numbered_heading_delimiter, paint_delimiter):
     from services.chat.tools import ChatTools
     edit, session, deck, target, op, _body, args, capture, rebind = _body_edit_harness(
         monkeypatch, ordinary_assets=True)
     def unexpected_provider_call(*_args, **_kwargs):
         pytest.fail("Exact text replacement must not invoke a provider client")
     monkeypatch.setattr("utils.llm_config.get_client", unexpected_provider_call)
+    required_headings = []
+    if numbered_heading_delimiter is not None:
+        from services.svg_contract import finalize_svg
+
+        heading_titles = ["Revenue: version v2.5!", "Margin 3.14%.", "Delivery (Q4)."]
+        numbered_headings = [f"## {index}{numbered_heading_delimiter} {title}"
+                             for index, title in enumerate(heading_titles, 1)]
+        literal_headings = ["3.14 units", "v2.5 Release"]
+        target.content["source"] += "\n" + "\n".join(
+            [*numbered_headings, *(f"## {title}" for title in literal_headings)])
+        deck.outlines["slides"][0]["content"] = target.content["source"]
+        visible_headings = [text for index, title in enumerate(heading_titles, 1)
+                            for text in (f"{index}{numbered_heading_delimiter}" if paint_delimiter else str(index), title)]
+        target.svg_content = finalize_svg(
+            _body(["Frozen title", "Old fact", "Retained fact", *visible_headings, *literal_headings]),
+            index=0, n=1, style_snapshot=deck.theme["svg"]["styleSnapshot"],
+            source_manifest={"source-slot-photo": {"required": True, "allowOmit": False}})
+        required_headings = [text for index, title in enumerate(heading_titles, 1)
+                             for text in (str(index), title)] + literal_headings
     target.content["svgReceipt"]["nativeObjects"] = {"declared": 0, "accepted": 0, "dropped": []}
     original_svg, original_source = target.svg_content, target.content["source"]
     registry = ChatTools(SimpleNamespace(sql_session=session, presentation_id=deck.id),
@@ -192,7 +214,8 @@ def test_exact_svg_text_tool_prepares_and_finalizes_without_provider_call(monkey
     assert result["saved"] is True and result["pending"] is True
     assert target.svg_content == original_svg and target.content["source"] == original_source
     capture.assert_awaited_once()
-    assert capture.await_args.kwargs["required_text"] == ["Frozen title", "Revised fact", "Retained fact"]
+    assert capture.await_args.kwargs["required_text"] == [
+        "Frozen title", "Revised fact", "Retained fact", *required_headings]
     rebind.assert_not_awaited()
     asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id,
         attempt_token=op.attempt_token, expected_revision=3))
