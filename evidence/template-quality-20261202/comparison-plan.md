@@ -1,0 +1,36 @@
+# SVG template comparison handoff — 2026-12-02
+
+## Scope and references
+
+This is a comparison protocol, not a release acceptance. The eight-page NIA baseline uses a CJ/DevAX template, while `C:/Users/ibiz/Downloads/AX_SNET_134p_compatible.pptx` is a separate 134-slide reference. Do not treat the SNET styling as the expected chrome for the CJ-pinned baseline or compare their pixel geometry as though they share a template. A SNET-pinned run requires a separately approved registration and runtime lease.
+
+Existing baseline: `C:/Users/ibiz/AppData/Local/Temp/cj-v10-template-20261202/`. Inputs: `nia-eight-page-generation.request.json`, `test-input/NIA_AI_adoption_guide_20260529.pdf`, `test-input/slides-grounded.json`, and `test-input/grounded-source-evidence.json`. Actual output: `generated/NIA_AI_guide_CJ_template.pptx` and `.pdf`, plus `generated/office-render/nia-guide/`. The source evidence maps slide 3 to PDF pages 7, 9, 10; slide 6 to 8, 31, 32, 34, 37, 38; slide 8 to 8, 10, 30, 37, 54, 55. These three are the fixed content-slide sample: message with supporting rows, budget/contract table, and five-item checklist respectively.
+
+The actual SNET PPTX was opened read-only in local PowerPoint and slides 3, 20 and 60 exported to the untracked files `evidence/template-quality-20261202/reference-{3,20,60}.png`. They show a dark blue shared header, cyan message strip, numbered sections and mixed tables, cards, timelines and icon diagrams. This is evidence of design language and composition range, not permission to copy source bodies or a demand for every slide to be dense. The PPTX contains 134 slides; three rendered pages do not establish the entire deck's consistency.
+
+## Baseline observations
+
+Office renders of slides 3, 6 and 8 show clean aligned chrome and readable hierarchy; their bodies predominantly use left-label/right-description rows or tables, with a large message band. Their variations in purpose are real, but repeated full-width rows and sparse use of mixed diagrammatic components limit demonstrated composition range compared with the three inspected SNET examples. Since the template differs, this comparison is illustrative only and not a numeric design score. The source audit reports `pass_with_notes`, grounded content and citations pass, no detected original-template body reuse or invented metrics; these are prior audit findings, not a newly completed independent line-by-line audit.
+
+The prior quality receipt reports 8/8 geometry/authoring passes but `visualReview=failed` with `svg_visual_advisory_unavailable` and release readiness blocked. It does not prove visual acceptance. The baseline PPTX embeds subset Paperlogy faces; its standalone SVGs have no inline font faces. The recorded helper render is not demonstrated UI-equivalent: the recorded static client map lists Pretendard and Noto Sans KR, not Paperlogy. Office on this machine rendered the existing PPTX; actual browser UI and a second machine remain unverified. Compare the real UI with the downloaded Office PPTX under the same candidate run, record loaded/computed fonts and inspect clipping and wraps, and do not infer a UI mismatch from the helper alone.
+
+## Acceptance rubric
+
+Review all three selected slides at equal resolution for each arm, blinded to arm where feasible. Record each slide against its own reference template; score 0–2 per dimension (0 absent/defective, 1 partial, 2 strong) with one observable reason, and retain images and page identities. No aggregate score overrides a hard failure.
+
+- Design language: distinguish header, colors, typography, rules and component treatment; 2 requires multiple body cues consistent with the template without source-body reuse.
+- Hierarchy: identify title, main message and at least one subordinate level; 2 requires clear distinction and a scannable reading order.
+- Content fit: 2 requires all required text visible and legible with no clipping, overlap, or awkward wrap; flag any defect as failure regardless of score.
+- Composition: document body component kinds and the content relationship each expresses; across the three pages require at least two meaningfully different arrangements and at least one combination of distinct component kinds, selected for the content rather than decoration.
+- Shared chrome: compare fixed roles, placement and appearance with the correct registered reference on every applicable page; no missing, displaced, duplicated or source-specific body content in chrome. Dynamic title, breadcrumb and page number must reflect the new document.
+- Source fidelity: audit each sampled claim, number, date and citation against the specified NIA source pages and grounded input, and check for omissions, contradictions, unsupported claims and copied reference-body text. Any unsupported material or missing required content fails.
+
+Candidate should improve or preserve each dimension on each matched slide, show a defensible improvement in body composition, and have zero hard failures. This is an explicit review rule for the first comparison, not a calibrated statistical verdict. Record geometry, fallback and quality receipts separately; they cannot substitute for visual or fidelity review.
+
+## Runtime lease comparison
+
+Do not execute until coordinator grants the lease and an integration build is available. Confirm commit/build identity, managed runtime endpoint and isolated database/artifact directory, provider/model and pricing, and template pin availability. Preserve the original input, options, page roles, frame map, provider, canvas and pin across both arms; change only the integrated implementation. Existing baseline is one historical run, not a paired statistical baseline, and its pin may no longer resolve. Do not register, restart or alter shared services without the coordinator's authorization.
+
+Use the existing `servers/fastapi/scripts/svg_template_eval/run_eval.py run` harness, from `servers/fastapi` with its configured Python environment, passing the original request as `--payload`, a distinct `--label` and `--out`, `--runs 1`, `--pptx`, and the lease's explicit `--base` and `--dsn`. Run the same request under the baseline and integrated identities in their approved isolated runtimes. Persist the two result files, complete deck PPTX/PDF, operation/quality receipts, page SVGs, UI screenshots, Office renders and exact run identities; inspect slides 3, 6 and 8 using the rubric. Harness `compare` accepts the two result files. Do not expose credentials in command lines or evidence. This first paired run is exploratory: the harness README recommends at least three runs per arm before interpreting variable generation or judge results. Run those only with the appropriate lease and budget. `--source` word/number retention is a coarse proxy and does not replace claim-level verification; judge scores require identical judge version, model and anchors and cannot independently certify fidelity.
+
+For a SNET-specific comparison, first agree on reference body anchors, verify a pinned SNET template and source-body exclusion, and obtain an explicit registration/runtime lease if the pin does not exist. Compare both arms against that same pin and same NIA input; do not conflate that experiment with the CJ baseline.
