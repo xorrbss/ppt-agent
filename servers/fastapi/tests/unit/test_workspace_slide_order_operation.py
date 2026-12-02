@@ -370,12 +370,16 @@ def template_lifecycle_pages(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("action", ["reorder", "duplicate", "add", "delete"])
-async def test_template_lifecycle_preserves_body_and_rebinds_frames(action, template_lifecycle_pages):
+async def test_template_lifecycle_preserves_body_and_rebinds_frames(action, template_lifecycle_pages, caplog):
+    import json
+    import logging
     from copy import deepcopy
     from types import SimpleNamespace
     from services.workspace_slide_order_operation_handler import _prepare_template_structure
     from services.svg_template_page_lifecycle import _body_structure
     from services.svg_document_mutations import validate_saved_template_pages
+    from services.svg_document_mutations import _refresh_template_pages
+    from services.svg_lifecycle_timing import lifecycle_clock, lifecycle_timing_scope, observe_lifecycle_stage
     from utils.hashing import canonical_json_digest
 
     snapshot, slides, bodies = template_lifecycle_pages
@@ -389,13 +393,33 @@ async def test_template_lifecycle_preserves_body_and_rebinds_frames(action, temp
             pass
         async def delete(self, _value):
             pass
-    claim = SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", expected_revision=1)
+    claim = SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", attempt_number=1, expected_revision=1)
     context = {"action": action}
     if action == "reorder":
         context["slide_ids"] = [str(slide.id) for slide in reversed(slides)]
     if action in {"delete", "duplicate"}:
         context["slide_id"] = str(slides[1].id)
-    ordered, result = await _prepare_template_structure(Session(), presentation, slides, context, claim)
+    caplog.set_level(logging.INFO, logger="services.svg_lifecycle_timing")
+    with lifecycle_timing_scope(claim):
+        ordered, result = await _prepare_template_structure(Session(), presentation, slides, context, claim)
+        with observe_lifecycle_stage("publicationWallMillis", phase="publication"):
+            await _refresh_template_pages(Session(), presentation, ordered,
+                presentation.theme["svg"]["styleSnapshot"], operation_id=claim.operation_id,
+                attempt_token=claim.attempt_token, expected_revision=claim.expected_revision)
+    assert lifecycle_clock() is None
+    timings = [json.loads(record.args[0]) for record in caplog.records
+               if record.name == "services.svg_lifecycle_timing"]
+    assert timings and all(item["operationId"] == str(claim.operation_id) for item in timings)
+    assert all(item["completed"] == 1 and item["inclusive"] == 1 and item["wallMillis"] >= 0 for item in timings)
+    prepared = [item for item in timings if item["stage"] == "pagePrepareWallMillis"]
+    assert len(prepared) == len(ordered) * 2
+    refreshed = [item for item in prepared if item["phase"] == "publication"]
+    assert len(refreshed) == len(ordered) and all(item["reused"] == 1 for item in refreshed)
+    renders = [item for item in timings if item["stage"] == "renderValidationWallMillis"]
+    assert renders and all(item["phase"] == "prepare" for item in renders)
+    parents = {item["span"]: item for item in timings}
+    assert all(parents[item["parentSpan"]]["stage"] == "pagePrepareWallMillis" for item in renders)
+    assert all(parents[item["parentSpan"]]["stage"] == "publicationWallMillis" for item in refreshed)
     assert result["changed"] is True and result["action"] == action
     assert snapshot == original  # the old stored snapshot is never edited in place
     new_snapshot = presentation.theme["svg"]["styleSnapshot"]
@@ -416,6 +440,7 @@ async def test_template_lifecycle_failed_measurement_changes_no_page(template_li
     from copy import deepcopy
     from types import SimpleNamespace
     from services.workspace_slide_order_operation_handler import _prepare_template_structure
+    from services.svg_lifecycle_timing import lifecycle_clock, lifecycle_timing_scope
     snapshot, slides, _ = template_lifecycle_pages
     before = [deepcopy(slide.model_dump()) for slide in slides]
     presentation = SimpleNamespace(id=uuid.uuid4(), owner_id=OWNER_ID, instructions=None,
@@ -424,11 +449,15 @@ async def test_template_lifecycle_failed_measurement_changes_no_page(template_li
                               for slide in slides]})
     async def reject(*_, **__):
         raise ValueError("svg_template_preservation_unverified")
+    def diagnostic_failure(*_, **__):
+        raise RuntimeError("diagnostic failure must not replace the quality rejection")
     monkeypatch.setattr("services.svg_template_page_lifecycle.render_svg_with_metrics", reject)
-    with pytest.raises(ValueError, match="svg_template_preservation_unverified"):
+    monkeypatch.setattr("services.svg_lifecycle_timing.LOGGER.info", diagnostic_failure)
+    claim = SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", attempt_number=1, expected_revision=1)
+    with pytest.raises(ValueError, match="svg_template_preservation_unverified"), lifecycle_timing_scope(claim):
         await _prepare_template_structure(None, presentation, slides,
-            {"action": "reorder", "slide_ids": [str(item.id) for item in reversed(slides)]},
-            SimpleNamespace(operation_id=uuid.uuid4(), attempt_token="attempt", expected_revision=1))
+            {"action": "reorder", "slide_ids": [str(item.id) for item in reversed(slides)]}, claim)
+    assert lifecycle_clock() is None
     assert before == [slide.model_dump() for slide in slides]
     assert presentation.theme["svg"]["styleSnapshot"] == snapshot
 

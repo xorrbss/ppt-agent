@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from models.sql.slide import SlideModel
 from services.database import async_session_maker
+from services.svg_lifecycle_timing import lifecycle_operation_timing, observe_lifecycle_stage
 from services.presentation_publication_service import (
     PresentationPublicationConflict,
     publish_presentation_revision,
@@ -192,6 +193,7 @@ class WorkspaceSlideOrderOperationHandler:
     ) -> None:
         self._session_factory = session_factory
 
+    @lifecycle_operation_timing
     async def execute(
         self, context: WorkspaceOperationExecutionContext,
     ) -> WorkspaceOperationResult:
@@ -259,21 +261,22 @@ class WorkspaceSlideOrderOperationHandler:
                             session.add(slide)
                             changed = True
                     result = {"order": [str(slide_id) for slide_id in requested_order], "changed": changed}
-                published_revision = await publish_presentation_revision(
-                    session,
-                    presentation_id=claim.presentation_id,
-                    expected_revision=claim.expected_revision,
-                    operation_id=claim.operation_id,
-                    attempt_token=claim.attempt_token,
-                    result=result,
-                    operation_kind=OPERATION_KIND,
-                    # Idempotent for the same order: a no-op reorder still
-                    # advances the operation's own fence (so a retried submit
-                    # of the same command resolves), but never bumps the deck
-                    # revision when nothing actually moved.
-                    advance_revision=changed,
-                )
-                await session.commit()
+                with observe_lifecycle_stage("publicationWallMillis", phase="publication"):
+                    published_revision = await publish_presentation_revision(
+                        session,
+                        presentation_id=claim.presentation_id,
+                        expected_revision=claim.expected_revision,
+                        operation_id=claim.operation_id,
+                        attempt_token=claim.attempt_token,
+                        result=result,
+                        operation_kind=OPERATION_KIND,
+                        # Idempotent for the same order: a no-op reorder still
+                        # advances the operation's own fence (so a retried submit
+                        # of the same command resolves), but never bumps the deck
+                        # revision when nothing actually moved.
+                        advance_revision=changed,
+                    )
+                    await session.commit()
             except PresentationPublicationConflict as error:
                 await session.rollback()
                 if str(error) in {"stale_operation_fence", "stale_operation_event_fence"}:

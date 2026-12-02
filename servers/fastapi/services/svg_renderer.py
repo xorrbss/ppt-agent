@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from services.svg_contract import PAGE_NUMBER_ID, SVG_CONTRACT_VERSION, source_digest, validate_svg
 from services.svg_trusted_fonts import trusted_font_weights_used as _trusted_font_weights_used
 from services.authored_canvas import DEFAULT_CANVAS_HEIGHT_PX, DEFAULT_CANVAS_WIDTH_PX
+from services.svg_lifecycle_timing import lifecycle_clock, record_lifecycle_elapsed
 
 SVG_RENDERER_VERSION = "svg-chromium/v1"
 
@@ -599,7 +600,9 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
         from utils.renderer_worker_policy import ensure_renderer_enabled
         from utils.slide_capture import _get_render_sem
         ensure_renderer_enabled()
+        queue_started = lifecycle_clock()
         async with _get_render_sem():
+            record_lifecycle_elapsed("renderQueueWaitMillis", queue_started)
             png, browser_metrics = await _render_html_in_isolated_worker(
                 wrapper if font_manifest is not None else svg, timeout, width_px=width, height_px=height,
                 **({"font_manifest": font_manifest.model_dump(mode="json") if hasattr(font_manifest, "model_dump") else font_manifest} if font_manifest is not None else {"preserved_raster_svg": materialized_svg}),
