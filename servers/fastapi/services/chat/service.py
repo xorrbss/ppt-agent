@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -484,6 +485,15 @@ class PresentationChatService:
                     )
                 )
 
+            completion_text = self._single_exact_svg_edit_completion(
+                context.user_message, response_tool_calls, last_tool_results,
+                called_tools, mutations,
+            )
+            if completion_text is not None:
+                await context.raise_if_cancelled()
+                await event_sink.assistant_delta(completion_text)
+                return completion_text, called_tools, tool_summaries, mutations
+
         LOGGER.warning("Max tool rounds reached in agent runtime")
         final_response = await self._try_final_response_without_tools(
             client=client,
@@ -501,6 +511,55 @@ class PresentationChatService:
             tool_summaries,
             mutations,
         )
+
+    @staticmethod
+    def _single_exact_svg_edit_completion(
+        user_message: str, calls: list[Any], results: list[dict[str, Any]],
+        called_tools: list[str], mutations: list[TypedMutation],
+    ) -> str | None:
+        """Finish only a fully matched, explicit single-label request.
+
+        A successful replacement alone says nothing about compound user intent.
+        Unrecognized wording continues through the ordinary model/tool loop.
+        """
+        read_tools = {"getPresentationOutline", "searchSlides", "getSlideAtIndex", "getSvgSlideBody"}
+        if (len(calls) != 1 or calls[0].name != "replaceSvgSlideText"
+                or called_tools.count("replaceSvgSlideText") != 1
+                or any(name not in read_tools | {"replaceSvgSlideText"} for name in called_tools)
+                or len(mutations) != 1 or len(results) != 1):
+            return None
+        request = PresentationChatService._strip_ui_context_prefix(user_message).strip()
+        if len(request) > 600:
+            return None
+        old = r'''(?P<old_quote>["'])(?P<old>[^"'\r\n]{1,200})(?P=old_quote)'''
+        new = r'''(?P<new_quote>["'])(?P<new>[^"'\r\n]{1,200})(?P=new_quote)'''
+        patterns = (
+            (rf'(?P<slide>[1-9][0-9]{{0,3}})(?:번|번째)?\s*(?:슬라이드|페이지)(?:에서|의)?\s*'
+             rf'{old}(?:을|를)?\s*{new}(?:으)?로\s*'
+             r'(?:바꿔|변경해|교체해|수정해)(?:\s*(?:줘|주세요|주십시오))?[.!]?', "ko"),
+            (rf'(?:On\s+)?(?:slide|page)\s+(?P<slide>[1-9][0-9]{{0,3}}),?\s+'
+             rf'(?:replace|change)\s+{old}\s+(?:with|to)\s+{new}[.!]?', "en"),
+        )
+        for pattern, language in patterns:
+            match = re.fullmatch(pattern, request, flags=re.IGNORECASE)
+            if match is not None:
+                break
+        else:
+            return None
+        try:
+            args = json.loads(calls[0].arguments)
+        except (ValueError, TypeError):
+            return None
+        payload = _tool_call_payload(results[0])
+        index = int(match["slide"]) - 1
+        if (not isinstance(args, dict) or payload is None or payload.get("saved") is not True
+                or type(args.get("index")) is not int or args["index"] != index
+                or type(payload.get("index")) is not int or payload["index"] != index
+                or args.get("oldText") != match["old"] or args.get("newText") != match["new"]
+                or mutations[0].tool != "replaceSvgSlideText" or mutations[0].slide_index != index):
+            return None
+        return (f"{index + 1}번 슬라이드의 텍스트를 변경했습니다." if language == "ko"
+                else f"Updated the text on slide {index + 1}.")
 
     @staticmethod
     def _runtime_tool_diagnostic(tool_name: str, tool_result: Mapping[str, Any]) -> dict[str, object] | None:
