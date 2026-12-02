@@ -125,7 +125,7 @@ def test_model_validator_error_is_a_serializable_clear_422():
     assert "stale" not in str(body["detail"][0].get("input", ""))
 
 
-def test_unhandled_error_does_not_expose_internal_exception_text(caplog):
+def test_unhandled_error_does_not_expose_internal_exception_text(caplog, monkeypatch):
     client = TestClient(_test_app(), raise_server_exceptions=False)
 
     response = client.get("/unexpected")
@@ -147,6 +147,17 @@ def test_unhandled_error_does_not_expose_internal_exception_text(caplog):
     assert not record.exc_info and record.stack_info is None
     assert "provider secret response" not in record.getMessage()
     assert str(__file__) not in record.getMessage()
+
+    def unavailable_logging(*args, **kwargs):
+        raise OSError("diagnostic disk unavailable")
+
+    monkeypatch.setattr("api.error_handling._LOGGER.error", unavailable_logging)
+    unavailable_response = client.get("/unexpected")
+    expected = response.json()
+    expected["request_id"] = unavailable_response.headers["X-Request-ID"]
+    expected["error"]["request_id"] = expected["request_id"]
+    assert unavailable_response.status_code == response.status_code
+    assert unavailable_response.json() == expected
 
 
 def test_owner_context_refusal_is_a_403_and_not_an_internal_error():

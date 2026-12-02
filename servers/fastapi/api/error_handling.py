@@ -200,7 +200,11 @@ async def _owner_context_required_handler(
 async def _unhandled_exception_handler(
     request: Request, exception: Exception
 ) -> JSONResponse:
-    _log_unhandled_exception(request, exception)
+    try:
+        _log_unhandled_exception(request, exception)
+    except Exception:
+        # Diagnostics must not replace the original public error response.
+        pass
     # Do not expose provider responses, prompts, filesystem paths, or credentials.
     if _is_workspace_request(request):
         definition = resolve_workspace_error("internal_server_error")
