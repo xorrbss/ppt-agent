@@ -75,6 +75,9 @@ def _governing_source_v2(content: str) -> tuple[str, dict]:
         if re.match(r"^(?: {4}|\t)", line):
             return False  # Indented code remains an ambiguous, non-plain source.
         value = line.strip()
+        if (re.fullmatch(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}", value)
+                or re.fullmatch(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]*", value)):
+            return True
         if re.match(r"^(?:#{1,6}[ \t]+\S|[-+*]\s|\d+[.)]\s|\|)", value):
             return True
         return ("|" in value and index + 1 < len(lines) and re.fullmatch(
