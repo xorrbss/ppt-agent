@@ -1384,7 +1384,9 @@ async def generate_presentation_handler(
             api_error_payload = safe_error
             safe_exception = HTTPException(status_code=500, detail=safe_error)
         elif (isinstance(e, ValueError) and str(e).isascii() and str(e).isidentifier()
-              and str(e).startswith(("svg_common_header_", "svg_header_design_"))):
+              and (str(e).startswith(("svg_common_header_", "svg_header_design_")) or str(e) in {
+                  "svg_template_governing_source_missing", "svg_template_governing_source_ambiguous",
+                  "svg_template_governing_overflow"})):
             # Bounded header failures retain their precise safe reason. A new
             # operation attempt cannot repair exhausted/unknown provider work.
             # The reason alone does not say which check raised it; keep the

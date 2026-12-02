@@ -1,4 +1,5 @@
 import type { WorkspaceOperationAnchor } from "./types";
+import { templateReason } from "../../services/api/svg-template-status";
 
 export interface WorkspaceOperationObservation {
   lastConfirmedAt?: string;
@@ -30,7 +31,12 @@ export function generationStageMessage(stage?: string, current?: number, total?:
 }
 
 /** The adapter admits public safe messages. Never render generic English errors. */
-export function operationFailureMessage(operation: WorkspaceOperationAnchor): string {
+export function operationFailureMessage(operation: WorkspaceOperationAnchor, classifiedMessage?: string): string {
+  if (operation.operationType === "presentation.generate" && [
+    "svg_template_governing_source_missing", "svg_template_governing_source_ambiguous",
+    "svg_template_governing_overflow",
+  ].includes(operation.errorCode ?? "")) return templateReason(operation.errorCode);
+  if (classifiedMessage) return classifiedMessage;
   const message = operation.error?.trim();
   return message && /[가-힣]/.test(message) && !/traceback|stack trace|\bat \S+\([^)]*:\d+/i.test(message)
     ? message

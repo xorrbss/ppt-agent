@@ -388,6 +388,11 @@ def _element_node(element, frame, values, *, require_dynamic):
     node = secure_xml(element.svg.encode(), part_name="frame-element.svg")
     if element.dynamic_key:
         key = element.dynamic_key
+        if key == "governing" or element.header_field is not None and element.header_field.key == "governing":
+            if key != "governing" or element.header_field is None or element.header_field.key != "governing":
+                raise ValueError("svg_template_governing_selection_required")
+            if key in values and len(str(values[key])) > 500:
+                raise ValueError("svg_template_governing_overflow")
         if key not in values:
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
@@ -467,8 +472,14 @@ def render_frame_groups(frame: SvgTemplateFrame, *, dynamic_values: dict | None 
     background = svg_node("g", id=BACKGROUND_ID)
     foreground = svg_node("g", id=FOREGROUND_ID)
     for element in frame.elements:
+        try:
+            node = _element_node(element, frame, dynamic_values or {}, require_dynamic=require_dynamic)
+        except ValueError as error:
+            if element.dynamic_key == "governing" and str(error) == "svg_template_dynamic_text_overflow":
+                raise ValueError("svg_template_governing_overflow") from error
+            raise
         (background if element.layer == "background" else foreground).append(
-            _element_node(element, frame, dynamic_values or {}, require_dynamic=require_dynamic))
+            node)
     return background, foreground
 
 

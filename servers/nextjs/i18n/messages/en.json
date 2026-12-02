@@ -2631,6 +2631,8 @@
     "headerField_breadcrumb": "Breadcrumb",
     "headerField_breadcrumb_number": "Breadcrumb number",
     "headerField_requirement_id": "RFP requirement ID",
+    "headerField_governing": "Governing statement (source lead)",
+    "headerFieldGoverningHint": "Copies the single plain line between this page's ## title and first ### section. Missing or ambiguous source blocks generation; choose another role or provide the source line. It never generates a summary.",
     "headerField_page_number": "Page number",
     "headerField_section_number": "Section number",
     "reviewRole": "Template role",

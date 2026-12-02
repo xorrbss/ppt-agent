@@ -421,6 +421,18 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     frame = (context_frame(snapshot, {**saved_context, "page_index": index, "page_count": count})
              if saved_context is not None and revision == 1
              else page_frame(snapshot, index, count, role, chapter=chapter))
+    from services.svg_templates.header_fields import bind_header_fields, governing_source
+    governing = None
+    governing_proof = None
+    selected_governing = any(element.header_field is not None and element.header_field.key == "governing"
+                             for element in frame.elements)
+    if "governing" in frame.dynamic_fields and not selected_governing:
+        raise ValueError("svg_template_governing_selection_required")
+    if selected_governing:
+        governing, governing_proof = governing_source(content)
+        if governing_proof["status"] != "bound":
+            ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
+            raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = explicit_outline_title(content)
     if "title" in frame.dynamic_fields and not title:
         raise ValueError("svg_template_title_required")
@@ -432,10 +444,10 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     values.update(reviewed_chapter_values(frame, chapter, cover=index == 0) if revision >= 3
                   else chapter_values(frame, chapter, cover=index == 0))
     values.update(header_values(frame, title or "", chapter))
-    from services.svg_templates.header_fields import bind_header_fields
     values.update(bind_header_fields(
         frame, content=content, title=title or "", chapter=chapter,
-        explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION))
+        explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION,
+        governing=governing))
     # Validate the frozen fitting policy before body authoring. Reviewed text
     # keeps every character and fails closed if its reserved region cannot fit.
     render_frame_svg(frame, dynamic_values=values)
@@ -458,6 +470,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if governing_proof is not None:
+        result["governing_source"] = governing_proof
     if revision >= 3:
         result["role"] = role
     if revision == 1 and saved_context is not None:

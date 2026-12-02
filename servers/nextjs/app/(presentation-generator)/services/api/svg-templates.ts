@@ -36,7 +36,7 @@ export interface SvgTemplateFrameReview {
   headerFields?: Record<string, SvgTemplateHeaderField>; sharedBodyHeader?: boolean;
 }
 export interface SvgTemplateHeaderField {
-  key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id";
+  key: "fixed" | "title" | "page_number" | "section_number" | "chapter_number" | "chapter_title" | "breadcrumb" | "breadcrumb_number" | "requirement_id" | "governing";
   text_template?: string | null;
   run_templates?: string[] | null;
   hide_when_missing?: boolean;

@@ -221,6 +221,8 @@ export function normalizeOperationEvent(
   const safeFailureMessage = hasFailure
     ? (explicitFailureMessage ?? "작업을 완료하지 못했습니다.")
     : undefined;
+  const errorCode = stringValue(raw.errorCode, raw.error_code, rawError.code, rawErrorDetail.code,
+    payload.errorCode, payload.error_code, payloadError.code, payloadErrorDetail.code);
   return {
     id:
       stringValue(raw.id, raw.event_id) ??
@@ -274,6 +276,7 @@ export function normalizeOperationEvent(
     current: safeIntegerValue(raw.current ?? payload.current, 0),
     total: safeIntegerValue(raw.total ?? payload.total, 1),
     error: safeFailureMessage,
+    ...(errorCode ? { errorCode } : {}),
     retryable: booleanValue(
       raw.retryable,
       rawError.retryable,
@@ -469,6 +472,7 @@ function normalizeOperation(
     stringValue(raw.operationId, raw.operation_id, raw.id) ?? id;
   const rawError = asRecord(raw.error);
   const rawErrorDetail = asRecord(raw.errorDetail ?? raw.error_detail);
+  const errorCode = stringValue(raw.errorCode, raw.error_code, rawError.code, rawErrorDetail.code);
   const events = Array.isArray(raw.events)
     ? raw.events
         .map((event) =>
@@ -526,6 +530,7 @@ function normalizeOperation(
     failureClass: operationType === "presentation.generate"
       ? parseGenerationFailureClass(raw.failureClass ?? raw.failure_class) ?? undefined
       : undefined,
+    ...(errorCode ? { errorCode } : {}),
     retryable: booleanValue(
       raw.retryable,
       rawError.retryable,
@@ -1037,6 +1042,8 @@ function patchOperation(
     // operation resumed. Keeping it here makes an active progress card look
     // terminal even though the authoritative snapshot has no current error.
     error: event.error ?? (clearsTransientFailure ? undefined : operation.error),
+    ...(event.errorCode !== undefined || operation.errorCode !== undefined
+      ? { errorCode: event.errorCode ?? (clearsTransientFailure || event.error !== undefined ? undefined : operation.errorCode) } : {}),
     failureClass: clearsTransientFailure ? undefined : operation.failureClass,
     retryable:
       event.retryable ??

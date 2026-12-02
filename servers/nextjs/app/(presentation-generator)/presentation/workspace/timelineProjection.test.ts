@@ -1528,3 +1528,40 @@ test("operation anchors carry a validated failure_class only for generate operat
   assert.equal(failureClassOf("presentation.edit", "provider_unstable"), undefined);
   assert.equal(failureClassOf("presentation.generate"), undefined);
 });
+
+test("governing codes survive snapshot and event projection and clear when work resumes", () => {
+  const initial = mergeTimelinePage(createWorkspaceProjection(), normalizeTimelinePage({ schema_version: 1,
+    items: [{ anchor_type: "operation", operation_id: "governing", operation_type: "presentation.generate",
+      position: 1, version: 1, status: "failed", error: { code: "svg_template_governing_source_missing" } }] }));
+  const snapshot = initial.items[0];
+  assert.equal(snapshot.anchorType, "operation");
+  if (snapshot.anchorType !== "operation") return;
+  assert.equal(snapshot.errorCode, "svg_template_governing_source_missing");
+  const failed = applyOperationEvents(initial, normalizeEventPage({ schema_version: 1, events: [{
+    schema_version: 1, id: "governing-error", cursor: "1", operation_id: "governing", sequence: 1,
+    operation_version: 2, type: "operation.error", payload: {
+      error: { code: "svg_template_governing_source_ambiguous", message: "private details" } },
+  }], event_high_watermark: "1" }));
+  const live = failed.items[0];
+  assert.equal(live.anchorType, "operation");
+  if (live.anchorType !== "operation") return;
+  assert.equal(live.errorCode, "svg_template_governing_source_ambiguous");
+  assert.doesNotMatch(live.error ?? "", /private details/);
+  const replaced = applyOperationEvents(failed, normalizeEventPage({ schema_version: 1, events: [{
+    schema_version: 1, id: "other-error", cursor: "2", operation_id: "governing", sequence: 2,
+    operation_version: 3, type: "operation.error", error: { message: "unrelated private failure" },
+  }], event_high_watermark: "2" }));
+  const other = replaced.items[0];
+  assert.equal(other.anchorType, "operation");
+  if (other.anchorType === "operation") assert.equal(other.errorCode, undefined);
+  const resumed = applyOperationEvents(failed, normalizeEventPage({ schema_version: 1, events: [{
+    schema_version: 1, id: "governing-progress", cursor: "2", operation_id: "governing", sequence: 2,
+    operation_version: 3, type: "operation.progress", status: "running", error: null,
+  }], event_high_watermark: "2" }));
+  const cleared = resumed.items[0];
+  assert.equal(cleared.anchorType, "operation");
+  if (cleared.anchorType === "operation") {
+    assert.equal(cleared.errorCode, undefined);
+    assert.equal(cleared.error, undefined);
+  }
+});
