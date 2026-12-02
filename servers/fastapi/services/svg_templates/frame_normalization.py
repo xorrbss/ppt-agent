@@ -1,4 +1,4 @@
-"""Conservative, bounded normalization of native fixed-text DrawingML."""
+"""Conservative source-object cleanup and native fixed-text normalization."""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -11,6 +11,112 @@ _P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _MAX_BODY_BYTES = 32768
 _MAX_RUNS = 100
 NORMALIZATION_RULE_CODE = "native_fixed_text_remove_empty_u_fill_tx_v1"
+
+
+def template_cleanup_receipts(context, ancestry, *, source_digest, protected_refs=(), selections=()):
+    """Classify top-level shapes before extraction, without editing source XML.
+
+    No SVG is pruned: definitions, inherited paint, clips and raster groups stay
+    owned by the existing compiler. A visible band/box needs an exact reviewed
+    selection. An absent fill, an empty-band warning or an empty text slot is
+    never deletion authority. Groups are deliberately retained as a unit.
+    """
+    from models.svg_template_frame import SvgTemplateCleanupSelection, SvgTemplateCleanupReceipt
+    from services.source_content.pptx_extraction_constants import NS, R_NS
+    from services.source_content.pptx_typography import placeholder_of
+    from services.svg_templates.frame_ooxml import shape_bounds, shape_id, xml_digest
+
+    requested = {}
+    for value in selections:
+        selection = SvgTemplateCleanupSelection.model_validate(value)
+        ref = selection.source_part + "#" + selection.shape_id
+        if ref in requested or selection.source_digest != source_digest:
+            raise ValueError("svg_template_cleanup_selection_stale")
+        requested[ref] = selection
+    protected = set(protected_refs)
+    receipts = {}
+    for part in ancestry:
+        root = context.root(part)
+        slide_root = context.root(ancestry[0])
+        layout_part = next((value for value in ancestry if "/slideLayouts/" in value), None)
+        if (part != ancestry[0] and slide_root.get("showMasterSp", "1") in {"0", "false"}
+                or "/slideMasters/" in part and layout_part
+                and context.root(layout_part).get("showMasterSp", "1") in {"0", "false"}):
+            continue
+        tree = root.find("p:cSld/p:spTree", NS)
+        if tree is None:
+            continue
+        # Connectors, animations and other shape references must keep their
+        # targets. IDs in cNvPr are declarations, not references.
+        referenced = {value for node in root.iter() if isinstance(node.tag, str)
+                      for key, value in node.attrib.items()
+                      if etree.QName(key).localname in {"spid", "spId", "id"}
+                      and node.tag != _P + "cNvPr"}
+        for shape in tree:
+            if shape.tag != _P + "sp":
+                continue
+            identity = shape_id(shape)
+            ref = part + "#" + identity
+            selection = requested.get(ref)
+            # Placeholders may inherit text or acquire it during generation.
+            # Even a currently blank header or a referenced invisible object
+            # must keep its identity and geometry.
+            safe = (ref not in protected and identity not in referenced
+                    and placeholder_of(shape) is None
+                    and not any(node.text for node in shape.findall(".//a:t", NS))
+                    and not shape.findall(".//a:fld", NS)
+                    and not shape.findall(".//a:blip", NS)
+                    and not shape.findall(".//a:buChar", NS)
+                    and not shape.findall(".//a:buAutoNum", NS)
+                    and not any(key.startswith("{" + R_NS + "}") for node in shape.iter() for key in node.attrib)
+                    and all(child.tag in {_P + name for name in ("nvSpPr", "spPr", "style", "txBody")}
+                            for child in shape)
+                    and not shape.findall(".//a:hlinkClick", NS)
+                    and not shape.findall(".//a:hlinkMouseOver", NS))
+            properties = shape.find("p:spPr", NS)
+            if not safe or properties is None:
+                if selection is not None:
+                    raise ValueError("svg_template_cleanup_protected_shape")
+                continue
+            try:
+                bounds = shape_bounds(shape, context.typography, part, context.scale)
+            except ValueError:
+                bounds = None
+            if selection is not None:
+                if selection.shape_digest != xml_digest(shape):
+                    raise ValueError("svg_template_cleanup_selection_stale")
+                geometry = properties.find("a:prstGeom", NS)
+                # Keep page backgrounds and actual text/image objects. The
+                # reviewed removable object can underlay an independent header
+                # slot; omitting its paint does not move or delete that slot.
+                if (geometry is None or geometry.get("prst") not in {"rect", "roundRect"}
+                        or bounds is None or bounds.width <= 0 or bounds.height <= 0
+                        or (bounds.width >= context.canvas.width_px - 1
+                            and bounds.height >= context.canvas.height_px - 1)):
+                    raise ValueError("svg_template_cleanup_role_invalid")
+                reason = selection.role
+            else:
+                # Explicit noFill on both local paint channels proves absence;
+                # missing values could inherit paint. Effects and extension
+                # rendering remain outside this small automatic contract.
+                effect = shape.find("p:style/a:effectRef", NS)
+                allowed = {_A + name for name in ("xfrm", "prstGeom", "custGeom", "noFill", "ln")}
+                if (properties.find("a:noFill", NS) is None
+                        or properties.find("a:ln/a:noFill", NS) is None
+                        or any(child.tag not in allowed for child in properties)
+                        or (effect is not None and effect.get("idx") != "0")
+                        or shape.findall(".//a:extLst", NS)
+                        or shape.findall(".//p:extLst", NS)
+                        or any(child.tag not in {_A + "noFill", _A + "prstDash", _A + "headEnd", _A + "tailEnd"}
+                               for child in properties.find("a:ln", NS))):
+                    continue
+                reason = "proven_nonrendering"
+            receipts[ref] = SvgTemplateCleanupReceipt(source_digest=source_digest,
+                source_part=part, shape_id=identity, shape_digest=xml_digest(shape),
+                reason=reason, bounds=bounds)
+    if not requested.keys() <= receipts.keys():
+        raise ValueError("svg_template_cleanup_shape_unknown")
+    return receipts
 
 
 @dataclass(frozen=True, slots=True)

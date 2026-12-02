@@ -156,7 +156,8 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
 
 def frame_reviews_wire(reviews: dict) -> list[dict]:
     aliases = {"fixed_shape_ids": "fixedShapeIds", "body_region": "bodyRegion", "role": "role",
-               "header_fields": "headerFields", "shared_body_header": "sharedBodyHeader"}
+               "header_fields": "headerFields", "shared_body_header": "sharedBodyHeader",
+               "cleanup_removals": "cleanupRemovals"}
     return [{"frameId": frame_id, **{aliases[key]: deepcopy(value) for key, value in review.items()
                                    if key in aliases}} for frame_id, review in reviews.items()]
 
@@ -188,7 +189,15 @@ def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_h
                                  representative_frame_id=None, font_substitutions=None) -> dict:
     """The analysis payload of a revision: reviews merge per frame; a given
     substitution map replaces the previous one (``[]`` clears it)."""
-    payload = {**old_payload, "frame_reviews": {**old_payload.get("frame_reviews", {}), **frame_reviews},
+    reviews = deepcopy(old_payload.get("frame_reviews", {}))
+    for frame_id, value in frame_reviews.items():
+        revised = deepcopy(value)
+        if revised.get("cleanup_removals") is None:
+            revised.pop("cleanup_removals", None)
+            if "cleanup_removals" in reviews.get(frame_id, {}):
+                revised["cleanup_removals"] = deepcopy(reviews[frame_id]["cleanup_removals"])
+        reviews[frame_id] = revised
+    payload = {**old_payload, "frame_reviews": reviews,
                "expected_head_revision": expected_head_revision,
                "representative_frame_id": representative_frame_id or old_payload.get("representative_frame_id")}
     if font_substitutions is not None:
