@@ -58,6 +58,14 @@ class SvgTemplateFontManifest(FrameModel):
     digest: str
 
 
+class SvgTemplateNativeFixedTextNormalization(FrameModel):
+    rule_code: Literal["native_fixed_text_remove_empty_u_fill_tx_v1"]
+    removal_count: int = Field(gt=0, le=100)
+    legacy_digest: str
+    source_tx_body_digest: str
+    normalized_tx_body_digest: str
+
+
 class SvgTemplateNativeFixedText(FrameModel):
     schema_version: Literal["svg-template-native-fixed-text/v1"] = "svg-template-native-fixed-text/v1"
     source_digest: str
@@ -71,6 +79,14 @@ class SvgTemplateNativeFixedText(FrameModel):
     sp_pr_xml: str = Field(max_length=16384)
     tx_body_xml: str = Field(max_length=32768)
     digest: str
+    normalization_receipt: SvgTemplateNativeFixedTextNormalization | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_without_absent_normalization(self, handler):
+        value = handler(self)
+        if self.normalization_receipt is None:
+            value.pop("normalization_receipt", None)
+        return value
 
 
 class SvgTemplateFontSubstitution(FrameModel):

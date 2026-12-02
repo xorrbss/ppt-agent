@@ -577,6 +577,92 @@ def _named_weight_export_contract(tmp_path):
           expected_fixed_family={family: aliases[400], **{name: name for name in aliases.values()}})
 
 
+def test_native_fixed_text_post_admission_normalization(tmp_path, monkeypatch):
+    from models.svg_template_frame import SvgTemplateNativeFixedText, SvgTemplateNativeFixedTextNormalization
+    from services.svg_templates import frame_native_text
+    from services.svg_templates.frame_fonts import bytes_digest
+    from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
+    from services.svg_templates.frame_ooxml import _normalize_admitted_native_text
+
+    legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
+    stored = legacy.read_bytes()
+    assert _bytes(SvgTemplatePackage.model_validate_json(stored).model_dump(mode="json")) == stored
+    assets = tuple(asset for asset in bundled_font_assets() if asset.weight == 400)
+    source = tmp_path / "normalization-source.pptx"
+    _portable_source(source, assets[0].family)
+    with font_validation_scope():
+        package = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True)
+        fixed = [element.native_fixed_text for frame in package.frames for element in frame.elements
+                 if element.native_fixed_text is not None]
+        assert fixed
+        native = fixed[0]
+        legacy_payload = native.model_dump(mode="json")
+        assert "normalization_receipt" not in legacy_payload
+        assert native.digest == bytes_digest(_bytes({key: value for key, value in legacy_payload.items() if key != "digest"}))
+        assert _normalize_admitted_native_text(native, package.source_canvas, package.font_manifest) is native
+        assert SvgTemplateNativeFixedText.model_validate(legacy_payload).model_dump(mode="json") == legacy_payload
+
+        body = etree.fromstring(native.tx_body_xml.encode())
+        properties = body.find("a:p/a:r/a:rPr", NS)
+        properties.set("u", "none")
+        etree.SubElement(properties, f"{{{A}}}uFillTx")
+        original = etree.tostring(body)
+        normalized, receipt = normalize_native_fixed_text_body(body)
+        assert receipt.removal_count == 1
+        assert etree.tostring(body) == original
+        expected = deepcopy(body)
+        expected.find("a:p/a:r/a:rPr", NS).remove(expected.find("a:p/a:r/a:rPr/a:uFillTx", NS))
+        assert etree.tostring(normalized) == etree.tostring(expected)
+        assert normalized.find("a:p/a:r/a:rPr", NS).get("u") == "none"
+        assert normalize_native_fixed_text_body(normalized)[1].removal_count == 0
+
+        # Each exception remains byte-identical, including duplicates and other underline modes.
+        for case in ("duplicate", "attribute", "child", "text", "tail", "underline", "implicit", "run"):
+            changed = deepcopy(body)
+            props = changed.find("a:p/a:r/a:rPr", NS)
+            candidate = props.find("a:uFillTx", NS)
+            if case == "duplicate":
+                props.append(deepcopy(candidate))
+            elif case == "attribute":
+                candidate.set("unexpected", "1")
+            elif case == "child":
+                etree.SubElement(candidate, f"{{{A}}}noFill")
+            elif case in {"text", "tail"}:
+                setattr(candidate, case, "unexpected")
+            elif case == "underline":
+                props.set("u", "sng")
+            elif case == "implicit":
+                props.attrib.pop("u")
+            else:
+                etree.SubElement(props.getparent(), f"{{{A}}}t")
+            unchanged, skipped = normalize_native_fixed_text_body(changed)
+            assert skipped.removal_count == 0
+            assert etree.tostring(unchanged) == etree.tostring(changed)
+
+        marked = native.model_copy(update={"tx_body_xml": original.decode()})
+        marked = marked.model_copy(update={"digest": artifact_digest(marked)})
+        # The unchanged closed validator rejects this input before any production hookup.
+        with pytest.raises(ValueError, match="native_fixed_text_unsupported"):
+            validated_parts(marked, package.source_canvas, package.font_manifest)
+        with pytest.raises(ValueError, match="native_fixed_text_unsupported"):
+            _normalize_admitted_native_text(marked, package.source_canvas, package.font_manifest)
+
+        # Synthetic receipt plumbing only: this stub does not prove source admission.
+        checked = []
+        monkeypatch.setattr(frame_native_text, "validated_parts", lambda record, *_: checked.append(record))
+        result = _normalize_admitted_native_text(marked, package.source_canvas, package.font_manifest)
+        assert checked == [result]
+        evidence = result.normalization_receipt
+        assert isinstance(evidence, SvgTemplateNativeFixedTextNormalization)
+        assert evidence.legacy_digest == marked.digest and evidence.removal_count == 1
+        assert evidence.source_tx_body_digest == bytes_digest(original)
+        assert evidence.normalized_tx_body_digest == bytes_digest(result.tx_body_xml.encode())
+        assert result.source_xml_digest == marked.source_xml_digest
+        assert result.source_digest == marked.source_digest
+        assert result.digest == artifact_digest(result) and result.digest != marked.digest
+        assert SvgTemplateNativeFixedText.model_validate_json(result.model_dump_json()) == result
+
+
 def test_native_fixed_text_versioned_contract(tmp_path):
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()

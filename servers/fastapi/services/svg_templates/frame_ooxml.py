@@ -129,6 +129,28 @@ def xml_digest(node: etree._Element) -> str:
     return bytes_digest(etree.tostring(node, method="c14n"))
 
 
+def _normalize_admitted_native_text(native, canvas, manifest):
+    """Normalize only after original source admission; retain its authority digests."""
+    from models.svg_template_frame import SvgTemplateNativeFixedTextNormalization
+    from services.svg_templates.frame_fonts import artifact_digest
+    from services.svg_templates.frame_native_text import validated_parts
+    from services.svg_templates.frame_normalization import normalize_native_fixed_text_body
+
+    body = secure_xml(native.tx_body_xml.encode(), part_name="admitted-native-fixed-text.xml")
+    normalized, receipt = normalize_native_fixed_text_body(body)
+    if receipt.removal_count:
+        normalized_xml = etree.tostring(normalized, encoding="unicode", with_tail=False)
+        evidence = SvgTemplateNativeFixedTextNormalization(
+            rule_code=receipt.rule_code, removal_count=receipt.removal_count,
+            legacy_digest=native.digest,
+            source_tx_body_digest=bytes_digest(native.tx_body_xml.encode()),
+            normalized_tx_body_digest=bytes_digest(normalized_xml.encode()))
+        native = native.model_copy(update={"tx_body_xml": normalized_xml, "normalization_receipt": evidence})
+        native = native.model_copy(update={"digest": artifact_digest(native)})
+    validated_parts(native, canvas, manifest)
+    return native
+
+
 def shape_id(shape: etree._Element) -> str:
     marker = shape.find(".//p:cNvPr", NS)
     return marker.get("id", "unknown") if marker is not None else "unknown"
@@ -890,5 +912,6 @@ class OoxmlFrameContext:
             source_context = self.typography.shape_context(shape, part_name=getattr(self, "source_slide_part", part))
             native = extract_native_fixed_text(shape, element, self.canvas, self.font_manifest, self.source_digest,
                 source_text_context=source_context)
+            native = _normalize_admitted_native_text(native, self.canvas, self.font_manifest)
             element = element.model_copy(update={"native_fixed_text": native})
         return element
