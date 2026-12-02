@@ -17,22 +17,35 @@ from services.svg_contract import source_digest
 from utils.authored_styles import resolve_authored_style
 
 
-async def refresh_remake_vectors(session, presentation, target, snapshot, source):
-    previous = ((target.content or {}).get("svgReceipt") or {}).get("assetOffer")
+def remake_vector_requirement(target):
+    previous = ((getattr(target, "content", None) or {}).get("svgReceipt") or {}).get("assetOffer")
     vector = previous.get("vectorIcons") if isinstance(previous, dict) else None
     requirement = vector.get("requiredOneOf") if isinstance(vector, dict) else None
-    if not isinstance(requirement, dict) or not (requirement.get("slots") or requirement.get("pictures")):
+    return requirement if isinstance(requirement, dict) and (requirement.get("slots") or requirement.get("pictures")) else None
+
+
+def remake_picture_policy(snapshot):
+    from services.svg_templates.picture_policy import template_picture_policy
+    return template_picture_policy(SimpleNamespace(strategy="svg",
+        svg_template_pin=snapshot.get("svg_template"), svg_template_mode="template-redesign"), snapshot)
+
+
+async def refresh_remake_vectors(session, presentation, target, snapshot, source, *, provider_plan=None):
+    if remake_vector_requirement(target) is None:
         return None
 
-    from services.svg_templates.picture_policy import template_picture_policy, template_picture_style
+    from services.svg_templates.picture_policy import template_picture_style
 
-    policy = template_picture_policy(SimpleNamespace(
-        strategy="svg", svg_template_pin=snapshot.get("svg_template"),
-        svg_template_mode="template-redesign"), snapshot)
+    policy = remake_picture_policy(snapshot)
     style = resolve_authored_style((presentation.theme or {}).get("style"))
     if policy is not None:
         style = template_picture_style(snapshot, style)
-    profile = resolve_svg_runtime_profile(source_reflow=False)
+    if provider_plan is None:
+        profile = resolve_svg_runtime_profile(source_reflow=False)
+        budget, timeout = profile.illustration_budget, profile.illustration_timeout_seconds
+    else:
+        budget = provider_plan["vectorBuild"]["drawingCallLimit"]
+        timeout = provider_plan["vectorBuild"]["timeoutSeconds"]
     role = (target.content or {}).get("role", "content")
     outline = PresentationOutlineModel(slides=[SlideOutlineModel(content=source)])
     revision = asset_projection_revision(snapshot)
@@ -40,7 +53,7 @@ async def refresh_remake_vectors(session, presentation, target, snapshot, source
         outline=outline, brand=Brand(topic=getattr(presentation, "title", None) or "",
             language=getattr(presentation, "language", None) or "Korean"),
         style=style, roles=[role], instructions=presentation.instructions,
-        budget=profile.illustration_budget, timeout_seconds=profile.illustration_timeout_seconds,
+        budget=budget, timeout_seconds=timeout,
         icons_only=True, illustration_mode="vector" if policy is not None else "off",
         **({"template_picture_policy": policy} if policy is not None else {}),
         record_figure_archetypes=True, projection_revision=revision)
