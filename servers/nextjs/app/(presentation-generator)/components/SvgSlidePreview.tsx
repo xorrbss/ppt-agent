@@ -210,7 +210,7 @@ export function SvgSlidePreview({
       className="h-full w-full overflow-hidden bg-white"
       style={{ aspectRatio: `${canvas.widthPx} / ${canvas.heightPx}` }}
     >
-      {srcDoc ? <iframe title={t("slide", { number: slideIndex + 1 })} srcDoc={srcDoc} sandbox="" loading="eager" referrerPolicy="no-referrer" tabIndex={-1} className="pointer-events-none block h-full w-full border-0" /> : !wantsFixedGlyph && imageSrc ? (
+      {srcDoc ? <iframe key={uploadedFonts?.source === svgSource && uploadedFonts?.pin === templatePin ? "fonts-ready" : "fonts-pending"} title={t("slide", { number: slideIndex + 1 })} srcDoc={srcDoc} sandbox="" loading="eager" referrerPolicy="no-referrer" tabIndex={-1} className="pointer-events-none block h-full w-full border-0" /> : !wantsFixedGlyph && imageSrc ? (
         // eslint-disable-next-line @next/next/no-img-element -- backend artifacts may use non-Next URLs.
         <img src={imageSrc} alt={t("slide", { number: slideIndex + 1 })} className="h-full w-full object-cover" draggable={false} />
       ) : loading ? <div role="status" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("loading")}</div> : <div role="alert" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("unavailable")}</div>}
