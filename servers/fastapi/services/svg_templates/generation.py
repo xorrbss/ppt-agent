@@ -121,6 +121,7 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
         # appearance without inheriting a source page's body arrangement.
         snapshot["template_body_style_revision"] = TEMPLATE_BODY_STYLE_REVISION
         snapshot["template_header_binding_revision"] = TEMPLATE_HEADER_BINDING_REVISION
+        snapshot["template_governing_source_revision"] = TEMPLATE_GOVERNING_SOURCE_REVISION
         manifest = template_package(selection)["font_manifest"]
         families = list(dict.fromkeys(asset["family"] for asset in manifest["assets"]))
         if not families:
@@ -172,6 +173,7 @@ TEMPLATE_VOCABULARY_LINE = (
 TEMPLATE_CONTENT_SIZING_REVISION = "svg-template-content-sizing/v1"
 TEMPLATE_BODY_STYLE_REVISION = "svg-template-body-style/v1"
 TEMPLATE_HEADER_BINDING_REVISION = "svg-template-header-binding/v2"
+TEMPLATE_GOVERNING_SOURCE_REVISION = "governing-lead/v2"
 
 
 def snapshot_has_free_body_style(snapshot: dict) -> bool:
@@ -430,7 +432,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     if "governing" in frame.dynamic_fields and not selected_governing:
         raise ValueError("svg_template_governing_selection_required")
     if selected_governing:
-        governing, governing_proof = governing_source(content)
+        governing, governing_proof = governing_source(content,
+            revision=snapshot.get("template_governing_source_revision", "governing-lead/v1"))
         if governing_proof["status"] != "bound":
             ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
             absent = governing_proof["reason"] in {"missing_title", "missing_lead"} or (
