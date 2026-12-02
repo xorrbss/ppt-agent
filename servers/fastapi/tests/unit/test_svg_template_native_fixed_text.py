@@ -514,9 +514,19 @@ def test_reviewed_header_typography_native_contract(tmp_path):
     second.find("a:rPr", NS).set("b", "1")
     second.find("a:rPr/a:solidFill/a:srgbClr", NS).set("val", "0070C0")
     paragraph.append(second)
-    end = deepcopy(second.find("a:rPr", NS)); end.tag = f"{{{A}}}endParaRPr"; paragraph.append(end)
+    end = deepcopy(second.find("a:rPr", NS)); end.tag = f"{{{A}}}endParaRPr"
+    end.remove(end.find("a:ea", NS))
+    end.find("a:latin", NS).set("typeface", "Arial")
+    end.find("a:solidFill/a:srgbClr", NS).set("val", "000000")
+    paragraph.append(end)
     line = etree.SubElement(header._element.find("p:spPr", NS), f"{{{A}}}ln", w="0")
     etree.SubElement(line, f"{{{A}}}noFill")
+    style = etree.Element(f"{{{P}}}style")
+    for kind in ("lnRef", "fillRef", "effectRef"):
+        reference = etree.SubElement(style, f"{{{A}}}" + kind, idx="0")
+        etree.SubElement(reference, f"{{{A}}}scrgbClr", r="0", g="0", b="0")
+    etree.SubElement(style, f"{{{A}}}fontRef", idx="minor")
+    header._element.insert(header._element.index(body), style)
 
     def add_dynamic(y, lines):
         shape = slide.shapes.add_textbox(457200, y, 7315200, 1371600 if len(lines) > 1 else 457200)
@@ -571,6 +581,31 @@ def test_reviewed_header_typography_native_contract(tmp_path):
         inherited_package = extract_template_package(inherited, font_assets=assets, native_fixed_text_layout=True,
                                                       frame_reviews={"frame-1": review})
         assert any(issue.reason_code == "svg_template_native_fixed_text_unsupported" for issue in inherited_package.frames[0].issues)
+        for variant in ("effect", "marker_size", "visible_marker_face", "marker_only"):
+            invalid_source = tmp_path / (variant + ".pptx")
+            with ZipFile(BytesIO(original)) as incoming, ZipFile(invalid_source, "w") as outgoing:
+                for info in incoming.infolist():
+                    content = incoming.read(info.filename)
+                    if info.filename == "ppt/slides/slide1.xml":
+                        xml = etree.fromstring(content)
+                        shape = xml.findall("p:cSld/p:spTree/p:sp", NS)[0]
+                        if variant == "effect":
+                            shape.find("p:style/a:effectRef", NS).set("idx", "1")
+                        elif variant == "marker_size":
+                            shape.find("p:txBody/a:p/a:endParaRPr", NS).set("sz", "40000")
+                        elif variant == "visible_marker_face":
+                            props = shape.find("p:txBody/a:p/a:r/a:rPr", NS)
+                            props.find("a:latin", NS).set("typeface", "Arial")
+                            props.remove(props.find("a:ea", NS))
+                        else:
+                            for value in shape.findall("p:txBody/a:p/a:r/a:t", NS):
+                                value.text = None
+                        content = etree.tostring(xml)
+                    outgoing.writestr(info, content)
+            rejected = extract_template_package(invalid_source, font_assets=assets, native_fixed_text_layout=True,
+                                                frame_reviews={"frame-1": review})
+            assert any(issue.severity == "blocked" and issue.shape_id == str(header.shape_id)
+                       for issue in rejected.frames[0].issues)
         for patterns, reason in ((None, "run_template_required"), (["{chapter_number}"], "run_inventory_mismatch")):
             bad = deepcopy(review)
             bad["header_fields"][breadcrumb_id]["run_templates"] = patterns
@@ -599,6 +634,7 @@ def test_reviewed_header_typography_native_contract(tmp_path):
         assert field_dependencies(SvgTemplateHeaderField(key="title")) == {"title"}
         assert field_dependencies(SvgTemplateHeaderField(key="breadcrumb", text_template="{chapter_title} / {title}")) == {"chapter_title", "title"}
         assert len([element for element in frame.elements if element.native_fixed_text]) == 2
+        assert all(asset.family != "Arial" for asset in frame.font_manifest.assets)
         source_preview = etree.fromstring(render_frame_svg(frame).encode())
         assert len(source_preview.findall(f".//{{http://www.w3.org/2000/svg}}text")) == 6
         adaptation = adapt_frame(frame, frame.source_canvas)

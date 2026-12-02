@@ -63,19 +63,25 @@ def _children(node, names):
     _require([etree.QName(child).localname for child in node] == names)
 
 
-def _run_asset(properties, manifest):
+def _run_asset(properties, manifest, *, paragraph_end=False):
     _require(properties.get("b", "0") in {"0", "1"} and properties.get("i", "0") == "0")
     _require(properties.get("strike", "noStrike") == "noStrike")
     _require(100 <= int(properties.get("sz", "0")) <= 40000)
     _require(-2000 <= int(properties.get("spc", "0")) <= 2000)
     _require(re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", properties.get("lang", "en-US")) is not None)
     names = [etree.QName(child).localname for child in properties]
-    _require(names in (["solidFill", "latin", "ea"], ["solidFill", "latin", "ea", "cs"]))
+    _require(names in (["solidFill", "latin", "ea"], ["solidFill", "latin", "ea", "cs"])
+             or paragraph_end and names == ["solidFill", "latin"])
     _children(properties[0], ["srgbClr"])
     color = properties[0][0]
     _require(len(color) == 0 and re.fullmatch(r"[0-9A-Fa-f]{6}", color.get("val", "")) is not None)
     family = properties[1].get("typeface")
     _require(family and all(len(face) == 0 and face.get("typeface") == family for face in properties[1:]))
+    if paragraph_end:
+        # Paragraph marks contain no glyph. Preserve their explicit metadata;
+        # only actual text runs belong to the rendered-font inventory.
+        _require(len(family) <= 128 and not family.startswith("+") and not any(ord(char) < 32 for char in family))
+        return None
     weight = named_family_weight(family, 700 if properties.get("b") == "1" else 400, manifest.assets)
     return font_asset_for(manifest, family, weight)
 
@@ -140,9 +146,11 @@ def validated_parts(record, canvas, font_manifest):
         asset = _run_asset(run_props, font_manifest)
         used[asset.asset_id] = asset.digest
         _require(len(text_node) == 0 and text_node.get("{http://www.w3.org/XML/1998/namespace}space", "default") in {"default", "preserve"})
+        _require(bool(text_node.text))
         values.append(text_node.text or "")
     if end is not None:
-        _require(_run_asset(end, font_manifest).asset_id in used)
+        _run_asset(end, font_manifest, paragraph_end=True)
+        _require(int(end.get("sz")) <= max(int(run[0].get("sz")) for run in runs))
     _require(record.font_asset_ids == tuple(sorted(used)) and record.font_digests == tuple(used[key] for key in sorted(used)))
     text = "".join(values)
     _require(text.strip() and len(text) <= 2000 and not any(char in text for char in "\r\n\t"))
@@ -168,13 +176,41 @@ def _validate_paragraph_defaults(body, layout):
             _require(layout.get(prefix + "Pt") in {None, 0} and layout.get(prefix + "Pct") in {None, 0})
 
 
-def extract_native_fixed_text(shape, element, canvas, manifest, source_digest, *, source_paragraph_layout):
+def _validate_neutral_shape_style(style):
+    if style is None:
+        return
+    _require(not style.attrib)
+    _children(style, ["lnRef", "fillRef", "effectRef", "fontRef"])
+    for reference in style[:3]:
+        _require(set(reference.attrib) == {"idx"} and reference.get("idx") == "0")
+        _children(reference, ["scrgbClr"])
+        color = reference[0]
+        _require(set(color.attrib) == {"r", "g", "b"} and all(value == "0" for value in color.attrib.values()) and len(color) == 0)
+    font = style[3]
+    _require(set(font.attrib) == {"idx"} and font.get("idx") in {"minor", "major"} and len(font) == 0)
+    for node in style.iter():
+        _require(not (node.text or "").strip() and not (node.tail or "").strip())
+
+
+def _validate_effective_run_styles(body, context):
+    from services.source_content.pptx_typography import ShapeTextContext
+    standalone = ShapeTextContext()
+    for paragraph in body.findall("a:p", NS):
+        for run in paragraph.findall("a:r", NS):
+            _require(context.run_style(run, paragraph) == standalone.run_style(run, paragraph))
+        if paragraph.find("a:endParaRPr", NS) is not None:
+            _require(context.mark_style(paragraph) == standalone.mark_style(paragraph))
+
+
+def extract_native_fixed_text(shape, element, canvas, manifest, source_digest, *, source_text_context):
     _require(element.kind == "text" and element.dynamic_key is None)
     _require(shape.getparent() is not None and etree.QName(shape.getparent()).localname == "spTree")
-    _require(shape.find("p:style", NS) is None and shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is None)
+    _validate_neutral_shape_style(shape.find("p:style", NS))
+    _require(shape.find("p:nvSpPr/p:nvPr/p:ph", NS) is None)
     sp, body = shape.find("p:spPr", NS), shape.find("p:txBody", NS)
     _require(sp is not None and body is not None)
-    _validate_paragraph_defaults(body, source_paragraph_layout)
+    _validate_paragraph_defaults(body, source_text_context.paragraph_layout(body.find("a:p", NS)))
+    _validate_effective_run_styles(body, source_text_context)
     svg = secure_xml(element.svg.encode(), part_name="fixed-text.svg")
     texts = list(svg.iter(f"{{{S}}}text"))
     _require(len(texts) == 1 and all(child.tag == f"{{{S}}}tspan" and len(child) == 0 for child in texts[0]))
@@ -296,6 +332,7 @@ class NativeFixedTextExport:
                 _record, sp, body, _bounds = validated_parts(self.pages[page][identity], self.canvas, self.manifest)
                 context = typography.shape_context(matches[0], part_name=f"ppt/slides/slide{page + 1}.xml")
                 _validate_paragraph_defaults(body, context.paragraph_layout(matches[0].find("p:txBody/a:p", NS)))
+                _validate_effective_run_styles(matches[0].find("p:txBody", NS), context)
                 from services.svg_pptx_font_embedding import project_office_font_identity
                 project_office_font_identity(body, self.office_font_bindings)
                 _require(_structure(matches[0].find("p:spPr", NS)) == _structure(sp)
