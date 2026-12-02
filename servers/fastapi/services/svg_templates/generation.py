@@ -424,15 +424,20 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     from services.svg_templates.header_fields import bind_header_fields, governing_source
     governing = None
     governing_proof = None
-    selected_governing = any(element.header_field is not None and element.header_field.key == "governing"
-                             for element in frame.elements)
+    governing_fields = [element.header_field for element in frame.elements
+                        if element.header_field is not None and element.header_field.key == "governing"]
+    selected_governing = bool(governing_fields)
     if "governing" in frame.dynamic_fields and not selected_governing:
         raise ValueError("svg_template_governing_selection_required")
     if selected_governing:
         governing, governing_proof = governing_source(content)
         if governing_proof["status"] != "bound":
             ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
-            raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
+            absent = governing_proof["reason"] in {"missing_title", "missing_lead"} or (
+                governing_proof["reason"] == "missing_section_boundary"
+                and len([line for line in content.splitlines() if line.strip()]) == 1)
+            if not (absent and all(field.hide_when_missing for field in governing_fields)):
+                raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = explicit_outline_title(content)
     if "title" in frame.dynamic_fields and not title:
         raise ValueError("svg_template_title_required")
