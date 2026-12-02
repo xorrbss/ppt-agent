@@ -13,7 +13,8 @@ Design: docs/template-body-renders-design-20261105.md.
   admission (``template_body_renders``). :func:`ensure_body_renders` loads the renders of such a
   deck's template into this process, owner-scoped: a render is read only when its artifact belongs
   to the requesting principal, the owner of the template pin. :func:`page_body_renders` gives a body
-  page the renders of the one or two exemplars it already gets as outlines. A missing render sends
+  page the renders of the one or two exemplars already selected for outlines or free-body style
+  vocabulary. Free-body images share the merged style entry and impose no source density target. A missing render sends
   no image and is counted; the page proceeds as before (fail open).
 """
 from __future__ import annotations
@@ -179,8 +180,8 @@ async def attach_body_renders(session, package, source_path, *, captured_pdf: by
 async def registration_body_renders(session, package, source_path, *, captured_pdf: bytes | None, operation_id):
     """The registration step: ``(package, artifact ids, receipt or None, shared LibreOffice PDF or None)``.
 
-    Only with ``SVG_TEMPLATE_BODY_RENDERS`` on at registration (measured no effect on 2026-11-05, and
-    the masking OCR costs minutes): off, nothing is converted, masked, read or stored, and the package
+    With ``SVG_TEMPLATE_BODY_RENDERS`` on at registration (the default; masking OCR can cost minutes):
+    off, nothing is converted, masked, read or stored, and the package
     comes back unchanged. On, one LibreOffice conversion (when no captured PDF exists) serves both the
     renders and the source review, and the renders are attached (:func:`attach_body_renders`).
     """
@@ -298,21 +299,29 @@ def page_body_renders(snapshot: dict, context: dict | None, content: str, *,
     """The renders for one body page: ``[{"exemplar": k, "sha256", "png" (None when missing)}]``.
 
     Empty unless the snapshot was admitted with renders on, the page is a body page of a
-    template-redesign deck that gets exemplar outlines, and the template stores renders. ``exemplar``
-    is the page's ``template_exemplars`` index the render shows.
+    template-redesign deck that gets exemplar guidance, and the template stores renders. ``exemplar``
+    is the legacy outline index; free-body renders share ``style_example`` index 0 because
+    ``template_style_examples`` merges the selected exemplars' appearances into one entry.
     """
-    from services.svg_templates.generation import page_frame, template_selection
+    from services.svg_templates.generation import context_frame, page_frame, snapshot_has_free_body_style, template_selection
     from services.svg_templates.selection_material import template_package
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
 
     if not context or source_preserved or not snapshot_body_renders(snapshot):
         return []
-    if get_svg_template_body_exemplars_env() != "on":
+    free_body_style = snapshot_has_free_body_style(snapshot)
+    if not free_body_style and get_svg_template_body_exemplars_env() != "on":
         return []
-    if page_frame(snapshot, context["page_index"], context["page_count"]).role != "body":
+    selection = template_selection(snapshot) or {}
+    frame = (context_frame(snapshot, context) if selection.get("page_context_revision", 1) >= 3
+             else page_frame(snapshot, context["page_index"], context["page_count"]))
+    if frame.role != "body":
         return []
-    from services.svg_templates.body_composition import choose_exemplars
-    chosen = choose_exemplars(template_package(template_selection(snapshot)).get("body_composition"), content)
+    from services.svg_templates.body_composition import choose_exemplars, page_style_exemplars
+    composition = template_package(selection).get("body_composition")
+    if free_body_style and not page_style_exemplars(composition, content):
+        return []  # Do not bind an image to absent style vocabulary.
+    chosen = choose_exemplars(composition, content)
     who = _current_principal()
     pages = []
     for index, exemplar in enumerate(chosen[:MAX_PAGE_RENDERS]):
@@ -320,7 +329,8 @@ def page_body_renders(snapshot: dict, context: dict | None, content: str, *,
         if isinstance(render, dict):
             owned = who is not None and (render.get("owner_id"), render.get("tenant_id")) == who
             pages.append({"exemplar": index, "sha256": render.get("sha256"),
-                          "png": cached_render(*who, render.get("sha256")) if owned else None})
+                          "png": cached_render(*who, render.get("sha256")) if owned else None,
+                          **({"style_example": 0} if free_body_style else {})})
     return pages
 
 
@@ -335,14 +345,29 @@ BODY_RENDER_RULE = (
     " offered image slots.\n"
 )
 
+STYLE_BODY_RENDER_RULE = (
+    "\nTEMPLATE BODY RENDERS, when given, show this template's masked body pages as style evidence only."
+    " Their text has been replaced by colored bars; never draw these bars or infer source wording or"
+    " figures from them. Each image's template_style_example indexes template_style_examples; multiple"
+    " images can share its merged style vocabulary. Reuse color roles, typography hierarchy, strokes"
+    " and component treatments with this request's content. Choose positions, sizes, grouping, counts"
+    " and reading order freely; never copy source arrangements or target source density. Preserve"
+    " readable content-sized components, never invent facts to fill space, and place only offered"
+    " image slots.\n"
+)
+
 
 def render_prompt_block(entries: list[dict], first_image_index: int) -> str:
     """The user-message block that binds each sent render image to its exemplar."""
     import json
 
     sent = [entry for entry in entries if entry.get("png")]
-    return "\n\nTEMPLATE BODY RENDERS (masked pages of this template; layout evidence, not content):\n" + json.dumps({
-        "template_body_renders": [{"image_index": first_image_index + position, "template_exemplar": entry["exemplar"]}
+    evidence = ("style evidence, not content or a layout target" if any("style_example" in entry for entry in sent)
+                else "layout evidence, not content")
+    return f"\n\nTEMPLATE BODY RENDERS (masked pages of this template; {evidence}):\n" + json.dumps({
+        "template_body_renders": [{"image_index": first_image_index + position,
+                                   **({"template_style_example": entry["style_example"]} if "style_example" in entry
+                                      else {"template_exemplar": entry["exemplar"]})}
                                   for position, entry in enumerate(sent)]}, ensure_ascii=False)
 
 
@@ -352,6 +377,6 @@ def render_receipt(entries: list[dict]) -> dict:
             "digests": [entry["sha256"] for entry in sent]}
 
 
-__all__ = ["BODY_RENDER_RULE", "MAX_PAGE_RENDERS", "attach_body_renders", "registration_body_renders", "cached_render", "clear_render_cache",
+__all__ = ["BODY_RENDER_RULE", "STYLE_BODY_RENDER_RULE", "MAX_PAGE_RENDERS", "attach_body_renders", "registration_body_renders", "cached_render", "clear_render_cache",
            "ensure_body_renders", "page_body_renders", "render_exemplar_pages", "render_prompt_block",
            "render_receipt", "snapshot_body_renders"]
