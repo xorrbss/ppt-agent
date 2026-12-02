@@ -2,7 +2,7 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import uuid
 
 import pytest
@@ -53,17 +53,19 @@ def _body_edit_harness(monkeypatch, *, empty_assets=False, ordinary_assets=False
     monkeypatch.setattr("services.compatibility_migration.runtime.require_svg_mutation_evidence", AsyncMock())
     assets = (SimpleNamespace(slots=()), SimpleNamespace(placements=()), svg) if empty_assets else None
     if ordinary_assets:
+        target.content["svgAssetManifest"]["sourcePageIndex"] = 5
         # Pointers and descriptions stay in the owned manifest, outside the tool projection.
         slot = SimpleNamespace(slot_id="source-slot-photo", source_asset_id="PRIVATE_POINTER",
             semantic_description="PRIVATE_SOURCE", policy=SimpleNamespace(
                 kind="mandatory", required=True, allow_omit=False))
         other = SimpleNamespace(slot_id="source-slot-other-page", policy=slot.policy)
         assets = (SimpleNamespace(slots=(slot, other), offered_pages=(
-            SimpleNamespace(page_index=0, slot_ids=(slot.slot_id,)),
+            SimpleNamespace(page_index=5, slot_ids=(slot.slot_id,)),
             SimpleNamespace(page_index=1, slot_ids=(other.slot_id,)))),
             SimpleNamespace(placements=(SimpleNamespace(slot_id=slot.slot_id),)), svg)
     monkeypatch.setattr("services.svg_document_mutations.read_svg_slide_assets", AsyncMock(return_value=assets))
-    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", lambda *args, **kwargs: assets[1])
+    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", Mock(
+        return_value=assets[1] if assets else None))
     materialize = AsyncMock(side_effect=lambda _s, _p, svg, *args, **kwargs:
         svg.replace('href="source-slot-photo"', 'href="data:image/png;base64,OWNED"') if ordinary_assets else svg)
     monkeypatch.setattr("services.svg_document_mutations.materialize_rebound_svg", materialize)
@@ -116,6 +118,9 @@ def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypat
                                     if asset_kind != "empty" else {})
     assert "PRIVATE" not in str(read) and "source-slot-other-page" not in str(read)
     if asset_kind != "empty":
+        from services import svg_document_mutations as mutations
+        assert mutations.rebound_placement.call_args.kwargs["page_index"] == 5
+        assert mutations.materialize_rebound_svg.await_args.args[5] == 5
         assert 'href="data:image/png;base64,OWNED"' in capture.await_args.kwargs["materialized_svg"]
         assert 'x="820"' in capture.await_args.kwargs["materialized_svg"]
     asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3))
@@ -127,6 +132,7 @@ def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypat
     assert deck.theme == snapshot_before
     assert rebind.await_args.kwargs["expected_revision"] == 3
     assert rebind.await_args.kwargs["attempt_token"] == op.attempt_token
+    assert rebind.await_args.kwargs["page_index"] == 0
     assert asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3)) == []
 
 

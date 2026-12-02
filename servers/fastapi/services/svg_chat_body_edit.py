@@ -356,10 +356,12 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
                       system_furniture=furniture)
     if assets is not None:
         from services.svg_document_mutations import rebound_placement, materialize_rebound_svg
+        source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
         placement = rebound_placement(final, assets[0], assets[1], revision=expected_revision + 1,
-            system_furniture=furniture, width=canvas.width_px, height=canvas.height_px)
+            system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
+            page_index=source_index)
         materialized = await materialize_rebound_svg(session, deck, final, assets[0], placement,
-            target.content["svgAssetManifest"].get("sourcePageIndex", index), system_furniture=furniture)
+            source_index, system_furniture=furniture)
         kwargs["materialized_svg"] = materialized
     capture = await remake.render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
         readability_policy=(target.content.get("svgReceipt") or {}).get("readability_policy"),
