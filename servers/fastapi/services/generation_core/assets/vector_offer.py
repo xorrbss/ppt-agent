@@ -22,6 +22,7 @@ import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -37,7 +38,7 @@ MAX_CALLS = 12
 #: text-dense pages: 4 of 8 step-picture pages and 1 of 3 pair pages failed
 #: the author's own checks in the 2026-11-03 measurement.
 ALL_PARTS = ("cover", "scene", "spots", "pairs", "pictograph")
-#: A pictograph shows one percentage of a gauge or KPI page as ten people,
+#: A pictograph shows one exact percentage of a gauge or KPI page as ten or twenty people,
 #: some highlighted; it is composed from the deck's icon family, not drawn.
 PICTOGRAPH_ARCHETYPES = frozenset({"gauge", "kpi"})
 PICTOGRAPH_TOTAL = 10
@@ -243,7 +244,9 @@ def pictograph_slots(plan, *, accent: str, family_id: Optional[str],
     """One pictograph per gauge/KPI page whose figure states a percentage (no model call).
 
     The emphasised node is preferred, then the nodes in order; ``70%`` becomes
-    seven of ten people at full ink. The picture goes through the same
+    seven of ten people at full ink. Twenty people are used when that makes
+    the ratio exact; percentages inexact at both scales produce no pictograph.
+    The picture goes through the same
     validation as a drawn one and replaces that node's icon (kind ``spot``).
     """
     from services.generation_core.assets.icon_pack import families
@@ -262,20 +265,26 @@ def pictograph_slots(plan, *, accent: str, family_id: Optional[str],
             order.insert(0, order.pop(slide.emphasis))
         for node in order:
             match = _PERCENT.search(node.figure or "")
-            value = float(match[1]) if match else 0.0
-            highlighted = round(value / 100 * PICTOGRAPH_TOTAL) if 0 < value <= 100 else 0
-            if not highlighted:
+            value = Fraction(match[1]) if match else 0
+            if not 0 < value <= 100:
                 continue
-            svg = families.compose_pictograph_svg(total=PICTOGRAPH_TOTAL, highlighted=highlighted, color=accent,
+            for total in (PICTOGRAPH_TOTAL, 20):
+                count = value * total / 100
+                if count.denominator == 1:
+                    highlighted = count.numerator
+                    break
+            else:
+                continue
+            svg = families.compose_pictograph_svg(total=total, highlighted=highlighted, color=accent,
                                                   family_id=family_id or families.DEFAULT_FAMILY)
             width = 5 * families.PICTOGRAPH_CELL
-            height = -(-PICTOGRAPH_TOTAL // 5) * families.PICTOGRAPH_CELL
+            height = -(-total // 5) * families.PICTOGRAPH_CELL
             drawing = validate_drawing(svg, width=width, height=height, palette=[accent], ink=accent,
                                        projection_revision=projection_revision)
             path = _store(drawing.svg)
             slots.append(AssetSlot(
                 page_index=slide.index, role="pictograph", kind="spot",
-                alt=(f"pictograph for '{node.label} {node.figure}': {highlighted} of {PICTOGRAPH_TOTAL} people "
+                alt=(f"pictograph for '{node.label} {node.figure}': {highlighted} of {total} people "
                      "highlighted; place it beside that figure"),
                 path=str(path), media_type="image/svg+xml", sha256=sha256_hex(path.read_bytes()),
                 width=width, height=height, concept=node.label, origin="pictograph"))

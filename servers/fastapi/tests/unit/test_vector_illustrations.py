@@ -274,27 +274,28 @@ def test_the_parts_knob(monkeypatch, raw, parts):
     assert get_svg_illustration_parts_env() == parts
 
 
-def test_a_kpi_percentage_becomes_an_exact_pictograph_in_the_deck_family(vector_fakes, monkeypatch):
-    kpi = _plan().model_copy(update={"slides": _plan().slides[:3] + (AuthoredSlideInfographic(
-        index=3, archetype="kpi", weight="standard", emphasis=1,
-        nodes=(InfographicNode(label="보안", figure="12건"), InfographicNode(label="비용", figure="70%"),
-               InfographicNode(label="속도", figure="2배"))),)})
+@pytest.mark.parametrize('percentage,highlighted,total', [('70%', 7, 10), ('25%', 5, 20), ('40%', 4, 10), ('65%', 13, 20), ('5%', 1, 20), ('100%', 10, 10), ('0%', None, None), ('101%', None, None), ('33.3%', None, None), ('12.5%', None, None)])
+def test_a_kpi_percentage_becomes_an_exact_pictograph_in_the_deck_family(vector_fakes, monkeypatch, percentage, highlighted, total):
+    kpi = _plan().model_copy(update={'slides': _plan().slides[:3] + (AuthoredSlideInfographic(index=3, archetype='kpi', weight='standard', emphasis=1, nodes=(InfographicNode(label='보안', figure='12건'), InfographicNode(label='비용', figure=percentage), InfographicNode(label='속도', figure='2배'))),)})
 
     async def plan(*_args, **_kwargs):
         return kpi
-
-    monkeypatch.setattr(infographic_plan, "resolve_infographic_plan", plan)
-    offer = _build(illustration_parts=("pictograph",))
-    assert vector_fakes["draw"] == []  # composed, not drawn
-    (slot,) = [slot for slot in offer.slots if slot.role == "pictograph"]
-    assert (slot.page_index, slot.kind, slot.concept, slot.origin) == (3, "spot", "비용", "pictograph")
-    assert "7 of 10" in slot.alt
-    svg = Path(slot.path).read_text(encoding="utf-8")
-    # lucide user-round is two shapes per person: 3 muted people -> 6 muted shapes
-    assert svg.count('opacity="0.25"') == 6
-    assert offer.receipt["vectorDrawings"]["pictographs"] == 1
-    # the node with the pictograph gets no icon; its neighbours keep theirs
-    assert {slot.concept for slot in offer.slots if slot.kind == "icon" and slot.page_index == 3} == {"보안", "속도"}
+    monkeypatch.setattr(infographic_plan, 'resolve_infographic_plan', plan)
+    offer = _build(illustration_parts=('pictograph',))
+    assert vector_fakes['draw'] == []
+    pictographs = [slot for slot in offer.slots if slot.role == 'pictograph']
+    if total is None:
+        assert pictographs == []
+        assert offer.receipt['vectorDrawings']['pictographs'] == 0
+        assert {slot.concept for slot in offer.slots if slot.kind == 'icon' and slot.page_index == 3} == {'보안', '비용', '속도'}
+        return
+    slot, = pictographs
+    assert (slot.page_index, slot.kind, slot.concept, slot.origin) == (3, 'spot', '비용', 'pictograph')
+    assert f'{highlighted} of {total}' in slot.alt
+    svg = Path(slot.path).read_text(encoding='utf-8')
+    assert svg.count('opacity="0.25"') == 2 * (total - highlighted)
+    assert offer.receipt['vectorDrawings']['pictographs'] == 1
+    assert {slot.concept for slot in offer.slots if slot.kind == 'icon' and slot.page_index == 3} == {'보안', '속도'}
 
 
 @pytest.mark.parametrize("family_id", ["lucide", "tabler-outline", "phosphor-regular", "phosphor-fill",
