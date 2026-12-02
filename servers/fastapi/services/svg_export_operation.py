@@ -513,8 +513,33 @@ def _template_frame_map_variant(left, right):
     return normalized[0] == normalized[1]
 
 
+def _template_generation_baseline_pages(parent, job, snapshot, presentation):
+    """Read only the original generation's fenced stable-ID/frame baseline."""
+    from types import SimpleNamespace
+    from services.generation_core.drivers.svg.publish import template_frame_baseline
+    from utils.owner_context import get_current_tenant_id
+
+    baseline = (getattr(parent, "result", None) or {}).get("templateFrameBaseline")
+    if baseline is None:
+        return None
+    pages = []
+    for item in baseline["slides"]:
+        chapter = item["contextChapter"] or {}
+        context = {"page_index": item["index"], "page_count": len(baseline["slides"]),
+            "frame_id": item["frameId"], "frame_digest": item["frameDigest"], "role": item["pageRole"],
+            "dynamic_values": {"chapter_number": chapter.get("number"), "chapter_title": chapter.get("title")}}
+        pages.append({"id": item["slideId"], "index": item["index"],
+            "content": {"svgReceipt": {"svg_template_page": context}}})
+    expected = template_frame_baseline(job=job, snapshot=snapshot,
+        slides=[SimpleNamespace(id=item["id"], index=item["index"], content=item["content"]) for item in pages],
+        owner_id=presentation.owner_id, tenant_id=get_current_tenant_id(), source_revision=parent.result_revision)
+    if baseline != expected:
+        raise ValueError("svg_template_generation_baseline_invalid")
+    return pages
+
+
 async def _template_structure_snapshot_matches(session, presentation, snapshot, before, old_pages, pages,
-                                               lower_revision, upper_revision, authorize):
+                                               lower_revision, upper_revision, authorize, *, allow_structure=True, use_saved_frames=False):
     """Replay only published structural commands over stable slide/frame identities."""
     from copy import deepcopy
     from models.sql.workspace import WorkspaceOperation
@@ -529,8 +554,11 @@ async def _template_structure_snapshot_matches(session, presentation, snapshot, 
         return False
     contexts = {str(page["id"]): ((page.get("content") or {}).get("svgReceipt") or {}).get("svg_template_page")
                 for page in old_pages}
-    frames = {slide_id: page_frame(snapshot, index, len(ordered),
-        role=(contexts[slide_id] or {}).get("role"), chapter=chapter_from_context(contexts[slide_id])).frame_id
+    # The fenced generation baseline records the actual original selection,
+    # including a saved v1 frame that automatic selection would now change.
+    frames = {slide_id: (contexts[slide_id]["frame_id"] if use_saved_frames else
+        page_frame(snapshot, index, len(ordered), role=(contexts[slide_id] or {}).get("role"),
+                   chapter=chapter_from_context(contexts[slide_id])).frame_id)
         for index, slide_id in enumerate(ordered)}
     projected = deepcopy(snapshot)
     operations = list(await session.scalars(select(WorkspaceOperation).where(
@@ -548,6 +576,8 @@ async def _template_structure_snapshot_matches(session, presentation, snapshot, 
         if operation.kind in {"presentation.edit", "slide.edit"}:
             previous = operation.result_revision
             continue
+        if not allow_structure:
+            return False
         context = (operation.request_payload or {}).get("context") or {}
         result = operation.result or {}
         action = context.get("action", "reorder")
@@ -597,7 +627,7 @@ async def _template_structure_snapshot_matches(session, presentation, snapshot, 
             and ordered == [str(page["id"]) for page in pages] and projected == before)
 
 
-async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot, slides=None):
+async def _template_header_source_snapshot_matches(session, presentation, parent, generation_snapshot, slides=None, job=None):
     """Replay admitted template-header applications; later body edits grant no authority."""
     from copy import deepcopy
     from types import SimpleNamespace
@@ -621,7 +651,11 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
     snapshot = deepcopy(generation_snapshot)
     previous_revision = parent.result_revision
     previous_history = None
-    previous_pages = None
+    try:
+        await ensure_snapshot_material(session, snapshot)
+        previous_pages = _template_generation_baseline_pages(parent, job, snapshot, presentation)
+    except (ValueError, TypeError, KeyError, AttributeError, HTTPException):
+        return False
     account_generation = None
     applied = False
     async def authorize(operation):
@@ -688,7 +722,8 @@ async def _template_header_source_snapshot_matches(session, presentation, parent
             if before != snapshot or operation.expected_revision > previous_revision:
                 if not await _template_structure_snapshot_matches(session, presentation, snapshot, before,
                         previous_pages or version.slides, version.slides,
-                        previous_revision, operation.expected_revision, authorize):
+                        previous_revision, operation.expected_revision, authorize, allow_structure=previous_pages is not None,
+                        use_saved_frames=not applied and previous_pages is not None):
                     return False
                 snapshot = deepcopy(before)
             if action == "apply":
@@ -768,7 +803,7 @@ async def require_quality_recovery_source_parent(session, presentation, publicat
             or not snapshot_matches):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
     if (job.svg_style_snapshot != presentation.theme["svg"]["styleSnapshot"]
-            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot, slides)):
+            and not await _template_header_source_snapshot_matches(session, presentation, parent, job.svg_style_snapshot, slides, job)):
         raise ValueError("svg_quality_recovery_export_parent_invalid")
 
 

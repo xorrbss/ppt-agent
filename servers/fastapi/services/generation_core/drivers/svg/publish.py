@@ -96,6 +96,40 @@ def svg_slide_content(payload: dict, *, role, source, pt_per_px: float,
             "svgReceipt": receipt}
 
 
+def template_frame_baseline(*, job, snapshot, slides, owner_id, tenant_id, source_revision):
+    """Seal the generated frame order over the actual fenced publication rows."""
+    from services.svg_templates.generation import context_frame
+    from services.svg_templates.chapters import chapter_from_context
+    from utils.hashing import canonical_json_digest
+
+    if (snapshot.get("svg_template") or {}).get("mode") != "template-redesign":
+        return None
+    source = (job.authored_outline or {}).get("slides") if job is not None else None
+    if (job is None or job.svg_style_snapshot != snapshot or not isinstance(source, list)
+            or len(source) != len(slides) or not slides):
+        raise ValueError("svg_template_generation_baseline_invalid")
+    entries, ids = [], set()
+    for index, slide in enumerate(slides):
+        slide_id = str(uuid.UUID(str(slide.id)))
+        context = ((slide.content or {}).get("svgReceipt") or {}).get("svg_template_page")
+        if (slide_id in ids or slide.index != index or not isinstance(context, dict)
+                or type(context.get("page_index")) is not int or context["page_index"] != index
+                or type(context.get("page_count")) is not int or context["page_count"] != len(slides)):
+            raise ValueError("svg_template_generation_baseline_invalid")
+        frame = context_frame(snapshot, context)
+        if context.get("frame_id") != frame.frame_id or context.get("frame_digest") != frame.digest:
+            raise ValueError("svg_template_generation_baseline_invalid")
+        ids.add(slide_id)
+        entries.append({"slideId": slide_id, "index": index, "frameId": frame.frame_id,
+            "frameDigest": frame.digest, "frameRole": frame.role, "pageRole": context.get("role"),
+            "chapter": deepcopy(source[index].get("chapter")), "contextChapter": chapter_from_context(context)})
+    value = {"schema": "svg-template-generation-frames/v1", "presentationId": str(job.presentation_id),
+        "ownerId": str(owner_id), "tenantId": str(tenant_id), "operationId": str(job.workspace_operation_id),
+        "jobId": str(job.id), "sourceRevision": source_revision,
+        "snapshotDigest": canonical_json_digest(snapshot), "slides": entries}
+    return {**value, "digest": canonical_json_digest(value)}
+
+
 async def _publish(request, presentation_id, outline, language, session, job, snapshot, roles, pages,
                    *, quality_summary=None, advisory=None):
     if snapshot.get("svg_template") is not None:
@@ -304,6 +338,13 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
               "quality_status": "review_required" if review else "passed",
               "quality_pages": {"passed": len(pages) - len(review), "flagged": len(review)},
               "edit_path": f"/presentation?id={presentation_id}", "path": ""}
+    if (snapshot.get("svg_template") or {}).get("mode") == "template-redesign":
+        from utils.owner_context import get_current_tenant_id
+        if job is None or job.presentation_id != presentation_id:
+            raise ValueError("svg_template_generation_baseline_invalid")
+        result["templateFrameBaseline"] = template_frame_baseline(job=job, snapshot=snapshot,
+            slides=published_slides, owner_id=owner, tenant_id=get_current_tenant_id(),
+            source_revision=expected_revision + 1)
     await publish_presentation_revision(session, presentation_id=presentation_id,
                                         expected_revision=expected_revision, operation_id=operation_id,
                                         attempt_token=attempt_token, result=result,
