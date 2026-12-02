@@ -1,4 +1,6 @@
+import logging
 import uuid
+from collections import deque
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
@@ -20,6 +22,30 @@ from utils.owner_context import (
 REQUEST_ID_HEADER = "X-Request-ID"
 CORRELATION_ID_HEADER = "X-Correlation-ID"
 _MAX_REQUEST_ID_LENGTH = 128
+_LOGGER = logging.getLogger(__name__)
+
+
+def _diagnostic_name(value: str) -> str:
+    return "".join(char for char in value if char.isascii()
+                   and (char.isalnum() or char in "_.-"))[:96] or "unknown"
+
+
+def _log_unhandled_exception(request: Request, exception: Exception) -> None:
+    # Traceback frames only: never format the exception, source lines or locals.
+    call_sites = deque(maxlen=8)
+    current = exception.__traceback__
+    while current is not None:
+        code = current.tb_frame.f_code
+        filename = code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+        call_sites.append({"file": _diagnostic_name(filename),
+                           "function": _diagnostic_name(code.co_name),
+                           "line": current.tb_lineno})
+        current = current.tb_next
+    _LOGGER.error(
+        "api_unhandled_exception request_id=%s exception_type=%s call_sites=%s",
+        get_request_id(request), _diagnostic_name(type(exception).__name__), list(call_sites),
+        exc_info=False, stack_info=False,
+    )
 
 
 def _safe_request_id(value: Optional[str]) -> Optional[str]:
@@ -174,6 +200,7 @@ async def _owner_context_required_handler(
 async def _unhandled_exception_handler(
     request: Request, exception: Exception
 ) -> JSONResponse:
+    _log_unhandled_exception(request, exception)
     # Do not expose provider responses, prompts, filesystem paths, or credentials.
     if _is_workspace_request(request):
         definition = resolve_workspace_error("internal_server_error")
