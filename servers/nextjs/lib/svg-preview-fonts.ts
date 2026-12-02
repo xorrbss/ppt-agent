@@ -26,6 +26,7 @@ export interface SvgPreviewFontFace {
   readonly format: "woff2" | "woff" | "truetype" | "opentype";
   /** CSS `font-weight` descriptor (a range for variable faces). */
   readonly weight: string;
+  readonly style?: "normal" | "italic" | "oblique";
   /** Uploaded faces are fetched by the parent because the iframe has an opaque origin. */
   readonly dataUrl?: string;
 }
@@ -98,7 +99,7 @@ export function previewFontFaceCss(origin: string, faces: readonly SvgPreviewFon
   return faces
     .map(
       (face) =>
-        `@font-face{font-family:'${cssString(face.family)}';font-style:normal;font-weight:${face.weight};` +
+        `@font-face{font-family:'${cssString(face.family)}';font-style:${face.style ?? "normal"};font-weight:${face.weight};` +
         `font-display:block;src:url(${previewFontUrl(origin, face)}) format('${face.format}');}`,
     )
     .join("");
@@ -115,6 +116,7 @@ const MAX_FONT_BYTES = 12 * 1024 * 1024;
 const uploadedFontBytes = new Map<string, Promise<string>>();
 let uploadedFontMetadata: { origin: string; expires: number; request: Promise<UploadedFontMetadata[]> } | null = null;
 let fontCacheEpoch = 0;
+const templateFontRequests = new Map<string, Promise<SvgPreviewFontFace[]>>();
 const fontInvalidationEvents = new Set<string>();
 
 /** Resolve API asset paths onto this app's proxy, never fetch the advertised remote origin. */
@@ -136,6 +138,66 @@ export function clearSvgPreviewFontCache(): void {
   fontCacheEpoch += 1;
   uploadedFontMetadata = null;
   uploadedFontBytes.clear();
+  templateFontRequests.clear();
+}
+
+/** Accept the presentation's existing immutable template pin, without asset paths. */
+export function svgPreviewTemplatePin(theme: unknown): string | null {
+  if (!theme || typeof theme !== "object") return null;
+  const value = theme as Record<string, any>;
+  const pin = value.svgTemplatePin ?? value.svg?.svgTemplatePin
+    ?? value.svg?.styleSnapshot?.svg_template?.template_pin;
+  if (!pin || typeof pin !== "object" || typeof pin.templateId !== "string"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(pin.templateId)
+    || !Number.isSafeInteger(pin.revision) || pin.revision < 1
+    || typeof pin.digest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(pin.digest)) return null;
+  return JSON.stringify({ templateId: pin.templateId, revision: pin.revision, digest: pin.digest });
+}
+
+/** Owner-authorized server verification supplies actual bytes and intrinsic descriptors. */
+export async function loadSvgPreviewTemplateFonts(svg: string, origin: string, pinKey: string): Promise<SvgPreviewFontFace[]> {
+  const epoch = fontCacheEpoch;
+  const key = JSON.stringify([origin, pinKey]);
+  let request = templateFontRequests.get(key);
+  if (!request) {
+    const pin = JSON.parse(pinKey) as { templateId: string; revision: number; digest: string };
+    if (svgPreviewTemplatePin({ svgTemplatePin: pin }) !== pinKey) return [];
+    const url = new URL(`/api/v1/ppt/fonts/template/${encodeURIComponent(pin.templateId)}/versions/${pin.revision}`, origin);
+    url.searchParams.set("digest", pin.digest);
+    request = fetch(url, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000) })
+      .then(async response => {
+        if (!response.ok) throw new Error("svg_preview_template_fonts_unavailable");
+        const body = await response.json();
+        if (!Array.isArray(body.fonts)) throw new Error("svg_preview_template_fonts_invalid");
+        const faces: SvgPreviewFontFace[] = [];
+        const seen = new Set<string>();
+        for (const font of body.fonts) {
+          if (!font || typeof font.family !== "string" || !font.family.trim()
+            || !Array.isArray(font.family_aliases) || !font.family_aliases.every((alias: unknown) => typeof alias === "string")
+            || !Number.isInteger(font.weight) || font.weight < 100 || font.weight > 900 || font.style !== "normal"
+            || !["truetype", "opentype", "woff", "woff2"].includes(font.format)
+            || typeof font.data_url !== "string" || !/^data:font\/(?:ttf|otf|woff2?);base64,[A-Za-z0-9+/=]+$/u.test(font.data_url)) {
+            throw new Error("svg_preview_template_fonts_invalid");
+          }
+          for (const family of [font.family, ...font.family_aliases] as string[]) {
+            const identity = JSON.stringify([normalizeBundledFamilyName(family), font.weight, font.style]);
+            if (seen.has(identity)) continue;
+            seen.add(identity);
+            faces.push({ family, weight: String(font.weight), style: font.style, format: font.format, path: "", dataUrl: font.data_url });
+          }
+        }
+        return faces;
+      });
+    templateFontRequests.set(key, request);
+    while (templateFontRequests.size > 8) templateFontRequests.delete(templateFontRequests.keys().next().value!);
+    const pending = request;
+    request.catch(() => { if (templateFontRequests.get(key) === pending) templateFontRequests.delete(key); });
+  }
+  try {
+    const faces = await request;
+    const used = familiesUsedBySvg(svg);
+    return epoch === fontCacheEpoch ? faces.filter(face => used.has(normalizeBundledFamilyName(face.family))) : [];
+  } catch { return []; }
 }
 
 /** Page-lifetime listeners keep module caches scoped even after every preview unmounts. */
