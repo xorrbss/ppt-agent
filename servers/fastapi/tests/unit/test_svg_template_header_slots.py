@@ -544,6 +544,25 @@ def test_governing_v2_structured_first_block_has_no_lead_or_later_fallback(body)
     assert proof["source_span"] is None and "value_digest" not in proof
 
 
+@pytest.mark.parametrize("marker", ["---", "***", "___", "- - -", "*\t* *", "_ _\t_", "  ---  ",
+                                    "-", "+", "*", "-   ", "1.", "0)", "123456789.  "])
+def test_governing_v2_separator_or_empty_list_marker_never_becomes_a_lead(marker):
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+
+    value, proof = governing_source(f"# Title\n{marker}\nA later paragraph\n## Section",
+                                    revision=GOVERNING_SOURCE_V2)
+    assert value == "" and proof["reason"] == "missing_lead" and proof["source_span"] is None
+
+
+@pytest.mark.parametrize("lead", ["--- Explained punctuation", "A --- B", "1.5 times the baseline",
+                                  "+37% compared with baseline", "-37% compared with baseline"])
+def test_governing_v2_punctuation_prose_is_not_a_structural_marker(lead):
+    from services.svg_templates.header_fields import GOVERNING_SOURCE_V2, governing_source
+
+    value, proof = governing_source(f"# Title\n{lead}\n## Section", revision=GOVERNING_SOURCE_V2)
+    assert value == lead and proof["status"] == "bound"
+
+
 @pytest.mark.parametrize("content,reason", [
     ("# One\nLead\n# Two\n## Section", "ambiguous_title"),
     ("## One\nLead\n## Two\n### Section", "ambiguous_title"),
