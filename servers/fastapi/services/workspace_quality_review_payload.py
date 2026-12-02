@@ -308,6 +308,11 @@ def _sanitize_quality_review_slide_results(value: Any) -> list[dict[str, Any]]:
         for key in ("attempted", "applied"):
             if isinstance(raw_result.get(key), bool):
                 item[key] = raw_result[key]
+        if "source_design_issues" in raw_result:
+            from services.generation_core.quality.vision_advisory_prompt import ISSUE_VOCABULARY
+            values = raw_result["source_design_issues"]
+            item["source_design_issues"] = list(dict.fromkeys(value for value in values
+                if isinstance(value, str) and value in ISSUE_VOCABULARY))[:4] if isinstance(values, list) else []
         raw_action = raw_result.get("fix_action", raw_result.get("path"))
         if isinstance(raw_action, str) and raw_action.strip():
             item["fix_action"] = raw_action.strip()[:_MAX_QUALITY_REVIEW_MESSAGE_LENGTH]

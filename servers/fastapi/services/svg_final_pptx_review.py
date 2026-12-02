@@ -90,6 +90,9 @@ async def load_final_review_inputs(session, *, request, presentation, slides):
     if (export is None or export.state != "succeeded" or export.owner_id != presentation.owner_id
             or export.presentation_id != presentation.id or export.expected_revision != presentation.revision):
         raise NonRetryableWorkspaceOperationError("svg_final_pptx_export_not_succeeded")
+    # Reuse the source-review reader: current SVG measurement plus content-addressed PNG bytes.
+    from services.svg_quality_review_service import _review_png
+    source_pngs = [_review_png(slide) for slide in slides]
     sources = [sha256_hex((slide.svg_content or "").encode()) for slide in slides]
     service = configured_public_artifact_service()
     from services.authored_canvas import presentation_canvas_contract
@@ -99,7 +102,9 @@ async def load_final_review_inputs(session, *, request, presentation, slides):
     template_context = await saved_template_review_context(session, presentation, slides, range(len(slides)))
     return dict(artifactId=str(public.id), artifactDigest="sha256:" + public.sha256,
                 parentExportOperationId=str(export.id), artifactBytes=payload,
-                sourceDigests=sources, ownerId=str(presentation.owner_id), tenantId=public.tenant_id,
+                sourceDigests=sources, sourcePngs=source_pngs,
+                sourcePngDigests=[sha256_hex(png) for png in source_pngs],
+                ownerId=str(presentation.owner_id), tenantId=public.tenant_id,
                 presentationId=str(presentation.id), sourceRevision=presentation.revision,
                 widthPx=canvas.width_px, heightPx=canvas.height_px,
                 **({"templateReviewContext": template_context} if template_context is not None else {}))
@@ -201,6 +206,15 @@ async def persist_final_review_render(session, inputs, claim):
 
 def seal_final_review(claim, inputs, vision):
     proof = inputs["proof"]
+    if "sourcePngDigests" in inputs:
+        from services.generation_core.quality.vision_advisory_prompt import PAIRED_FIDELITY_PROMPT_VERSION
+        from services.generation_core.quality.vision_advisory import parse_paired_fidelity
+        if (vision.get("promptVersion") != PAIRED_FIDELITY_PROMPT_VERSION
+                or vision.get("reviewedSourcePngDigests") != inputs["sourcePngDigests"]
+                or [sha256_hex(png) for png in inputs["sourcePngs"]] != inputs["sourcePngDigests"]
+                or parse_paired_fidelity({"slides": vision.get("slides")},
+                    slide_count=len(inputs["sourceDigests"]), index_base=0) is None):
+            raise ValueError("svg_final_pptx_source_pair_binding_invalid")
     review = dict(schemaVersion="svg-final-pptx-visual-review/v1", operationId=str(claim.operation_id),
         ownerId=str(claim.owner_id), ownerScope=str(claim.owner_scope), tenantId=proof["tenantId"],
         presentationId=str(claim.presentation_id), sourceRevision=claim.expected_revision,
@@ -210,13 +224,16 @@ def seal_final_review(claim, inputs, vision):
         pngDigests=[page["pngSha256"] for page in proof["pages"]], vision=vision)
     if "renderOperationId" in proof:
         review["finalPptxRender"] = proof
+    if "sourcePngDigests" in inputs:
+        review["sourcePngDigests"] = inputs["sourcePngDigests"]
     if inputs.get("templateReviewContext") is not None:
         review["templateReviewContext"] = inputs["templateReviewContext"]
     return {**review, "digest": content_digest(review)}
 
 
 def final_pptx_visual_domain(source_domain, *, worker_metrics, artifact_digest,
-                             operation_id, presentation_id, source_revision, source_digests, expected_binding=None):
+                             operation_id, presentation_id, source_revision, source_digests, expected_binding=None,
+                             source_png_digests=None):
     """Keep source review and final artifact review independently required."""
     if source_domain.get("status") != "passed":
         return source_domain
@@ -256,7 +273,22 @@ def final_pptx_visual_domain(source_domain, *, worker_metrics, artifact_digest,
         return dict(required=True, status="failed", reasonCode="svg_final_pptx_visual_review_stale")
     if expected_binding is not None and any(review.get(key) != value for key, value in expected_binding.items()):
         return dict(required=True, status="failed", reasonCode="svg_final_pptx_visual_review_owner_stale")
-    if (review["vision"].get("promptVersion") != "svg-required-visual-review/v1"
+    from services.generation_core.quality.vision_advisory_prompt import PAIRED_FIDELITY_PROMPT_VERSION
+    paired = review["vision"].get("promptVersion") == PAIRED_FIDELITY_PROMPT_VERSION
+    if paired:
+        from services.generation_core.quality.vision_advisory import parse_paired_fidelity
+        if (not isinstance(source_png_digests, list) or len(source_png_digests) != len(source_digests)
+                or any(not isinstance(value, str) or len(value) != 64
+                    or any(c not in "0123456789abcdef" for c in value) for value in source_png_digests)
+                or review.get("sourcePngDigests") != source_png_digests
+                or review["vision"].get("reviewedSourcePngDigests") != source_png_digests
+                or review["vision"].get("reviewInputKind") != "paired-source-office-page-pngs/v1"
+                or parse_paired_fidelity({"slides": review["vision"].get("slides")},
+                    slide_count=len(source_digests), index_base=0) is None):
+            return dict(required=True, status="failed", reasonCode="svg_final_pptx_source_pair_stale")
+    elif "sourcePngDigests" in review:
+        return dict(required=True, status="failed", reasonCode="svg_final_pptx_source_pair_stale")
+    if (review["vision"].get("promptVersion") not in {"svg-required-visual-review/v1", PAIRED_FIDELITY_PROMPT_VERSION}
             or review_coverage(review["vision"]).slide_count != len(proof["pages"])
             or not review_coverage(review["vision"]).matches(
                 range(len(proof["pages"])), [page["pngSha256"] for page in proof["pages"]])):
