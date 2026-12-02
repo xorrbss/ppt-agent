@@ -5,6 +5,9 @@ import test from "node:test";
 
 import {
   buildSvgPreviewSrcDoc,
+  clearSvgPreviewFontCache,
+  loadSvgPreviewTemplateFonts,
+  svgPreviewTemplatePin,
   bundledFamiliesUsedBySvg,
   previewFontFacesForSvg,
 } from "./svg-preview-fonts.ts";
@@ -92,4 +95,58 @@ test("presenter prefetch targets only slides that need materialization", () => {
     svgPreviewPrefetchTarget({ id: "a", content: { svgReceipt: { fixedGlyphPreview: {} } } }),
     null,
   );
+});
+
+
+test("template pin uses the actual presentation snapshot and rejects paths or stale shapes", () => {
+  const pin = { templateId: "598a8650-03c2-4d0c-97c6-5ead22dad9c1", revision: 1, digest: "sha256:" + "a".repeat(64) };
+  assert.equal(svgPreviewTemplatePin({ svg: { styleSnapshot: { svg_template: { template_pin: pin } } } }), JSON.stringify(pin));
+  assert.equal(svgPreviewTemplatePin({ svgTemplatePin: { ...pin, templateId: "../other" } }), null);
+  assert.equal(svgPreviewTemplatePin({ svgTemplatePin: { ...pin, revision: 0 } }), null);
+  assert.equal(svgPreviewTemplatePin({ svgTemplatePin: { ...pin, digest: "bad" } }), null);
+});
+
+test("template faces register each intrinsic weight and named alias using authenticated same-origin data", async () => {
+  const originalFetch = globalThis.fetch;
+  clearSvgPreviewFontCache();
+  const pin = { templateId: "598a8650-03c2-4d0c-97c6-5ead22dad9c1", revision: 1, digest: "sha256:" + "a".repeat(64) };
+  const key = svgPreviewTemplatePin({ svgTemplatePin: pin })!;
+  let calls = 0;
+  globalThis.fetch = (async (input, init) => {
+    calls++;
+    const url = new URL(String(input));
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(url.pathname, `/api/v1/ppt/fonts/template/${pin.templateId}/versions/1`);
+    assert.equal(url.searchParams.get("digest"), pin.digest);
+    assert.equal(init?.credentials, "same-origin");
+    assert.equal(init?.cache, "no-store");
+    assert.equal(init?.redirect, "error");
+    return new Response(JSON.stringify({ fonts: [400, 500, 700, 800].map((weight, index) => ({
+      family: "Paperlogy", family_aliases: ["Paperlogy", `Paperlogy ${weight}`], weight, style: "normal",
+      format: "truetype", digest: "sha256:" + String(index).repeat(64), data_url: `data:font/ttf;base64,AAEAAA${index}=`,
+    })) }));
+  }) as typeof fetch;
+  try {
+    const source = svg("Paperlogy, Paperlogy 700");
+    const faces = await loadSvgPreviewTemplateFonts(source, ORIGIN, key);
+    assert.deepEqual(faces.filter(face => face.family === "Paperlogy").map(face => face.weight), ["400", "500", "700", "800"]);
+    assert.equal(faces.filter(face => face.family === "Paperlogy 700").length, 1);
+    const doc = buildSvgPreviewSrcDoc(source, ORIGIN, false, faces);
+    for (const weight of [400, 500, 700, 800]) assert.ok(doc.includes(`font-family:'Paperlogy';font-style:normal;font-weight:${weight};`));
+    assert.equal(cspOf(doc).get("font-src"), "data:");
+    assert.equal(cspOf(doc).get("connect-src"), "'none'");
+    const fixed = buildSvgPreviewSrcDoc(source, ORIGIN, true, faces);
+    assert.doesNotMatch(fixed, /@font-face/u);
+    await loadSvgPreviewTemplateFonts(source, ORIGIN, key);
+    assert.equal(calls, 1);
+    clearSvgPreviewFontCache();
+    await loadSvgPreviewTemplateFonts(source, ORIGIN, key);
+    assert.equal(calls, 2);
+    clearSvgPreviewFontCache();
+    globalThis.fetch = (async () => new Response("", { status: 404 })) as typeof fetch;
+    assert.deepEqual(await loadSvgPreviewTemplateFonts(source, ORIGIN, key), []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearSvgPreviewFontCache();
+  }
 });

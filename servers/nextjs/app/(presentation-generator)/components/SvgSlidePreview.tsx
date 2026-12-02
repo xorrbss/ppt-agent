@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useSelector } from "react-redux";
+import type { RootState } from "@/store/store";
 import { useTranslations } from "next-intl";
 import {
   LEGACY_AUTHORED_CANVAS,
@@ -9,6 +11,8 @@ import {
 import {
   buildSvgPreviewSrcDoc,
   loadSvgPreviewUploadedFonts,
+  loadSvgPreviewTemplateFonts,
+  svgPreviewTemplatePin,
   registerSvgPreviewFontCacheInvalidation,
   type SvgPreviewFontFace,
 } from "@/lib/svg-preview-fonts";
@@ -88,6 +92,8 @@ export function SvgSlidePreview({
   fixedGlyphPreview,
 }: SvgSlidePreviewProps) {
   const t = useTranslations("a2cPreview");
+  const templatePin = useSelector((state: RootState) =>
+    svgPreviewTemplatePin(state.presentationGeneration.presentationData?.theme));
   // The app is web-only now: there is no Electron runtime branch left to
   // special-case (mirrors AuthoredSlidePreview). `runtime` stays only as a
   // post-mount gate so the SVG resolution effect below, and the srcDoc it
@@ -96,7 +102,7 @@ export function SvgSlidePreview({
   const [resolved, setResolved] = useState<{ key: string; svg: string } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [authInvalidated, setAuthInvalidated] = useState(false);
-  const [uploadedFonts, setUploadedFonts] = useState<{ source: string; faces: SvgPreviewFontFace[] } | null>(null);
+  const [uploadedFonts, setUploadedFonts] = useState<{ source: string; pin: string | null; faces: SvgPreviewFontFace[] } | null>(null);
   const fontEpoch = useRef(0);
   const pending = useRef<AbortController | null>(null);
   const wantsFixedGlyph = fixedGlyphPreview != null;
@@ -173,11 +179,14 @@ export function SvgSlidePreview({
     if (runtime !== "web" || !svgSource || wantsFixedGlyph) return;
     let active = true;
     const epoch = fontEpoch.current;
-    void loadSvgPreviewUploadedFonts(svgSource, window.location.origin).then((faces) => {
-      if (active && epoch === fontEpoch.current) setUploadedFonts({ source: svgSource, faces });
+    const request = templatePin
+      ? loadSvgPreviewTemplateFonts(svgSource, window.location.origin, templatePin)
+      : loadSvgPreviewUploadedFonts(svgSource, window.location.origin);
+    void request.then((faces) => {
+      if (active && epoch === fontEpoch.current) setUploadedFonts({ source: svgSource, pin: templatePin, faces });
     });
     return () => { active = false; };
-  }, [runtime, svgSource, wantsFixedGlyph]);
+  }, [runtime, svgSource, wantsFixedGlyph, templatePin]);
   useEffect(() => {
     registerSvgPreviewFontCacheInvalidation([AUTH_SESSION_EXPIRED_EVENT, "presenton:auth-logout"]);
     const clearFonts = () => { fontEpoch.current += 1; setUploadedFonts(null); };
@@ -191,8 +200,8 @@ export function SvgSlidePreview({
   const srcDoc = useMemo(() => {
     if (!svgSource || runtime !== "web") return "";
     return buildSvgPreviewSrcDoc(svgSource, window.location.origin, wantsFixedGlyph,
-      uploadedFonts?.source === svgSource ? uploadedFonts.faces : []);
-  }, [runtime, svgSource, wantsFixedGlyph, uploadedFonts]);
+      uploadedFonts?.source === svgSource && uploadedFonts.pin === templatePin ? uploadedFonts.faces : []);
+  }, [runtime, svgSource, wantsFixedGlyph, uploadedFonts, templatePin]);
 
   return (
     <div

@@ -1,7 +1,13 @@
 import os
 import uuid
+import base64
+import hmac
+from io import BytesIO
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, File, UploadFile
+from fastapi import APIRouter, HTTPException, File, UploadFile, Depends, Query
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from services.database import get_async_session
 from pydantic import BaseModel
 from utils.asset_directory_utils import absolute_fastapi_asset_url, get_app_data_directory_env
 from utils.document_path_security import validated_upload_extension
@@ -39,6 +45,59 @@ class FontListResponse(BaseModel):
 
 class UploadedFontsResponse(BaseModel):
     fonts: List[dict]
+
+
+@FONTS_ROUTER.get("/template/{template_id}/versions/{revision}")
+async def get_template_fonts(
+    template_id: uuid.UUID,
+    revision: int,
+    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
+    session=Depends(get_async_session),
+):
+    """Deliver verified existing faces only after owner and immutable pin checks."""
+    from models.sql.svg_template import SvgTemplateVersion
+    from services.svg_templates.catalog import get_template, scoped
+    from services.svg_templates.storage import load_material
+    from services.svg_templates.frame_fonts import resolve_font_manifest
+
+    template = await get_template(session, template_id)
+    version = await session.scalar(select(SvgTemplateVersion).where(
+        SvgTemplateVersion.template_id == template.id,
+        SvgTemplateVersion.revision == revision, *scoped(SvgTemplateVersion)))
+    if version is None or not hmac.compare_digest(version.digest, digest):
+        raise HTTPException(409, "svg_template_pin_stale")
+    if not FONTTOOLS_AVAILABLE:
+        raise HTTPException(503, "Font validation unavailable")
+    try:
+        # The artifact service verifies owner, object path, size and digest;
+        # never accept a client-supplied asset URL or filesystem path.
+        material = await load_material(session, version)
+        entries = resolve_font_manifest(material["package"]["font_manifest"])
+        faces = []
+        seen = {}
+        formats = {b"\x00\x01\x00\x00": ("ttf", "truetype"), b"true": ("ttf", "truetype"),
+                   b"OTTO": ("otf", "opentype"), b"wOFF": ("woff", "woff"), b"wOF2": ("woff2", "woff2")}
+        for asset, content in entries:
+            mime, browser_format = formats[content[:4]]
+            with TTFont(BytesIO(content), fontNumber=asset.collection_index) as font:
+                weight = int(font["OS/2"].usWeightClass)
+                # resolve_font_manifest rejects variable/italic/oblique faces.
+                style = "normal"
+            keys = {(name.casefold(), weight, style) for name in (asset.family, *asset.family_aliases)}
+            for key in keys:
+                if key in seen and seen[key] != asset.digest:
+                    raise ValueError("svg_template_font_face_conflict")
+            if all(key in seen for key in keys):
+                continue
+            seen.update({key: asset.digest for key in keys})
+            faces.append({"family": asset.family, "family_aliases": list(asset.family_aliases),
+                          "weight": weight, "style": style, "format": browser_format,
+                          "digest": asset.digest,
+                          "data_url": f"data:font/{mime};base64,{base64.b64encode(content).decode('ascii')}"})
+    except (ValueError, KeyError) as error:
+        raise HTTPException(409, "svg_template_fonts_unavailable") from error
+    return JSONResponse({"fonts": faces}, headers={"Cache-Control": "private, no-store",
+                        "X-Content-Type-Options": "nosniff"})
 
 
 def get_fonts_directory() -> str:
