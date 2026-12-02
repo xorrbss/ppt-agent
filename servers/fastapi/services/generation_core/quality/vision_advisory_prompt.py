@@ -258,7 +258,8 @@ def baseline_review_json_schema(*, slide_count, context):
         "properties": {"axis": {"type": "string", "enum": list(names)},
             **{key: _local_design_evidence_schema() for key in
                ("evidenceRegion", "visibleEvidence", "sourceEvidence", "improvementGoal")}}}
-    targets = {"type": "array", "maxItems": len(names), "items": target}
+    targets = {"type": "array", "description": "At most one design target per axis; each axis may appear only once.",
+               "maxItems": len(names), "items": target}
     changes = {"type": "object", "additionalProperties": False, "required": list(names),
         "properties": {name: {"type": "object", "additionalProperties": False,
             "required": ["preferred", "visibleEvidence"],
@@ -771,7 +772,8 @@ def _baseline_review_messages(sheet, *, slide_count, pngs, context):
         "unreviewed uses none/none. Missing evidence is unreviewed. Preserve historical verdicts. "
         "A valid, passed page may still need better message emphasis, faithful relationships, image readability "
         "or space allocation. " + baseline_design_principles(context) + header_guidance +
-            "Record designTargets only for concrete visible shortfalls tied to original source "
+            "Record at most one designTargets entry per axis; never repeat an axis. "
+        "Record designTargets only for concrete visible shortfalls tied to original source "
         "meaning and supplied design evidence. Give the existing axis, visible region, observed shortfall, "
         "source basis and specific improvement goal. Taste alone, changed geometry or change for its own sake "
         "requires no target. Empty designTargets means no grounded goal; uncertainty never certifies quality. "
