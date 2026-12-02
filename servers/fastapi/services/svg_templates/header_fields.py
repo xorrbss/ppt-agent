@@ -8,7 +8,9 @@ def field_dependencies(field) -> set[str]:
     from string import Formatter
     if field.key == "fixed":
         return set()
-    return {name for _, name, _, _ in Formatter().parse(field.text_template or "{" + field.key + "}")
+    run_templates = getattr(field, "run_templates", None)
+    patterns = run_templates if run_templates is not None else (field.text_template or "{" + field.key + "}",)
+    return {name for pattern in patterns for _, name, _, _ in Formatter().parse(pattern)
             if name is not None}
 
 
