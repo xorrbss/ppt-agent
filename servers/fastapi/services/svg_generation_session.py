@@ -16,13 +16,26 @@ def mirror_detached_checkpoint(owner, **values):
         setattr(owner, name, deepcopy(value))
 
 
+def _job_snapshot(job):
+    state = inspect(job, raiseerr=False)
+    if state is None:
+        return deepcopy(job)
+    # A fresh mapped instance must not copy InstanceState's owner reference.
+    snapshot = type(job)(**{column.key: deepcopy(getattr(job, column.key))
+                            for column in state.mapper.column_attrs})
+    if hasattr(job, "_workspace_fencing_token"):
+        snapshot._workspace_fencing_token = job._workspace_fencing_token
+    return snapshot
+
+
 @asynccontextmanager
-async def independent_generation(session, job):
+async def independent_generation(session, job, *, session_maker=None, owned_job=None):
     """Release preparation reads and prohibit outer transactions until publish.
 
     Retain the caller's identity map (including its status object), but give
-    header/page writers a separate job snapshot. Never commit or discard an
-    unacknowledged pending write as a side effect of starting page work.
+    header/page writers a separate job snapshot. When authority hooks are
+    supplied, copy its committed, fenced inputs after releasing caller reads.
+    Never commit or discard an unacknowledged pending write to start page work.
     """
     if not isinstance(session, AsyncSession):
         # Non-database callers and page-loop harnesses have no transaction.
@@ -31,17 +44,23 @@ async def independent_generation(session, job):
     if session.new or session.dirty or session.deleted:
         await session.rollback()
         raise RuntimeError("svg_generation_outer_session_has_pending_writes")
-    state = inspect(job, raiseerr=False)
-    if state is None:
-        snapshot = deepcopy(job)
-    else:
-        # Copy values into a fresh mapped instance, never SQLModel's ORM state:
-        # copying InstanceState also copies its weak reference to the old owner.
-        snapshot = type(job)(**{column.key: deepcopy(getattr(job, column.key))
-                                for column in state.mapper.column_attrs})
-        if hasattr(job, "_workspace_fencing_token"):
-            snapshot._workspace_fencing_token = job._workspace_fencing_token
+    snapshot = _job_snapshot(job)
     await session.rollback()
+    if snapshot is not None and session_maker is not None and owned_job is not None:
+        # Preparation pins inputs in independent transactions. Re-read their
+        # committed authority rather than copying the caller's stale columns.
+        async with session_maker() as authority_session:
+            current = await owned_job(authority_session, snapshot.id, snapshot.attempt_token,
+                fencing_token=getattr(snapshot, "_workspace_fencing_token", None))
+            if (current.id != snapshot.id or current.attempt_token != snapshot.attempt_token
+                    or current.presentation_id != snapshot.presentation_id
+                    or current.workspace_operation_id != snapshot.workspace_operation_id):
+                raise RuntimeError("svg_generation_job_scope_conflict")
+            refreshed = _job_snapshot(current)
+            if hasattr(snapshot, "_workspace_fencing_token"):
+                refreshed._workspace_fencing_token = snapshot._workspace_fencing_token
+            await authority_session.commit()
+            snapshot = refreshed
     previous = session.sync_session.autobegin
     session.sync_session.autobegin = False
 
