@@ -8,6 +8,9 @@ from services.slide_image_sets import _save_slide_pngs
 from services.svg_master_furniture import master_furniture_receipt
 from services.svg_page_publication import classify_svg_page_quality, reposition_flags, set_svg_page
 from services.svg_renderer import render_svg_with_metrics
+from services.svg_lifecycle_timing import (
+    lifecycle_page_timing, mark_lifecycle_page_reused, observe_lifecycle_stage,
+)
 from services.svg_templates.chapters import chapter_from_context
 from services.svg_templates.generation import (
     apply_template_body_quality, compose_template_page, template_page_context,
@@ -159,13 +162,14 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
     chart_manifest = verification_manifest(content, final)
     if gated_chart_ids(content, slide_native_objects(content), revision=requirements_revision(snapshot), svg=final) and chart_manifest is None:
         raise ValueError("svg_template_page_native_witness_required")
-    capture = await render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
-        font_manifest=template_package(snapshot["svg_template"])["font_manifest"],
-        materialized_svg=materialized, system_furniture=furniture,
-        readability_policy=receipt.get("readability_policy"), instructions=presentation.instructions,
-        **({"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}),
-        **({"chart_witness_manifest": chart_manifest} if chart_manifest is not None else {}),
-        **({"fixed_glyph_preview": glyph_authority} if glyph_authority is not None else {}))
+    with observe_lifecycle_stage("renderValidationWallMillis"):
+        capture = await render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
+            font_manifest=template_package(snapshot["svg_template"])["font_manifest"],
+            materialized_svg=materialized, system_furniture=furniture,
+            readability_policy=receipt.get("readability_policy"), instructions=presentation.instructions,
+            **({"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}),
+            **({"chart_witness_manifest": chart_manifest} if chart_manifest is not None else {}),
+            **({"fixed_glyph_preview": glyph_authority} if glyph_authority is not None else {}))
     apply_template_body_quality(capture.quality, final, snapshot, context)
     if capture.quality.get("passed") is not True or capture.quality.get("measurement_complete") is not True:
         raise ValueError("svg_template_preservation_unverified")
@@ -222,6 +226,7 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
     return prepared
 
 
+@lifecycle_page_timing
 async def prepare_template_page_rebind(session, presentation, slide, snapshot, *, index, count,
                                        context=None, old_snapshot=None, operation_id=None,
                                        attempt_token=None, expected_revision=None):
@@ -261,6 +266,7 @@ async def prepare_template_page_rebind(session, presentation, slide, snapshot, *
             pass
         else:
             content["svgReceipt"] = deepcopy(reposition_flags(receipt, index))
+            mark_lifecycle_page_reused()
             return dict(index=index, svg_content=slide.svg_content, content=content,
                         properties=deepcopy(slide.properties or {}))
     from services.svg_document_mutations import read_svg_slide_assets
@@ -277,6 +283,7 @@ async def prepare_template_page_rebind(session, presentation, slide, snapshot, *
         chapter=chapter)
 
 
+@lifecycle_page_timing
 async def prepare_blank_template_page(session, presentation, slide, snapshot, *, index, count, context,
                                       operation_id=None, attempt_token=None, expected_revision=None, chapter=None):
     """A blank page is measured as an empty canvas, with a real body background."""

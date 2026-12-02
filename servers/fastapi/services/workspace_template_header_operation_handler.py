@@ -5,6 +5,7 @@ import hmac
 from fastapi import HTTPException
 
 from services.database import async_session_maker
+from services.svg_lifecycle_timing import lifecycle_operation_timing, observe_lifecycle_stage
 from services.presentation_publication_service import PresentationPublicationConflict, publish_presentation_revision
 from services.svg_templates.presentation_apply import (
     HISTORY_KEY, HeaderApplyRequest, HeaderRollbackRequest, body_structure, checkpoint_header,
@@ -39,6 +40,7 @@ class WorkspaceTemplateHeaderOperationHandler:
     def __init__(self, *, session_factory=async_session_maker):
         self._session_factory = session_factory
 
+    @lifecycle_operation_timing
     async def execute(self, context):
         from types import SimpleNamespace
         from services.svg_template_page_lifecycle import prepare_template_page_rebind, apply_prepared_template_page
@@ -89,10 +91,11 @@ class WorkspaceTemplateHeaderOperationHandler:
                 result = {"kind": "template.apply", "target": "template_header", "action": action,
                     "templatePin": target["svg_template"]["template_pin"], "page_count": len(slides),
                     "restoreVersionId": history["versionId"], "previewDigest": candidates["previewDigest"]}
-                revision = await publish_presentation_revision(session, presentation_id=deck.id,
-                    expected_revision=claim.expected_revision, operation_id=claim.operation_id,
-                    attempt_token=claim.attempt_token, result=result, operation_kind=claim.kind)
-                await session.commit()
+                with observe_lifecycle_stage("publicationWallMillis", phase="publication"):
+                    revision = await publish_presentation_revision(session, presentation_id=deck.id,
+                        expected_revision=claim.expected_revision, operation_id=claim.operation_id,
+                        attempt_token=claim.attempt_token, result=result, operation_kind=claim.kind)
+                    await session.commit()
                 return WorkspaceOperationResult(payload=result, result_revision=revision)
             except PresentationPublicationConflict as error:
                 await session.rollback()
