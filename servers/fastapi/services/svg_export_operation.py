@@ -1192,6 +1192,7 @@ async def current_svg_artifact_fidelity(session, presentation, review_operation)
                                      operation_id=str(export.id), presentation_id=str(presentation.id),
                                      source_revision=presentation.revision,
                                      source_digests=[sha256_hex((slide.svg_content or "").encode()) for slide in slides],
+                                     source_png_digests=[((slide.content or {}).get("svgReceipt") or {}).get("png_sha256") for slide in slides],
                                      expected_binding=dict(identity, tenantId=public.tenant_id))
     return dict(view, status=domain["status"], reasonCode=domain.get("reasonCode"))
 

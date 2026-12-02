@@ -272,7 +272,8 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
         try:
             vision = await run_vision_advisory(pngs, slide_count=len(pngs), required=True,
                 **({"design_context": recovery_review["context"]} if recovery_review is not None else {}),
-                **({"template_context": template_context} if template_context is not None else {}))
+                **({"template_context": template_context} if template_context is not None else {}),
+                **({"source_pngs": final_inputs["sourcePngs"]} if final_inputs is not None else {}))
         except ProviderOutcomeError as error:
             raise NonRetryableWorkspaceOperationError(error.code) from error
     vqa_finished_at = monotonic()
@@ -371,6 +372,7 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
                 presentation=presentation, slides=current_slides)
             if (current_inputs["artifactDigest"] != final_inputs["artifactDigest"]
                     or current_inputs["sourceDigests"] != final_inputs["sourceDigests"]
+                    or current_inputs["sourcePngDigests"] != final_inputs["sourcePngDigests"]
                     or current_inputs.get("templateReviewContext") != final_inputs.get("templateReviewContext")
                     or current_inputs["parentExportOperationId"] != final_inputs["parentExportOperationId"]):
                 raise NonRetryableWorkspaceOperationError("svg_final_pptx_review_source_changed")
@@ -449,7 +451,9 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
             remaining_slide_indices=issue_indices, remaining_issue_count=detailed, version_saved=False,
             slide_results=[dict(slide_index=index, attempted=False, applied=False,
                 remaining_issues=[issue for entry in findings if entry["index"] == index
-                                  for issue in entry.get("issues", [])])
+                                  for issue in entry.get("issues", [])],
+                **({"source_design_issues": [issue for entry in findings if entry["index"] == index
+                    for issue in entry.get("sourceIssues", [])]} if final_inputs is not None else {}))
                 for index in indices],
             advisory_only=True, qualityStatus=review_status, advisory_digest=subset["digest"])
         if request.target == "source_svg":

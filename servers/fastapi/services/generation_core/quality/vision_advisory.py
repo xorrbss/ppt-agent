@@ -55,6 +55,7 @@ from services.authored_vision_advisory_prompt import (
 from services.authored_vision_contact_sheet import compose_contact_sheet, compose_global_page_panels_sync
 from services.generation_core.quality.vision_advisory_prompt import (
     axis_review_active, review_prompt_version, server_review_partition,
+    paired_fidelity_json_schema, PAIRED_FIDELITY_PROMPT_VERSION,
 )
 from services.provider_runtime_primitives import BudgetExceededError
 from utils.provider_idempotency import ProviderOutcomeError
@@ -325,7 +326,7 @@ def _decode_advisory_text(text: str) -> object:
 
 
 async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = False, pngs=None,
-                            design_context=None, template_context=None) -> tuple[str, object]:
+                            design_context=None, template_context=None, source_pngs=None) -> tuple[str, object]:
     """One multimodal call, through the same admission/idempotency wrappers
     every other authored provider call uses."""
 
@@ -369,8 +370,11 @@ async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = 
         messages = build_advisory_messages(sheet, slide_count=slide_count, required=True,
                                           pngs=pngs, design_context=design_context)
     else:
-        schema = advisory_json_schema(slide_count=slide_count) if required else advisory_json_schema()
+        schema = (paired_fidelity_json_schema(slide_count=slide_count) if source_pngs is not None else
+                  advisory_json_schema(slide_count=slide_count) if required else advisory_json_schema())
         template_kwargs = {"template_context": template_context} if template_context is not None else {}
+        if source_pngs is not None:
+            template_kwargs["source_pngs"] = source_pngs
         messages = (build_advisory_messages(sheet, slide_count=slide_count, required=True, pngs=pngs, **template_kwargs)
                     if required else build_advisory_messages(sheet, slide_count=slide_count))
     input_envelope = None
@@ -381,6 +385,8 @@ async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = 
             design_context = _prepare_global_input(sheet, pngs, design_context, client=client)
             messages = build_advisory_messages(sheet, slide_count=slide_count, required=True,
                 pngs=pngs, design_context=design_context)
+        input_envelope = _check_design_input(messages, schema, client=client)
+    if source_pngs is not None:
         input_envelope = _check_design_input(messages, schema, client=client)
     kwargs = get_generate_kwargs(
         model=model,
@@ -473,10 +479,11 @@ async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = 
     payload = extract_structured_content(response.content)
     payload = payload if payload is not None else _decode_advisory_text(extract_text(response.content) or "")
     if input_envelope is not None and isinstance(payload, Mapping):
-        payload = {**payload, "_serverInputEnvelope": input_envelope,
-            "_serverRepresentativeIndices": design_context.get("representativeIndices", []),
-            "_serverOmittedRepresentativeIndices": design_context.get("omittedSupplementalRepresentativeIndices", [])}
-        if single_current_deck_global(design_context):
+        payload = {**payload, "_serverInputEnvelope": input_envelope}
+        if design_context is not None:
+            payload.update(_serverRepresentativeIndices=design_context.get("representativeIndices", []),
+                _serverOmittedRepresentativeIndices=design_context.get("omittedSupplementalRepresentativeIndices", []))
+        if design_context is not None and single_current_deck_global(design_context):
             payload["_serverGlobalVisualEvidence"] = dict(
                 revision=design_context["globalVisualEvidenceRevision"],
                 evaluationMode=design_context["globalEvaluationMode"],
@@ -1170,8 +1177,57 @@ def _parse_edited_review(payload, *, slide_count, context, evidence_notes=None):
     return {**global_review, "localPages": local_pages}
 
 
+def parse_paired_fidelity(payload, *, slide_count, index_base=1):
+    """Require complete paired evidence; never normalize an invalid loss into a pass."""
+    import math
+    if not isinstance(payload, Mapping) or set(payload) - {"slides", "_serverInputEnvelope"}:
+        return None
+    pages = payload.get("slides")
+    if not isinstance(pages, list) or len(pages) != slide_count:
+        return None
+    result, seen = [], set()
+    for page in pages:
+        if not isinstance(page, Mapping) or set(page) != {"index", "issues", "sourceIssues", "differences"}:
+            return None
+        index = page["index"]
+        if type(index) is not int or not index_base <= index < index_base + slide_count or index in seen:
+            return None
+        seen.add(index)
+        for key in ("issues", "sourceIssues"):
+            values = page[key]
+            if (not isinstance(values, list) or len(values) > _MAX_ISSUES_PER_SLIDE
+                    or any(not isinstance(value, str) or value not in ISSUE_VOCABULARY for value in values)
+                    or len(set(values)) != len(values)):
+                return None
+        differences = page["differences"]
+        if not isinstance(differences, list) or len(differences) != len(page["issues"]):
+            return None
+        difference_issues = []
+        for difference in differences:
+            if (not isinstance(difference, Mapping) or set(difference) != {
+                    "issue", "sourceRegion", "officeRegion", "sourceEvidence", "officeEvidence"}
+                    or difference["issue"] not in page["issues"]):
+                return None
+            difference_issues.append(difference["issue"])
+            for key in ("sourceRegion", "officeRegion"):
+                box = difference[key]
+                if (not isinstance(box, list) or len(box) != 4
+                        or any(type(n) not in (int, float) or not math.isfinite(n) or not 0 <= n <= 1 for n in box)
+                        or box[2] <= 0 or box[3] <= 0 or box[0] + box[2] > 1 or box[1] + box[3] > 1):
+                    return None
+            for key in ("sourceEvidence", "officeEvidence"):
+                value = difference[key]
+                if not isinstance(value, str) or not value.strip() or len(value) > 240:
+                    return None
+        if len(set(difference_issues)) != len(difference_issues):
+            return None
+        result.append({**page, "index": index - index_base})
+    return sorted(result, key=lambda page: page["index"])
+
+
 async def run_vision_advisory(
-    pngs: Sequence[bytes], *, slide_count: int, required: bool = False, design_context=None, template_context=None
+    pngs: Sequence[bytes], *, slide_count: int, required: bool = False, design_context=None, template_context=None,
+    source_pngs=None
 ) -> dict[str, Any]:
     """Ask one vision model, once, what a reader would notice about this deck.
 
@@ -1182,6 +1238,11 @@ async def run_vision_advisory(
     """
 
     started = time.monotonic()
+    if source_pngs is not None:
+        if (design_context is not None or len(source_pngs) != slide_count
+                or any(not isinstance(png, (bytes, bytearray)) or not png for png in source_pngs)):
+            return {"skipped": "paired_source_coverage_invalid"}
+        required = True
     if design_context is not None:
         required = True
     try:
@@ -1230,6 +1291,7 @@ async def run_vision_advisory(
             model, payload = await _request_advisory(sheet, slide_count=len(renders),
                 **({"required": True, "pngs": renders} if required else {}),
                 **({"template_context": template_context} if template_context is not None else {}),
+                **({"source_pngs": source_pngs} if source_pngs is not None else {}),
                 **({"design_context": design_context} if design_context is not None else {}))
         except ProviderOutcomeError as error:
             # A model that answered with no text at all is a distinct outcome
@@ -1241,6 +1303,9 @@ async def run_vision_advisory(
             return {"skipped": f"provider_outcome:{error.code}"}
         if payload is None:
             return {"skipped": "unparseable_response"}
+        paired = parse_paired_fidelity(payload, slide_count=len(renders)) if source_pngs is not None else None
+        if source_pngs is not None and paired is None:
+            return {"skipped": "paired_fidelity_schema_or_coverage_invalid"}
         design_review = None
         evidence_notes = []
         if design_context is not None:
@@ -1310,7 +1375,7 @@ async def run_vision_advisory(
                 seen.add(finding["index"])
             if seen != set(range(1, len(renders) + 1)):
                 return {"skipped": "review_coverage_incomplete"}
-        slides = [] if global_review else parse_advisory_payload(payload, slide_count=len(renders))
+        slides = paired if source_pngs is not None else [] if global_review else parse_advisory_payload(payload, slide_count=len(renders))
         from utils.hashing import sha256_hex
         latency_ms = int((time.monotonic() - started) * 1000)
         LOGGER.info(
@@ -1321,7 +1386,8 @@ async def run_vision_advisory(
             latency_ms,
         )
         return {
-            "promptVersion": (review_prompt_version(design_context) if design_context is not None else
+            "promptVersion": (PAIRED_FIDELITY_PROMPT_VERSION if source_pngs is not None else
+                              review_prompt_version(design_context) if design_context is not None else
                               "svg-required-visual-review/v1" if required else ADVISORY_PROMPT_VERSION),
             **({"designReview": design_review} if design_review is not None else {}),
             **({"templateContextDigest": content_digest(template_context)} if template_context is not None else {}),
@@ -1358,6 +1424,10 @@ async def run_vision_advisory(
                     + payload["_serverGlobalVisualEvidence"]["panelBytes"]
                     + sum(len(renders[index]) for index in payload.get("_serverRepresentativeIndices", []))}
                if global_review and payload.get("_serverGlobalVisualEvidence") else {}),
+            **({"reviewInputKind": "paired-source-office-page-pngs/v1",
+                "reviewedSourcePngDigests": [sha256_hex(png) for png in source_pngs],
+                "inputImageBytes": sum(map(len, renders)) + sum(map(len, source_pngs)),
+                "inputEnvelope": payload.get("_serverInputEnvelope")} if source_pngs is not None else {}),
             "slides": slides,
         }
     except DesignReviewInputCapacityError as error:

@@ -306,6 +306,7 @@ def test_review_context_reaches_source_and_final_png_review(monkeypatch, target)
     assert call.kwargs["template_context"] == facts
     assert "design_context" not in call.kwargs
     assert call.args[0] == ([b"office-render"] if target == "final_pptx" else [b"saved-render"])
+    assert call.kwargs.get("source_pngs") == ([b"saved-render"] if target == "final_pptx" else None)
 
 
 def test_review_context_transport_retains_real_empty_band_findings(monkeypatch):
@@ -473,3 +474,47 @@ def test_svg_review_admission_owns_one_call_and_zero_retry_without_source_change
     assert plan.initial_request_limit == 1 and plan.retry_request_limit == 0
     assert row.retry_request_limit == 0 and operation.max_attempts == 1
     assert (slide.svg_content, slide.content) == before
+
+
+@pytest.mark.parametrize("defect", ["faithful", "loss", "missing_evidence", "invalid_region", "duplicate_page", "missing_source"])
+def test_paired_fidelity_keeps_source_issues_and_requires_loss_evidence(monkeypatch, defect):
+    import asyncio
+    from services.generation_core.quality import vision_advisory as advisory
+    from services.generation_core.quality.vision_advisory_prompt import (
+        build_advisory_messages, paired_fidelity_json_schema, PAIRED_FIDELITY_PROMPT_VERSION)
+    source, office = [b"source-one", b"source-two"], [b"office-one", b"office-two"]
+    page = dict(index=1, issues=[], sourceIssues=["empty_band"], differences=[])
+    if defect in {"loss", "missing_evidence", "invalid_region"}:
+        page["issues"] = ["empty_band"]
+        page["differences"] = [dict(issue="empty_band", sourceRegion=[0, .2, .9, .3],
+            officeRegion=[0, .2, .9, .3], sourceEvidence="The source has a table in this region.",
+            officeEvidence="The Office region is blank; the source table is absent.")]
+        if defect == "missing_evidence": page["differences"] = []
+        if defect == "invalid_region": page["differences"][0]["officeRegion"] = [0, .8, 1, .4]
+    second = dict(index=1 if defect == "duplicate_page" else 2, issues=[], sourceIssues=[], differences=[])
+    async def request(sheet, *, slide_count, required, pngs, source_pngs):
+        assert source_pngs == source and pngs == office and required
+        messages = build_advisory_messages(sheet, slide_count=slide_count, required=required,
+            pngs=pngs, source_pngs=source_pngs)
+        assert [part.data for part in messages[1].content if hasattr(part, "data")] == [
+            source[0], office[0], source[1], office[1]]
+        assert "sourceIssues" in paired_fidelity_json_schema(slide_count=2)["properties"]["slides"]["items"]["required"]
+        return "reviewer", {"slides": [page, second]}
+    monkeypatch.setattr(advisory, "_request_advisory", request)
+    result = asyncio.run(advisory.run_vision_advisory(office, slide_count=2, required=True,
+        source_pngs=source if defect != "missing_source" else source[:1]))
+    if defect not in {"faithful", "loss"}:
+        assert "skipped" in result and "slides" not in result
+    else:
+        assert result["promptVersion"] == PAIRED_FIDELITY_PROMPT_VERSION
+        assert result["slides"][0]["sourceIssues"] == ["empty_band"]
+        assert result["slides"][0]["issues"] == (["empty_band"] if defect == "loss" else [])
+        from utils.hashing import sha256_hex
+        assert result["reviewedSourcePngDigests"] == list(map(sha256_hex, source))
+        from services.workspace_operation_runner import sanitize_workspace_event_payload
+        safe = sanitize_workspace_event_payload({"slide_results": [dict(slide_index=0,
+            remaining_issues=result["slides"][0]["issues"],
+            source_design_issues=[*result["slides"][0]["sourceIssues"], "private-prose"],
+            differences=page["differences"])]}, operation_kind="quality.review")
+        assert safe["slide_results"][0]["source_design_issues"] == ["empty_band"]
+        assert "private-prose" not in str(safe) and "sourceEvidence" not in str(safe)

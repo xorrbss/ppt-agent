@@ -1051,6 +1051,28 @@ def advisory_json_schema(*, slide_count: int | None = None) -> dict[str, Any]:
     return schema
 
 
+PAIRED_FIDELITY_PROMPT_VERSION = "svg-final-paired-fidelity/v1"
+
+
+def paired_fidelity_json_schema(*, slide_count: int) -> dict[str, Any]:
+    schema = advisory_json_schema(slide_count=slide_count)
+    page = schema["properties"]["slides"]["items"]
+    issues = {"type": "array", "maxItems": 4, "uniqueItems": True,
+              "items": {"type": "string", "enum": list(ISSUE_VOCABULARY)}}
+    region = {"type": "array", "minItems": 4, "maxItems": 4,
+              "items": {"type": "number", "minimum": 0, "maximum": 1},
+              "description": "Normalized [x,y,width,height] within the indicated image; positive size."}
+    evidence = {"type": "string", "minLength": 1, "maxLength": 240}
+    page["required"] = ["index", "issues", "sourceIssues", "differences"]
+    page["properties"].update(issues=issues, sourceIssues=issues, differences={
+        "type": "array", "maxItems": 4, "items": {"type": "object", "additionalProperties": False,
+        "required": ["issue", "sourceRegion", "officeRegion", "sourceEvidence", "officeEvidence"],
+        "properties": {"issue": {"type": "string", "enum": list(ISSUE_VOCABULARY)},
+            "sourceRegion": region, "officeRegion": region,
+            "sourceEvidence": evidence, "officeEvidence": evidence}}})
+    return schema
+
+
 def _local_design_evidence_schema() -> dict[str, Any]:
     # Python str.split()/strip() whitespace, including C0 separators and
     # excluding the BOM that some regex implementations include in \s.
@@ -1471,7 +1493,7 @@ def _global_review_messages(sheet, *, pngs, design_context):
 
 
 def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = False, pngs=None,
-                            design_context=None, template_context=None) -> list[Any]:
+                            design_context=None, template_context=None, source_pngs=None) -> list[Any]:
     """One system message and one user message of [text, image], as critique does."""
     import json
 
@@ -1493,6 +1515,40 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
         UserMessage,
     )
 
+    if source_pngs is not None:
+        if not required or pngs is None or len(source_pngs) != slide_count or len(pngs) != slide_count:
+            raise ValueError("svg_final_review_pair_coverage_invalid")
+        pages = template_context.get("pages") if template_context is not None else None
+        if pages is not None and len(pages) != slide_count:
+            raise ValueError("svg_template_review_page_binding_invalid")
+        parts = []
+        for index, (source, office) in enumerate(zip(source_pngs, pngs, strict=True)):
+            if pages is not None and pages[index] is not None:
+                parts.append(TextContentPart(text=f"Page {index + 1} admitted template geometry facts: " +
+                    json.dumps(pages[index], ensure_ascii=False, separators=(",", ":"))))
+            parts.extend([TextContentPart(text=f"Page {index + 1}: SOURCE baseline."),
+                ImageContentPart(data=source, mime_type="image/png"),
+                TextContentPart(text=f"Page {index + 1}: OFFICE artifact."),
+                ImageContentPart(data=office, mime_type="image/png")])
+        system = (
+            "Compare every paired SOURCE baseline and OFFICE artifact page for visible conversion loss. "
+            "Inspect text, glyphs, line breaks, geometry, whitespace, colours, charts, tables and images. "
+            "issues records visible defects introduced or worsened in OFFICE relative to SOURCE; "
+            "sourceIssues separately records design defects already visible in SOURCE. "
+            "Preserve source design criticisms even when conversion is faithful. A shared defect may also "
+            "be a conversion issue if OFFICE worsens it. Do not infer fidelity from a prior source verdict. "
+            "For each conversion issue give exactly one differences entry with its issue, normalized "
+            "sourceRegion and officeRegion [x,y,width,height], sourceEvidence and officeEvidence. "
+            "Describe the observed difference, not a speculative cause. empty_band means visible content "
+            "or structure is lost or displaced so OFFICE introduces or enlarges a dead area. "
+            "An unchanged reserved template area is not evidence of conversion loss; inspect actual body "
+            "whitespace and preserve any source design issue separately. Other conversion issues include "
+            "new crowding, imbalance, unreadable text, colour changes, broken figures or inconsistent rendering. "
+            "Use only the schema issue vocabulary. Return every page exactly once, with empty arrays only "
+            "after inspecting both images. No unavailable or missing image can establish fidelity. "
+            "Return JSON matching this schema: " + json.dumps(paired_fidelity_json_schema(slide_count=slide_count))
+        )
+        return [SystemMessage(content=system), UserMessage(content=parts)]
     if required and pngs is not None:
         parts = []
         template_pages = template_context.get("pages") if template_context is not None else None

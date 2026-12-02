@@ -60,9 +60,10 @@ def rendered_review(monkeypatch):
         expected_revision=1, owner_scope="owner")
     payload = b"immutable-pptx"
     inputs = dict(artifactId=str(uuid.uuid4()), artifactDigest="sha256:" + sha256_hex(payload),
-        artifactBytes=payload, parentExportOperationId=str(uuid.uuid4()), sourceDigests=["a" * 64],
+        artifactBytes=payload, parentExportOperationId=str(uuid.uuid4()), sourceDigests=[sha256_hex(b"<svg/>")],
         ownerId=str(claim.owner_id), tenantId="tenant", presentationId=str(claim.presentation_id),
-        sourceRevision=1, widthPx=16, heightPx=9)
+        sourceRevision=1, widthPx=16, heightPx=9,
+        sourcePngs=[b"baseline-png"], sourcePngDigests=[sha256_hex(b"baseline-png")])
 
     def render(target, directory, **kwargs):
         assert target.read_bytes() == payload
@@ -86,9 +87,11 @@ def rendered_review(monkeypatch):
     monkeypatch.setattr("services.artifact_store.configured_public_artifact_service",
         lambda: SimpleNamespace(persist_bytes=persist))
     asyncio.run(persist_final_review_render(object(), result, claim))
-    vision = dict(promptVersion="svg-required-visual-review/v1", slideCount=1, model="test-model",
+    vision = dict(promptVersion="svg-final-paired-fidelity/v1", slideCount=1, model="test-model",
+        reviewInputKind="paired-source-office-page-pngs/v1",
+        reviewedSourcePngDigests=inputs["sourcePngDigests"],
         reviewedPngDigests=[result["proof"]["pages"][0]["pngSha256"]], reviewedPageIndices=[0],
-        slides=[dict(index=0, issues=[])])
+        slides=[dict(index=0, issues=[], sourceIssues=["empty_band"], differences=[])])
     review = seal_final_review(claim, result, vision)
     return claim, result, review
 
@@ -105,7 +108,7 @@ def _domain(claim, inputs, review):
     return final_pptx_visual_domain(source, worker_metrics=dict(final_pptx_visual_review=review),
         artifact_digest=inputs["artifactDigest"], operation_id=str(uuid.uuid4()),
         presentation_id=claim.presentation_id, source_revision=claim.expected_revision,
-        source_digests=inputs["sourceDigests"])
+        source_digests=inputs["sourceDigests"], source_png_digests=inputs["sourcePngDigests"])
 
 
 def test_review_render_is_bound_to_review_and_current_artifact(rendered_review):
@@ -233,9 +236,10 @@ def test_final_review_handler_renders_once_and_persists_after_revalidation(monke
     from unittest.mock import AsyncMock
     from tests.unit.test_svg_review_pages import _review_execution
     from services import svg_final_pptx_review as final
-    _, inputs, _ = rendered_review
+    _, inputs, paired_review = rendered_review
     module, factory, context, presentation, _, _ = _review_execution(monkeypatch)
     context.claim.request_payload["context"].update(target="final_pptx", artifact_id=inputs["artifactId"])
+    module.run_vision_advisory.return_value = paired_review["vision"]
     render = AsyncMock(return_value=inputs)
     load = AsyncMock(return_value={key: value for key, value in inputs.items() if key not in {"proof", "pngs"}})
     persist = AsyncMock()
@@ -267,13 +271,16 @@ def test_review_admission_loads_verified_artifact_without_export_render(monkeypa
     monkeypatch.setattr("services.svg_export_operation.require_current_header_revision_authority",
         AsyncMock(return_value=None))
     monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
+    monkeypatch.setattr("services.svg_quality_review_service._read_png", lambda _: b"source-png")
     read = AsyncMock(return_value=b"pptx")
     monkeypatch.setattr("services.artifact_store.configured_public_artifact_service",
         lambda: SimpleNamespace(read_ref_bytes=read))
     render = Mock(side_effect=AssertionError("Admission cannot render"))
     monkeypatch.setattr(office, "render_final_pptx", render)
+    from tests.unit.test_svg_review_pages import _review_slide
     inputs = asyncio.run(load_final_review_inputs(session, request=SimpleNamespace(artifact_id=artifact_id),
-        presentation=presentation, slides=[SimpleNamespace(svg_content="<svg/>")]))
+        presentation=presentation, slides=[_review_slide()]))
+    assert inputs["sourcePngDigests"] == [sha256_hex(b"source-png")]
     assert inputs["artifactBytes"] == b"pptx"
     assert inputs["parentExportOperationId"] == str(export_id)
     read.assert_awaited_once_with("verified-ref")
@@ -566,3 +573,79 @@ def test_com_window_binding_guards_every_document_action(tmp_path, monkeypatch, 
     assert state.foreign_alive is True and target.read_bytes() == b"immutable"
     if fault != "restore":
         assert state.caption == "original"
+
+
+@pytest.mark.parametrize("change", ["current_png", "sealed_png", "source_svg", "missing_evidence", "loss"])
+def test_paired_fidelity_domain_preserves_bindings_and_real_losses(rendered_review, change):
+    from services.generation_core.quality.advisory_record import content_digest
+    claim, inputs, original = rendered_review
+    review, inputs = deepcopy(original), deepcopy(inputs)
+    if change == "current_png": inputs["sourcePngDigests"] = ["f" * 64]
+    elif change == "sealed_png": review["sourcePngDigests"] = ["f" * 64]
+    elif change == "source_svg": inputs["sourceDigests"] = ["f" * 64]
+    else:
+        page = review["vision"]["slides"][0]
+        page["issues"] = ["empty_band"]
+        if change == "loss":
+            page["differences"] = [dict(issue="empty_band", sourceRegion=[0, 0, 1, 1],
+                officeRegion=[0, 0, 1, 1], sourceEvidence="Source contains a chart.",
+                officeEvidence="The chart is absent in Office.")]
+    review["digest"] = content_digest({k: v for k, v in review.items() if k != "digest"})
+    domain = _domain(claim, inputs, review)
+    assert domain["status"] == "failed"
+    if change == "loss": assert domain["reasonCode"] == "svg_final_pptx_visual_review_flagged"
+    assert original["vision"]["slides"][0]["sourceIssues"] == ["empty_band"]
+
+
+@pytest.mark.parametrize("change", ["sourcePngDigests", "sourceDigests", "artifactDigest"])
+def test_final_review_revalidation_rejects_changed_pair_before_persist(monkeypatch, rendered_review, change):
+    from unittest.mock import AsyncMock
+    from tests.unit.test_svg_review_pages import _review_execution
+    from services import svg_final_pptx_review as final
+    _, inputs, paired_review = rendered_review
+    module, factory, context, _, _, _ = _review_execution(monkeypatch)
+    context.claim.request_payload["context"].update(target="final_pptx", artifact_id=inputs["artifactId"])
+    module.run_vision_advisory.return_value = paired_review["vision"]
+    changed = deepcopy(inputs)
+    changed[change] = ["f" * 64] if isinstance(changed[change], list) else "sha256:" + "f" * 64
+    monkeypatch.setattr(final, "load_final_review_inputs", AsyncMock(side_effect=[inputs, changed]))
+    monkeypatch.setattr(final, "render_final_review_inputs", AsyncMock(return_value=inputs))
+    persist = AsyncMock()
+    monkeypatch.setattr(final, "persist_final_review_render", persist)
+    with pytest.raises(NonRetryableWorkspaceOperationError, match="svg_final_pptx_review_source_changed"):
+        asyncio.run(module.execute_svg_quality_review(context, factory))
+    persist.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_paired_fidelity_current_artifact_projection_binds_current_source_png(monkeypatch, rendered_review, stale):
+    from unittest.mock import AsyncMock
+    from services import svg_export_operation as module
+    from models.sql.public_artifact import PublicArtifact
+    claim, inputs, review = rendered_review
+    presentation = SimpleNamespace(id=claim.presentation_id, owner_id=claim.owner_id,
+        revision=claim.expected_revision, theme={"svg": {"finalPptxReviews": {inputs["artifactDigest"][7:]: review}}})
+    common = dict(owner_id=claim.owner_id, owner_scope=claim.owner_scope, presentation_id=claim.presentation_id,
+        state="succeeded", result_revision=claim.expected_revision, expected_revision=claim.expected_revision)
+    operation = SimpleNamespace(id=claim.operation_id, kind="quality.review", **common)
+    export = SimpleNamespace(id=uuid.UUID(inputs["parentExportOperationId"]), kind="export.pptx", result={}, **common)
+    public = SimpleNamespace(id=uuid.UUID(inputs["artifactId"]), kind="presentation-pptx", owner_id=claim.owner_id,
+        tenant_id="tenant", sha256=inputs["artifactDigest"][7:])
+    binding = SimpleNamespace(public_artifact_id=public.id, presentation_id=presentation.id, owner_id=claim.owner_id,
+        source_revision=presentation.revision, operation_id=export.id)
+    source_png = "f" * 64 if stale else inputs["sourcePngDigests"][0]
+    slide = SimpleNamespace(svg_content="<svg/>", content={"svgReceipt": {"png_sha256": source_png}})
+    session = SimpleNamespace(get=AsyncMock(side_effect=lambda model, key: public if model is PublicArtifact else export),
+        scalar=AsyncMock(side_effect=[dict(principal_tenant_id="tenant", context=dict(target="final_pptx",
+            artifact_id=str(public.id), scope="all")), binding, dict(principal_tenant_id="tenant")]),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [slide])))
+    monkeypatch.setattr("utils.owner_context.get_current_owner_id", lambda: claim.owner_id)
+    monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
+    monkeypatch.setattr(module, "require_current_header_revision_authority", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "svg_export_admission_snapshot", Mock())
+    monkeypatch.setattr(module, "svg_source_review_context", AsyncMock(return_value={}))
+    monkeypatch.setattr("services.svg_export_visual_review.svg_visual_review", Mock(return_value=dict(
+        status="passed", evidence=dict(outputDigest="sha256:" + "b" * 64, measurements={}))))
+    result = asyncio.run(module.current_svg_artifact_fidelity(session, presentation, operation))
+    assert result["status"] == ("failed" if stale else "passed")
+    assert result["reasonCode"] == ("svg_final_pptx_source_pair_stale" if stale else None)
