@@ -293,6 +293,109 @@ def test_a_measurement_that_no_longer_describes_the_page_refuses_the_review(monk
         _prepare(monkeypatch, presentation, slides)
 
 
+@pytest.mark.parametrize("failure", [None, "no_operations", "snapshot_tamper", "checkpoint_tamper",
+    "tenant", "parent_owner", "pin", "pending", "revision", "preview", "rollback", "missing_checkpoint"])
+def test_source_parent_replays_only_admitted_template_header_applications(monkeypatch, failure):
+    from models.sql.workspace import WorkspaceOperation
+    from models.sql.presentation_generation_job import PresentationGenerationJob
+    from models.sql.presentation_version import PresentationVersionModel
+    from services.svg_templates import presentation_apply, selection_material
+    from utils.hashing import canonical_json_digest
+
+    owner, deck_id, parent_id, job_id = (uuid.uuid4() for _ in range(4))
+    def sealed(value):
+        return {**value, "digest": canonical_json_digest(value)}
+    def snapshot(revision, sequence):
+        return sealed({"tokens": {"body_font": "Same font"}, "svg_template": {"template_pin": {
+            "templateId": str(deck_id), "revision": revision, "digest": "sha256:" + str(revision) * 64},
+            "frame_map": {"1": "frame-" + str(sequence)}}})
+    target_revisions = (1, 2, 1, 2)
+    snapshots = [snapshot(revision, index) for index, revision in enumerate((1, *target_revisions))]
+    deck = SimpleNamespace(id=deck_id, owner_id=owner, revision=12,
+                           theme={"svg": {"styleSnapshot": deepcopy(snapshots[-1])}})
+    parent = SimpleNamespace(id=parent_id, owner_id=owner, presentation_id=deck_id,
+                             state="succeeded", kind="presentation.generate", result_revision=1)
+    job = SimpleNamespace(id=job_id, state="published", presentation_id=deck_id,
+        workspace_operation_id=parent_id, svg_style_snapshot=snapshots[0],
+        request_payload={"_internal_svg_style_snapshot": snapshots[0]})
+    admissions = {parent_id: SimpleNamespace(owner_id=owner, tenant_id="tenant")}
+    operations, versions = [], {}
+    # Actual lifecycle: apply v1 at r2, apply v2 at r3, rollback at r10,
+    # reapply v2 at r11, followed by a body edit at r12.
+    for index, revision in enumerate((2, 3, 10, 11)):
+        op_id, version_id = uuid.uuid4(), uuid.uuid4()
+        action = "rollback" if index == 2 else "apply"
+        request = {"expectedRevision": revision - 1, "templateRevision": target_revisions[index],
+                   "previewDigest": "a" * 64, "idempotencyKey": "header-" + str(index)}
+        if action == "rollback":
+            request = {key: value for key, value in request.items() if key in {"expectedRevision", "idempotencyKey"}}
+        operation = SimpleNamespace(id=op_id, owner_id=owner, presentation_id=deck_id, owner_scope="scope",
+            kind="template.apply", state="succeeded", expected_revision=revision - 1,
+            result_revision=revision, completed_at=True, cancel_requested_at=None, attempt_token=None,
+            fencing_token=1, request_payload={"context": {"target": "template_header", "action": action,
+                "request": request}}, result={"kind": "template.apply", "target": "template_header",
+                "action": action, "restoreVersionId": str(version_id), "previewDigest": "a" * 64,
+                "templatePin": snapshots[index + 1]["svg_template"]["template_pin"]})
+        operations.append(operation)
+        admissions[op_id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
+        versions[version_id] = SimpleNamespace(presentation_id=deck_id,
+            slides=[{presentation_apply.SNAPSHOT_KEY: deepcopy(snapshots[index])}])
+    if failure == "no_operations": operations.clear()
+    elif failure == "snapshot_tamper": deck.theme["svg"]["styleSnapshot"] = sealed({"tokens": {"body_font": "Other"}})
+    elif failure == "checkpoint_tamper": next(iter(versions.values())).slides[0][presentation_apply.SNAPSHOT_KEY] = snapshots[1]
+    elif failure == "tenant": admissions[operations[-1].id].tenant_id = "other"
+    elif failure == "parent_owner": parent.owner_id = uuid.uuid4()
+    elif failure == "pin": operations[-1].result["templatePin"] = snapshots[0]["svg_template"]["template_pin"]
+    elif failure == "pending": operations[-1].state = "running"
+    elif failure == "revision": operations[-1].result_revision += 1
+    elif failure == "preview": operations[-1].result["previewDigest"] = "b" * 64
+    elif failure == "rollback":
+        operations[0].request_payload["context"] = {"target": "template_header", "action": "rollback",
+            "request": {"expectedRevision": 1, "idempotencyKey": "invalid-first-rollback"}}
+        operations[0].result["action"] = "rollback"
+    elif failure == "missing_checkpoint": versions.clear()
+
+    class Session:
+        async def get(self, model, key):
+            if model is WorkspaceOperation: return parent if key == parent_id else None
+            if model is PresentationGenerationJob: return job if key == job_id else None
+            if model is PresentationVersionModel: return versions.get(key)
+            raise AssertionError(model)
+        async def scalar(self, query):
+            return next((admissions[value] for value in query.compile().params.values() if value in admissions), None)
+        async def scalars(self, query):
+            return operations
+
+    async def ensure_material(*args): pass
+    reconstructed = []
+    async def resolve_target(_session, current, revision, template_id):
+        index = len(reconstructed)
+        assert current == snapshots[index] and revision == target_revisions[index]
+        reconstructed.append(("apply", revision))
+        return deepcopy(snapshots[index + 1])
+    async def resolve_previous(_session, historical, historical_slides):
+        assert len(reconstructed) == 2 and len(historical_slides) == 1
+        history = historical.theme["svg"][presentation_apply.HISTORY_KEY]
+        prior = versions[uuid.UUID(history["versionId"])].slides[0][presentation_apply.SNAPSHOT_KEY]
+        assert prior == snapshots[1] and history["snapshotDigest"] == canonical_json_digest(prior)
+        reconstructed.append(("rollback", 1))
+        return deepcopy(snapshots[3])
+    monkeypatch.setattr(selection_material, "ensure_snapshot_material", ensure_material)
+    monkeypatch.setattr(presentation_apply, "target_snapshot", resolve_target)
+    monkeypatch.setattr(presentation_apply, "previous_snapshot", resolve_previous)
+    monkeypatch.setattr("models.sql.workspace.get_workspace_owner_scope", lambda: "scope")
+    monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
+    publication = {"parentOperationId": str(parent_id), "parentJobId": str(job_id),
+                   "sourceGenerationRevision": 1, "sourceRevision": 12}
+    call = export_operation.require_quality_recovery_source_parent(Session(), deck, publication)
+    if failure:
+        with pytest.raises(ValueError, match="svg_quality_recovery_export_parent_invalid"):
+            asyncio.run(call)
+    else:
+        asyncio.run(call)
+        assert reconstructed == [("apply", 1), ("apply", 2), ("rollback", 1), ("apply", 2)]
+
+
 def test_a_deck_without_a_publication_is_reviewed_under_its_generation(monkeypatch):
     fixture, presentation, slides = _unreviewed_deck(monkeypatch)
     with pytest.raises(ValueError, match="svg_quality_recovery_review_parent_invalid"):
