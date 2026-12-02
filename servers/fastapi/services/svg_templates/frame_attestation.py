@@ -71,6 +71,76 @@ def template_furniture_receipt(svg, snapshot, *, width, height, index, count, pa
             "images": trusted_frame_images(frame)}
 
 
+def rebind_template_furniture_font_manifest(svg, snapshot, receipt, export_manifest):
+    """Seal native furniture against a byte-identical superset of its frame's fonts.
+
+    The sealing caller must first compare the stored receipt with the authoritative
+    receipt reconstructed from the original frame. Stored page evidence is never changed.
+    """
+    from models.svg_template_frame import SvgTemplateFontManifest
+    from services.svg_master_furniture import attested_svg_furniture
+    from services.svg_templates.frame_fonts import resolve_font_manifest
+    from services.svg_templates.frame_native_text import validate_mapping
+    from services.svg_templates.generation import context_frame
+
+    binding = receipt.get("generated_template_frame") or {}
+    if binding.get("schema_version") not in {"svg-template-furniture/v2", "svg-template-furniture/v3"}:
+        return receipt
+    frame = context_frame(snapshot, binding.get("page_context") or {})
+    source_manifest = frame.font_manifest
+    target = SvgTemplateFontManifest.model_validate(export_manifest)
+    resolve_font_manifest(source_manifest)
+    resolve_font_manifest(target)
+    if (binding.get("frame_digest") != frame.digest
+            or binding.get("font_manifest_digest") != source_manifest.digest):
+        raise ValueError("svg_template_export_font_binding_mismatch")
+    attested_svg_furniture(svg, receipt, width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
+    source_assets = {asset.asset_id: asset for asset in source_manifest.assets}
+    target_assets = {asset.asset_id: asset for asset in target.assets}
+    if (len(source_assets) != len(source_manifest.assets) or len(target_assets) != len(target.assets)
+            or any(target_assets.get(identity) != asset for identity, asset in source_assets.items())):
+        raise ValueError("svg_template_export_font_binding_mismatch")
+    # Added fonts cannot steal an existing family/alias at the same weight.
+    for asset in source_manifest.assets:
+        for name in (asset.family, *asset.family_aliases):
+            original = {item.asset_id for item in source_manifest.assets if item.weight == asset.weight
+                        and name.casefold() in {family.casefold() for family in (item.family, *item.family_aliases)}}
+            if any(item.asset_id not in original for item in target.assets if item.weight == asset.weight
+                   and name.casefold() in {family.casefold() for family in (item.family, *item.family_aliases)}):
+                raise ValueError("svg_template_export_font_binding_mismatch")
+    mapping = binding.get("native_fixed_text") or {}
+    validate_mapping(svg, mapping, frame.source_canvas, source_manifest)
+    validate_mapping(svg, mapping, frame.source_canvas, target)
+    if source_manifest.digest == target.digest:
+        return receipt
+    rebound = deepcopy(receipt)
+    sealed_binding = rebound["generated_template_frame"]
+    sealed_binding["font_manifest_digest"] = target.digest
+    sealed_binding["binding_digest"] = artifact_digest({key: value for key, value in sealed_binding.items()
+                                                        if key != "binding_digest"})
+    attested_svg_furniture(svg, rebound, width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
+    return rebound
+
+
+def rebind_template_asset_furniture(asset_bindings, original_receipts, rebound_receipts):
+    """Keep the asset copy of a receipt identical to its checked sealed slide copy."""
+    if asset_bindings is None:
+        return None
+    if len(asset_bindings) != len(original_receipts) or len(original_receipts) != len(rebound_receipts):
+        raise ValueError("svg_template_export_font_binding_mismatch")
+    result = []
+    for binding, original, rebound in zip(asset_bindings, original_receipts, rebound_receipts, strict=True):
+        if binding is None or binding.get("systemFurniture") is None:
+            result.append(binding)
+            continue
+        if binding["systemFurniture"] != original:
+            raise ValueError("svg_template_export_font_binding_mismatch")
+        sealed = deepcopy(binding)
+        sealed["systemFurniture"] = rebound
+        result.append(sealed)
+    return result
+
+
 def validate_template_furniture_binding(root, receipt):
     binding = receipt.get("generated_template_frame", {})
     if (binding.get("schema_version") not in {"svg-template-furniture/v1", "svg-template-furniture/v2", "svg-template-furniture/v3"}

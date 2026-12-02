@@ -1,0 +1,42 @@
+{
+  "scope": "readonly retained-input constructor and sealing contract replay; no runtime mutation or full export",
+  "bundle_sha256": "df9b615b59a3d6705ef60ae271f0e4dcecb30ce047639ba2be10cdfdbcf606b8",
+  "deck_font_manifest_digest": "sha256:cd7f29e4e752496df338c89bc07e0de10a888326364dde907873dc3ab5a4683c",
+  "pages": [
+    {
+      "page": 0,
+      "original_constructor": "svg_template_native_fixed_text_unsupported",
+      "rebound_constructor": "accepted",
+      "source_asset_count": 3,
+      "source_assets_exactly_preserved": true,
+      "authoritative_receipt_exact": true,
+      "adaptation_identity_exact": true,
+      "only_binding_digests_changed": true,
+      "no_op": false
+    },
+    {
+      "page": 1,
+      "original_constructor": "svg_template_native_fixed_text_unsupported",
+      "rebound_constructor": "accepted",
+      "source_asset_count": 3,
+      "source_assets_exactly_preserved": true,
+      "authoritative_receipt_exact": true,
+      "adaptation_identity_exact": true,
+      "only_binding_digests_changed": true,
+      "no_op": false
+    },
+    {
+      "page": 2,
+      "original_constructor": "accepted",
+      "rebound_constructor": "accepted",
+      "source_asset_count": 4,
+      "source_assets_exactly_preserved": true,
+      "authoritative_receipt_exact": true,
+      "adaptation_identity_exact": true,
+      "only_binding_digests_changed": true,
+      "no_op": true
+    }
+  ],
+  "both_receipt_copies_consistent": true,
+  "retained_bundle_unchanged": true
+}
