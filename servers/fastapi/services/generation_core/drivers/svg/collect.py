@@ -522,7 +522,8 @@ async def _generate_deck(
     timing.bind_runtime_provenance(request, ctx)
     from services.svg_generation_session import independent_generation
 
-    async with independent_generation(session, job) as page_job:
+    async with independent_generation(session, job, session_maker=_facade.async_session_maker,
+                                      owned_job=_facade.owned_job) as page_job:
         ctx, pages, summary, advisory = await _generate_prepared_deck(
             request, presentation_id, outline, language, page_job, ctx, spans,
             stage_plan=stage_plan, review_stage=review_stage)
