@@ -183,7 +183,8 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
     if expected_fixed_family is not None:
         for face in original.iter():
             if face.tag in {f"{{{A}}}{script}" for script in ("latin", "ea", "cs")}:
-                face.set("typeface", expected_fixed_family)
+                face.set("typeface", (expected_fixed_family.get(face.get("typeface"), face.get("typeface"))
+                                      if isinstance(expected_fixed_family, dict) else expected_fixed_family))
     with ZipFile(target) as archive:
         native = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
     verifier = NativeFixedTextExport([source], [receipt], frame.source_canvas, frame.font_manifest)
@@ -204,6 +205,7 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
         first_native = first_native if first_native is not None else matches[0]
     if expected_fixed_family is not None:
         face = first_native.find("p:txBody/a:p/a:r/a:rPr/a:ea", NS)
+        previous_face = face.get("typeface")
         face.set("typeface", "Unverified Office Face")
         wrong_face = output / "font-tampered.pptx"
         with ZipFile(target) as original_archive, ZipFile(wrong_face, "w") as changed_archive:
@@ -211,7 +213,7 @@ def _case(source_path, assets, output, actual_svg=None, frame_reviews=None,
                 changed_archive.writestr(member, etree.tostring(native) if member.filename == "ppt/slides/slide1.xml" else original_archive.read(member))
         with pytest.raises(ValueError, match="native_fixed_text"):
             verifier.verify(wrong_face)
-        face.set("typeface", expected_fixed_family)
+        face.set("typeface", previous_face)
     group = next(first_native.iterancestors(f"{{{P}}}grpSp"))
     offset = group.find("p:grpSpPr/a:xfrm/a:off", NS)
     offset.set("x", str(int(offset.get("x")) + 1))
@@ -435,6 +437,146 @@ def _declared_font_export_contract(tmp_path):
     assert hashlib.sha256(chart_patch.read_bytes()).hexdigest() == manifest['patches'][chart_patch.name]
 
 
+
+def _named_weight_export_contract(tmp_path):
+    """Verified intrinsic weights survive admission, dynamic and native export."""
+    from fontTools.ttLib import TTFont
+    from services.document_canvas import document_canvas_for_orientation
+    from services.svg_templates.frame_fonts import build_font_manifest, font_asset_from_bytes, verify_font_asset
+    from services.svg_templates.font_admission import validate_template_export_fonts
+    from services.svg_pptx_font_embedding import project_office_svg_text, embed_trusted_fonts
+
+    family = "Metadata Weighted Family"
+    aliases = {400: "Metadata Base", 500: "Metadata Medium", 700: "Metadata Bold", 800: "Metadata Heavy"}
+    base = next(asset for asset in bundled_font_assets() if asset.weight == 400)
+    assets = []
+    for weight, legacy in aliases.items():
+        with TTFont(BytesIO(verify_font_asset(base))) as font:
+            font["OS/2"].usWeightClass = weight
+            for record in font["name"].names:
+                value = legacy if record.nameID == 1 else family if record.nameID == 16 else None
+                if record.nameID in {2, 17}:
+                    value = legacy.removeprefix("Metadata ")
+                if value is not None:
+                    record.string = value.encode(record.getEncoding())
+            content = BytesIO()
+            font.save(content)
+        assets.append(font_asset_from_bytes(content.getvalue()))
+    manifest = build_font_manifest(tuple(assets))
+    assert validate_template_export_fonts(manifest) == manifest
+    canvas = document_canvas_for_orientation("landscape")
+    source = tmp_path / "named-weights.svg"
+    source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" height="{canvas.height_px}" viewBox="0 0 {canvas.width_px} {canvas.height_px}">'
+        + ''.join(f'<text x="80" y="{100 + i * 70}" font-family="{family}" font-weight="{weight}" '
+                  f'font-size="24"><tspan>Face {weight}</tspan></text>' for i, weight in enumerate(aliases))
+        + f'<text x="80" y="400" style="font-family:{family};font-weight:bold;font-size:24px">Explicit bold</text></svg>',
+        encoding="utf-8")
+    canonical = source.read_bytes()
+    target = tmp_path / "named-weights.pptx"
+    convert_pptx([source], target, [""], canvas, font_manifest=manifest)
+    digests = embed_trusted_fonts(target, font_manifest=manifest,
+        font_usage={family: set(aliases)}, subset=False)
+    assert source.read_bytes() == canonical
+    assert set(digests) == {asset.digest for asset in assets}
+    with ZipFile(target) as archive:
+        slide = etree.fromstring(archive.read("ppt/slides/slide1.xml"))
+        runs = slide.findall(".//a:r", NS)
+        assert [run.find("a:rPr/a:latin", NS).get("typeface") for run in runs] == [
+            aliases[400], aliases[500], aliases[700], aliases[800], aliases[700]]
+        assert [run.find("a:rPr", NS).get("b") == "1" for run in runs] == [False, False, True, False, True]
+        assert {archive.read(name) for name in archive.namelist() if name.startswith("ppt/fonts/")} == {
+            verify_font_asset(asset) for asset in assets}
+    conflict = canonical.decode().replace('font-weight="500"', 'font-weight="500" style="font-weight:bold"')
+    with pytest.raises(ValueError, match="font_weight_conflict"):
+        project_office_svg_text(conflict, manifest)
+    explicit_wrong_face = canonical.decode().replace(f'font-family="{family}" font-weight="800"',
+        f'font-family="{aliases[800]}" font-weight="bold"')
+    with pytest.raises(ValueError, match="font_unavailable"):
+        project_office_svg_text(explicit_wrong_face, manifest)
+    no_named_faces = []
+    for asset in assets:
+        if asset.weight != 500:
+            continue
+        with TTFont(BytesIO(verify_font_asset(asset))) as font:
+            for record in font["name"].names:
+                if record.nameID == 1:
+                    record.string = family.encode(record.getEncoding())
+            content = BytesIO()
+            font.save(content)
+        no_named_faces.append(font_asset_from_bytes(content.getvalue()))
+    with pytest.raises(ValueError, match="font_face_unsupported"):
+        validate_template_export_fonts(build_font_manifest(tuple(no_named_faces)))
+    with TTFont(BytesIO(verify_font_asset(assets[1]))) as font:
+        for record in font["name"].names:
+            if record.nameID == 1:
+                record.string = aliases[800].encode(record.getEncoding())
+        content = BytesIO()
+        font.save(content)
+    collision = font_asset_from_bytes(content.getvalue())
+    with pytest.raises(ValueError, match="font_face_conflict"):
+        validate_template_export_fonts(build_font_manifest((collision, assets[3])))
+    from fontTools.ttLib import TTCollection
+    collection = TTCollection()
+    collection.fonts = [TTFont(BytesIO(verify_font_asset(assets[1])))]
+    content = BytesIO()
+    collection.save(content)
+    ttc = font_asset_from_bytes(content.getvalue(), collection_index=0)
+    with pytest.raises(ValueError, match="font_face_unsupported"):
+        validate_template_export_fonts(build_font_manifest((ttc,)))
+
+    # Native policy verifies original source before a500/800-weight header is projected.
+    from tests.unit.test_svg_native_objects_export_scene import _chart_group, _chart_object, _table_group, _table_object, _sidecar
+    from services.generation_core.drivers.svg.export_native_wire import PageNativeObjects
+    from services.svg_source_charts import SOURCE_CHART_CONTRACT, chart_semantics
+    from services.source_content.digests import digest_json
+    from services.svg_contract import source_digest
+    object_paths, pages, originals = [], [], []
+    for index, (group, item) in enumerate(((_chart_group("weighted-chart", "Chart"), _chart_object("weighted-chart", "Chart")),
+                                          (_table_group("weighted-table"), _table_object("weighted-table")))):
+        object_source = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas.width_px}" height="{canvas.height_px}" '
+            f'viewBox="0 0 {canvas.width_px} {canvas.height_px}"><text x="80" y="60" font-family="{family}" '
+            f'font-size="24" font-weight="{800 if index == 0 else 500}">Header</text>'
+            + group.replace('Noto Sans KR', family) + '</svg>')
+        path = tmp_path / f"weighted-object-{index}.svg"
+        path.write_text(object_source, encoding="utf-8")
+        page = _sidecar(item)
+        if index == 0:
+            chart = page.sidecar.by_id()["weighted-chart"]
+            policy = {"contract": SOURCE_CHART_CONTRACT, "svgDigest": source_digest(object_source),
+                      "charts": [{"id": chart.id, "numericDigest": digest_json(chart_semantics(chart.payload))}]}
+            page = PageNativeObjects(sidecar=page.sidecar, source_chart_policy=policy)
+        object_paths.append(path)
+        originals.append(object_source)
+        pages.append(page)
+    readback = convert_pptx(object_paths, tmp_path / "weighted-native-objects.pptx", ["", ""], canvas,
+        font_manifest=manifest, font_embedding=True, native_objects=pages, native_coverage_sources=originals)
+    assert readback["nativeObjects"]["native"] == 2 and readback["nativeObjects"]["fellBack"] == 0
+    assert readback["genericNativeCoverageOoxml"]["passed"] is True
+    assert [path.read_text(encoding="utf-8") for path in object_paths] == originals
+    tampered = tmp_path / "weighted-object-tampered.svg"
+    tampered.write_text(originals[0].replace('Header', 'Changed'), encoding="utf-8")
+    with pytest.raises(ValueError, match="source_chart_export_svg_mismatch"):
+        convert_pptx([tampered], tmp_path / "weighted-native-rejected.pptx", [""], canvas,
+            font_manifest=manifest, native_objects=pages[:1])
+
+    native_source = tmp_path / "named-fixed-source.pptx"
+    _portable_source(native_source, family)
+    deck = Presentation(native_source)
+    paragraph = deck.slides[0].shapes[0]._element.find("p:txBody/a:p", NS)
+    first = paragraph.find("a:r", NS)
+    for index, weight in enumerate((500, 800, 700)):
+        run = first if index == 0 else deepcopy(first)
+        for face in run.find("a:rPr", NS):
+            if face.tag in {f"{{{A}}}{script}" for script in ("latin", "ea", "cs")}:
+                face.set("typeface", aliases[weight])
+        run.find("a:t", NS).text = f"Native{weight}"
+        if index:
+            paragraph.append(run)
+    deck.save(native_source)
+    _case(native_source, tuple(assets), tmp_path / "named-native-fixed",
+          expected_fixed_family={family: aliases[400], **{name: name for name in aliases.values()}})
+
+
 def test_native_fixed_text_versioned_contract(tmp_path):
     legacy = Path(__file__).parents[1] / "fixtures/svg_template_native/legacy-v1-package.json"
     stored = legacy.read_bytes()
@@ -446,6 +588,7 @@ def test_native_fixed_text_versioned_contract(tmp_path):
     _portable_source(source, assets[0].family)
     with font_validation_scope():
         _declared_font_export_contract(tmp_path)
+        _named_weight_export_contract(tmp_path)
         results = {"portable": _case(source, assets, tmp_path / "portable")}
         baseline_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_BASELINE")
         source_path = os.environ.get("PPT_AGENT_NATIVE_FIXED_TEXT_CAPTURED_SOURCE")

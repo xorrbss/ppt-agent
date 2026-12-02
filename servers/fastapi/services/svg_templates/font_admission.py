@@ -13,8 +13,8 @@ def validate_template_export_fonts(value):
     entries = resolve_font_manifest(manifest)
     if not entries:
         raise ValueError("svg_template_font_manifest_invalid")
-    if any(asset.weight not in (400, 700) or asset.collection_index != 0 for asset, _ in entries):
-        raise ValueError("svg_template_export_font_face_unsupported")
+    from services.svg_pptx_font_embedding import manifest_office_font_bindings
+    manifest_office_font_bindings(manifest)
     names = {}
     for asset, _ in entries:
         for name in (asset.family, *asset.family_aliases):

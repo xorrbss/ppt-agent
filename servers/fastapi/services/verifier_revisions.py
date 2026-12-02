@@ -160,6 +160,9 @@ CONVERTER_LEDGER = VerifierRevisionLedger(
         "services/svg_templates/frame_native_text.py": ("b57abe55abdbca5f630fa6b02c764495526368ab2ca987de854e25544f24e390", "60ba8d5262f13abb7df3d8f198121218478b1497b6d35318595cbb138a124ddf"),
     }),
     reviewed=MappingProxyType({
+        # Verified unique legacy named faces admit intrinsic weights beyond400/700;
+        # existing standard-weight conversion remains unchanged. Canonical SVG is retained.
+        "6ad41ae0b16ac025825b3d34608f7acb2880c328fa22557a2bd7df8251585b25": "svg-pptx-converter/4",
         # 9d389ba80: the anchor state itself.
         "52b87dbae3b651a8a2eba3b1bceac779f375d4ab94ed8f030af8adde933b88a8": "svg-pptx-converter/1",
         # Migration commit: converter_digest() and common_header_verifier_digest()
