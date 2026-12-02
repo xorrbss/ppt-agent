@@ -287,6 +287,10 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
             if (index, item.id) in inputs.required_source_charts:
                 from services.svg_source_charts import apply_original_chart_axes
                 apply_original_chart_axes(projected)
+        elif item.kind == "chart":
+            from services.generation_core.drivers.svg.export_chart_style import retain_server_chart_categories
+
+            source_legend = retain_server_chart_categories(projected, item, root, source_underlays=source_underlays)
         element.set("data-pptx-json", json.dumps(projected, ensure_ascii=False, separators=(",", ":")))
         ancestors, node = [], parents.get(element)
         while node is not None:
