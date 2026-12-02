@@ -618,6 +618,72 @@ def test_native_fixed_text_versioned_contract(tmp_path):
                            "old_pin_reinterpreted": False, "live_execution": False}, stream, indent=2)
 
 
+def test_native_fixed_text_preserves_only_explicit_neutral_ooxml_forms(tmp_path):
+    from services.svg_templates.frame_native_text import _validate_neutral_shape_style
+
+    assets = tuple(asset for asset in bundled_font_assets() if asset.weight == 400)
+    source = tmp_path / "neutral.pptx"
+    _portable_source(source, assets[0].family)
+    deck = Presentation(source)
+    shape = deck.slides[0].shapes[0]
+    body = shape._element.find("p:txBody", NS)
+    body.remove(body.find("a:lstStyle", NS))
+    paragraph = body.find("a:p", NS)
+    end = deepcopy(paragraph.find("a:r/a:rPr", NS))
+    end.tag = f"{{{A}}}endParaRPr"
+    paragraph.append(end)
+    for props in (paragraph.find("a:r/a:rPr", NS), end):
+        props.set("u", "none")
+        props.insert(1, etree.Element(f"{{{A}}}effectLst"))
+        props.insert(2, etree.Element(f"{{{A}}}uFillTx"))
+    style = etree.Element(f"{{{P}}}style")
+    for name in ("lnRef", "fillRef", "effectRef"):
+        etree.SubElement(style, f"{{{A}}}" + name, idx="0")
+    etree.SubElement(style, f"{{{A}}}fontRef", idx="minor")
+    shape._element.insert(shape._element.index(body), style)
+    shape_id = str(shape.shape_id)
+    deck.save(source)
+    original = source.read_bytes()
+    with ZipFile(BytesIO(original)) as package:
+        root = etree.fromstring(package.read("ppt/slides/slide1.xml"))
+        actual = next(item for item in root.findall("p:cSld/p:spTree/p:sp", NS)
+                      if item.find("p:nvSpPr/p:cNvPr", NS).get("id") == shape_id)
+        expected_sp = etree.tostring(actual.find("p:spPr", NS), encoding="unicode", with_tail=False)
+        expected_body = etree.tostring(actual.find("p:txBody", NS), encoding="unicode", with_tail=False)
+    with font_validation_scope():
+        extracted = extract_template_package(source, font_assets=assets, native_fixed_text_layout=True)
+        frame = extracted.frames[0]
+        assert not any(issue.severity == "blocked" for issue in frame.issues)
+        record = next(element.native_fixed_text for element in frame.elements if element.source_shape_id == shape_id)
+        assert record.sp_pr_xml == expected_sp and record.tx_body_xml == expected_body
+        assert source.read_bytes() == original
+        restored = SvgTemplatePackage.model_validate_json(extracted.model_dump_json())
+        assert restored.digest == extracted.digest and restored.frames[0].digest == frame.digest
+        validated_parts(record, frame.source_canvas, frame.font_manifest)
+        for variant in ("active_underline", "inherited_underline", "nonempty_effect", "attributed_effect", "nonempty_underline_fill"):
+            changed = etree.fromstring(record.tx_body_xml.encode())
+            props = changed.find("a:p/a:r/a:rPr", NS)
+            if variant == "active_underline":
+                props.set("u", "sng")
+            elif variant == "inherited_underline":
+                props.attrib.pop("u")
+            elif variant == "nonempty_effect":
+                etree.SubElement(props.find("a:effectLst", NS), f"{{{A}}}noFill")
+            elif variant == "attributed_effect":
+                props.find("a:effectLst", NS).set("name", "hidden")
+            else:
+                etree.SubElement(props.find("a:uFillTx", NS), f"{{{A}}}noFill")
+            invalid = record.model_copy(update={"tx_body_xml": etree.tostring(changed, encoding="unicode", with_tail=False), "digest": ""})
+            invalid = invalid.model_copy(update={"digest": artifact_digest(invalid)})
+            with pytest.raises(ValueError, match="svg_template_native_fixed_text_unsupported"):
+                validated_parts(invalid, frame.source_canvas, frame.font_manifest)
+    for reference in range(3):
+        invalid_style = deepcopy(style)
+        invalid_style[reference].set("idx", "1")
+        with pytest.raises(ValueError, match="svg_template_native_fixed_text_unsupported"):
+            _validate_neutral_shape_style(invalid_style)
+
+
 def test_reviewed_header_typography_native_contract(tmp_path):
     """Actual OOXML -> reviewed values -> strict receipt -> editable native PPTX."""
     from models.svg_template_frame import SvgTemplateHeaderField

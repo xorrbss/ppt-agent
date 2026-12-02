@@ -1,0 +1,27 @@
+{
+  "test_summary": "1 passed in 3.98s",
+  "harness_note": "First source-check summary accessed nonexistent context.issues; corrected only reporting, unit check not repeated.",
+  "source_shapes": [
+    {
+      "shape": "160",
+      "native_record": true,
+      "sp_pr_xml_exact": true,
+      "tx_body_xml_exact": true,
+      "digest_present": true
+    },
+    {
+      "shape": "161",
+      "native_record": true,
+      "sp_pr_xml_exact": true,
+      "tx_body_xml_exact": true,
+      "digest_present": true
+    },
+    {
+      "shape": "163",
+      "native_record": true,
+      "sp_pr_xml_exact": true,
+      "tx_body_xml_exact": true,
+      "digest_present": true
+    }
+  ]
+}

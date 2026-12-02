@@ -24,12 +24,13 @@ _ALLOWED = {
     (A, "noAutofit"): set(), (A, "lstStyle"): set(), (A, "p"): set(),
     (A, "pPr"): {"algn", "defTabSz"}, (A, "lnSpc"): set(), (A, "spcPct"): {"val"},
     (A, "spcBef"): set(), (A, "spcAft"): set(), (A, "spcPts"): {"val"},
-    (A, "r"): set(), (A, "rPr"): {"sz", "b", "i", "lang", "strike", "spc"}, (A, "solidFill"): set(),
+    (A, "r"): set(), (A, "rPr"): {"sz", "b", "i", "lang", "strike", "spc", "u"}, (A, "solidFill"): set(),
+    (A, "effectLst"): set(), (A, "uFillTx"): set(),
     (A, "srgbClr"): {"val"}, (A, "latin"): {"typeface"},
     (A, "ea"): {"typeface"}, (A, "cs"): {"typeface"},
     (A, "t"): {"{http://www.w3.org/XML/1998/namespace}space"},
     (A, "ln"): {"w"}, (A, "tabLst"): set(), (A, "tab"): {"pos", "algn"},
-    (A, "endParaRPr"): {"sz", "b", "i", "lang", "strike", "spc"},
+    (A, "endParaRPr"): {"sz", "b", "i", "lang", "strike", "spc", "u"},
 }
 _REQUIRED = {"bodyPr": {"anchor", "lIns", "rIns", "tIns", "bIns"}, "pPr": set(),
              "rPr": {"sz"}, "endParaRPr": {"sz"}, "t": set(), "ln": set()}
@@ -66,17 +67,26 @@ def _children(node, names):
 def _run_asset(properties, manifest, *, paragraph_end=False):
     _require(properties.get("b", "0") in {"0", "1"} and properties.get("i", "0") == "0")
     _require(properties.get("strike", "noStrike") == "noStrike")
+    _require(properties.get("u", "none") == "none")
     _require(100 <= int(properties.get("sz", "0")) <= 40000)
     _require(-2000 <= int(properties.get("spc", "0")) <= 2000)
     _require(re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", properties.get("lang", "en-US")) is not None)
     names = [etree.QName(child).localname for child in properties]
+    _require(names == [name for name in ("solidFill", "effectLst", "uFillTx", "latin", "ea", "cs") if name in names])
+    for child in properties:
+        if etree.QName(child).localname in {"effectLst", "uFillTx"}:
+            _require(not child.attrib and len(child) == 0)
+            if etree.QName(child).localname == "uFillTx":
+                _require(properties.get("u") == "none")
+    semantic = [child for child in properties if etree.QName(child).localname not in {"effectLst", "uFillTx"}]
+    names = [etree.QName(child).localname for child in semantic]
     _require(names in (["solidFill", "latin", "ea"], ["solidFill", "latin", "ea", "cs"])
              or paragraph_end and names == ["solidFill", "latin"])
-    _children(properties[0], ["srgbClr"])
-    color = properties[0][0]
+    _children(semantic[0], ["srgbClr"])
+    color = semantic[0][0]
     _require(len(color) == 0 and re.fullmatch(r"[0-9A-Fa-f]{6}", color.get("val", "")) is not None)
-    family = properties[1].get("typeface")
-    _require(family and all(len(face) == 0 and face.get("typeface") == family for face in properties[1:]))
+    family = semantic[1].get("typeface")
+    _require(family and all(len(face) == 0 and face.get("typeface") == family for face in semantic[1:]))
     if paragraph_end:
         # Paragraph marks contain no glyph. Preserve their explicit metadata;
         # only actual text runs belong to the rendered-font inventory.
@@ -107,8 +117,9 @@ def validated_parts(record, canvas, font_manifest):
     cx, cy = (int(transform[1].get(key)) for key in ("cx", "cy"))
     _require(0 <= x and 0 <= y and cx > 0 and cy > 0
              and x + cx <= canvas.physical_size.width_emu and y + cy <= canvas.physical_size.height_emu)
-    _children(body, ["bodyPr", "lstStyle", "p"])
-    props, listing, paragraph = body
+    _require([etree.QName(child).localname for child in body] in (["bodyPr", "lstStyle", "p"], ["bodyPr", "p"]))
+    props, paragraph = body[0], body[-1]
+    listing = body.find("a:lstStyle", NS)
     # Missing wrap is DrawingML's square default. Extraction separately proves
     # that this one paragraph fits without a wrap; the original XML is retained.
     _require(props.get("wrap", "square") in {"none", "square"} and props.get("anchor") in {"t", "ctr", "b"})
@@ -116,7 +127,7 @@ def validated_parts(record, canvas, font_manifest):
     _require(int(props.get("lIns")) + int(props.get("rIns")) < cx
              and int(props.get("tIns")) + int(props.get("bIns")) < cy)
     _children(props, ["noAutofit"])
-    _require(len(props[0]) == 0 and len(listing) == 0)
+    _require(len(props[0]) == 0 and (listing is None or len(listing) == 0))
     paragraph_props = paragraph.find("a:pPr", NS)
     _require(paragraph_props is not None and paragraph[0] is paragraph_props)
     _require(paragraph_props.get("algn", "l") in {"l", "ctr", "r"})
@@ -183,6 +194,8 @@ def _validate_neutral_shape_style(style):
     _children(style, ["lnRef", "fillRef", "effectRef", "fontRef"])
     for reference in style[:3]:
         _require(set(reference.attrib) == {"idx"} and reference.get("idx") == "0")
+        if len(reference) == 0:
+            continue
         _children(reference, ["scrgbClr"])
         color = reference[0]
         _require(set(color.attrib) == {"r", "g", "b"} and all(value == "0" for value in color.attrib.values()) and len(color) == 0)
