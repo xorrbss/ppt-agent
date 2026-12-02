@@ -1,6 +1,7 @@
 """reviewPages has one rule, shared by every writer of a published SVG deck."""
 
 from services.generation_core.quality.page_outcome import review_page_indices
+import pytest
 
 
 def test_only_verified_and_passed_pages_leave_review():
@@ -254,6 +255,76 @@ def test_svg_review_publishes_advice_under_cas_without_revision_or_drawing_chang
     assert kwargs["attempt_token"] == "current-attempt"
     module.run_vision_advisory.assert_awaited_once()
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("target", ["source_svg", "final_pptx"])
+def test_review_context_reaches_source_and_final_png_review(monkeypatch, target):
+    import asyncio
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from services import svg_final_pptx_review as final_review
+    from services.svg_templates import review_context
+
+    module, factory, context, presentation, slide, session = _review_execution(monkeypatch)
+    facts = {"schemaVersion": "svg-template-review-context/v1", "pages": [{"pageIndex": 0, "pageCount": 1}]}
+    monkeypatch.setattr(review_context, "saved_template_review_context", AsyncMock(return_value=facts))
+    context.claim.request_payload["context"]["target"] = target
+    if target == "final_pptx":
+        from models.sql.public_artifact import PublicArtifact
+        from models.sql.workspace import WorkspaceOperation
+        artifact_id, export_id = uuid.uuid4(), uuid.uuid4()
+        context.claim.request_payload["context"]["artifact_id"] = str(artifact_id)
+        public = SimpleNamespace(id=artifact_id, owner_id=presentation.owner_id, kind="presentation-pptx",
+                                 tenant_id=None, sha256="a" * 64, to_ref=lambda: None)
+        export = SimpleNamespace(id=export_id, state="succeeded", owner_id=presentation.owner_id,
+                                 presentation_id=presentation.id, expected_revision=presentation.revision)
+        old_get = session.get
+        async def get(model, key):
+            if model is PublicArtifact:
+                return public
+            if model is WorkspaceOperation:
+                return export
+            return await old_get(model, key)
+        session.get = AsyncMock(side_effect=get)
+        session.scalar = AsyncMock(return_value=SimpleNamespace(operation_id=export_id))
+        monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: None)
+        monkeypatch.setattr("services.svg_export_operation.require_current_header_revision_authority",
+                            AsyncMock(return_value=None))
+        monkeypatch.setattr("services.artifact_store.configured_public_artifact_service", lambda:
+                            SimpleNamespace(read_ref_bytes=AsyncMock(return_value=b"pptx")))
+        async def render(inputs, claim, **kwargs):
+            assert inputs["templateReviewContext"] == facts
+            return {**inputs, "pngs": [b"office-render"]}
+        monkeypatch.setattr(final_review, "render_final_review_inputs", render)
+    class ReviewCaptured(Exception):
+        pass
+    module.run_vision_advisory.side_effect = ReviewCaptured()
+    with pytest.raises(ReviewCaptured):
+        asyncio.run(module.execute_svg_quality_review(context, factory))
+    call = module.run_vision_advisory.await_args
+    assert call.kwargs["template_context"] == facts
+    assert "design_context" not in call.kwargs
+    assert call.args[0] == ([b"office-render"] if target == "final_pptx" else [b"saved-render"])
+
+
+def test_review_context_transport_retains_real_empty_band_findings(monkeypatch):
+    import asyncio
+    from services.generation_core.quality import vision_advisory as advisory
+    from services.generation_core.quality.vision_advisory_prompt import build_advisory_messages
+    from services.generation_core.quality.advisory_record import content_digest
+    facts = {"schemaVersion": "svg-template-review-context/v1", "pages": [{"pageIndex": 3, "pageCount": 5}]}
+    async def request(sheet, *, slide_count, required, pngs, template_context):
+        assert template_context == facts and required and pngs == [b"png"]
+        messages = build_advisory_messages(sheet, slide_count=slide_count, required=required,
+                                          pngs=pngs, template_context=template_context)
+        assert '"pageIndex":3' in messages[1].content[0].text
+        return "reviewer", {"slides": [{"index": 1, "issues": ["empty_band"]}]}
+    monkeypatch.setattr(advisory, "_request_advisory", request)
+    result = asyncio.run(advisory.run_vision_advisory([b"png"], slide_count=1, required=True, template_context=facts))
+    assert result["slides"] == [{"index": 0, "issues": ["empty_band"]}]
+    assert result["templateContextDigest"] == content_digest(facts)
+    assert result["promptVersion"] == "svg-required-visual-review/v1"
 
 
 def test_svg_review_cas_fence_conflict_rolls_back_advice_and_reports_lease_loss(monkeypatch):

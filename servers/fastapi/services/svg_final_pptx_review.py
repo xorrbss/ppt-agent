@@ -95,11 +95,14 @@ async def load_final_review_inputs(session, *, request, presentation, slides):
     from services.authored_canvas import presentation_canvas_contract
     canvas = presentation_canvas_contract(presentation.theme)
     payload = await service.read_ref_bytes(public.to_ref())
+    from services.svg_templates.review_context import saved_template_review_context
+    template_context = await saved_template_review_context(session, presentation, slides, range(len(slides)))
     return dict(artifactId=str(public.id), artifactDigest="sha256:" + public.sha256,
                 parentExportOperationId=str(export.id), artifactBytes=payload,
                 sourceDigests=sources, ownerId=str(presentation.owner_id), tenantId=public.tenant_id,
                 presentationId=str(presentation.id), sourceRevision=presentation.revision,
-                widthPx=canvas.width_px, heightPx=canvas.height_px)
+                widthPx=canvas.width_px, heightPx=canvas.height_px,
+                **({"templateReviewContext": template_context} if template_context is not None else {}))
 
 
 async def render_final_review_inputs(inputs, claim, *, record_busy=None):
@@ -207,6 +210,8 @@ def seal_final_review(claim, inputs, vision):
         pngDigests=[page["pngSha256"] for page in proof["pages"]], vision=vision)
     if "renderOperationId" in proof:
         review["finalPptxRender"] = proof
+    if inputs.get("templateReviewContext") is not None:
+        review["templateReviewContext"] = inputs["templateReviewContext"]
     return {**review, "digest": content_digest(review)}
 
 

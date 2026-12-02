@@ -238,6 +238,10 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
         if recovery_review is not None:
             pngs = recovery_review["pngs"]
             indices = recovery_review["changed"]
+        from services.svg_templates.review_context import saved_template_review_context
+        template_context = (final_inputs.get("templateReviewContext") if final_inputs is not None else
+            await saved_template_review_context(session, presentation, rows, indices)
+            if recovery_review is None else None)
         digests = slide_page_digests(slides)
         png_digests = [(slide.content or {}).get("svgReceipt", {}).get("png_sha256") for slide in slides]
     await context.raise_if_cancelled()
@@ -267,7 +271,8 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
         from utils.provider_idempotency import ProviderOutcomeError
         try:
             vision = await run_vision_advisory(pngs, slide_count=len(pngs), required=True,
-                **({"design_context": recovery_review["context"]} if recovery_review is not None else {}))
+                **({"design_context": recovery_review["context"]} if recovery_review is not None else {}),
+                **({"template_context": template_context} if template_context is not None else {}))
         except ProviderOutcomeError as error:
             raise NonRetryableWorkspaceOperationError(error.code) from error
     vqa_finished_at = monotonic()
@@ -313,6 +318,10 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
             raise NonRetryableWorkspaceOperationError("presentation_not_found")
         if slide_page_digests(current_slides) != digests:
             raise NonRetryableWorkspaceOperationError("svg_quality_review_source_changed")
+        if template_context is not None and final_inputs is None:
+            current_template_context = await saved_template_review_context(session, presentation, current_slides, indices)
+            if current_template_context != template_context:
+                raise NonRetryableWorkspaceOperationError("svg_quality_review_source_changed")
         for index in range(len(current_slides)) if recovery_review is not None else indices:
             _review_png(current_slides[index])
             receipt = (current_slides[index].content or {}).get("svgReceipt") or {}
@@ -360,6 +369,7 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
                 presentation=presentation, slides=current_slides)
             if (current_inputs["artifactDigest"] != final_inputs["artifactDigest"]
                     or current_inputs["sourceDigests"] != final_inputs["sourceDigests"]
+                    or current_inputs.get("templateReviewContext") != final_inputs.get("templateReviewContext")
                     or current_inputs["parentExportOperationId"] != final_inputs["parentExportOperationId"]):
                 raise NonRetryableWorkspaceOperationError("svg_final_pptx_review_source_changed")
             await persist_final_review_render(session, final_inputs, claim)

@@ -1469,8 +1469,9 @@ def _global_review_messages(sheet, *, pngs, design_context):
 
 
 def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = False, pngs=None,
-                            design_context=None) -> list[Any]:
+                            design_context=None, template_context=None) -> list[Any]:
     """One system message and one user message of [text, image], as critique does."""
+    import json
 
     if design_context is not None:
         if baseline_review_active(design_context):
@@ -1492,7 +1493,13 @@ def build_advisory_messages(sheet: bytes, *, slide_count: int, required: bool = 
 
     if required and pngs is not None:
         parts = []
+        template_pages = template_context.get("pages") if template_context is not None else None
+        if template_pages is not None and len(template_pages) != slide_count:
+            raise ValueError("svg_template_review_page_binding_invalid")
         for index, png in enumerate(pngs):
+            if template_pages is not None and template_pages[index] is not None:
+                parts.append(TextContentPart(text=f"Slide {index + 1} admitted template geometry facts: " +
+                    json.dumps(template_pages[index], ensure_ascii=False, separators=(",", ":"))))
             parts.extend([TextContentPart(text=f"Slide {index + 1} of {slide_count}."),
                           ImageContentPart(data=png, mime_type="image/png")])
     else:

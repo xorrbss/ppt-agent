@@ -232,7 +232,10 @@ def prepare_saved_review(presentation, slides, indices, pngs, *, operation_id, o
                for page, slide in zip(outline["slides"], slides, strict=True)):
             raise ValueError("svg_common_header_review_source_mismatch")
         header_pages = [deepcopy(page["common_header"]) for page in outline["slides"]]
+    from services.svg_template_page_lifecycle import saved_template_page_chapter
     ctx = SimpleNamespace(snapshot=snapshot, count=len(slides),
+        template_chapters=[saved_template_page_chapter(presentation, slide,
+            ((slide.content or {}).get("svgReceipt") or {}).get("svg_template_page")) for slide in slides],
         roles=[(slide.content or {}).get("role") or "content" for slide in slides],
         quality_review_contents=[(slide.content or {}).get("source") for slide in slides],
         header_pages=header_pages)
