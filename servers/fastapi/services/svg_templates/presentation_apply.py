@@ -218,7 +218,8 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
             furniture = master_furniture_receipt(final, target, index=index, n=len(slides),
                 width=canvas.width_px, height=canvas.height_px, template_page_context=new, source_manifest=manifest)
             placement = rebound_placement(final, assets[0], assets[1], revision=assets[1].slide_revision,
-                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px)
+                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
+                page_index=source_index)
             page["displaySvg"] = await materialize_rebound_svg(session, deck, final,
                 assets[0], placement, source_index, system_furniture=furniture)
         if materialize:
