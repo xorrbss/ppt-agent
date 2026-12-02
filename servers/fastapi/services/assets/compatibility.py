@@ -278,6 +278,66 @@ async def _binding_if_commit_succeeded(
     )
 
 
+async def _expired_derived_image_source(
+    session: AsyncSession, row: ImageAsset, gateway: AssetGateway
+) -> tuple[Path, str] | None:
+    """Rebuild only an expired derived copy from its still-authorized source."""
+    owner_id = get_current_owner_id()
+    if row.owner_id != owner_id or row.canonical_asset_id is None:
+        return None
+    expired = (
+        await session.execute(
+            select(WorkspaceAsset)
+            .where(
+                WorkspaceAsset.id == row.canonical_asset_id,
+                WorkspaceAsset.owner_id == owner_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        expired is None
+        or expired.state != "deleted"
+        or expired.failure_code != "asset_expired_deleted"
+    ):
+        return None
+    extras = row.extras if isinstance(row.extras, dict) else {}
+    locator = extras.get("source_locator")
+    if not isinstance(locator, dict) or locator.get("sourceFormat") != "image":
+        return None
+    try:
+        source_id = uuid.UUID(str(locator.get("workspaceAssetId", "")))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if source_id == expired.id:
+        return None
+    digest = str(expired.sha256).removeprefix("sha256:").lower()
+    if (
+        len(digest) != 64
+        or any(character not in "0123456789abcdef" for character in digest)
+        or str(extras.get("digest", "")).removeprefix("sha256:").lower() != digest
+        or str(locator.get("sourceDocumentSha256", "")).removeprefix("sha256:").lower() != digest
+    ):
+        return None
+    source = (
+        await session.execute(
+            select(WorkspaceAsset)
+            .where(WorkspaceAsset.id == source_id, WorkspaceAsset.owner_id == owner_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if source is None or source.state != "ready" or str(source.sha256).lower() != digest:
+        return None
+    binding, path = await gateway.resolve_for_processing(
+        session, asset_id=source_id, kind=AssetKind.IMAGE
+    )
+    if binding.sha256.removeprefix("sha256:").lower() != digest:
+        return None
+    return path, digest
+
+
 async def canonicalize_legacy_image_asset(
     session: AsyncSession,
     *,
@@ -316,17 +376,36 @@ async def canonicalize_legacy_image_asset(
             await session.execute(
                 select(ImageAsset)
                 .where(ImageAsset.id == image_id, _owner_predicate())
-                .with_for_update()
+                .with_for_update().execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         if row is None:
             raise AssetGatewayError("legacy_image_not_found", status_code=404)
+        recovery_source: tuple[Path, str] | None = None
         if row.canonical_asset_id is not None:
-            return await gateway.bind(
-                session,
-                asset_id=row.canonical_asset_id,
-                kind=AssetKind.IMAGE,
+            expected_expired_id = row.canonical_asset_id
+            recovery_source = await _expired_derived_image_source(session, row, gateway)
+            if recovery_source is None:
+                return await gateway.bind(
+                    session,
+                    asset_id=row.canonical_asset_id,
+                    kind=AssetKind.IMAGE,
+                )
+            recovery_claim = await session.execute(
+                update(ImageAsset)
+                .where(
+                    ImageAsset.id == image_id,
+                    _owner_predicate(),
+                    ImageAsset.canonical_asset_id == expected_expired_id,
+                )
+                .values(canonical_asset_id=None)
+                .execution_options(synchronize_session=False)
             )
+            if recovery_claim.rowcount != 1:
+                return await _binding_after_competing_canonicalization(
+                    session, image_id=image_id, gateway=gateway
+                )
+            await session.refresh(row)
 
         attempt_count = row.canonicalization_attempts + 1
         claim = await session.execute(
@@ -364,24 +443,27 @@ async def canonicalize_legacy_image_asset(
             )
 
         registered_digest: str | None = None
-        try:
-            _source_root, source = await asyncio.to_thread(
-                _resolve_image_source,
-                image_root,
-                row.path,
-                admin_legacy_image_root,
-            )
-        except AssetGatewayError as error:
-            if (
-                source_image_root is None
-                or error.code != "legacy_image_path_forbidden"
-            ):
-                raise
-            source, registered_digest = await _resolve_registered_source_image(
-                session,
-                row=row,
-                source_image_root=source_image_root,
-            )
+        if recovery_source is not None:
+            source, registered_digest = recovery_source
+        else:
+            try:
+                _source_root, source = await asyncio.to_thread(
+                    _resolve_image_source,
+                    image_root,
+                    row.path,
+                    admin_legacy_image_root,
+                )
+            except AssetGatewayError as error:
+                if (
+                    source_image_root is None
+                    or error.code != "legacy_image_path_forbidden"
+                ):
+                    raise
+                source, registered_digest = await _resolve_registered_source_image(
+                    session,
+                    row=row,
+                    source_image_root=source_image_root,
+                )
         phase = "canonicalization"
         workspace_asset, copied_path = await import_workspace_document_asset(
             session,
