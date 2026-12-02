@@ -261,6 +261,11 @@ def _chart_xml(name: str, tmp_path: Path):
         raw = {"chartType": "bar", "categories": ["초안", "검토", "완료"],
                "series": [{"name": "처리량", "values": [2, 3, 5]}], "title": "항목별 처리량 (건)"}
         page, _record = _page(raw, box="634 272 534 277", body="20", ink="#000000")
+        root = ET.fromstring(page["svg_content"])
+        ET.SubElement(root, NS + "rect", {"x": "630", "y": "330", "width": "60", "height": "40",
+                                          "fill": "#B34AC5"})
+        page["svg_content"] = ET.tostring(root, encoding="unicode")
+        bind_native_declarations(page, page["svg_content"], page["nativeDeclarations"])
     else:
         page, _record = _page(CASES[name][0])
     svg, content = _published(page)
@@ -336,6 +341,9 @@ def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_pat
         labels = [shape for shape in frames
                   if shape.has_text_frame and shape.text_frame.text in payload["categories"]]
         assert len(labels) == len(payload["categories"])
+        (later_cover,) = [shape for shape in frames if abs(shape.left / 9525 - 630) < 1
+                         and abs(shape.top / 9525 - 330) < 1 and abs(shape.width / 9525 - 60) < 1]
+        assert all(frames.index(label) < frames.index(later_cover) for label in labels)
         drawn = {node.text: node for node in source.iter(NS + "text") if node.text in payload["categories"]}
         for label in labels:
             original = drawn[label.text_frame.text]
