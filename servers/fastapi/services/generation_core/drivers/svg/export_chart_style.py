@@ -511,27 +511,43 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
     try:
         prims = collect_primitives(*found, CHART_ELEMENTS)
         categories = _category_texts(item.payload, prims)
+        bars = [shape for series in _bar_matrix(item.payload, prims, categories) for shape in series]
     except NativeRejection:
         return None
     lines = [shape for shape in prims.shapes
              if shape.tag == "line" and shape.stroke and shape.stroke_alpha > 0]
+    if (any(shape not in bars and shape not in lines for shape in prims.shapes)
+            or any(shape.tag != "rect" or (shape.stroke and shape.stroke_alpha > 0) for shape in bars)):
+        return None
     source = _editable_source_categories(projected, item, categories, source_lines=lines, retain_bar=True)
-    if source is not None and lines:
-        # It is inserted beside the original group: retain local transforms,
-        # inherited paint and opacity rather than applying canvas geometry twice.
-        baseline = deepcopy(found[0])
+    if source is None:
+        return None
+    expected = {normalize_text(text.text) for text in categories}
+
+    def retained_parts(*, baseline):
+        # Insert beside the original chart so local transforms, inherited paint,
+        # opacity and later sibling occlusion retain their source meaning.
+        retained = deepcopy(found[0])
         def prune(node):
+            for child in list(node):
+                tag = child.tag.rsplit("}", 1)[-1]
+                if tag == "g":
+                    prune(child)
+                elif ((baseline and tag == "line") or
+                      (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in expected)):
+                    continue
+                else:
+                    node.remove(child)
+        prune(retained)
+        for node in retained.iter():
             for key in tuple(node.attrib):
                 if key == "id" or key.startswith("data-"):
                     node.attrib.pop(key)
-            for child in list(node):
-                if child.tag.rsplit("}", 1)[-1] in {"g", "line"}:
-                    prune(child)
-                else:
-                    node.remove(child)
-        prune(baseline)
-        source_underlays.append(baseline)
-    return source
+        return retained
+
+    if lines:
+        source_underlays.append(retained_parts(baseline=True))
+    return retained_parts(baseline=False)
 
 
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:
