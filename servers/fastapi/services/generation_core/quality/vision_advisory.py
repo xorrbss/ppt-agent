@@ -564,22 +564,69 @@ def _parse_design_axes(value, axis_names=DESIGN_AXES, *, rejection_reasons=None,
     return axes
 
 
-def _parse_design_targets(value, names, evidence_notes=None):
-    if not isinstance(value, list) or len(value) > len(names):
-        return None
+def _reject_design_target(fields, subtype, *, page_index=None, field="designTargets", value=None, count=None):
+    """Only fixed vocabulary and numeric shape metadata; never response values."""
+    if fields is not None and "targetRejection" not in fields:
+        kind = ("null" if value is None else "object" if isinstance(value, Mapping) else
+                "list" if isinstance(value, list) else "string" if isinstance(value, str) else
+                "boolean" if isinstance(value, bool) else "integer" if isinstance(value, int) else
+                "number" if isinstance(value, float) else "other")
+        detail = dict(subtype=subtype, field=field, type=kind)
+        if type(page_index) is int:
+            detail["pageIndex"] = page_index
+        if type(count) is int:
+            detail["count"] = count
+        fields["targetRejection"] = detail
+    return None
+
+
+def design_target_rejection_stage(fields):
+    """Encode only parser-owned metadata into the existing durable error stage."""
+    detail = (fields or {}).get("targetRejection") or {}
+    subtypes = {"targets_type", "targets_count", "target_type", "target_keys", "axis_type", "axis_unknown",
+                "axis_duplicate", "evidence_type", "evidence_blank", "targets_missing", "page_unevaluated",
+                "target_pages_type", "target_pages_count", "page_entry_fields", "page_index"}
+    field_names = {"designTargets", "targets", "axis", "evidenceRegion", "visibleEvidence", "sourceEvidence",
+                   "improvementGoal", "index"}
+    types = {"null", "object", "list", "string", "boolean", "integer", "number", "other"}
+    if (detail.get("subtype") not in subtypes or detail.get("field") not in field_names
+            or detail.get("type") not in types):
+        return ""
+    result = f":target={detail['subtype']}:field={detail['field']}:type={detail['type']}"
+    for name in ("pageIndex", "count"):
+        if type(detail.get(name)) is int and 0 <= detail[name] <= 1000000:
+            result += f":{name}={detail[name]}"
+    return result
+
+
+def _parse_design_targets(value, names, evidence_notes=None, *, rejection_fields=None, page_index=None):
+    def reject(subtype, field="designTargets", raw=value, count=None):
+        return _reject_design_target(rejection_fields, subtype, page_index=page_index,
+                                     field=field, value=raw, count=count)
+    if not isinstance(value, list):
+        return reject("targets_type")
+    if len(value) > len(names):
+        return reject("targets_count", count=len(value))
     targets, seen = [], set()
     keys = {"axis", "evidenceRegion", "visibleEvidence", "sourceEvidence", "improvementGoal"}
     for target in value:
-        if (not isinstance(target, Mapping) or set(target) != keys
-                or target.get("axis") not in names or target["axis"] in seen):
-            return None
+        if not isinstance(target, Mapping):
+            return reject("target_type", raw=target)
+        if set(target) != keys:
+            return reject("target_keys", raw=target, count=len(target))
+        axis = target.get("axis")
+        if not isinstance(axis, str):
+            return reject("axis_type", "axis", axis)
+        if axis not in names:
+            return reject("axis_unknown", "axis", axis)
+        if axis in seen:
+            return reject("axis_duplicate", "axis", axis, len(value))
         clean = dict(target)
-        for key in target:
-            if key != "axis":
-                clean[key] = _bounded_text(target[key], key, evidence_notes)
-                if clean[key] is None:
-                    return None
-        seen.add(target["axis"])
+        for key in ("evidenceRegion", "visibleEvidence", "sourceEvidence", "improvementGoal"):
+            clean[key] = _bounded_text(target[key], key, evidence_notes)
+            if clean[key] is None:
+                return reject("evidence_blank" if isinstance(target[key], str) else "evidence_type", key, target[key])
+        seen.add(axis)
         targets.append(clean)
     return targets
 
@@ -612,14 +659,23 @@ def _parse_baseline_review(payload, *, slide_count, context, rejection_reasons=N
             evidence_notes=evidence_notes)
         raw_targets = payload.get("designTargets")
         if not isinstance(raw_targets, list) or len(raw_targets) > slide_count:
+            _reject_design_target(rejection_fields, "target_pages_type" if not isinstance(raw_targets, list)
+                else "target_pages_count", value=raw_targets,
+                count=len(raw_targets) if isinstance(raw_targets, list) else None)
             return _reject_design_review(rejection_reasons, "design_target_fields")
         targets_by_index = {}
         for entry in raw_targets:
             if (not isinstance(entry, Mapping) or set(entry) != {"index", "targets"}
                     or type(entry.get("index")) is not int or not 1 <= entry["index"] <= slide_count
                     or entry["index"] - 1 in targets_by_index):
+                if not isinstance(entry, Mapping) or set(entry) != {"index", "targets"}:
+                    _reject_design_target(rejection_fields, "page_entry_fields", value=entry,
+                        count=len(entry) if isinstance(entry, Mapping) else None)
+                else:
+                    _reject_design_target(rejection_fields, "page_index", field="index", value=entry.get("index"))
                 return _reject_design_review(rejection_reasons, "design_target_fields")
-            targets_by_index[entry["index"] - 1] = _parse_design_targets(entry.get("targets"), names, evidence_notes)
+            targets_by_index[entry["index"] - 1] = _parse_design_targets(entry.get("targets"), names, evidence_notes,
+                rejection_fields=rejection_fields, page_index=entry["index"] - 1)
     else:
         if not isinstance(payload.get("slides"), list) or not isinstance(payload.get("pairComparisons", []), list):
             return _reject_design_review(rejection_reasons, "page_fields")
@@ -628,7 +684,7 @@ def _parse_baseline_review(payload, *, slide_count, context, rejection_reasons=N
         result = _parse_design_review(normalized, slide_count=slide_count, context=context,
                                      rejection_reasons=rejection_reasons, evidence_notes=evidence_notes)
         targets_by_index = {entry["index"] - 1: _parse_design_targets(entry.get("designTargets"), names,
-                                                                      evidence_notes)
+                evidence_notes, rejection_fields=rejection_fields, page_index=entry["index"] - 1)
             for entry in payload.get("slides", []) if isinstance(entry, Mapping) and type(entry.get("index")) is int}
     if result is None:
         return None
@@ -637,6 +693,8 @@ def _parse_baseline_review(payload, *, slide_count, context, rejection_reasons=N
     for page in result["pages"]:
         targets = targets_by_index.get(page["index"], [] if global_review else None)
         if targets is None or targets and page.get("evaluated") is not True:
+            _reject_design_target(rejection_fields, "targets_missing" if targets is None else "page_unevaluated",
+                page_index=page["index"], value=targets, count=len(targets) if isinstance(targets, list) else None)
             return _reject_design_review(rejection_reasons, "design_target_fields")
         page["designTargets"] = targets
     expected = set(context.get("priorCandidates", {}))
@@ -1188,7 +1246,7 @@ async def run_vision_advisory(
         if design_context is not None:
             rejection_reasons = [] if (baseline_review_active(design_context)
                 or design_context.get("reviewScope") in {"local", "global"}) else None
-            rejection_fields = {} if design_context.get("reviewScope") == "global" else None
+            rejection_fields = {} if (baseline_review_active(design_context) or design_context.get("reviewScope") == "global") else None
             design_review = (_parse_baseline_review(payload, slide_count=len(renders), context=design_context,
                 rejection_reasons=rejection_reasons, rejection_fields=rejection_fields,
                 evidence_notes=evidence_notes)
@@ -1215,7 +1273,7 @@ async def run_vision_advisory(
                         "prior_coverage": ["pairComparisons", "index"],
                         "page_fields": ["slides", "index", "evaluated", "issues", "deckFlow"],
                     }.get(reason, ["slides"])
-                    rejection_fields = {"fieldNames": field_names}
+                    rejection_fields = {**(rejection_fields or {}), "fieldNames": field_names}
                 parsed_pages = payload.get("slides") if isinstance(payload, Mapping) else None
                 parsed_indices = [page.get("index") for page in parsed_pages if isinstance(page,
                     Mapping)] if isinstance(parsed_pages, list) else []

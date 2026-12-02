@@ -18,7 +18,7 @@ from models.sql.presentation import PresentationModel, PRESENTATION_LIFECYCLE_DE
 from models.sql.slide import SlideModel
 from models.sql.workspace import WorkspaceOperation
 from services.generation_core.quality.advisory_record import advisory_record, advisory_ran, content_digest
-from services.generation_core.quality.vision_advisory import run_vision_advisory, _DESIGN_SCHEMA_REJECTION_REASONS
+from services.generation_core.quality.vision_advisory import run_vision_advisory, _DESIGN_SCHEMA_REJECTION_REASONS, design_target_rejection_stage
 from services.presentation_access_service import require_live_presentation
 from services.presentation_publication_service import PresentationPublicationConflict, publish_presentation_revision
 from services.provider_usage_instrumentation import (
@@ -296,8 +296,10 @@ async def execute_svg_quality_review(context, session_factory) -> WorkspaceOpera
                 else "svg_quality_review_input_capacity_unavailable"
                 if vision.get("skipped") == "review_input_capacity_unavailable"
                 else "svg_quality_review_advisory_unavailable")
+        target_stage = (design_target_rejection_stage(vision.get("schemaRejectionFields"))
+                        if safe_reason == "design_target_fields" else "")
         raise NonRetryableWorkspaceOperationError(code, detail={
-            "stage": f"advisory:{safe_skipped}:{safe_reason}:terminal={terminal}:indices={coverage}",
+            "stage": f"advisory:{safe_skipped}:{safe_reason}:terminal={terminal}:indices={coverage}{target_stage}",
             "current": vision.get("parsedPageCount") if type(vision.get("parsedPageCount")) is int else 0,
             "total": len(pngs), "stage_timings_ms": {
             "preflight": (vqa_started_at - started_at) * 1000,

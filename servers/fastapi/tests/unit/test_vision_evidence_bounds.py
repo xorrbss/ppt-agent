@@ -420,3 +420,49 @@ def test_run_vision_advisory_blank_evidence_still_reports_evidence_bounds(monkey
     assert result["skipped"] == "design_review_schema_or_coverage_invalid"
     assert result["schemaRejectionReason"] == "evidence_bounds"
     assert result["schemaRejectionFields"] == {"fieldNames": ["visibleEvidence"]}
+
+
+@pytest.mark.parametrize("mutation, subtype, field, kind", [
+    (lambda targets: targets.append(deepcopy(targets[0])), "axis_duplicate", "axis", "string"),
+    (lambda targets: targets[0].update(axis="private arbitrary text"), "axis_unknown", "axis", "string"),
+    (lambda targets: targets[0].update(axis=[]), "axis_type", "axis", "list"),
+    (lambda targets: targets[0].update(improvementGoal=" "), "evidence_blank", "improvementGoal", "string"),
+    (lambda targets: targets[0].update(sourceEvidence={"private": "text"}), "evidence_type", "sourceEvidence", "object"),
+    (lambda targets: targets[0].update(private_key="secret text"), "target_keys", "designTargets", "object"),
+    (lambda targets: targets.append("private text"), "target_type", "designTargets", "string"),
+])
+def test_target_rejection_keeps_stable_code_and_content_free_shape(mutation, subtype, field, kind):
+    payload = _local_payload("Evidence without private values.")
+    mutation(payload["slides"][0]["designTargets"])
+    fields, reasons = {}, []
+    assert vision._parse_baseline_review(payload, slide_count=1, context=_local_context(),
+        rejection_reasons=reasons, rejection_fields=fields) is None
+    assert reasons == ["design_target_fields"]
+    detail = fields["targetRejection"]
+    assert detail["subtype"] == subtype and detail["field"] == field and detail["type"] == kind
+    assert detail["pageIndex"] == 0
+    assert set(detail) <= {"subtype", "field", "type", "pageIndex", "count"}
+    encoded = vision.design_target_rejection_stage(fields)
+    assert subtype in encoded and ":pageIndex=0" in encoded
+    assert "private" not in str(fields) and "secret" not in str(fields)
+    from services.workspace_operation_runner import sanitize_workspace_event_payload
+    assert sanitize_workspace_event_payload({"stage": encoded})["stage"] == encoded
+
+
+def test_target_array_type_and_count_diagnostics_preserve_rejection():
+    for value, subtype in ((None, "targets_type"), ([{}] * (len(prompt.DESIGN_LOCAL_AXES) + 1), "targets_count")):
+        fields = {}
+        assert vision._parse_design_targets(value, prompt.DESIGN_LOCAL_AXES,
+            rejection_fields=fields, page_index=2) is None
+        assert fields["targetRejection"]["subtype"] == subtype
+    assert vision.design_target_rejection_stage({"targetRejection": {
+        "subtype": "private text", "field": "private text", "type": "private text"}}) == ""
+
+
+def test_baseline_target_schema_states_one_target_per_axis():
+    schema = prompt.baseline_review_json_schema(slide_count=1, context=_local_context())
+    # Inspect schema descriptions, not model-generated values.
+    import json
+    assert "At most one design target per axis" in json.dumps(schema)
+    assert "never repeat an axis" in prompt.build_advisory_messages(b"", slide_count=1,
+        required=True, pngs=[b"image"], design_context=_local_context())[0].content
