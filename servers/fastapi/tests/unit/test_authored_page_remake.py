@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 import uuid
 from functools import wraps
 from types import SimpleNamespace
@@ -99,7 +100,7 @@ async def test_workspace_handler_requires_exact_slide_and_preview_task():
         await WorkspacePageRemakeOperationHandler().execute(context)
 
 
-def _svg_preview_handler_fixture(monkeypatch, *, ready=False, witness=None):
+def _svg_preview_handler_fixture(monkeypatch, *, ready=False, witness=None, refresh_vectors=False):
     from services import workspace_authored_preview_operation_handlers as handler
 
     owner, presentation_id, operation_id, job_id = (uuid.uuid4() for _ in range(4))
@@ -119,6 +120,17 @@ def _svg_preview_handler_fixture(monkeypatch, *, ready=False, witness=None):
     slide = SimpleNamespace(is_svg=lambda: True)
     admission = SimpleNamespace(id=uuid.uuid4(), tenant_id="tenant-preview",
         state="active", slide_count=1, planned_request_limit=1, retry_request_limit=0)
+    if refresh_vectors:
+        from services import svg_preview_provider_plan as plans
+        presentation.revision, presentation.theme = 3, {}
+        slide.id, slide.svg_content = uuid.uuid4(), "original-svg"
+        slide.content = {"source": "facts", "svgReceipt": {"assetOffer": {"vectorIcons": {
+            "requiredOneOf": {"pictures": {"generated": "picture"}}}}}}
+        monkeypatch.setattr(plans, "resolve_svg_runtime_profile", lambda **_: SimpleNamespace(
+            illustration_budget=2, illustration_timeout_seconds=30))
+        plan, sealed = plans.plan_svg_preview_requests(presentation, slide, "author")
+        claim.request_payload["svg_preview_provider_plan"] = sealed
+        admission.planned_request_limit, admission.retry_request_limit = plan.initial_request_limit, plan.retry_request_limit
     job = SimpleNamespace(id=job_id)
     session = SimpleNamespace(
         scalar=AsyncMock(side_effect=[presentation, slide, admission, job, witness]),
@@ -130,15 +142,18 @@ def _svg_preview_handler_fixture(monkeypatch, *, ready=False, witness=None):
     return handler, context, task, session, admission
 
 
+@pytest.mark.parametrize("refresh_vectors", [False, True])
 @async_test
-async def test_svg_preview_binds_original_job_and_real_fence_without_resume_purchase(monkeypatch):
+async def test_svg_preview_binds_original_job_and_real_fence_without_resume_purchase(monkeypatch, refresh_vectors):
     from services.provider_usage_instrumentation import _ACTIVE_SCOPE, _PUBLIC_OPERATION_FENCE
     from services.workspace_operation_principal import operation_principal
 
-    handler, context, task, session, _ = _svg_preview_handler_fixture(monkeypatch)
+    handler, context, task, session, _ = _svg_preview_handler_fixture(monkeypatch, refresh_vectors=refresh_vectors)
     observed = []
 
     async def run_preview(*args):
+        assert hasattr(args[2], "_svg_preview_provider_plan")
+        assert getattr(args[2], "_svg_preview_provider_plan", None) == context.claim.request_payload.get("svg_preview_provider_plan")
         scope, fence = _ACTIVE_SCOPE.get(), _PUBLIC_OPERATION_FENCE.get()
         observed.append((scope.job_id, scope.operation, scope.stage, scope.attempt_number,
                          fence.operation_id, fence.attempt_token, fence.fencing_token))
@@ -225,25 +240,41 @@ async def test_svg_preview_background_unknown_failure_is_nonretryable(monkeypatc
             await handler.WorkspacePageRemakePreviewOperationHandler().execute(context)
 
 
+@pytest.mark.parametrize("refresh_vectors", [False, True])
 @async_test
-async def test_svg_preview_admission_has_exactly_one_author_and_existing_job(monkeypatch):
+async def test_svg_preview_admission_has_exactly_one_author_and_existing_job(monkeypatch, refresh_vectors):
     from services import public_operation_admission as public
     from services.workspace_authored_async_admission import admit_svg_page_preview_operation
+    from services import svg_preview_provider_plan as plans
+    from services.generation_core.assets.vector_offer import MAX_CALLS
+    from utils.structured_call_budget import PUBLIC_STRUCTURED_MAX_PHYSICAL_CALLS
+    monkeypatch.setattr(plans, "remake_picture_policy", lambda _: {"max_calls": MAX_CALLS})
+    monkeypatch.setattr(plans, "resolve_svg_runtime_profile", lambda **_: SimpleNamespace(
+        illustration_budget=MAX_CALLS + 1, illustration_timeout_seconds=30))
+    expected_initial = 1 + (1 + 1 + MAX_CALLS if refresh_vectors else 0)
+    expected_retry = (2 * (PUBLIC_STRUCTURED_MAX_PHYSICAL_CALLS - 1) + MAX_CALLS - 1) if refresh_vectors else 0
     from services.workspace_operation_principal import operation_principal
 
     owner, job_id = uuid.uuid4(), uuid.uuid4()
     operation = SimpleNamespace(id=uuid.uuid4(), owner_id=owner,
         request_payload={"principal_tenant_id": "tenant-preview", "context": {"slide_index": 0}})
-    presentation = SimpleNamespace(id=uuid.uuid4(), owner_id=owner, theme={})
-    session = SimpleNamespace(scalar=AsyncMock(side_effect=[SimpleNamespace(is_svg=lambda: True),
+    presentation = SimpleNamespace(id=uuid.uuid4(), owner_id=owner, revision=3, theme={})
+    slide = SimpleNamespace(id=uuid.uuid4(), is_svg=lambda: True, svg_content="original-svg", content={
+        "svgReceipt": {"assetOffer": {"vectorIcons": {"offered": ["optional-icon"]}}}})
+    if refresh_vectors:
+        slide.content = {"source": "unchanged facts", "svgReceipt": {"assetOffer": {"vectorIcons": {
+            "requiredOneOf": {"pictures": {"generated": "picture"}}}}}}
+    session = SimpleNamespace(scalar=AsyncMock(side_effect=[slide,
         SimpleNamespace(id=job_id)]), flush=AsyncMock())
     admission = SimpleNamespace(retry_request_limit=5)
 
     async def admit(session, **kwargs):
         assert kwargs["operation_id"] == operation.id and kwargs["operation_kind"] == "generation"
         plan = kwargs["request_plan"]
-        assert plan.slide_count == plan.initial_request_limit == 1
-        assert plan.retry_request_limit == plan.image_budget == plan.repair_budget == plan.vqa_budget == 0
+        assert plan.slide_count == 1
+        assert plan.initial_request_limit == expected_initial
+        assert plan.retry_request_limit == expected_retry
+        assert plan.image_budget == plan.repair_budget == plan.vqa_budget == 0
         assert kwargs["principal"].owner_id == owner
         return admission
 
@@ -251,7 +282,65 @@ async def test_svg_preview_admission_has_exactly_one_author_and_existing_job(mon
     with operation_principal(owner, "tenant-preview"):
         assert await admit_svg_page_preview_operation(session, operation=operation, presentation=presentation)
     assert operation.request_payload["provider_usage_job_id"] == str(job_id)
-    assert admission.retry_request_limit == 0
+    assert admission.planned_request_limit == expected_initial
+    assert admission.retry_request_limit == expected_retry
+    sealed = operation.request_payload["svg_preview_provider_plan"]
+    validated = plans.validate_svg_preview_requests(sealed, presentation, slide, "author")
+    assert validated.initial_request_limit == expected_initial
+    assert validated.retry_request_limit == expected_retry
+    # The actual background session must reject changed facts before asset or provider I/O.
+    from services import svg_page_remake as remake
+    from services.page_remake_core import AuthoredPageRemakeError
+    presentation.owner_id = slide.owner_id = owner
+    slide.presentation = presentation.id
+    author = AsyncMock()
+    monkeypatch.setattr(remake, "author_slide_svg", author)
+    request = SimpleNamespace(mode="author", _svg_preview_provider_plan=sealed)
+    cases = ["source", "svg", "snapshot", "requirement"] if refresh_vectors else ["new_requirement"]
+    for change in cases:
+        reloaded_presentation, reloaded_slide = deepcopy(presentation), deepcopy(slide)
+        if change == "source":
+            reloaded_slide.content["source"] = "changed facts"
+        elif change == "svg":
+            reloaded_slide.svg_content = "changed-svg"
+        elif change == "snapshot":
+            reloaded_presentation.theme = {"svg": {"styleSnapshot": {"changed": True}}}
+        elif change == "requirement":
+            reloaded_slide.content["svgReceipt"]["assetOffer"]["vectorIcons"]["requiredOneOf"]["pictures"] = {"new": "picture"}
+        else:
+            reloaded_slide.content["svgReceipt"]["assetOffer"]["vectorIcons"]["requiredOneOf"] = {"pictures": {"new": "picture"}}
+        expected = "svg_preview_provider_plan_mismatch" if refresh_vectors else "svg_preview_provider_plan_missing"
+        with pytest.raises(AuthoredPageRemakeError, match=expected) as rejected:
+            await remake.preview_svg(reloaded_presentation, [reloaded_slide], 0, request,
+                SimpleNamespace(owner_id=owner), session)
+        assert rejected.value.stage == "preview_preflight" and rejected.value.retryable is False
+    author.assert_not_awaited()
+    if refresh_vectors:
+        assert sealed["vectorBuild"]["drawingCallLimit"] == MAX_CALLS
+        from services import svg_remake_vector_offer as vectors
+        build = AsyncMock(side_effect=RuntimeError("stop-before-provider"))
+        monkeypatch.setattr(vectors, "build_asset_offer", build)
+        monkeypatch.setattr(vectors, "resolve_authored_style", lambda _: SimpleNamespace())
+        monkeypatch.setattr(vectors, "resolve_svg_runtime_profile", lambda **_: (_ for _ in ()).throw(
+            AssertionError("builder must use admitted limits")))
+        presentation.instructions = None
+        with pytest.raises(RuntimeError, match="stop-before-provider"):
+            await vectors.refresh_remake_vectors(session, presentation, slide, {}, slide.content["source"], provider_plan=sealed)
+        assert build.await_args.kwargs["budget"] == sealed["vectorBuild"]["drawingCallLimit"]
+        assert build.await_args.kwargs["timeout_seconds"] == sealed["vectorBuild"]["timeoutSeconds"]
+        # A changed runtime setting cannot enlarge an already admitted operation.
+        monkeypatch.setattr(plans, "resolve_svg_runtime_profile", lambda **_: (_ for _ in ()).throw(
+            AssertionError("validation must use admitted limits")))
+        assert plans.validate_svg_preview_requests(sealed, presentation, slide, "author").initial_request_limit == expected_initial
+        tampered = deepcopy(sealed)
+        tampered["vectorBuild"]["drawingCallLimit"] += 1
+        with pytest.raises(ValueError, match="svg_preview_provider_plan_mismatch"):
+            plans.validate_svg_preview_requests(tampered, presentation, slide, "author")
+        slide.svg_content = "changed-svg"
+        with pytest.raises(ValueError, match="svg_preview_provider_plan_mismatch"):
+            plans.validate_svg_preview_requests(sealed, presentation, slide, "author")
+    else:
+        assert sealed is None
 
 
 @async_test

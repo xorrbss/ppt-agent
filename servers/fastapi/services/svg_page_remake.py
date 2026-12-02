@@ -217,6 +217,12 @@ async def preview_svg(presentation, slides, index, request, task, session):
         raise ValueError("svg_page_remake_source_changed")
     if local_edit:
         _local_svg_supported(presentation, target)
+    if hasattr(request, "_svg_preview_provider_plan"):
+        from services.svg_preview_provider_plan import validate_svg_preview_requests
+        try:
+            validate_svg_preview_requests(request._svg_preview_provider_plan, presentation, target, mode)
+        except ValueError as error:
+            raise AuthoredPageRemakeError(str(error), stage="preview_preflight") from error
     review_operation_id = getattr(request, "review_operation_id", None)
     if review_operation_id:
         from services.svg_review_remake_context import resolve_review_remake_context
@@ -355,7 +361,8 @@ async def preview_svg(presentation, slides, index, request, task, session):
             author_instruction = "\n\n".join(value for value in (instruction, advice[index]) if value)
         try:
             with generation_model_context(presentation.theme["svg"].get("codexGenerationPreset")):
-                fresh_offer = await refresh_remake_vectors(session, presentation, target, snapshot, source)
+                fresh_offer = await refresh_remake_vectors(session, presentation, target, snapshot, source,
+                    provider_plan=getattr(request, "_svg_preview_provider_plan", None))
                 author_manifest = dict(manifest)
                 if fresh_offer is not None:
                     if set(author_manifest) & set(fresh_offer["vectors"]):

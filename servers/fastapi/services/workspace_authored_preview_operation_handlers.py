@@ -146,12 +146,19 @@ async def _svg_preview_binding(context):
             PublicOperationAdmission.owner_id == claim.owner_id,
             PublicOperationAdmission.operation_kind == "generation",
         ))
+        from services.svg_preview_provider_plan import validate_svg_preview_requests
+        sealed_plan = claim.request_payload.get("svg_preview_provider_plan")
+        try:
+            request_plan = validate_svg_preview_requests(sealed_plan, presentation, slide,
+                _context(claim.request_payload).get("mode", "author"))
+        except ValueError as error:
+            raise NonRetryableWorkspaceOperationError(str(error)) from error
         tenant = claim.request_payload.get(PRINCIPAL_TENANT_PAYLOAD_KEY)
         if (claim.owner_id is None or get_current_owner_id() != claim.owner_id
                 or not tenant or get_current_tenant_id() != tenant
                 or admission is None or admission.tenant_id != tenant
                 or admission.state != "active" or admission.slide_count != 1
-                or admission.planned_request_limit != (0 if remeasure else 1) or admission.retry_request_limit != 0):
+                or admission.planned_request_limit != request_plan.initial_request_limit or admission.retry_request_limit != request_plan.retry_request_limit):
             raise NonRetryableWorkspaceOperationError("workspace_operation_principal_conflict")
         try:
             job_id = uuid.UUID(str(claim.request_payload.get("provider_usage_job_id")))
@@ -163,7 +170,7 @@ async def _svg_preview_binding(context):
         ))
         if job is None:
             raise NonRetryableWorkspaceOperationError("svg_preview_generation_job_required")
-        return admission.id, job.id
+        return (admission.id, job.id, sealed_plan) if sealed_plan is not None else (admission.id, job.id)
 
 
 async def _assert_preview_not_dispatched(admission_id):
@@ -182,6 +189,9 @@ async def _run_fenced_svg_preview(context, binding, slide_index, request, task_i
         provider_usage_scope, public_operation_scope,
     )
 
+    # Presence also fences legacy plans: newly mandatory work cannot fall back
+    # to an unadmitted refresh when the background session reloads the deck.
+    object.__setattr__(request, "_svg_preview_provider_plan", binding[2] if len(binding) > 2 else None)
     claim = context.claim
     await _assert_preview_not_dispatched(binding[0])
     if request.mode != "author":
