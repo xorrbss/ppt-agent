@@ -293,12 +293,17 @@ def test_a_measurement_that_no_longer_describes_the_page_refuses_the_review(monk
         _prepare(monkeypatch, presentation, slides)
 
 
-@pytest.mark.parametrize("failure", [None, "no_operations", "snapshot_tamper", "checkpoint_tamper",
-    "tenant", "parent_owner", "pin", "pending", "revision", "preview", "rollback", "missing_checkpoint"])
-def test_source_parent_replays_only_admitted_template_header_applications(monkeypatch, failure):
+@pytest.mark.parametrize("authority_kind,failure", [
+    (kind, failure) for kind in ("workspace", "public") for failure in (
+        None, "no_operations", "snapshot_tamper", "checkpoint_tamper", "tenant", "parent_owner",
+        "pin", "pending", "revision", "preview", "rollback", "missing_checkpoint", "missing_admission")
+] + [("workspace", failure) for failure in (
+    "account_inactive", "account_generation", "account_malformed", "payload_revision", "execution_profile")])
+def test_source_parent_replays_only_admitted_template_header_applications(monkeypatch, authority_kind, failure):
     from models.sql.workspace import WorkspaceOperation
     from models.sql.presentation_generation_job import PresentationGenerationJob
     from models.sql.presentation_version import PresentationVersionModel
+    from models.sql.user import User
     from services.svg_templates import presentation_apply, selection_material
     from utils.hashing import canonical_json_digest
 
@@ -332,18 +337,24 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
         operation = SimpleNamespace(id=op_id, owner_id=owner, presentation_id=deck_id, owner_scope="scope",
             kind="template.apply", state="succeeded", expected_revision=revision - 1,
             result_revision=revision, completed_at=True, cancel_requested_at=None, attempt_token=None,
-            fencing_token=1, request_payload={"context": {"target": "template_header", "action": action,
+            fencing_token=1, contract_version="public-operation/v2" if authority_kind == "public" else None,
+            execution_profile_version=None, phase=None, deadline_at=None,
+            request_payload={"principal_tenant_id": "tenant", "expected_revision": revision - 1,
+                "account_deletion_generation": 0, "context": {"target": "template_header", "action": action,
                 "request": request}}, result={"kind": "template.apply", "target": "template_header",
                 "action": action, "restoreVersionId": str(version_id), "previewDigest": "a" * 64,
                 "templatePin": snapshots[index + 1]["svg_template"]["template_pin"]})
         operations.append(operation)
-        admissions[op_id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
+        if authority_kind == "public":
+            admissions[op_id] = SimpleNamespace(owner_id=owner, tenant_id="tenant", state="succeeded", fence=1)
         versions[version_id] = SimpleNamespace(presentation_id=deck_id,
             slides=[{presentation_apply.SNAPSHOT_KEY: deepcopy(snapshots[index])}])
     if failure == "no_operations": operations.clear()
     elif failure == "snapshot_tamper": deck.theme["svg"]["styleSnapshot"] = sealed({"tokens": {"body_font": "Other"}})
     elif failure == "checkpoint_tamper": next(iter(versions.values())).slides[0][presentation_apply.SNAPSHOT_KEY] = snapshots[1]
-    elif failure == "tenant": admissions[operations[-1].id].tenant_id = "other"
+    elif failure == "tenant":
+        if authority_kind == "public": admissions[operations[-1].id].tenant_id = "other"
+        else: operations[-1].request_payload["principal_tenant_id"] = "other"
     elif failure == "parent_owner": parent.owner_id = uuid.uuid4()
     elif failure == "pin": operations[-1].result["templatePin"] = snapshots[0]["svg_template"]["template_pin"]
     elif failure == "pending": operations[-1].state = "running"
@@ -354,7 +365,14 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
             "request": {"expectedRevision": 1, "idempotencyKey": "invalid-first-rollback"}}
         operations[0].result["action"] = "rollback"
     elif failure == "missing_checkpoint": versions.clear()
+    elif failure == "missing_admission":
+        admissions.pop(operations[-1].id, None)
+        operations[-1].contract_version = "public-operation/v2"
+    elif failure == "account_malformed": operations[-1].request_payload["account_deletion_generation"] = False
+    elif failure == "payload_revision": operations[-1].request_payload["expected_revision"] += 1
+    elif failure == "execution_profile": operations[-1].execution_profile_version = "public-generation-export/v2"
 
+    account_reads = []
     class Session:
         async def get(self, model, key):
             if model is WorkspaceOperation: return parent if key == parent_id else None
@@ -362,6 +380,9 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
             if model is PresentationVersionModel: return versions.get(key)
             raise AssertionError(model)
         async def scalar(self, query):
+            if query.column_descriptions[0]["entity"] is User:
+                account_reads.append(query)
+                return None if failure == "account_inactive" else 1 if failure == "account_generation" else 0
             return next((admissions[value] for value in query.compile().params.values() if value in admissions), None)
         async def scalars(self, query):
             return operations
@@ -394,6 +415,7 @@ def test_source_parent_replays_only_admitted_template_header_applications(monkey
     else:
         asyncio.run(call)
         assert reconstructed == [("apply", 1), ("apply", 2), ("rollback", 1), ("apply", 2)]
+        assert len(account_reads) == (1 if authority_kind == "workspace" else 0)
 
 
 def test_a_deck_without_a_publication_is_reviewed_under_its_generation(monkeypatch):
