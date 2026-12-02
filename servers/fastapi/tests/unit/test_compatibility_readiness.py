@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from datetime import timedelta
+from hashlib import sha256
 from contextlib import contextmanager
 from pathlib import Path
 import uuid
@@ -795,4 +798,132 @@ def test_image_delete_journals_canonical_and_legacy_bytes_before_db_removal(
             await engine.dispose()
 
     monkeypatch.setenv("APP_DATA_DIRECTORY", str(tmp_path / "app-data"))
+    asyncio.run(scenario())
+
+
+
+async def _canonical_retention_fixture(tmp_path, maker, owner_id):
+    from services.workspace_asset_service import import_workspace_document_asset
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    source = image_root / "source.png"
+    source.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    ))
+    storage_root = tmp_path / "workspace"
+    digest = sha256(source.read_bytes()).hexdigest()
+    async with maker() as session:
+        session.add(User(id=owner_id, username="retention-owner", hashed_password="x"))
+        await session.commit()
+        uploaded, _ = await import_workspace_document_asset(
+            session, source_path=str(source), original_name="source.png", storage_root=storage_root
+        )
+        uploaded.expires_at = None
+        session.add(uploaded)
+        image = ImageAsset(
+            owner_id=owner_id, path=str(source),
+            extras={"digest": digest, "source_locator": {
+                "sourceFormat": "image", "workspaceAssetId": str(uploaded.id),
+                "sourceDocumentSha256": digest,
+            }},
+        )
+        session.add(image)
+        await session.commit()
+        binding = await canonicalize_legacy_image_asset(
+            session, image=image.id, image_root=image_root, storage_root=storage_root
+        )
+        return image.id, uploaded.id, binding.asset_id, image_root, storage_root
+
+
+def test_canonical_image_retention_preserves_owned_link_only(tmp_path):
+    from services.workspace_asset_service import expire_orphan_workspace_assets, import_workspace_document_asset
+    from utils.datetime_utils import get_current_utc_datetime
+
+    async def scenario():
+        engine, maker = await _database(tmp_path / "canonical-retention.db")
+        owner_id, other_owner = uuid.uuid4(), uuid.uuid4()
+        try:
+            with _owner(owner_id):
+                image_id, _, canonical_id, image_root, storage_root = await _canonical_retention_fixture(tmp_path, maker, owner_id)
+                async with maker() as session:
+                    control, _ = await import_workspace_document_asset(
+                        session, source_path=str(image_root / "source.png"),
+                        original_name="control.png", storage_root=storage_root,
+                    )
+                    control.expires_at = None
+                    session.add(control)
+                    session.add(User(id=other_owner, username="other-retention-owner", hashed_password="x"))
+                    await session.commit()
+                    with _owner(other_owner):
+                        async with maker() as other_session:
+                            other_session.add(ImageAsset(owner_id=other_owner, path="unused", canonical_asset_id=control.id))
+                            await other_session.commit()
+                    await expire_orphan_workspace_assets(session, now=get_current_utc_datetime() + timedelta(days=1))
+                    await session.refresh(control)
+                    canonical = await session.get(WorkspaceAsset, canonical_id)
+                    assert canonical.state == "ready" and canonical.expires_at is None
+                    assert control.state == "expired"
+                    image = await session.get(ImageAsset, image_id)
+                    assert image.canonical_asset_id == canonical_id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure_case", ["recover", "deleted-source", "wrong-owner", "wrong-digest", "user-deleted-copy"])
+def test_canonical_image_retention_recovery_requires_authorized_identical_source(tmp_path, failure_case):
+    from utils.datetime_utils import get_current_utc_datetime
+
+    async def scenario():
+        engine, maker = await _database(tmp_path / "canonical-recovery.db")
+        owner_id = uuid.uuid4()
+        try:
+            with _owner(owner_id):
+                image_id, uploaded_id, old_id, image_root, storage_root = await _canonical_retention_fixture(tmp_path, maker, owner_id)
+                async with maker() as session:
+                    old = await session.get(WorkspaceAsset, old_id)
+                    old.state = "deleted"
+                    old.failure_code = "asset_expired_deleted"
+                    old.deleted_at = get_current_utc_datetime()
+                    old.expires_at = old.deleted_at
+                    uploaded = await session.get(WorkspaceAsset, uploaded_id)
+                    if failure_case == "deleted-source":
+                        uploaded.state = "deleted"
+                        uploaded.deleted_at = get_current_utc_datetime()
+                    elif failure_case == "wrong-owner":
+                        other_owner = uuid.uuid4()
+                        session.add(User(id=other_owner, username="recovery-other", hashed_password="x"))
+                        await session.flush()
+                        uploaded.owner_id = other_owner
+                    elif failure_case == "wrong-digest":
+                        uploaded.sha256 = "0" * 64
+                    elif failure_case == "user-deleted-copy":
+                        old.failure_code = "asset_user_deleted"
+                    session.add(old)
+                    session.add(uploaded)
+                    await session.commit()
+                    if failure_case == "recover":
+                        binding = await canonicalize_legacy_image_asset(
+                            session, image=image_id, image_root=image_root, storage_root=storage_root
+                        )
+                        assert binding.asset_id not in (old_id, uploaded_id)
+                        new = await session.get(WorkspaceAsset, binding.asset_id)
+                        assert new.state == "ready" and new.expires_at is None
+                        assert new.sha256 == old.sha256 == uploaded.sha256
+                        await session.refresh(old)
+                        assert old.state == "deleted" and old.failure_code == "asset_expired_deleted"
+                        image = await session.get(ImageAsset, image_id)
+                        assert image.canonical_asset_id == new.id
+                    else:
+                        with pytest.raises(AssetGatewayError):
+                            await canonicalize_legacy_image_asset(
+                                session, image=image_id, image_root=image_root, storage_root=storage_root
+                            )
+                        image = await session.get(ImageAsset, image_id)
+                        assert image.canonical_asset_id == old_id
+        finally:
+            await engine.dispose()
+
     asyncio.run(scenario())
