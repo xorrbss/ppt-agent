@@ -31,6 +31,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
+from services.generation_core.quality.advisory_record import content_digest
 
 from services.authored_vision_advisory_prompt import (
     baseline_review_active,
@@ -324,7 +325,7 @@ def _decode_advisory_text(text: str) -> object:
 
 
 async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = False, pngs=None,
-                            design_context=None) -> tuple[str, object]:
+                            design_context=None, template_context=None) -> tuple[str, object]:
     """One multimodal call, through the same admission/idempotency wrappers
     every other authored provider call uses."""
 
@@ -369,7 +370,8 @@ async def _request_advisory(sheet: bytes, *, slide_count: int, required: bool = 
                                           pngs=pngs, design_context=design_context)
     else:
         schema = advisory_json_schema(slide_count=slide_count) if required else advisory_json_schema()
-        messages = (build_advisory_messages(sheet, slide_count=slide_count, required=True, pngs=pngs)
+        template_kwargs = {"template_context": template_context} if template_context is not None else {}
+        messages = (build_advisory_messages(sheet, slide_count=slide_count, required=True, pngs=pngs, **template_kwargs)
                     if required else build_advisory_messages(sheet, slide_count=slide_count))
     input_envelope = None
     if design_context is not None:
@@ -1111,7 +1113,7 @@ def _parse_edited_review(payload, *, slide_count, context, evidence_notes=None):
 
 
 async def run_vision_advisory(
-    pngs: Sequence[bytes], *, slide_count: int, required: bool = False, design_context=None
+    pngs: Sequence[bytes], *, slide_count: int, required: bool = False, design_context=None, template_context=None
 ) -> dict[str, Any]:
     """Ask one vision model, once, what a reader would notice about this deck.
 
@@ -1169,6 +1171,7 @@ async def run_vision_advisory(
         try:
             model, payload = await _request_advisory(sheet, slide_count=len(renders),
                 **({"required": True, "pngs": renders} if required else {}),
+                **({"template_context": template_context} if template_context is not None else {}),
                 **({"design_context": design_context} if design_context is not None else {}))
         except ProviderOutcomeError as error:
             # A model that answered with no text at all is a distinct outcome
@@ -1263,6 +1266,7 @@ async def run_vision_advisory(
             "promptVersion": (review_prompt_version(design_context) if design_context is not None else
                               "svg-required-visual-review/v1" if required else ADVISORY_PROMPT_VERSION),
             **({"designReview": design_review} if design_review is not None else {}),
+            **({"templateContextDigest": content_digest(template_context)} if template_context is not None else {}),
             **({"evidenceNormalization": _evidence_normalization(evidence_notes)}
                if design_review is not None and evidence_notes else {}),
             **({"inputEnvelope": payload.get("_serverInputEnvelope"),
