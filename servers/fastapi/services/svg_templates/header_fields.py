@@ -6,7 +6,19 @@ import re
 from utils.hashing import canonical_json_digest
 
 
-def governing_source(content: str) -> tuple[str, dict]:
+GOVERNING_SOURCE_V1 = "governing-lead/v1"
+GOVERNING_SOURCE_V2 = "governing-lead/v2"
+
+
+def governing_source(content: str, *, revision: str = GOVERNING_SOURCE_V1) -> tuple[str, dict]:
+    if revision == GOVERNING_SOURCE_V1:
+        return _governing_source_v1(content)
+    if revision == GOVERNING_SOURCE_V2:
+        return _governing_source_v2(content)
+    raise ValueError("svg_template_governing_revision_invalid")
+
+
+def _governing_source_v1(content: str) -> tuple[str, dict]:
     """Copy a single plain lead between the explicit page title and first section."""
     proof = {"revision": "governing-lead/v1", "status": "absent", "reason": "missing_title",
              "content_digest": canonical_json_digest({"content": content}), "source_span": None}
@@ -25,6 +37,56 @@ def governing_source(content: str) -> tuple[str, dict]:
         proof["reason"] = "missing_section_boundary"
         return "", proof
     lead = [index for index in range(title + 1, boundary) if lines[index].strip()]
+    if len(lead) != 1:
+        proof["reason"] = "multiple_lead_lines" if lead else "missing_lead"
+        return "", proof
+    index = lead[0]
+    line = lines[index].rstrip("\r\n")
+    value = line.strip()
+    if (re.match(r"^(?: {4}|\t)", line)
+            or re.match(r"^(?:#{1,6}(?:\s|$)|[-+*]\s|\d+[.)]\s|>|```|~~~|!\[|\|)", value)
+            or re.search(r"[`|*_\[\]<>\\]|~~|&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);", value)):
+        proof["reason"] = "not_plain_paragraph"
+        return "", proof
+    if len(value) > 500:
+        raise ValueError("svg_template_governing_overflow")
+    start = sum(map(len, lines[:index])) + len(line) - len(line.lstrip())
+    proof.update(status="bound", reason="exact_plain_lead", source_span={"start": start, "end": start + len(value)},
+                 value_digest=canonical_json_digest({"value": value}))
+    return value, proof
+
+
+def _governing_source_v2(content: str) -> tuple[str, dict]:
+    """Copy only the first plain lead under a unique H1 or H2 page title."""
+    proof = {"revision": GOVERNING_SOURCE_V2, "status": "absent", "reason": "missing_title",
+             "content_digest": canonical_json_digest({"content": content}), "source_span": None}
+    lines = content.splitlines(keepends=True)
+    headings = [(index, len(match.group(1))) for index, line in enumerate(lines)
+                if (match := re.match(r"^ {0,3}(#{1,6})[ \t]+\S", line))]
+    if not headings or headings[0][1] not in {1, 2}:
+        return "", proof
+    title, level = headings[0]
+    if any(line.strip() for line in lines[:title]) or sum(depth <= level for _, depth in headings) != 1:
+        proof["reason"] = "ambiguous_title"
+        return "", proof
+
+    def body_start(index):
+        line = lines[index].rstrip("\r\n")
+        if re.match(r"^(?: {4}|\t)", line):
+            return False  # Indented code remains an ambiguous, non-plain source.
+        value = line.strip()
+        if re.match(r"^(?:#{1,6}[ \t]+\S|[-+*]\s|\d+[.)]\s|\|)", value):
+            return True
+        return ("|" in value and index + 1 < len(lines) and re.fullmatch(
+            r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?", lines[index + 1].strip()) is not None)
+
+    lead = []
+    for index in range(title + 1, len(lines)):
+        if not lines[index].strip():
+            continue
+        if body_start(index):
+            break
+        lead.append(index)
     if len(lead) != 1:
         proof["reason"] = "multiple_lead_lines" if lead else "missing_lead"
         return "", proof
