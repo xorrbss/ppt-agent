@@ -1191,7 +1191,7 @@ export function WorkspaceOperationCard({
           role="alert"
         >
           <span aria-hidden="true" className="font-semibold text-red-700">!</span>
-          {failureClassKey ? tFailure(`${failureClassKey}.body`) : operationFailureMessage(operation)}
+          {operationFailureMessage(operation, failureClassKey ? tFailure(`${failureClassKey}.body`) : undefined)}
         </p>
       )}
       {actionError && (

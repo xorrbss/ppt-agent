@@ -118,6 +118,11 @@ def compose_reviewed_header(element, node, frame, values):
     validate_header_typography(element)
     inventory = _inventory(element, node)
     field = element.header_field
+    if element.dynamic_key == "governing" or field.key == "governing":
+        if element.dynamic_key != "governing" or field.key != "governing":
+            raise ValueError("svg_template_governing_selection_required")
+        if len(str(values.get("governing", ""))) > 500:
+            raise ValueError("svg_template_governing_overflow")
     rich = field.run_templates is not None
     patterns = field.run_templates if rich else (field.text_template or "{" + field.key + "}",)
     replacements = _values(patterns, values, field.hide_when_missing)

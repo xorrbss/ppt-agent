@@ -3,6 +3,46 @@ from __future__ import annotations
 
 import re
 
+from utils.hashing import canonical_json_digest
+
+
+def governing_source(content: str) -> tuple[str, dict]:
+    """Copy a single plain lead between the explicit page title and first section."""
+    proof = {"revision": "governing-lead/v1", "status": "absent", "reason": "missing_title",
+             "content_digest": canonical_json_digest({"content": content}), "source_span": None}
+    lines = content.splitlines(keepends=True)
+    titles = [index for index, line in enumerate(lines) if re.match(r"^ {0,3}##[ \t]+\S", line)]
+    if len(titles) != 1:
+        proof["reason"] = "ambiguous_title" if titles else "missing_title"
+        return "", proof
+    title = titles[0]
+    if any(line.strip() for line in lines[:title]):
+        proof["reason"] = "ambiguous_title"
+        return "", proof
+    boundary = next((index for index in range(title + 1, len(lines))
+                     if re.match(r"^ {0,3}###[ \t]+\S", lines[index])), None)
+    if boundary is None:
+        proof["reason"] = "missing_section_boundary"
+        return "", proof
+    lead = [index for index in range(title + 1, boundary) if lines[index].strip()]
+    if len(lead) != 1:
+        proof["reason"] = "multiple_lead_lines" if lead else "missing_lead"
+        return "", proof
+    index = lead[0]
+    line = lines[index].rstrip("\r\n")
+    value = line.strip()
+    if (re.match(r"^(?: {4}|\t)", line)
+            or re.match(r"^(?:#{1,6}(?:\s|$)|[-+*]\s|\d+[.)]\s|>|```|~~~|!\[|\|)", value)
+            or re.search(r"[`|*_\[\]<>\\]|~~|&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);", value)):
+        proof["reason"] = "not_plain_paragraph"
+        return "", proof
+    if len(value) > 500:
+        raise ValueError("svg_template_governing_overflow")
+    start = sum(map(len, lines[:index])) + len(line) - len(line.lstrip())
+    proof.update(status="bound", reason="exact_plain_lead", source_span={"start": start, "end": start + len(value)},
+                 value_digest=canonical_json_digest({"value": value}))
+    return value, proof
+
 
 def field_dependencies(field) -> set[str]:
     from string import Formatter
@@ -68,7 +108,7 @@ def explicit_requirement_ids(content: str) -> list[str]:
 
 
 def bind_header_fields(frame, *, content: str, title: str, chapter: dict | None,
-                       explicit_requirements: bool = False) -> dict[str, str]:
+                       explicit_requirements: bool = False, governing: str | None = None) -> dict[str, str]:
     from services.svg_templates.chapters import chapter_ordinal, header_values
 
     if not any(element.header_field is not None for element in frame.elements):
@@ -89,4 +129,6 @@ def bind_header_fields(frame, *, content: str, title: str, chapter: dict | None,
         ids = (explicit_requirement_ids(content) if explicit_requirements else re.findall(
             r"(?<![A-Za-z0-9-])[A-Z]{2,10}-\d{2,6}(?:-[A-Z0-9]{1,8})?(?![A-Za-z0-9-])", content or ""))
         values["requirement_id"] = ", ".join(dict.fromkeys(ids))
+    if any(element.header_field is not None and element.header_field.key == "governing" for element in frame.elements):
+        values["governing"] = governing_source(content)[0] if governing is None else governing
     return values

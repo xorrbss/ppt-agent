@@ -2,6 +2,9 @@ import type { SvgTemplateDraft, SvgTemplateFontSubstitution, SvgTemplateFrame, S
 
 export function templateReason(value: string | null | undefined): string {
   const code = value ?? "";
+  if (code === "svg_template_governing_source_missing") return "거버닝 원문이 없습니다. 현재 페이지의 ## 제목과 첫 ### 소제목 사이에 일반 문장 한 줄을 입력하거나 다른 헤더 역할을 선택해 주세요.";
+  if (code === "svg_template_governing_source_ambiguous") return "거버닝 원문을 하나로 확정할 수 없습니다. ## 제목과 첫 ### 소제목 사이에 목록·표·코드가 아닌 일반 문장 한 줄만 남겨 주세요.";
+  if (code === "svg_template_governing_overflow") return "거버닝 원문이 500자를 초과합니다. 원문을 줄이거나 다른 헤더 역할을 선택해 주세요. 문장을 자동으로 자르지 않습니다.";
   if (code === "svg_template_header_format_invalid") return "헤더 표시 형식에는 지원되는 중괄호 항목을 넣고 줄바꿈·변환 지정은 제거해 주세요. 원본의 기호와 접두어는 유지하세요.";
   if ((code.includes("header") && (code.includes("unsupported") || code.includes("transform"))) || (code.includes("group") && code.includes("transform")) || code === "svg_template_glyph_dynamic_text_unsupported") return "이 헤더의 효과나 그룹 변환 때문에 동적 텍스트를 보존할 수 없습니다. 원본 PPTX에서 효과를 제거하거나 그룹을 풀어 편집 가능한 텍스트로 만든 뒤 다시 분석해 주세요. 동적 텍스트는 그림으로 대체하여 등록할 수 없습니다.";
   if (code === "svg_template_review_unsupported_fixed_element") return "선택한 원본 요소를 양식으로 보존할 수 없습니다. 원본의 효과·그룹 변환을 정리하거나 해당 요소를 제외한 뒤 다시 분석해 주세요. 동적 헤더는 편집 가능한 텍스트로 유지해야 합니다.";

@@ -108,6 +108,7 @@ export interface WorkspaceOperationEvent {
   current?: number;
   total?: number;
   error?: string;
+  errorCode?: string;
   retryable?: boolean;
   /** Durable scheduler wait; capacity is not a generation error. */
   capacityWaiting?: boolean;
@@ -164,6 +165,7 @@ export interface WorkspaceOperationAnchor {
   error?: string;
   /** Server classification of a terminal `presentation.generate` failure. */
   failureClass?: GenerationFailureClass;
+  errorCode?: string;
   retryable?: boolean;
   capacityWaiting?: boolean;
   queuePosition?: number;
