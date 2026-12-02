@@ -583,16 +583,53 @@ def test_governing_storage_binding_and_replay_use_current_page_source(governing_
 
 
 @pytest.mark.parametrize("content,reason", [
-    ("No title\nCurrent lead\n### Section", "missing"),
-    ("## Title\n### Section\n- Body", "missing"),
+    ("## Title\nCurrent lead without section boundary", "missing"),
     ("## Title\nFirst\nSecond\n### Section", "ambiguous"),
     ("## Title\n- A bullet\n### Section", "ambiguous"),
 ])
-def test_selected_governing_missing_or_ambiguous_fails_before_authoring(governing_template, content, reason):
+def test_selected_governing_invalid_or_ambiguous_fails_before_authoring(governing_template, content, reason):
     from services.svg_templates.generation import template_page_context
 
     with pytest.raises(ValueError, match="svg_template_governing_source_" + reason):
         template_page_context(governing_template[1], 1, 3, content)
+
+
+@pytest.mark.parametrize("content", [
+    "# New page\n내용을 입력하세요.",
+    "## Title\n### Section\n- Body",
+    "## Title",
+])
+def test_optional_governing_absence_hides_and_replays_without_fallback(governing_template, content):
+    from services.svg_templates.generation import template_page_context, validate_template_publication_page
+
+    frame, snapshot = governing_template
+    context = template_page_context(snapshot, 1, 3, content)
+    assert context["dynamic_values"]["governing"] == ""
+    assert context["governing_source"]["status"] == "absent"
+    assert context["governing_source"]["source_span"] is None
+    assert "value_digest" not in context["governing_source"]
+    governing_ids = {element.element_id for element in frame.elements
+                     if element.header_field is not None and element.header_field.key == "governing"}
+    svg = etree.fromstring(render_frame_svg(frame, dynamic_values=context["dynamic_values"]).encode())
+    assert not any("".join(node.itertext()).strip() or len(node)
+                   for node in svg.iter() if node.get("id") in governing_ids)
+    assert template_page_context(snapshot, 1, 3, content, saved_context=context) == context
+    tampered = {**context, "governing_source": {**context["governing_source"], "status": "bound"}}
+    with pytest.raises(ValueError, match="svg_template_publication_context_mismatch"):
+        validate_template_publication_page(snapshot, {"svg_template_page": tampered}, index=1, count=3, content=content)
+
+
+def test_required_governing_absence_still_fails_before_authoring(governing_template, monkeypatch):
+    from services.svg_templates import generation
+
+    frame, snapshot = governing_template
+    elements = tuple(element.model_copy(update={"header_field": element.header_field.model_copy(
+        update={"hide_when_missing": False})}) if element.header_field is not None
+        and element.header_field.key == "governing" else element for element in frame.elements)
+    mandatory = frame.model_copy(update={"elements": elements})
+    monkeypatch.setattr(generation, "page_frame", lambda *args, **kwargs: mandatory)
+    with pytest.raises(ValueError, match="svg_template_governing_source_missing"):
+        generation.template_page_context(snapshot, 1, 3, "## Title\n### Section\n- Body")
 
 
 def test_governing_overflow_never_truncates_and_empty_low_level_slot_hides(governing_template):
