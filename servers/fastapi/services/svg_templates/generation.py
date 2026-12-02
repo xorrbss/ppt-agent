@@ -10,6 +10,9 @@ from fastapi import HTTPException
 
 from models.svg_template_frame import SvgTemplateFrame, SvgTemplateFrameAdaptation
 from models.svg_template_codec import unpack_adaptation_fonts
+from services.svg_templates.generation_guidance import (
+    CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
+)
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
 )
@@ -199,6 +202,7 @@ def template_composition_guidance(*, free_body: bool = False) -> list[str]:
             "Compose the body freely for this page's content. Choose its positions, sizes, counts and arrangement without reusing source body slots or object layouts.",
             "Use tables, charts, icons and other components when this page's information calls for them; preserve readable type and balanced whitespace.",
             "Reference images and examples describe appearance only. Use only this request's facts, labels, figures and relationships.",
+            *FREE_BODY_COMPOSITION_GUIDANCE,
         ]
     return [
         "The server preserves original fonts, background, header, footer and logos.",
@@ -606,8 +610,9 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     """``template_exemplars`` for a body page when ``SVG_TEMPLATE_BODY_EXEMPLARS`` is ``on``: one or
     two outlines of the template's own body pages matching the page's content kinds
     (``services/svg_templates/body_composition.py``). They carry no source characters. Prompt only:
-    not a digest input. Empty for a cover or section frame, for a source-preserving page and for a
-    template registered without body composition."""
+    not a digest input. Empty for a cover or section frame and for a source-preserving page.
+    Newly admitted free-body snapshots also receive request-derived expression candidates, even
+    when an older template package has no body-composition evidence."""
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
     free_body_style = snapshot_has_free_body_style(snapshot)
     if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
@@ -622,7 +627,10 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     exemplars = render(template_package(template_selection(snapshot)).get("body_composition"), content,
                        floor=float(body_floor or 0))
     key = "template_style_examples" if free_body_style else "template_exemplars"
-    return {key: exemplars} if exemplars else {}
+    facts = {key: exemplars} if exemplars else {}
+    if free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
+        facts["template_content_composition"] = content_expression_facts(content)
+    return facts
 
 
 def template_text_metrics(snapshot: dict, context: dict) -> list[dict]:
