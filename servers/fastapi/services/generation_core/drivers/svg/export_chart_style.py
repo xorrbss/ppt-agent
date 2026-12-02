@@ -458,9 +458,10 @@ def _reserve_source_category_frame(projected, item, root, categories):
     projected["height"] = height
 
 
-def _editable_source_categories(projected, item, categories):
-    """Keep proven edge labels outside Office's chart-frame clipping region."""
-    if (projected["type"] != "column" or "plot_layout" not in projected
+def _editable_source_categories(projected, item, categories, *, source_lines=(), retain_bar=False):
+    """Keep proven edge labels out of Office's clipping and automatic wrapping."""
+    if (projected["type"] not in {"bar", "column"} or "plot_layout" not in projected
+            or (projected["type"] == "bar" and not retain_bar)
             or len(item.payload["series"]) != 1 or not categories
             or projected.get("height") != item.anchor.height):
         return None  # Keep the existing proven panel reservation unchanged.
@@ -470,12 +471,66 @@ def _editable_source_categories(projected, item, categories):
             or any(not text.uniform for text in categories)):
         return None
     size = max(text.size for text in categories)
-    bottom = max(text.box().y1 for text in categories)
-    if size <= 0 or not 0 <= item.anchor.y + item.anchor.height - bottom <= size * .25:
+    if size <= 0:
         return None
+    if projected["type"] == "bar":
+        # A fixed inner plot leaves Office to size a separate category box.
+        # Preserve the source's single-line labels at its left edge instead.
+        left = min(text.box().x0 for text in categories)
+        plot_left = projected["x"] + projected["plot_layout"]["x"] * projected["width"]
+        plot_top = projected["y"] + projected["plot_layout"]["y"] * projected["height"]
+        plot_bottom = plot_top + projected["plot_layout"]["h"] * projected["height"]
+        if (not 0 <= left - item.anchor.x <= size * .25
+                or any(len(text.lines) != 1 or text.box().x1 > plot_left for text in categories)):
+            return None
+        if len(source_lines) > 1 or any(
+                line.box.width > 1 or abs(line.box.x0 - plot_left) > 1
+                or abs(line.box.y0 - plot_top) > 1 or abs(line.box.y1 - plot_bottom) > 1
+                for line in source_lines):
+            return None
+    else:
+        bottom = max(text.box().y1 for text in categories)
+        if not 0 <= item.anchor.y + item.anchor.height - bottom <= size * .25:
+            return None
     source = _editable_source_legend(categories, (), item.anchor)
     if source is not None:
         projected["axes"]["category"]["label_position"] = "none"
+        if projected["type"] == "bar":
+            # The proven source baseline is retained separately; no ticks were drawn.
+            projected["axes"]["category"]["visible"] = False
+    return source
+
+
+def retain_server_chart_categories(projected, item, root, *, source_underlays):
+    """Keep a trusted bar's source labels and baseline outside Office's tick layout."""
+    if projected["type"] != "bar":
+        return None
+    found = find_group(root, item.id)
+    if found is None:
+        return None
+    try:
+        prims = collect_primitives(*found, CHART_ELEMENTS)
+        categories = _category_texts(item.payload, prims)
+    except NativeRejection:
+        return None
+    lines = [shape for shape in prims.shapes
+             if shape.tag == "line" and shape.stroke and shape.stroke_alpha > 0]
+    source = _editable_source_categories(projected, item, categories, source_lines=lines, retain_bar=True)
+    if source is not None and lines:
+        # It is inserted beside the original group: retain local transforms,
+        # inherited paint and opacity rather than applying canvas geometry twice.
+        baseline = deepcopy(found[0])
+        def prune(node):
+            for key in tuple(node.attrib):
+                if key == "id" or key.startswith("data-"):
+                    node.attrib.pop(key)
+            for child in list(node):
+                if child.tag.rsplit("}", 1)[-1] in {"g", "line"}:
+                    prune(child)
+                else:
+                    node.remove(child)
+        prune(baseline)
+        source_underlays.append(baseline)
     return source
 
 

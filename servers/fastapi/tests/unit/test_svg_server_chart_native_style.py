@@ -257,13 +257,21 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 def _chart_xml(name: str, tmp_path: Path):
     from tests.unit.test_svg_native_objects_end_to_end import _export, _frames
 
-    page, _record = _page(CASES[name][0])
+    if name == "bar_compact":
+        raw = {"chartType": "bar", "categories": ["초안", "검토", "완료"],
+               "series": [{"name": "처리량", "values": [2, 3, 5]}], "title": "항목별 처리량 (건)"}
+        page, _record = _page(raw, box="634 272 534 277", body="20", ink="#000000")
+    else:
+        page, _record = _page(CASES[name][0])
     svg, content = _published(page)
+    frozen = json.loads(json.dumps(content))
     deck, evidence = _export(tmp_path, [svg], [content])
+    assert content == frozen
     charts = [shape for shape in _frames(deck.slides[0]) if shape.has_chart]
     assert len(charts) == 1
     assert evidence["structuralReadback"]["nativeObjects"] == {"offered": 1, "native": 1, "fellBack": 0, "reasons": []}
-    return content["nativeObjects"]["objects"][0], ET.fromstring(charts[0].chart._chartSpace.xml)
+    return (content["nativeObjects"]["objects"][0], ET.fromstring(charts[0].chart._chartSpace.xml),
+            _frames(deck.slides[0]), ET.fromstring(svg))
 
 
 def _val(node, path):
@@ -271,9 +279,9 @@ def _val(node, path):
     return None if found is None else found.get("val")
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", [*CASES, "bar_compact"])
 def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_path):
-    chart, space = _chart_xml(name, tmp_path)
+    chart, space, frames, source = _chart_xml(name, tmp_path)
     spec, payload = chart["svgAppearance"]["serverChartStyle"], chart["payload"]
     plot = space.find(f"{_C}chart/{_C}plotArea")
     series = plot.findall(f".//{_C}ser")
@@ -319,3 +327,30 @@ def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_pat
         assert _val(legend, f"{_C}legendPos") == {"top": "t", "right": "r"}[spec["legend"]["position"]]
     if "holeRatio" in spec:
         assert _val(plot, f"{_C}doughnutChart/{_C}holeSize") == "58"
+    if name == "bar_compact":
+        assert _val(plot, f"{_C}catAx/{_C}tickLblPos") == "none"
+        assert _val(plot, f"{_C}catAx/{_C}delete") == "1"
+        (native,) = [shape for shape in frames if shape.has_chart]
+        assert list(native.chart.plots[0].categories) == payload["categories"]
+        assert list(native.chart.plots[0].series[0].values) == payload["series"][0]["values"]
+        labels = [shape for shape in frames
+                  if shape.has_text_frame and shape.text_frame.text in payload["categories"]]
+        assert len(labels) == len(payload["categories"])
+        drawn = {node.text: node for node in source.iter(NS + "text") if node.text in payload["categories"]}
+        for label in labels:
+            original = drawn[label.text_frame.text]
+            assert len(label.text_frame.paragraphs) == 1
+            assert abs(label.left / 9525 - float(original.get("x"))) < 1
+            run = label.text_frame.paragraphs[0].runs[0]
+            assert run.font.name == spec["fontFamily"]
+            assert abs(run.font.size.pt - float(original.get("font-size")) * .75) < .1
+        layout = plot.find(f"{_C}layout/{_C}manualLayout")
+        assert {key: float(_val(layout, f"{_C}{key}")) for key in ("x", "y", "w", "h")} == spec["plotLayout"]
+        (drawn_baseline,) = [node for node in source.iter(NS + "line")]
+        (baseline,) = [shape for shape in frames
+                       if abs(shape.left / 9525 - float(drawn_baseline.get("x1"))) < 1
+                       and abs(shape.top / 9525 - float(drawn_baseline.get("y1"))) < 1
+                       and shape.width / 9525 <= 1]
+        assert abs(baseline.height / 9525 - float(drawn_baseline.get("y2"))
+                   + float(drawn_baseline.get("y1"))) < 1
+        assert abs(baseline.line.width.pt - float(drawn_baseline.get("stroke-width")) * .75) < .1
