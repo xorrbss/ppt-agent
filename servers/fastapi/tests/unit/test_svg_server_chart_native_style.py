@@ -291,6 +291,21 @@ def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_pat
     plot = space.find(f"{_C}chart/{_C}plotArea")
     series = plot.findall(f".//{_C}ser")
     assert len(series) == len(payload["series"])
+    if name == "column":
+        # This frozen server-style path bypasses the author-drawn chart styler.
+        # Its source labels have 4px of remaining frame space at an 18px font.
+        assert _val(plot, f"{_C}catAx/{_C}lblOffset") == "22"
+        assert _val(plot, f"{_C}catAx/{_C}tickLblPos") == "nextTo"
+        (native,) = [shape for shape in frames if shape.has_chart]
+        assert list(native.chart.plots[0].categories) == payload["categories"]
+        assert list(native.chart.plots[0].series[0].values) == payload["series"][0]["values"]
+        assert not [shape for shape in frames if shape.has_text_frame
+                    and shape.text_frame.text in payload["categories"]]
+        layout = plot.find(f"{_C}layout/{_C}manualLayout")
+        assert {key: float(_val(layout, f"{_C}{key}")) for key in ("x", "y", "w", "h")} == spec["plotLayout"]
+        for actual, key in ((native.left, "x"), (native.top, "y"),
+                            (native.width, "width"), (native.height, "height")):
+            assert abs(actual / 9525 - chart["anchor"][key]) < 1
     # Colours: every series (area included) in the drawing's colour; area fills keep their opacity.
     if payload["chartType"] in ("pie", "donut"):
         fills = [_val(point, f"{_C}spPr/{_A}solidFill/{_A}srgbClr") for point in series[0].findall(f"{_C}dPt")]
