@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import posixpath
 import re
+import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
@@ -280,8 +281,52 @@ def normalized_source_images(source: dict, manifest: dict) -> list[Counter]:
     return expected
 
 
-def compare(source: dict, output: dict, manifest: dict | None = None) -> dict:
+def retained_image_obligations(manifest: dict, receipts: list, backend_root: Path | None = None) -> tuple[list[Counter], list[dict]]:
+    """Revalidate every optional obligation with the production contract.
+
+    Receipts are source_preservation objects in source page order. This checks
+    their source identity and retention policy, not the export's artifact chain
+    or the author's visual judgement; those require separate final review.
+    """
+    backend_root = backend_root or Path(__file__).resolve().parents[1] / "servers" / "fastapi"
+    sys.path.insert(0, str(backend_root.resolve()))
+    from services.source_content.contracts import SourceContentManifest
+    from services.source_content.retention import POLICY, project_retained_page
+
+    # Public manifests deliberately omit this nonserialized ownership field.
+    # The audit never authorizes a request or claims an owner-scope check.
+    parsed = SourceContentManifest.model_validate({"ownerId": "offline-content-audit", **manifest})
+    if not isinstance(receipts, list) or len(receipts) != len(parsed.units):
+        raise ValueError("source_retention_receipt_page_count_mismatch")
+    expected, reviewed = [], []
+    for index, receipt in enumerate(receipts):
+        if (not isinstance(receipt, dict)
+                or receipt.get("contract_version") != "svg-source-preservation/v1"
+                or receipt.get("manifest_digest") != parsed.manifest_digest
+                or receipt.get("source_digest") != parsed.source_digest
+                or receipt.get("source_page_index") != index
+                or receipt.get("page_count") != len(parsed.units)):
+            raise ValueError(f"source_retention_receipt_identity_mismatch:page={index + 1}")
+        retention = receipt.get("source_content_retention")
+        if not isinstance(retention, dict) or retention.get("policy") != POLICY:
+            raise ValueError(f"source_retention_receipt_policy_required:page={index + 1}")
+        page = project_retained_page(parsed, index, retention)
+        expected.append(Counter(block.payload["contentDigest"].removeprefix("sha256:")
+                                for block in page.blocks if block.kind == "image"))
+        reviewed.append({"page": index + 1, "receipt_digest": retention["digest"],
+                         "required_blocks": len(retention["required_block_ids"]),
+                         "excluded_blocks": retention["excluded_blocks"]})
+    return expected, reviewed
+
+
+def compare(source: dict, output: dict, manifest: dict | None = None,
+            retention_receipts: list | None = None, backend_root: Path | None = None) -> dict:
     normalized_images = normalized_source_images(source, manifest) if manifest else None
+    retention_review = None
+    if retention_receipts is not None:
+        if manifest is None:
+            raise ValueError("source_retention_requires_sealed_manifest")
+        normalized_images, retention_review = retained_image_obligations(manifest, retention_receipts, backend_root)
     checks = []
     for index, src in enumerate(source["pages"]):
         if index >= output["page_count"]:
@@ -321,8 +366,12 @@ def compare(source: dict, output: dict, manifest: dict | None = None) -> dict:
         "source_sha256": source["sha256"], "output_sha256": output["sha256"],
         "source_pages": source["page_count"], "output_pages": output["page_count"],
         "equal_page_count": source["page_count"] == output["page_count"],
-        "image_comparison": "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes",
+        "image_comparison": ("production_validated_retention_obligations" if retention_review is not None
+                             else "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes"),
         "source_manifest_digest": manifest.get("manifestDigest") if manifest else None,
+        "retention_review": retention_review,
+        "retention_visual_semantics_verified": None,
+        "retention_receipts_export_artifact_binding_verified": None,
         "source_image_inventory": {
             "slide_occurrences": sum(i.get("source_layer", "slide") == "slide" for p in source["pages"] for i in p["images"]),
             "inherited_occurrences": sum(i.get("source_layer", "slide") != "slide" for p in source["pages"] for i in p["images"]),
@@ -356,6 +405,8 @@ def main() -> None:
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, help="Optional generated PPTX to compare page by page")
     parser.add_argument("--source-manifest", type=Path, help="Optional sealed admitted manifest for cropped/effect-normalized image bytes; does not establish visual equivalence")
+    parser.add_argument("--retention-receipts", type=Path, help="Optional ordered source_preservation receipt list, revalidated by the production retention contract; requires --source-manifest")
+    parser.add_argument("--backend-root", type=Path, help="Backend directory containing the production retention contract; defaults to this checkout's servers/fastapi")
     parser.add_argument("--evidence-dir", required=True, type=Path)
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -365,7 +416,8 @@ def main() -> None:
         generated = inspect(args.output)
         artifacts["output-baseline.json"] = generated
         manifest = json.loads(args.source_manifest.read_text(encoding="utf-8-sig")) if args.source_manifest else None
-        artifacts["content-comparison.json"] = compare(source, generated, manifest)
+        receipts = json.loads(args.retention_receipts.read_text(encoding="utf-8-sig")) if args.retention_receipts else None
+        artifacts["content-comparison.json"] = compare(source, generated, manifest, receipts, args.backend_root)
     for name, evidence in artifacts.items():
         (args.evidence_dir / name).write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     summary = {"source_pages": source["page_count"], "source_counts": source["summary"],
