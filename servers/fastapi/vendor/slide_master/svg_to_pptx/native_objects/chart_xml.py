@@ -766,11 +766,12 @@ def _axis_pair_xml(
         default=not secondary,
         color=chart_style.get("grid_color"),
     )
+    label_offset = category.get("label_offset", 100)
     if category_kind == "date":
-        category_tail = '<c:auto val="1"/><c:lblOffset val="100"/><c:baseTimeUnit val="days"/>'
+        category_tail = f'<c:auto val="1"/><c:lblOffset val="{label_offset}"/><c:baseTimeUnit val="days"/>'
     else:
         category_tail = (
-            '<c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/>'
+            f'<c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="{label_offset}"/>'
             '<c:noMultiLvlLbl val="0"/>'
         )
     is_combo = chart_type == "combo"

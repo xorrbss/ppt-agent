@@ -458,6 +458,33 @@ def _reserve_source_category_frame(projected, item, root, categories):
     projected["height"] = height
 
 
+def _source_category_label_offset(projected, categories):
+    """Cap additional native spacing by the source's font-relative free space.
+
+    This is a spacing budget, not a prediction of Office's glyph baseline.
+    Keep the source plot and frame fixed; Office still owns category text.
+    """
+    layout = projected.get("plot_layout")
+    if (projected.get("type") != "column" or not layout or not categories
+            or any(not text.uniform or len(text.lines) != 1 for text in categories)):
+        return None
+    size = max(text.size for text in categories)
+    plot_bottom = projected["y"] + (layout["y"] + layout["h"]) * projected["height"]
+    frame_bottom = projected["y"] + projected["height"]
+    boxes = [text.box() for text in categories]
+    values = [size, plot_bottom, frame_bottom,
+              *(coordinate for box in boxes for coordinate in (box.y0, box.y1))]
+    if not all(math.isfinite(value) for value in values) or size <= 0:
+        return None
+    before = min(box.y0 for box in boxes) - plot_bottom
+    after = frame_bottom - max(box.y1 for box in boxes)
+    if not all(math.isfinite(value) and value >= 0 for value in (before, after)):
+        return None
+    # lblOffset is a font-relative percentage. Reserve the source text box
+    # first, and never spend more than either adjacent gap on extra spacing.
+    return math.floor(100 * (min(before, after, size) / size))
+
+
 def _editable_source_categories(projected, item, categories, *, source_lines=(), retain_bar=False):
     """Keep proven edge labels out of Office's clipping and automatic wrapping."""
     if (projected["type"] not in {"bar", "column"} or "plot_layout" not in projected
@@ -494,6 +521,9 @@ def _editable_source_categories(projected, item, categories, *, source_lines=(),
             return None
     source = _editable_source_legend(categories, (), item.anchor)
     if source is not None:
+        label_offset = _source_category_label_offset(projected, categories)
+        if label_offset is not None:
+            projected["axes"]["category"]["label_offset"] = label_offset
         projected["axes"]["category"]["label_position"] = "none"
         if projected["type"] == "bar":
             # The proven source baseline is retained separately; no ticks were drawn.
