@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
+from models.generate_presentation_request import uses_registered_source_template
 
 from utils.env_settings.authored_vnext import is_authored_vnext_master_enabled
 from utils.hashing import canonical_json_digest
@@ -99,7 +100,12 @@ def svg_creation_admission_violation(request: object) -> str | None:
         if getattr(request, "export_as", "pptx") != "pptx":
             return "source_content_format_not_supported"
     source_restyle = getattr(request, "source_mode", None) in {"source_content_restyle", "raster_reconstruction"}
-    if source_restyle:
+    if uses_registered_source_template(request):
+        policy = getattr(request, "content_policy", None)
+        if (policy is None or not policy.preserve_all_table_cells
+                or not policy.preserve_all_chart_values):
+            return "source_content_preservation_policy_required"
+    elif source_restyle:
         from utils.svg_template_rules import resolve_source_template_style
 
         style_id = getattr(request, "authored_style", None)
@@ -297,7 +303,11 @@ def pin_svg_style(request: object) -> dict:
 
                 if getattr(request, "_document_canvas", None) is None:
                     raise ValueError("svg_source_canvas_binding_required")
-                style = resolve_source_template_style(getattr(request, "authored_style", None))
+                if uses_registered_source_template(request):
+                    from services.svg_templates.source_restyle import registered_source_style
+                    style = registered_source_style(request)
+                else:
+                    style = resolve_source_template_style(getattr(request, "authored_style", None))
             else:
                 from utils.authored_styles import resolve_authored_style
 
@@ -495,6 +505,12 @@ def pin_svg_style(request: object) -> dict:
         if getattr(request, "svg_template_pin", None) is not None:
             from services.svg_templates.generation import apply_template_snapshot
             apply_template_snapshot(frozen, request)
+        if uses_registered_source_template(request):
+            from services.svg_templates.source_restyle import source_template_binding, bind_registered_source_fonts
+            bind_registered_source_fonts(frozen)
+            frozen["source_template_binding"] = source_template_binding(request)
+            frozen["digest"] = canonical_json_digest(
+                {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen
     try:
         if getattr(request, "svg_template_pin", None) is not None:
@@ -535,7 +551,16 @@ def pin_svg_style(request: object) -> dict:
 
         canvas = getattr(request, "_document_canvas", None)
         from utils.svg_template_rules import resolve_source_template_style
-        expected_style_id = resolve_source_template_style(getattr(request, "authored_style", None)).id
+        if uses_registered_source_template(request):
+            from services.svg_templates.source_restyle import registered_source_style, source_template_binding
+            try:
+                expected_style_id = registered_source_style(request).id
+                if frozen.get("source_template_binding") != source_template_binding(request):
+                    raise ValueError("svg_source_template_binding_mismatch")
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        else:
+            expected_style_id = resolve_source_template_style(getattr(request, "authored_style", None)).id
         template = frozen.get("source_template") if isinstance(frozen, dict) else None
         if (
             canvas is None

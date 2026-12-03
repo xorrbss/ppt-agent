@@ -36,6 +36,13 @@ def source_preservation_receipts(presentation, slides, canvas):
             or marker.get("schemaVersion") != "svg-source-preservation/v1"
             or marker.get("pageCount") != len(slides)):
         raise PublicExportOperationError("svg_source_export_marker_invalid")
+    from services.svg_templates.source_restyle import validate_source_template_export
+    from services.authored_canvas import presentation_canvas_metadata
+    try:
+        validate_source_template_export(svg_theme.get("styleSnapshot", {}), marker, receipts,
+                                        presentation_canvas_metadata(presentation.theme))
+    except ValueError as error:
+        raise PublicExportOperationError(str(error)) from error
     from services.svg_page_publication import (
         failure_placeholder_page, quality_failure_flagged, source_visibility_flagged)
     manifest_digest = marker.get("manifestDigest")

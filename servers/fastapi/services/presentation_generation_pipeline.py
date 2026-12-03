@@ -352,7 +352,9 @@ async def _admit_source_content_generation(
 ) -> None:
     if request.source_mode not in {SOURCE_CONTENT_RESTYLE_MODE, "raster_reconstruction"}:
         return
-    if resolve_generation_strategy(request) == "svg":
+    from models.generate_presentation_request import uses_registered_source_template
+    registered_source = uses_registered_source_template(request)
+    if resolve_generation_strategy(request) == "svg" and not registered_source:
         from utils.svg_template_rules import resolve_source_template_style
 
         try:
@@ -363,9 +365,9 @@ async def _admit_source_content_generation(
             raise _source_content_http_exception(
                 SourceContentError("source_content_template_required", status_code=422)
             ) from error
-    if request._authored_style_snapshot is None:
+    if not registered_source and request._authored_style_snapshot is None:
         request._authored_style_snapshot = resolve_authored_style(request.authored_style)
-    if request._authored_style_snapshot.id != (request.authored_style or "").strip():
+    if not registered_source and request._authored_style_snapshot.id != (request.authored_style or "").strip():
         raise _source_content_http_exception(
             SourceContentError("source_content_template_required", status_code=422)
         )

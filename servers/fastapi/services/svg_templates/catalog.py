@@ -146,6 +146,10 @@ async def resolve_template_selection(session, *, pin: dict, mode: str, canvas,
         raise HTTPException(422, "svg_template_mode_invalid")
     canvas_json = normalized_canvas(canvas)
     template_id = str(pin.get("templateId", ""))
+    if source_mode in {"source_content_restyle", "raster_reconstruction"} and not (
+            source_mode == "source_content_restyle" and mode == "template-redesign"
+            and not template_id.startswith("builtin:")):
+        raise HTTPException(422, "svg_template_source_mode_unsupported")
     if template_id.startswith("builtin:"):
         for style in load_authored_styles():
             card = builtin_card(style)
@@ -165,8 +169,6 @@ async def resolve_template_selection(session, *, pin: dict, mode: str, canvas,
     if version is None or not hmac.compare_digest(version.digest, str(pin.get("digest", ""))):
         raise HTTPException(409, "svg_template_pin_stale")
     await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
-    if source_mode in {"source_content_restyle", "raster_reconstruction"}:
-        raise HTTPException(422, "svg_template_source_mode_unsupported")
     from services.svg_templates.storage import load_material
     material = await load_material(session, version)
     package = deepcopy(material["package"])
@@ -174,7 +176,7 @@ async def resolve_template_selection(session, *, pin: dict, mode: str, canvas,
     if mode == "template-redesign":
         if version.kind != "framed":
             raise HTTPException(422, "svg_template_style_mode_unsupported")
-        if source_mode not in {None, "", "prompt", "prompt-only", "generate", "source-content", "new-content", "prompt_only"}:
+        if source_mode not in {None, "", "prompt", "prompt-only", "generate", "source-content", "new-content", "prompt_only", "source_content_restyle"}:
             raise HTTPException(422, "svg_template_source_mode_unsupported")
         if has_company_master or has_common_title_design:
             raise HTTPException(422, "svg_template_common_frame_conflict")
