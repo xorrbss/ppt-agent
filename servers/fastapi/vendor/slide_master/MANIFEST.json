@@ -70,7 +70,7 @@
     "svg_to_pptx/native_objects/__init__.py": "41ec5af48a25a9c96e91afb6b4350d587372eaade44c2275e6041805c9769890",
     "svg_to_pptx/native_objects/chart_data.py": "828081eb2128afda818309c5f3da0f261c65047bc1480584dcb2bea647064748",
     "svg_to_pptx/native_objects/chart_style.py": "7ab2453cbcbf80b781be0217c89809ef14ff8c44c7635f0696646360be3daf26",
-    "svg_to_pptx/native_objects/chart_xml.py": "a337b527026bf76df6ccc4657129ac05118704af04a229a6e7f1e8b5dadee7e2",
+    "svg_to_pptx/native_objects/chart_xml.py": "2cd4a632c7675da3b8117519aa9aa1321891ca4e080649eab032bbfde5668cc7",
     "svg_to_pptx/native_objects/chartex.py": "58301af31c7ac33795b3a95577f1b90402a446bf87579d149bf7b97d79970b61",
     "svg_to_pptx/native_objects/fallback_hash.py": "354da4a4b2c0626af530e9e3f91dced0d93d99dd34e46e2d8320cfc26301d170",
     "svg_to_pptx/native_objects/marker_common.py": "729b4d400294310cc3c93615629c111f3b314c5dd503842825c0a8847dc525fc",

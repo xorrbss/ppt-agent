@@ -724,6 +724,7 @@ def _axis_pair_xml(
     val_pos = _axis_position(value, default_val_pos)
     cat_delete = _bool_attr(not category.get("visible", not secondary))
     val_delete = _bool_attr(not value.get("visible", True))
+    # The axis contract carries no tick marks; do not invent them on export.
     cat_tick_label_pos = _axis_label_position(category, "nextTo")
     default_val_tick = "nextTo" if show_value_axis_labels else "none"
     val_tick_label_pos = _axis_label_position(value, default_val_tick)
@@ -788,7 +789,7 @@ def _axis_pair_xml(
         f'<c:axId val="{cat_ax_id}"/>{_axis_scaling_xml(category)}'
         f'<c:delete val="{cat_delete}"/><c:axPos val="{cat_pos}"/>'
         f"{cat_gridlines}{cat_title_xml}{cat_number_format}"
-        '<c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
+        '<c:majorTickMark val="none"/><c:minorTickMark val="none"/>'
         f'<c:tickLblPos val="{cat_tick_label_pos}"/>'
         f"{axis_sp_pr}{axis_tx_pr}"
         f'<c:crossAx val="{val_ax_id}"/><c:crosses val="autoZero"/>{category_tail}'
@@ -797,7 +798,7 @@ def _axis_pair_xml(
         f'<c:axId val="{val_ax_id}"/>{_axis_scaling_xml(value)}'
         f'<c:delete val="{val_delete}"/><c:axPos val="{val_pos}"/>'
         f"{val_gridlines}{val_title_xml}{val_number_format}"
-        '<c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
+        '<c:majorTickMark val="none"/><c:minorTickMark val="none"/>'
         f'<c:tickLblPos val="{val_tick_label_pos}"/>'
         f"{axis_sp_pr}{axis_tx_pr}"
         f'<c:crossAx val="{cat_ax_id}"/><c:crosses val="{value_crosses}"/>'
@@ -1293,7 +1294,7 @@ def _xy_axis_xml(
             f'<c:axId val="{axis_id}"/>{_axis_scaling_xml(config)}'
             f'<c:delete val="{delete}"/><c:axPos val="{position}"/>'
             f"{gridlines}{title_xml}{number_format}"
-            '<c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
+            '<c:majorTickMark val="none"/><c:minorTickMark val="none"/>'
             f'<c:tickLblPos val="{tick_label_position}"/>'
             f"{axis_sp_pr}{axis_tx_pr}"
             f'<c:crossAx val="{cross_axis_id}"/><c:crosses val="autoZero"/>'

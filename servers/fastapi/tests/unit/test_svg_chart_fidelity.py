@@ -492,7 +492,7 @@ def test_source_grid_preserves_plot_and_legend_zone_through_worker(tmp_path, gri
 
 
 @pytest.mark.parametrize("source_frame", [False, True, "occupied"])
-def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp_path, source_frame):
+def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp_path, source_frame, monkeypatch):
     from copy import deepcopy
 
     values, categories = [240, 360, 520, 740], ["1월", "2월", "3월", "4월"]
@@ -543,6 +543,24 @@ def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp
     assert abs(left + (coords["x"] + coords["w"]) * width - 1077) < 1
     assert abs(top + coords["y"] * height - 322) < 1
     assert abs(top + (coords["y"] + coords["h"]) * height - 655) < 1
+    # XY charts share the same unspecified-tick contract as category charts.
+    from xml.etree import ElementTree as ET
+    from workers.public_svg_pptx_convert import VENDOR_ROOT
+
+    monkeypatch.syspath_prepend(str(VENDOR_ROOT))
+    from svg_to_pptx.native_objects.chart_xml import _xy_axis_xml
+
+    xy = ET.fromstring('<root xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+                       'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                       + _xy_axis_xml("1", "2", axis_font_size=1200,
+                                      axis_title_font_size=1200, axis_titles={}, chart_style={})
+                       + '</root>')
+    ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+    assert [node.get("val") for node in xy.findall(".//c:majorTickMark", ns)] == ["none", "none"]
+    assert [node.get("val") for node in xy.findall(".//c:minorTickMark", ns)] == ["none", "none"]
+    # The source has only a baseline, so the editable chart must not add ticks.
+    assert [node.get("val") for node in xml.xpath(".//c:catAx/c:majorTickMark | .//c:valAx/c:majorTickMark")] == ["none", "none"]
+    assert [node.get("val") for node in xml.xpath(".//c:catAx/c:minorTickMark | .//c:valAx/c:minorTickMark")] == ["none", "none"]
     if source_frame is True:
         assert abs(top + height - 715) < 1
     (legend,) = [shape for shape in _frames(deck.slides[0]) if shape.has_text_frame and shape.text_frame.text == "주문 계획"]
