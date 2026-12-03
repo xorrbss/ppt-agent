@@ -770,13 +770,13 @@ async def _placeholder(*, ctx, request, index, content, payload, error, job, che
     try:
         if ctx.source_reflow:
             from services.generation_core.drivers.svg.source_fallback import source_page_title
-            from utils.svg_template_fonts import FONT_FAMILY
+            from utils.svg_template_fonts import FONT_FAMILY, trusted_font_marker
 
             title = source_page_title(ctx.source_units[index]) or str(content or "")
             svg = placeholder_page_svg(title=title, width=width, height=height, font_family=FONT_FAMILY)
             # The same hard minimum every source page renders under.
             render_kwargs = {"instructions": None, "minimum_font_px": _source_fallback_floor(ctx, request),
-                             "source_font_profile": ctx.source_font_profile}
+                             "source_font_profile": trusted_font_marker()}
         else:
             from services.svg_trusted_fonts import DEFAULT_FONT_FAMILY
 

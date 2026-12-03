@@ -100,3 +100,40 @@ def bind_registered_source_fonts(snapshot: dict) -> None:
         source["identity"]["typography"] = deepcopy(source["fonts"])
         source["identity"]["font_policy"] = "Use the pinned registered template font assets."
     source["digest"] = _digest({key: value for key, value in source.items() if key != "digest"})
+
+
+def registered_source_font_profile(snapshot: dict) -> str:
+    """Validate frozen role faces and return the existing renderer manifest identity.
+
+    The owner-admitted selection material must already be loaded. This marker
+    binds checkpoints and source receipts; template rendering still receives
+    the verified manifest, never the built-in source-only font profile.
+    """
+    from services.svg_renderer import TEMPLATE_FONT_PROFILE
+    from services.svg_templates.frame_fonts import resolve_font_manifest
+    from services.svg_templates.generation import template_selection
+    from services.svg_templates.selection_material import template_package
+
+    selection = template_selection(snapshot)
+    binding = snapshot.get("source_template_binding")
+    if (selection is None or selection.get("mode") != "template-redesign"
+            or not isinstance(binding, dict)
+            or binding.get("version") != "svg-source-registered-template/v1"
+            or binding.get("templatePin") != selection.get("template_pin")
+            or binding.get("selectionDigest") != selection.get("digest")):
+        raise ValueError("svg_source_template_binding_mismatch")
+    manifest = template_package(selection)["font_manifest"]
+    resolve_font_manifest(manifest)
+    source = snapshot.get("source_template") or {}
+    roles = source.get("fonts")
+    if not isinstance(roles, dict) or set(roles) != {"heading", "body", "table"}:
+        raise ValueError("svg_template_font_snapshot_invalid")
+    # Reuse the admission producer's deterministic role selection, on a copy:
+    # a different valid face is still not the face frozen for this role.
+    expected = {**snapshot, "source_template": deepcopy(source)}
+    if any(not isinstance(role, dict) for role in roles.values()):
+        raise ValueError("svg_template_font_snapshot_invalid")
+    bind_registered_source_fonts(expected)
+    if expected["source_template"]["fonts"] != roles:
+        raise ValueError("svg_template_font_snapshot_invalid")
+    return TEMPLATE_FONT_PROFILE + "|" + manifest["digest"]
