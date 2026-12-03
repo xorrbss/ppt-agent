@@ -53,7 +53,7 @@ export type SourceContentAnalysisResponseV1 = {
 export type SourceContentPolicy = {
   text: "verbatim" | "outline";
   preserveAllTableCells: true;
-  preserveAllChartValues: false;
+  preserveAllChartValues: true;
   preserveAllImageOccurrences: true;
   preserveSourceOrder: true;
   preserveSourceSlideCount: true;
@@ -65,7 +65,7 @@ export type SourceContentPolicy = {
 export const SOURCE_CONTENT_POLICY: SourceContentPolicy = {
   text: "verbatim",
   preserveAllTableCells: true,
-  preserveAllChartValues: false,
+  preserveAllChartValues: true,
   preserveAllImageOccurrences: true,
   preserveSourceOrder: true,
   preserveSourceSlideCount: true,
