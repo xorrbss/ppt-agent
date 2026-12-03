@@ -1514,7 +1514,7 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
             font_manifest = effective_template_font_manifest(svg_meta["styleSnapshot"])
             if font_manifest is None:
                 raise PublicExportOperationError("svg_template_font_manifest_missing")
-            if source_preservation is not None:
+            if source_preservation is not None and (source_manifest is None or fmt != "pptx"):
                 raise PublicExportOperationError("svg_template_font_export_unsupported")
             from services.svg_templates.frame_attestation import (
                 template_furniture_receipt, rebind_template_furniture_font_manifest, rebind_template_asset_furniture,
@@ -1531,7 +1531,14 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 if receipt.get("system_furniture") != expected:
                     raise PublicExportOperationError("svg_template_furniture_binding_mismatch")
                 original_system_furniture.append(expected)
-                system_furniture.append(rebind_template_furniture_font_manifest(source, snapshot, expected, font_manifest))
+                source_image_manifest = ({item["slot_id"]: {"required": True}
+                    for item in (source_preservation[index] or {}).get("bindings", []) if item.get("kind") == "image"}
+                    if source_preservation is not None else None)
+                system_furniture.append(rebind_template_furniture_font_manifest(source, snapshot, expected,
+                    font_manifest, source_image_manifest=source_image_manifest))
+                if source_preservation is not None:
+                    from services.svg_export_source_fonts import verify_source_template_fonts
+                    verify_source_template_fonts(source_preservation[index], system_furniture[-1], font_manifest)
             if fmt == "pdf":
                 from services.svg_pdf_glyph_export import build_pdf_glyph_previews
                 pdf_fixed_glyph_previews = build_pdf_glyph_previews(snapshot, slides)

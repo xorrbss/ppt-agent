@@ -17,6 +17,7 @@ def template_export_verifier_digest() -> str:
         "services/svg_templates/font_admission.py",
         "services/svg_renderer.py", "services/svg_master_furniture.py",
         "services/svg_pptx_font_embedding.py",
+        "services/svg_export_source_fonts.py", "workers/public_svg_whole_page_convert.py",
         "utils/authored_renderer_worker.py", "utils/slide_capture_worker_client.py",
         "workers/public_svg_export_worker.py", "workers/public_svg_pdf_export.py",
     )

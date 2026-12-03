@@ -125,7 +125,13 @@ def admit_authorized_svg_materialized(canonical_svg: str, materialized_svg: str,
     from PIL import Image
     from services.svg_contract import validate_svg
     from services.svg_master_furniture import attested_source_furniture, attested_svg_furniture
-    if source_preservation:
+    if source_preservation and source_preservation.get("template_composition"):
+        from services.svg_export_assets import _attest_furniture
+        furniture, images = _attest_furniture(canonical_svg, source_preservation=source_preservation,
+            system_furniture=system_furniture, source_manifest=source_manifest,
+            width=width_px, height=height_px)
+        furniture_receipt = {"images": images}
+    elif source_preservation:
         furniture = attested_source_furniture(canonical_svg, source_preservation)
         furniture_receipt = source_preservation.get("system_furniture", {})
     elif system_furniture:

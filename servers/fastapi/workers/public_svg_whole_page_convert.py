@@ -241,7 +241,7 @@ def _verify_trusted_symbol_runs(target, expected_usage, proof):
         "usedFonts": {family: sorted(weights) for family, weights in sorted(actual.items())}}
 
 
-def _embed_verified_whole_page_fonts(target, font_usage=None):
+def _embed_verified_whole_page_fonts(target, font_usage=None, *, font_manifest=None):
     """Embed licensed trusted faces after the last save and bind final package bytes."""
     import zipfile
     from xml.etree import ElementTree as ET
@@ -249,13 +249,13 @@ def _embed_verified_whole_page_fonts(target, font_usage=None):
         embed_trusted_fonts, export_font_faces, FONT_CONTENT_TYPE, FONT_RELATIONSHIP_TYPE,
     )
 
-    faces = export_font_faces(target, font_usage)
+    faces = export_font_faces(target, font_usage, font_manifest=font_manifest)
     with zipfile.ZipFile(target) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
             raise ValueError("svg_source_export_font_duplicate_part")
         before = {name: archive.read(name) for name in names}
-    digests = embed_trusted_fonts(target, font_usage=font_usage)
+    digests = embed_trusted_fonts(target, font_usage=font_usage, font_manifest=font_manifest)
     if tuple(digest for _, _, digest, _ in faces) != digests:
         raise ValueError("svg_source_export_font_identity_mismatch")
     with zipfile.ZipFile(target) as archive:
@@ -649,11 +649,20 @@ def _source_style_readback(target, table_alignment_claims, chart_claims):
 
 
 def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
-                            native_objects, source_originals, font_embedding):
+                            native_objects, source_originals, font_embedding,
+                            font_manifest=None, font_usage=None, system_furniture=None):
     if (len(paths) != len(receipts) or len(paths) != len(source_originals)
             or native_objects is None or len(paths) != len(native_objects)
             or type(font_embedding) is not bool):
         raise ValueError("svg_source_export_overlay_input_invalid")
+    if font_manifest is not None:
+        from services.svg_export_source_fonts import verify_source_template_fonts
+        from services.svg_renderer import _template_manifest_materials
+        if not font_embedding or system_furniture is None or len(system_furniture) != len(receipts):
+            raise ValueError("svg_source_export_template_font_binding_mismatch")
+        for source, receipt, furniture in zip(source_originals, receipts, system_furniture, strict=True):
+            verify_source_template_fonts(receipt, furniture, font_manifest)
+            _template_manifest_materials(font_manifest, source)
     projected_pages, table_alignment_claims = [], []
     for page_index, (page, source, receipt) in enumerate(
             zip(native_objects, source_originals, receipts, strict=True)):
@@ -816,7 +825,9 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         try:
             readback = convert_pptx(paths, target, notes, canvas,
                 source_preservation=None, font_embedding=False,
-                native_objects=native_objects)
+                native_objects=native_objects,
+                **({"font_manifest": font_manifest, "font_usage": font_usage,
+                    "system_furniture": system_furniture} if font_manifest is not None else {}))
         finally:
             capture.restore()
             svg_to_pptx.create_pptx_with_native_svg = original_create_pptx
@@ -853,11 +864,14 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                 _bind_chart_sources(chart, claim)
                 _apply_source_grid_width(chart, claim, slide_width_emu=deck.slide_width,
                                          canvas_width_px=canvas.width_px)
-        font_usage, font_fallback = _project_trusted_symbol_runs(deck, source_originals, receipts)
+        if font_manifest is None:
+            font_usage, font_fallback = _project_trusted_symbol_runs(deck, source_originals, receipts)
         deck.save(str(target))
         if font_embedding:
-            readback["fontEmbedding"] = _embed_verified_whole_page_fonts(target, font_usage)
-        readback["fontFallback"] = _verify_trusted_symbol_runs(target, font_usage, font_fallback)
+            readback["fontEmbedding"] = _embed_verified_whole_page_fonts(
+                target, font_usage, font_manifest=font_manifest)
+        if font_manifest is None:
+            readback["fontFallback"] = _verify_trusted_symbol_runs(target, font_usage, font_fallback)
         if readback.get("commonHeaderReadback", {}).get("schemaVersion") == "svg-common-header-ooxml/v2":
             from workers.svg_common_header_export_v2 import verify_final_common_header_readback
             readback["commonHeaderReadback"] = verify_final_common_header_readback(
