@@ -270,6 +270,21 @@ def _chart_xml(name: str, tmp_path: Path):
         page, _record = _page(CASES[name][0])
     svg, content = _published(page)
     frozen = json.loads(json.dumps(content))
+    if name == "bar_compact":
+        # Exercise the same frozen-server export branch before native conversion.
+        annotated, _offers = _scene(tmp_path, svg, content)
+        title = content["nativeObjects"]["objects"][0]["payload"]["title"]
+        original = next(node for node in ET.fromstring(svg).iter(NS + "text") if node.text == title)
+        projected = ET.fromstring(annotated)
+        native_source = {node for group in projected.iter() if group.get("data-pptx-native")
+                         for node in group.iter()}
+        (retained,) = [node for node in projected.iter(NS + "text")
+                       if node not in native_source and "".join(node.itertext()) == title]
+        (line,) = retained.findall(NS + "tspan")
+        assert tuple(float(line.get(key)) for key in ("x", "y")) == tuple(float(original.get(key)) for key in ("x", "y"))
+        assert float(retained.get("font-size")) == float(original.get("font-size"))
+        for key in ("font-family", "font-weight", "fill"):
+            assert retained.get(key) == original.get(key)
     deck, evidence = _export(tmp_path, [svg], [content])
     assert content == frozen
     charts = [shape for shape in _frames(deck.slides[0]) if shape.has_chart]
@@ -348,6 +363,15 @@ def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_pat
     if "holeRatio" in spec:
         assert _val(plot, f"{_C}doughnutChart/{_C}holeSize") == "58"
     if name == "bar_compact":
+        assert space.find(f"{_C}chart/{_C}title") is None
+        (title,) = [shape for shape in frames
+                    if shape.has_text_frame and shape.text_frame.text == payload["title"]]
+        original_title = next(node for node in source.iter(NS + "text") if node.text == payload["title"])
+        title_run = title.text_frame.paragraphs[0].runs[0]
+        assert title_run.font.name == spec["fontFamily"]
+        assert title_run.font.bold
+        assert abs(title_run.font.size.pt - spec["title"]["px"] * .75) < .1
+        assert abs(title.left / 9525 - float(original_title.get("x"))) < 1
         assert _val(plot, f"{_C}catAx/{_C}tickLblPos") == "none"
         assert _val(plot, f"{_C}catAx/{_C}delete") == "1"
         (native,) = [shape for shape in frames if shape.has_chart]
