@@ -202,6 +202,12 @@ _POST_ANCHOR_CODE_FILES = (
     "utils/authored_qid_namespace.py",
     "utils/authored_dom_tags.py",
     "utils/slide_capture_chart_timing.py",
+    "services/source_content/template_composition.py",
+    "services/source_content/retention.py",
+    "services/svg_templates/selection_material.py",
+    "services/svg_templates/frame_composition.py",
+    "services/svg_templates/frame_fonts.py",
+    "services/svg_templates/glyph_fallback.py",
 )
 
 CODE_FILES = (
@@ -268,12 +274,6 @@ CODE_FILES = (
     "utils/slide_capture_result.py",
     "utils/slide_capture.py",
     "utils/slide_capture_text_ink.py",
-    "services/source_content/template_composition.py",
-    "services/source_content/retention.py",
-    "services/svg_templates/selection_material.py",
-    "services/svg_templates/frame_composition.py",
-    "services/svg_templates/frame_fonts.py",
-    "services/svg_templates/glyph_fallback.py",
 )
 
 
