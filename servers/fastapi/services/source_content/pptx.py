@@ -59,6 +59,7 @@ from services.source_content.pptx_package_parts import (
     _rel_classification as _rel_classification,
 )
 from services.source_content.pptx_image_crop import bake_crop, has_crop
+from services.source_content.pptx_image_effects import bake_image_effects
 from services.source_content.pptx_geometry import (
     _compose_affine as _compose_affine,
     _apply_affine as _apply_affine,
@@ -362,6 +363,25 @@ def _extract_unit(
                 else:
                     media_part = target[0]
                     payload = package.read(media_part)
+                    media_type = mimetypes.guess_type(media_part)[0] or "application/octet-stream"
+                    color_transforms = _image_color_transforms(
+                        element, color_resolver=lambda color: typography.image_color(color, part_name=part_name),
+                    )
+                    color_transformed_from = None
+                    if color_transforms:
+                        baked_effects = bake_image_effects(payload, color_transforms)
+                        if baked_effects is not None:
+                            color_transformed_from = {
+                                "contentDigest": digest_bytes(payload), "colorTransforms": color_transforms,
+                            }
+                            payload = baked_effects
+                            media_type = "image/png"
+                            color_transforms = []
+                        elif any(effect["kind"] in {"duotone", "biLevel"} for effect in color_transforms):
+                            raise SourceContentError(UNSUPPORTED_OBJECT, detail={
+                                "reason": "unsupported_image_color_transform",
+                                "detail": "image_effect_normalization_unsupported",
+                            })
                     crop = _image_crop(element)
                     cropped_from = None
                     if has_crop(crop):
@@ -376,7 +396,7 @@ def _extract_unit(
                         asset_id,
                         SealedManifestAsset(
                             asset_id=asset_id,
-                            media_type=mimetypes.guess_type(media_part)[0] or "application/octet-stream",
+                            media_type=media_type,
                             content_digest=media_digest,
                             payload=payload,
                         ),
@@ -397,7 +417,8 @@ def _extract_unit(
                             "geometry": geometry_for(block_id),
                             "crop": crop,
                             **({"croppedFrom": cropped_from} if cropped_from else {}),
-                            "colorTransforms": _image_color_transforms(element),
+                            "colorTransforms": color_transforms,
+                            **({"colorTransformedFrom": color_transformed_from} if color_transformed_from else {}),
                             "altText": shape_name,
                             **placeholder_payload(element),
                         },
