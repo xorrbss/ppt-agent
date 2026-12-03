@@ -268,6 +268,11 @@ CODE_FILES = (
     "utils/slide_capture_result.py",
     "utils/slide_capture.py",
     "utils/slide_capture_text_ink.py",
+    "services/source_content/template_composition.py",
+    "services/svg_templates/selection_material.py",
+    "services/svg_templates/frame_composition.py",
+    "services/svg_templates/frame_fonts.py",
+    "services/svg_templates/glyph_fallback.py",
 )
 
 
@@ -2366,10 +2371,51 @@ def _replay_output_view(job, source, index, validation=None, *,
     return view, facts
 
 
-def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
+def _source_template_author_svg(payload, receipt, *, job, index, source, validation=None):
+    """Resolve the author body only after binding its composition to frozen inputs."""
+    from services.source_content.template_composition import KEY, verify_source_template
+
+    preservation = payload.get("source_preservation") or {}
+    envelope = preservation.get(KEY)
+    if envelope is None:
+        return payload.get("svg_content")
+    try:
+        from services.svg_templates.generation import context_frame, template_page_context, template_selection
+        from services.svg_templates.glyph_fallback import effective_template_font_manifest
+
+        snapshot = job.svg_style_snapshot
+        selection = template_selection(snapshot)
+        if (source is None or not isinstance(envelope, dict) or selection is None
+                or selection.get("mode") != "template-redesign"):
+            reject("svg_partial_recovery_source_transform_unproven")
+        slide = job.authored_outline["slides"][index]
+        context = template_page_context(snapshot, index, job.total_slides, slide["content"],
+            role=slide.get("page_role"), chapter=slide.get("chapter"),
+            saved_context=payload.get("svg_template_page"))
+        fonts = (effective_template_font_manifest(snapshot)
+                 if snapshot.get("template_glyph_fallback") else None)
+        if (context is None or context != payload.get("svg_template_page")
+                or envelope.get("page_context_digest") != context["digest"]
+                or envelope.get("frame") != context_frame(snapshot, context).model_dump(mode="json")
+                or envelope.get("dynamic_values") != context["dynamic_values"]
+                or envelope.get("body_font_manifest") != fonts
+                or receipt.get("source_preservation") != envelope.get("body_receipt")):
+            reject("svg_partial_recovery_source_transform_unproven")
+        verify_source_template(payload["svg_content"], preservation, source, index,
+            _validated_pages=_recovery_source_pages(source, job, validation))
+        return envelope["body_svg"]
+    except PartialRecoveryRejected:
+        raise
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
+
+
+def _source_author_render_witness(svg, payload, raw, *, job, row, completed, author_svg=None):
     """Keep source-only replay unrendered until the existing real render path."""
-    value = {'author_svg_sha256': sha256_hex(svg.encode()),
-             'render_svg_sha256': sha256_hex(svg.encode()), 'transform': 'source-preserved'}
+    value = {'author_svg_sha256': sha256_hex((author_svg if author_svg is not None else svg).encode()),
+             'render_svg_sha256': sha256_hex(svg.encode()),
+             'transform': 'source-template-composed' if author_svg is not None and author_svg != svg
+                          else 'source-preserved'}
     if row is None or row.render_status != 'pending':
         return value
     from utils.owner_context import get_current_owner_id, get_current_tenant_id
@@ -2379,7 +2425,7 @@ def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
             or row.render_path is not None or row.render_sha256 is not None
             or payload.get('quality') not in (None, {}) or payload.get('initial_quality') not in (None, {})
             or payload.get('png_sha256') is not None or payload.get('png_path') is not None
-            or payload.get('source_digest') not in (None, value['author_svg_sha256'], 'sha256:' + value['author_svg_sha256'])
+            or payload.get('source_digest') not in (None, value['render_svg_sha256'], 'sha256:' + value['render_svg_sha256'])
             or payload.get('last_valid_svg') not in (None, svg)
             or payload.get('local_readability_repair') not in (None, {})
             or terminal.get('schema') != 'svg-provider-terminal/v1'
@@ -2390,7 +2436,7 @@ def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
             or terminal.get('owner_id') != str(get_current_owner_id()) or terminal.get('tenant_id') != get_current_tenant_id()
             or not terminal.get('input_digest') or terminal.get('input_digest') != payload.get('input_digest')):
         reject('svg_partial_recovery_completed_author_unproven')
-    return {**value, 'phase': 'author-only', 'source_svg_sha256': value['author_svg_sha256'],
+    return {**value, 'phase': 'author-only', 'source_svg_sha256': value['render_svg_sha256'],
             'first_render_svg_sha256': value['render_svg_sha256'], 'completed_receipt_digest': terminal['receipt_digest']}
 
 
@@ -2418,13 +2464,16 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
     # Canonical asset hrefs stay opaque; unproved vector substitutions cannot
     # be reconstructed merely from a checkpoint's self-reported used list.
     if request.source_mode == "source_content_restyle":
-        author_svg = payload.get("svg_content")
-        if str(receipt.get("source_digest", "")).removeprefix("sha256:") != sha256_hex(author_svg.encode()):
+        source_author_svg = _source_template_author_svg(payload, receipt, job=job, index=index,
+            source=source, validation=_source_validation)
+        if (not isinstance(source_author_svg, str)
+                or str(receipt.get("source_digest", "")).removeprefix("sha256:") != sha256_hex(source_author_svg.encode())):
             reject("svg_partial_recovery_source_transform_unproven")
         restoration = (receipt.get("source_preservation") or {}).get("source_lf_restoration")
         stored_restoration = (payload.get("source_preservation") or {}).get("source_lf_restoration")
         if restoration is None and stored_restoration is None:
-            return _source_author_render_witness(author_svg, payload, raw, job=job, row=row, completed=completed)
+            return _source_author_render_witness(payload["svg_content"], payload, raw,
+                job=job, row=row, completed=completed, author_svg=source_author_svg)
         if (source is None or not isinstance(restoration, dict)
                 or restoration != stored_restoration
                 or str(receipt.get("raw_digest", "")).removeprefix("sha256:") != sha256_hex(raw.encode())):
@@ -2490,9 +2539,10 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
-        if rebound != payload["svg_content"] or preservation.get("source_lf_restoration") != restoration:
+        if rebound != source_author_svg or preservation.get("source_lf_restoration") != restoration:
             reject("svg_partial_recovery_source_transform_unproven")
-        return _source_author_render_witness(rebound, payload, raw, job=job, row=row, completed=completed)
+        return _source_author_render_witness(payload["svg_content"], payload, raw,
+            job=job, row=row, completed=completed, author_svg=rebound)
     author_digest = sha256_hex(author_svg.encode())
     if str(receipt.get("source_digest", "")).removeprefix("sha256:") != author_digest:
         reject("svg_partial_recovery_author_transform_unproven")
@@ -4088,6 +4138,12 @@ async def build_manifest(session, operation, *, presentation_revision):
             or request.source_mode == "source_content_restyle" and pin is None
             or request.web_search or request.n_slides != job.total_slides):
         reject("svg_partial_recovery_source_plan_invalid")
+    if request.source_mode == "source_content_restyle" and job.svg_style_snapshot.get("svg_template"):
+        from services.svg_templates.selection_material import ensure_selection_material
+        try:
+            await ensure_selection_material(session, job.svg_style_snapshot["svg_template"])
+        except (ValueError, TypeError, KeyError) as error:
+            raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
     record = source = None
     source_validation = None
     if pin is not None:
