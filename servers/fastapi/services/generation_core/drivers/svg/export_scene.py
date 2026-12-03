@@ -289,9 +289,19 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
                 from services.svg_source_charts import apply_original_chart_axes
                 apply_original_chart_axes(projected)
         elif item.kind == "chart":
-            from services.generation_core.drivers.svg.export_chart_style import retain_server_chart_categories
+            from services.generation_core.drivers.svg.export_chart_style import (
+                retain_server_chart_categories, retain_server_chart_title,
+            )
 
             source_legend = retain_server_chart_categories(projected, item, root, source_underlays=source_underlays)
+            source_title = retain_server_chart_title(projected, item, root)
+            if source_title is not None:
+                if source_legend is None:
+                    source_legend = source_title
+                else:
+                    furniture = ET.Element(f"{{{SVG_NS}}}g")
+                    furniture.extend((source_legend, source_title))
+                    source_legend = furniture
             source_furniture_at_chart = True
         element.set("data-pptx-json", json.dumps(projected, ensure_ascii=False, separators=(",", ":")))
         ancestors, node = [], parents.get(element)

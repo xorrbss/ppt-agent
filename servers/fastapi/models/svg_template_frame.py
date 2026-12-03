@@ -442,6 +442,39 @@ class SvgTemplateBodyComposition(FrameModel):
     exemplars: tuple[SvgTemplateBodyExemplar, ...] = Field(default=(), max_length=12)
 
 
+class SvgTemplateCleanupSelection(FrameModel):
+    """An explicit source-bound classification, never an empty-band warning."""
+
+    source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_part: str = Field(min_length=1, max_length=256)
+    shape_id: str = Field(min_length=1, max_length=128)
+    shape_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    role: Literal["redundant_empty_band", "redundant_empty_box"]
+
+
+class SvgTemplateCleanupCandidate(FrameModel):
+    """Eligible for explicit review; eligibility never proves redundancy."""
+
+    source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_part: str = Field(min_length=1, max_length=256)
+    shape_id: str = Field(min_length=1, max_length=128)
+    shape_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    bounds: FrameRect
+    geometry: Literal["rect", "roundRect"]
+
+
+class SvgTemplateCleanupReceipt(FrameModel):
+    """Server-derived omission evidence; source PPTX bytes are never modified."""
+
+    rule_code: Literal["template-object-cleanup/v1"] = "template-object-cleanup/v1"
+    source_digest: str
+    source_part: str
+    shape_id: str
+    shape_digest: str
+    reason: Literal["proven_nonrendering", "redundant_empty_band", "redundant_empty_box"]
+    bounds: FrameRect | None = None
+
+
 class SvgTemplateFrame(FrameModel):
     schema_version: Literal["svg-template-frame/v1", "svg-template-frame/v2", "svg-template-frame/v3"] = "svg-template-frame/v1"
     frame_id: str
@@ -457,12 +490,18 @@ class SvgTemplateFrame(FrameModel):
     issues: tuple[FrameIssue, ...] = ()
     digest: str
     fixed_glyph_preview: SvgTemplateFixedGlyphPreview | None = None
+    cleanup_receipts: tuple[SvgTemplateCleanupReceipt, ...] = Field(default=(), max_length=2000)
+    cleanup_candidates: tuple[SvgTemplateCleanupCandidate, ...] | None = Field(default=None, max_length=2000)
 
     @model_serializer(mode="wrap")
     def serialize_glyph_authority(self, handler):
         value = handler(self)
         if self.fixed_glyph_preview is None:
             value.pop("fixed_glyph_preview", None)
+        if not self.cleanup_receipts:
+            value.pop("cleanup_receipts", None)
+        if self.cleanup_candidates is None:
+            value.pop("cleanup_candidates", None)
         return value
 
     @model_validator(mode="after")

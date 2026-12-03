@@ -253,7 +253,7 @@ def _chart_axes(
         if not isinstance(raw_config, dict):
             raise RuntimeError(f"Native PPTX chart axes.{role} must be an object")
         allowed_fields = {
-            "kind", "label_position", "major_gridlines", "major_unit",
+            "kind", "label_position", "label_offset", "major_gridlines", "major_unit",
             "maximum", "minimum", "number_format", "position", "reverse",
             "visible",
         }
@@ -328,6 +328,16 @@ def _chart_axes(
                     "high, low, next_to, none"
                 )
             config["label_position"] = label_position
+
+        if "label_offset" in raw_config:
+            label_offset = raw_config["label_offset"]
+            if (role not in {"category", "secondary_category"}
+                    or isinstance(label_offset, bool) or not isinstance(label_offset, int)
+                    or not 0 <= label_offset <= 1000):
+                raise RuntimeError(
+                    f"Native PPTX chart axes.{role}.label_offset must be a category integer from 0 to 1000"
+                )
+            config["label_offset"] = label_offset
 
         raw_number_format = raw_config.get("number_format")
         if raw_number_format is not None:

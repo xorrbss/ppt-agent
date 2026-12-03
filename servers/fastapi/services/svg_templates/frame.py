@@ -815,7 +815,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             frame_id = f"frame-{page_index + 1}"
             ancestry = context.ancestry(slide_part)
             review = (frame_reviews or {}).get(frame_id, {})
-            if set(review) - {"fixed_shape_ids", "body_region", "role", "header_fields", "shared_body_header"}:
+            if set(review) - {"fixed_shape_ids", "body_region", "role", "header_fields", "shared_body_header", "cleanup_removals"}:
                 raise ValueError("svg_template_frame_review_field_invalid")
             header_fields = {
                 key if "#" in key else slide_part + "#" + key: SvgTemplateHeaderField.model_validate(
@@ -881,6 +881,12 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             header_roles, header_holders = _header_text_slots(
                 context, typography, package, slide_part, canvas, variable_slots, repeats,
                 len(all_slides), path_places)
+            from services.svg_templates.frame_normalization import template_cleanup_receipts
+            cleanup_candidates = []
+            cleanup = template_cleanup_receipts(context, ancestry, source_digest=source_digest,
+                protected_refs={*header_fields, *explicit_header_holders,
+                                *(slide_part + "#" + key for key in header_holders)},
+                selections=review.get("cleanup_removals") or (), candidates=cleanup_candidates)
             runs.dynamic_shape_refs.update(slide_part + "#" + key for key in header_roles
                                            if slide_part + "#" + key not in header_fields)
             for part in reversed(ancestry):
@@ -892,6 +898,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 if "/slideMasters/" in part and layout_part and context.root(layout_part).get("showMasterSp", "1") in {"0", "false"}:
                     continue
                 for shape in _children(root):
+                    if part + "#" + shape_id(shape) in cleanup:
+                        continue  # no raster run, body evidence or reserved bounds
                     marker = shape.find(".//p:cNvPr", NS)
                     if marker is not None and marker.get("hidden", "0") in {"1", "true"}:
                         continue
@@ -1064,7 +1072,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,
-                                required_families=required_families))
+                                required_families=required_families, cleanup=cleanup,
+                                cleanup_candidates=cleanup_candidates))
         _apply_raster_runs(raster_renderer, path, canvas, context, pending)
         for state in pending:
             slide_part, page_index, frame_id, review = (state["slide_part"], state["page_index"],
@@ -1113,7 +1122,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                     if not observed[slide_part] or any(family.casefold() in {name.casefold() for name in (asset.family, *asset.family_aliases)}
                            for family, _ in observed[slide_part])),
                     required_families=tuple(required_families)),
-                issues=tuple(issues), digest="")
+                issues=tuple(issues), cleanup_receipts=tuple(state["cleanup"].values()),
+                cleanup_candidates=tuple(state["cleanup_candidates"]), digest="")
             frames.append(frame)
             evidence.append(SvgTemplateBodyEvidence(source_page=page_index, source_part=slide_part,
                 source_digest=xml_digest(context.root(slide_part)), body_shape_ids=tuple(body_ids),
@@ -1129,7 +1139,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 slide_regions[part] = None
             # Native group furniture is already flattened to leaves. Never treat a mixed
             # group's ID as authority to omit its unselected body siblings.
-            excluded = set()
+            excluded = {receipt.shape_id for receipt in frame.cleanup_receipts if receipt.source_part == part}
             for element in frame.elements:
                 if element.raster_preservation is not None:
                     excluded.update(ref.split("#", 1)[1] for ref in element.raster_preservation.shape_refs

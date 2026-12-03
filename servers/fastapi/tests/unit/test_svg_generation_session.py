@@ -1,6 +1,7 @@
 """Header commits must never lock the caller's job across page awaits."""
 
 import asyncio
+import uuid
 from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -164,6 +165,77 @@ def test_real_publish_then_collector_metadata_and_fenced_page_write(tmp_path, mo
                 monkeypatch.setattr(facade, "_publish", publish)
                 assert await collect._generate(_request(), job.presentation_id, outline,
                                                "en", outer, attached) == "published"
+        finally:
+            await engine.dispose()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("authority_change", [None, "attempt", "fence", "scope", "job_attempt"])
+def test_free_template_pin_is_reloaded_before_detached_generation(tmp_path, monkeypatch, authority_change):
+    from services.authored_checkpoint_errors import AuthoredStageError
+    from services.authored_checkpoint_fence import owned_job
+    from services.svg_generation_session import independent_generation
+    from services.svg_presentation_prepare import _pin_owned_svg_style
+
+    async def scenario():
+        engine, maker = await _checkpoint_database(tmp_path, monkeypatch)
+        try:
+            _, job = await _running_authored_job(maker, total_slides=3)
+            await _linked_operation(maker, job)
+            await _seed_pages(maker, job, 3)
+            outline = PresentationOutlineModel(slides=[
+                SlideOutlineModel(content=f"# Page {index + 1}") for index in range(3)])
+            async with maker() as setup:
+                current = await setup.get(PresentationGenerationJob, job.id)
+                current.authored_outline = outline.model_dump(mode="json")
+                await setup.commit()
+            proposed = {"svg_template": {"mode": "template-redesign"}}
+            request = _request()
+            request.common_header_mode = "free"
+            request._svg_style_snapshot = deepcopy(proposed)
+            async with maker() as outer:
+                caller = await outer.get(PresentationGenerationJob, job.id)
+                caller._workspace_fencing_token = 9
+                assert caller.svg_style_snapshot is None
+                pinned = await _pin_owned_svg_style(request, caller,
+                    pin_style=lambda _request: deepcopy(proposed), session_maker=maker, owned_job=owned_job)
+                assert pinned == proposed and caller.svg_style_snapshot is None
+                assert not outer.dirty
+                if authority_change is not None:
+                    async with maker() as changed:
+                        if authority_change in {"scope", "job_attempt"}:
+                            current = await changed.get(PresentationGenerationJob, job.id)
+                            if authority_change == "scope":
+                                current.presentation_id = uuid.uuid4()
+                            else:
+                                current.attempt_token = "replacement-attempt"
+                        else:
+                            operation = await changed.get(WorkspaceOperation, job.workspace_operation_id)
+                            if authority_change == "attempt":
+                                operation.attempt_token = "replacement-attempt"
+                            else:
+                                operation.fencing_token = 10
+                        await changed.commit()
+                try:
+                    async with independent_generation(outer, caller, session_maker=maker,
+                                                      owned_job=owned_job) as active:
+                        assert authority_change is None
+                        assert active.svg_style_snapshot == proposed
+                        assert active.authored_outline == outline.model_dump(mode="json")
+                        assert inspect(active).session is None
+                        assert active._workspace_fencing_token == 9
+                        assert not outer.in_transaction() and not outer.dirty
+                        monkeypatch.setattr(svg_presentation_checkpoint, "async_session_maker", maker)
+                        await svg_presentation_checkpoint._checkpoint(active, 0, payload={"attempts": []})
+                        assert not outer.in_transaction() and not outer.dirty
+                except AuthoredStageError as error:
+                    assert authority_change in {"attempt", "fence"}
+                    assert error.code == "authored_workspace_operation_fence_lost"
+                except RuntimeError as error:
+                    assert authority_change in {"scope", "job_attempt"}
+                    assert str(error) == "svg_generation_job_scope_conflict"
+                assert outer.sync_session.autobegin is True
+                assert not outer.in_transaction() and not outer.dirty
         finally:
             await engine.dispose()
     asyncio.run(scenario())

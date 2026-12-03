@@ -784,14 +784,16 @@ def page_exemplars(composition: dict | None, content: str, *, floor: float = 0.0
     return [render_exemplar(exemplar, floor=floor) for exemplar in choose_exemplars(composition, content)]
 
 
-def _appearance_text(text: dict | None, floor: float) -> str:
+def _appearance_text(text: dict | None, floor: float, *, content_typography: bool = False) -> str:
     if not text:
         return ""
+    if content_typography:
+        return f"weight {text['weight']} color {text['color']}"
     size, _ = _size(text, floor)
     return f"{size:g}px weight {text['weight']} color {text['color']}"
 
 
-def _appearance(item: dict, floor: float) -> str:
+def _appearance(item: dict, floor: float, *, content_typography: bool = False) -> str:
     parts = [item["kind"]]
     for paint in ("fill", "stroke"):
         if item.get(paint):
@@ -800,17 +802,22 @@ def _appearance(item: dict, floor: float) -> str:
         if item.get("header_fill"):
             parts.append(f"header fill {item['header_fill']}")
         if item.get("header_text"):
-            parts.append("header text " + _appearance_text(item["header_text"], floor))
+            role = "main body or larger " if content_typography else ""
+            parts.append("header text " + role + _appearance_text(item["header_text"], floor,
+                                                                  content_typography=content_typography))
         if item.get("text"):
-            parts.append("cell text " + _appearance_text(item["text"], floor))
+            role = "main body " if content_typography else ""
+            parts.append("cell text " + role + _appearance_text(item["text"], floor,
+                                                                content_typography=content_typography))
     elif item["kind"] == "chart":
         parts.append(item.get("chart") or "other")
     elif item.get("text"):
-        parts.append("text " + _appearance_text(item["text"], floor))
+        parts.append("text " + _appearance_text(item["text"], floor, content_typography=content_typography))
     return "; ".join(parts)
 
 
-def page_style_exemplars(composition: dict | None, content: str, *, floor: float = 0.0) -> list[str]:
+def page_style_exemplars(composition: dict | None, content: str, *, floor: float = 0.0,
+                         content_typography: bool = False) -> list[str]:
     """Style vocabulary for new free-body contracts; legacy outlines remain unchanged.
 
     Match content kinds with the existing selector, then merge distinct appearances. Never
@@ -819,7 +826,8 @@ def page_style_exemplars(composition: dict | None, content: str, *, floor: float
     which the stored composition model does not contain.
     """
     exemplars = choose_exemplars(composition, content)
-    appearances = sorted({_appearance(item, floor) for exemplar in exemplars for item in exemplar["items"]})
+    appearances = sorted({_appearance(item, floor, content_typography=content_typography)
+                          for exemplar in exemplars for item in exemplar["items"]})
     if not appearances:
         return []
     header = ("Template style vocabulary only. Compose the body freely from this request's content;"

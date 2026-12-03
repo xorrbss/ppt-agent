@@ -458,6 +458,35 @@ def _reserve_source_category_frame(projected, item, root, categories):
     projected["height"] = height
 
 
+def _source_category_label_offset(projected, categories):
+    """Cap additional native spacing by the source's font-relative free space.
+
+    This is a spacing budget, not a prediction of Office's glyph baseline.
+    Keep the source plot and frame fixed; Office still owns category text.
+    """
+    layout = projected.get("plot_layout")
+    if (projected.get("type") != "column" or not layout or not categories
+            or any(not text.uniform or len(text.lines) != 1 for text in categories)):
+        return None
+    size = max(text.size for text in categories)
+    plot_bottom = projected["y"] + (layout["y"] + layout["h"]) * projected["height"]
+    frame_bottom = projected["y"] + projected["height"]
+    boxes = [text.box() for text in categories]
+    values = [size, plot_bottom, frame_bottom,
+              *(coordinate for box in boxes for coordinate in (box.y0, box.y1))]
+    if not all(math.isfinite(value) for value in values) or size <= 0:
+        return None
+    before = min(box.y0 for box in boxes) - plot_bottom
+    after = frame_bottom - max(box.y1 for box in boxes)
+    if not all(math.isfinite(value) and value >= 0 for value in (before, after)):
+        return None
+    if after > size * .25:
+        return None  # Preserve default spacing when labels are away from the frame edge.
+    # lblOffset is a font-relative percentage. Reserve the source text box
+    # first, and never spend more than either adjacent gap on extra spacing.
+    return math.floor(100 * (min(before, after, size) / size))
+
+
 def _editable_source_categories(projected, item, categories, *, source_lines=(), retain_bar=False):
     """Keep proven edge labels out of Office's clipping and automatic wrapping."""
     if (projected["type"] not in {"bar", "column"} or "plot_layout" not in projected
@@ -494,6 +523,9 @@ def _editable_source_categories(projected, item, categories, *, source_lines=(),
             return None
     source = _editable_source_legend(categories, (), item.anchor)
     if source is not None:
+        label_offset = _source_category_label_offset(projected, categories)
+        if label_offset is not None:
+            projected["axes"]["category"]["label_offset"] = label_offset
         projected["axes"]["category"]["label_position"] = "none"
         if projected["type"] == "bar":
             # The proven source baseline is retained separately; no ticks were drawn.
@@ -501,9 +533,32 @@ def _editable_source_categories(projected, item, categories, *, source_lines=(),
     return source
 
 
+def _retained_chart_parts(group, *, text_values=(), baseline=False):
+    """Clone local source furniture for insertion beside its original chart."""
+    retained = deepcopy(group)
+
+    def prune(node):
+        for child in list(node):
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "g":
+                prune(child)
+            elif ((baseline and tag == "line") or
+                  (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in text_values)):
+                continue
+            else:
+                node.remove(child)
+
+    prune(retained)
+    for node in retained.iter():
+        for key in tuple(node.attrib):
+            if key == "id" or key.startswith("data-"):
+                node.attrib.pop(key)
+    return retained
+
+
 def retain_server_chart_categories(projected, item, root, *, source_underlays):
-    """Keep a trusted bar's source labels and baseline outside Office's tick layout."""
-    if projected["type"] != "bar":
+    """Preserve trusted chart category spacing and a bar's source label overlays."""
+    if projected["type"] not in {"bar", "column"}:
         return None
     found = find_group(root, item.id)
     if found is None:
@@ -513,6 +568,15 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
         categories = _category_texts(item.payload, prims)
         bars = [shape for series in _bar_matrix(item.payload, prims, categories) for shape in series]
     except NativeRejection:
+        return None
+    if projected["type"] == "column":
+        # Frozen server styles bypass apply_drawn_chart_style. Budget their
+        # native labels too, without changing the plot, frame, or workbook binding.
+        axis = projected.get("axes", {}).get("category")
+        if isinstance(axis, dict) and projected.get("height") == item.anchor.height:
+            label_offset = _source_category_label_offset(projected, categories)
+            if label_offset is not None:
+                axis["label_offset"] = label_offset
         return None
     lines = [shape for shape in prims.shapes
              if shape.tag == "line" and shape.stroke and shape.stroke_alpha > 0]
@@ -524,30 +588,9 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
         return None
     expected = {normalize_text(text.text) for text in categories}
 
-    def retained_parts(*, baseline):
-        # Insert beside the original chart so local transforms, inherited paint,
-        # opacity and later sibling occlusion retain their source meaning.
-        retained = deepcopy(found[0])
-        def prune(node):
-            for child in list(node):
-                tag = child.tag.rsplit("}", 1)[-1]
-                if tag == "g":
-                    prune(child)
-                elif ((baseline and tag == "line") or
-                      (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in expected)):
-                    continue
-                else:
-                    node.remove(child)
-        prune(retained)
-        for node in retained.iter():
-            for key in tuple(node.attrib):
-                if key == "id" or key.startswith("data-"):
-                    node.attrib.pop(key)
-        return retained
-
     if lines:
-        source_underlays.append(retained_parts(baseline=True))
-    return retained_parts(baseline=False)
+        source_underlays.append(_retained_chart_parts(found[0], baseline=True))
+    return _retained_chart_parts(found[0], text_values=expected)
 
 
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:
@@ -790,10 +833,13 @@ def _source_text_visible(root, group, value, *, unique):
 
 def _fixed_axis_source_titles(projected, item, prims, root, group):
     """Retain exact source title positions when Office shifts native titles."""
-    if item.payload.get("axisContract") != "native-chart-fixed-value-axis/v1":
+    fixed_axis = item.payload.get("axisContract") == "native-chart-fixed-value-axis/v1"
+    server_title = isinstance((item.svg_appearance or {}).get("serverChartStyle"), dict)
+    if not fixed_axis and not server_title:
         return None, set()
+    value_axis_title = item.payload.get("valueAxis", {}).get("title") if fixed_axis else None
     source = []
-    for value in (item.payload.get("title"), item.payload.get("valueAxis", {}).get("title")):
+    for value in (item.payload.get("title"), value_axis_title):
         if not value:
             continue
         matches = [text for text in prims.texts if normalize_text(text.text) == normalize_text(value)]
@@ -812,13 +858,34 @@ def _fixed_axis_source_titles(projected, item, prims, root, group):
     projected.pop("title", None)
     projected.pop("title_reserve_space", None)
     axes = projected.get("axis_titles")
-    if isinstance(axes, dict) and item.payload.get("valueAxis", {}).get("title"):
-        if axes.get("value") != item.payload["valueAxis"]["title"]:
+    if isinstance(axes, dict) and value_axis_title:
+        if axes.get("value") != value_axis_title:
             raise NativeRejection("native_chart_source_title_conflict")
         axes.pop("value")
         if not axes:
             projected.pop("axis_titles")
     return overlay, {id(text) for text in source}
+
+
+def retain_server_chart_title(projected, item, root):
+    """Use the existing editable title furniture for a proven frozen source title."""
+    if not isinstance((item.svg_appearance or {}).get("serverChartStyle"), dict):
+        return None
+    found = find_group(root, item.id)
+    if found is None:
+        return None
+    group, offset, inherited = found
+    try:
+        prims = collect_primitives(group, offset, inherited, CHART_ELEMENTS)
+        overlay, _ = _fixed_axis_source_titles(projected, item, prims, root, group)
+        if overlay is None:
+            return None
+        # Global primitives prove the title, but its output stays in the source
+        # parent's coordinate system, including local transforms and opacity.
+        return _retained_chart_parts(group, text_values={normalize_text(item.payload["title"])})
+    except NativeRejection:
+        # An unproven historical title retains its existing native projection.
+        return None
 
 
 def _fixed_axis_series_label_styles(projected, item, prims, categories, value_labels):

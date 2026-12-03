@@ -120,7 +120,9 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
         # Frozen at admission: parallel authors, retries and later edits inherit
         # appearance without inheriting a source page's body arrangement.
         snapshot["template_body_style_revision"] = TEMPLATE_BODY_STYLE_REVISION
+        snapshot["template_content_typography_revision"] = TEMPLATE_CONTENT_TYPOGRAPHY_REVISION
         snapshot["template_header_binding_revision"] = TEMPLATE_HEADER_BINDING_REVISION
+        snapshot["template_governing_source_revision"] = TEMPLATE_GOVERNING_SOURCE_REVISION
         manifest = template_package(selection)["font_manifest"]
         families = list(dict.fromkeys(asset["family"] for asset in manifest["assets"]))
         if not families:
@@ -171,11 +173,19 @@ TEMPLATE_VOCABULARY_LINE = (
 
 TEMPLATE_CONTENT_SIZING_REVISION = "svg-template-content-sizing/v1"
 TEMPLATE_BODY_STYLE_REVISION = "svg-template-body-style/v1"
+TEMPLATE_CONTENT_TYPOGRAPHY_REVISION = "svg-template-content-typography/v1"
 TEMPLATE_HEADER_BINDING_REVISION = "svg-template-header-binding/v2"
+TEMPLATE_GOVERNING_SOURCE_REVISION = "governing-lead/v2"
 
 
 def snapshot_has_free_body_style(snapshot: dict) -> bool:
     return snapshot.get("template_body_style_revision") == TEMPLATE_BODY_STYLE_REVISION
+
+
+def snapshot_has_content_typography(snapshot: dict) -> bool:
+    """Only fresh admissions opt into content-sized typography; replay stays unchanged."""
+    return (snapshot_has_free_body_style(snapshot)
+            and snapshot.get("template_content_typography_revision") == TEMPLATE_CONTENT_TYPOGRAPHY_REVISION)
 
 
 def snapshot_has_content_sizing(snapshot: dict) -> bool:
@@ -430,7 +440,8 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     if "governing" in frame.dynamic_fields and not selected_governing:
         raise ValueError("svg_template_governing_selection_required")
     if selected_governing:
-        governing, governing_proof = governing_source(content)
+        governing, governing_proof = governing_source(content,
+            revision=snapshot.get("template_governing_source_revision", "governing-lead/v1"))
         if governing_proof["status"] != "bound":
             ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
             absent = governing_proof["reason"] in {"missing_title", "missing_lead"} or (
@@ -505,7 +516,8 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
     if free_body_style or get_svg_template_component_style_env():
         from services.svg_templates.component_style import component_style_rules
         component_rules = component_style_rules(template_package(selection).get("component_style"),
-                                                body_floor=body_floor, free_layout=free_body_style)
+                                                body_floor=body_floor, free_layout=free_body_style,
+                                                content_typography=snapshot_has_content_typography(snapshot))
     composition = get_svg_template_body_exemplars_env()
     if not free_body_style and composition != "off":
         from services.svg_templates.body_composition import composition_rules
@@ -538,6 +550,8 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         from services.svg_templates.body_renders import STYLE_BODY_RENDER_RULE, snapshot_body_renders
         if snapshot_body_renders(snapshot):
             component_rules += STYLE_BODY_RENDER_RULE
+        if snapshot_has_content_typography(snapshot):
+            component_rules += CONTENT_TYPOGRAPHY_RULES
     else:
         rules = rules.replace("do not copy their arrangement or substitute their content.",
                               "reuse successful source arrangements when appropriate, but never substitute their content.")
@@ -565,12 +579,33 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         " least 4.5:1 contrast to body_background.mean_color; a card behind text may set its own contrast."
         " Use transparent space outside the body; do not add a full-canvas background."
         " All authored element IDs must start with body-. Never use svg-system- IDs."
-        " Preserve every required fact and number. template_page.font_faces is authoritative for this page;"
+        " Preserve every required fact and number. Treat every explicit local heading, subtitle and label"
+        " in current source_content as required content; preserve each and its association with its content."
+        " The rule against duplicating the system page title does not authorize omitting these local"
+        " headings, subtitles or labels. Choose their placement, grouping and visual hierarchy freely."
+        " template_page.font_faces is authoritative for this page;"
         " choose only its exact families and weights, even when global font tokens suggest a different face."
         + BODY_LIMIT_RULES +
         " This body boundary also applies to correction, quality recovery and free composition instructions."
     ) + component_rules
 
+
+CONTENT_TYPOGRAPHY_RULES = (
+    "\nCONTENT-SIZED TYPOGRAPHY: The physical minimum is a safety floor, not the normal body target."
+    " Template text styles describe font treatment and relative emphasis, not fixed output sizes."
+    " Choose a main body size for full sentences, required labels and table data; table body cells"
+    " use that same reading size, and table headers are no smaller. Only genuinely supplementary"
+    " captions or axis labels may be smaller, still above the physical minimum."
+    " Set the main body size before allocating decorative padding. Use template_text_metrics to"
+    " measure the longest required line or cell, wrap it naturally, and budget complete glyphs and"
+    " line spacing inside each component's inner width and height. When that measured space allows"
+    " larger text, increase the whole reading role together instead of leaving roomy cells around"
+    " minimum-sized text. Preserve the template's relative heading emphasis, weights and colours;"
+    " do not enlarge isolated figures merely to fill space. If a role cannot fit, reflow its content"
+    " or redistribute component space before reducing type, without removing facts."
+    " Only space inside body_region and outside forbidden_regions is available; protected blank"
+    " space above the body is not spare layout room.\n"
+)
 
 #: Measured 2026-11-04 on 250 template pages: 10 first drafts wrote regular text on a cover whose only
 #: face is bold (``svg_template_font_unavailable``), and 9 put a footnote line or the last card a few
@@ -646,8 +681,10 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
         return {}
     from services.svg_templates.body_composition import page_exemplars, page_style_exemplars
     render = page_style_exemplars if free_body_style else page_exemplars
+    typography_options = ({"content_typography": True}
+                          if free_body_style and snapshot_has_content_typography(snapshot) else {})
     exemplars = render(template_package(template_selection(snapshot)).get("body_composition"), content,
-                       floor=float(body_floor or 0))
+                       floor=float(body_floor or 0), **typography_options)
     key = "template_style_examples" if free_body_style else "template_exemplars"
     facts = {key: exemplars} if exemplars else {}
     if free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):

@@ -6,6 +6,7 @@ No customer data; the secret words must never survive masking or reach a stored 
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import hashlib
 import io
@@ -843,6 +844,12 @@ def test_the_author_sends_the_render_images_and_their_block(monkeypatch, free_bo
     assert len(images(body)) == len(images(plain_body)) + 1
     assert "TEMPLATE BODY RENDERS" in texts(body) and "TEMPLATE BODY RENDERS" not in texts(plain_body)
     assert ("template_style_example" in texts(body)) is free_body
+    assert '"availability": "masked_template_body_images_available"' in texts(body)
+    assert '"availability": "style_prose_only_no_image_example"' not in texts(body)
+    for no_image_body in (plain_body, unsent_body):
+        assert '"availability": "style_prose_only_no_image_example"' in texts(no_image_body)
+        assert "masked_template_body_images_available" not in texts(no_image_body)
+    assert base64.b64decode(images(body)[-1]["source"]["data"]) == shown
     assert receipt["template_body_renders"] == {"offered": 2, "sent": 1, "missing": 1, "digests": [entries[0]["sha256"]]}
     assert "template_body_renders" not in plain_receipt
     # Nothing sent: no block and no image, but the receipt says what was missing.

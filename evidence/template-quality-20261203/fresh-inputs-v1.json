@@ -1,0 +1,41 @@
+{
+  "schema": "fresh-template-quality-inputs/v1",
+  "status": "frozen_before_implementation_not_executed",
+  "baseline_commit": "e353ad3b692068a16a1f26f5d69f407988962a9d",
+  "seed": null,
+  "seed_note": "No seed field exists in GeneratePresentationRequest; do not claim deterministic provider output.",
+  "language": "Korean",
+  "instructions": "제공된 내용만으로 새로운 본문을 구성한다. 원본 템플릿의 본문 문구와 배열을 복사하지 않는다. 제목, 단위, 수치, 조건을 보존하고 긴 문장은 줄바꿈한다. 도형과 표는 내용에 맞게 크기를 정한다. 없는 수치나 관계를 추가하지 않는다.",
+  "cases": [
+    {"id": "template-a", "template_fixture": "CJ", "mode": "template-redesign", "slide_set": "shared", "runtime_template_pin": "resolve_owner_scoped_before_pair_and_record_both_revisions"},
+    {"id": "template-b", "template_fixture": "SNET", "mode": "template-redesign", "slide_set": "shared", "runtime_template_pin": "resolve_owner_scoped_before_pair_and_record_both_revisions"},
+    {"id": "portrait-boundary", "mode": "free-design", "slide_set": "shared", "canvas": {"width_px": 720, "height_px": 960}, "note": "Structurally different untemplated portrait boundary; control for unintended changes outside template authoring."}
+  ],
+  "slide_sets": {
+    "shared": [
+      {
+        "id": "long-title-brief-body",
+        "role": "content",
+        "content": "# 여러 부서가 함께 사용하는 업무 안내의 품질을 높이기 위한 작은 실험과 검증 기준\n## 핵심 메시지\n새 안내를 넓게 배포하기 전에 제한된 범위에서 이해도를 확인한다.\n- 대상: 첫 사용자를 위한 안내 문서 한 종류\n- 방법: 설명을 읽은 뒤 다음 행동을 스스로 찾을 수 있는지 확인\n- 조건: 이해하지 못한 문장은 수정하고 같은 조건으로 다시 확인\n측정 전에는 개선 효과를 확정하지 않는다.",
+        "checks": ["long_title_wrap_without_header_collision", "brief_body_intentional_spacing", "no_invented_metric", "qualification_retained"]
+      },
+      {
+        "id": "sequence-long-labels",
+        "role": "content",
+        "content": "# 접수부터 재확인까지 이어지는 다섯 단계의 개선 절차\n1. 접수: 사용자가 막힌 지점과 당시 수행하려던 일을 함께 기록한다.\n2. 분류: 표현이 어려운 문제와 필요한 정보가 없는 문제를 구분한다.\n3. 수정: 담당자가 원인을 확인하고 안내 문장을 수정한다.\n4. 검토: 다른 담당자가 수정한 문장을 읽고 행동 순서가 연결되는지 확인한다.\n5. 재확인: 처음과 같은 과제를 다시 수행하며 남은 어려움을 기록한다.\n각 단계의 설명은 단계 이름과 가까이 배치한다. 일정과 처리 시간은 아직 정하지 않았다.",
+        "checks": ["five_ordered_steps", "labels_stay_with_explanations", "no_fragmented_reading_order", "no_invented_dates_or_durations", "body_font_floor"]
+      },
+      {
+        "id": "table-and-comparable-series",
+        "role": "data",
+        "content": "# 정확한 비교값과 조건을 함께 읽는 운영 현황\n## 담당별 확인 항목\n| 구분 | 확인 항목 | 완료 조건 | 예외 처리 |\n| 접수 | 요청 목적과 상황 | 필요한 정보가 모두 기록됨 | 정보가 부족하면 추가 확인 |\n| 분석 | 원인과 영향 범위 | 관련 담당자가 원인을 확인함 | 판단이 다르면 재검토 |\n| 실행 | 수정 내용과 담당 | 변경 내용이 검토됨 | 검토 전에는 배포 보류 |\n| 확인 | 변경 후 관찰 결과 | 같은 조건에서 재확인함 | 새로운 문제가 있으면 접수 |\n## 같은 기준으로 집계한 완료 건수\n막대 차트로 비교한다. 단위는 건이다.\n| 기간 | 완료 건수 |\n| 1월 | 12 |\n| 2월 | 18 |\n| 3월 | 15 |\n| 4월 | 24 |\n건수는 작업의 난이도나 소요 시간을 나타내지 않는다. 차트는 정확한 수치 차이를 표현하고 표의 조건 설명을 생략하지 않는다.",
+        "checks": ["all_table_cells_preserved", "long_cells_wrap_inside_bounds", "chart_values_12_18_15_24", "bar_geometry_matches_values", "units_and_qualification_retained", "no_table_chart_overlap"]
+      }
+    ]
+  },
+  "pairing": {
+    "hold_fixed": ["input_file_sha256", "case_id", "slide_set", "instructions", "language", "provider", "model", "reasoning_effort", "canvas", "template_source_file_sha256"],
+    "record": ["code_commit", "resolved_template_pin", "template_package_digest", "operation_id", "document_id", "document_revision", "artifact_id", "artifact_digest", "selected_masked_reference_digests", "masked_offered_sent_missing", "wall_seconds", "author_attempts", "provider_calls", "input_tokens", "output_tokens", "cold_or_warm_cache"],
+    "rules": ["Run only when coordinator schedules resources.", "Use the same exact slide texts in both arms; do not regenerate an outline between arms.", "Re-registration after normalization may change the template revision; record that change instead of claiming identical package bytes.", "Score fresh-content design separately from generated-SVG to exported-page fidelity.", "Do not infer speed gains from unmatched providers, inputs, cache states or incomplete operations."]
+  }
+}

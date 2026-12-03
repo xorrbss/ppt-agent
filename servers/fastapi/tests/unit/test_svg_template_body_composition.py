@@ -342,6 +342,45 @@ def test_new_body_style_is_frozen_and_excludes_source_arrangements(package, monk
         assert all(word not in json.dumps(facts) for word in SECRET_WORDS)
     assert outputs[0] == outputs[1]
 
+    # Existing snapshots and direct helpers retain their absolute-size vocabulary.
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    legacy = deepcopy(snapshot)
+    legacy["template_content_typography_revision"] = "unsupported"
+    assert not generation.snapshot_has_content_typography(snapshot)
+    assert generation.body_author_rules("do not copy their arrangement or substitute their content.",
+                                        legacy, body_floor=14) == outputs[0][0]
+    assert generation.template_exemplar_facts(legacy, context, content, body_floor=14) == outputs[0][1]
+    assert any(re.search(r"text \d+(?:\.\d+)?px", item)
+               for item in outputs[0][1]["template_style_examples"])
+
+    before = package.model_dump(mode="json")
+    policy = {"minimum_font_pt": 9.0, "quality_target_font_pt": 9.5}
+    admitted = {"provenance": {}, "tokens": {}, "readability_policy": deepcopy(policy)}
+    selection = {"mode": "template-redesign", "template_pin": {"templateId": "owned-template"},
+                 "style_projection": {}}
+    request = SimpleNamespace(svg_template_pin=object(), _svg_template_selection=selection)
+    generation.apply_template_snapshot(admitted, request)
+    assert admitted["template_content_typography_revision"] == generation.TEMPLATE_CONTENT_TYPOGRAPHY_REVISION
+    assert generation.snapshot_has_content_typography(admitted)
+    assert admitted["readability_policy"] == policy
+    fresh_rules = generation.body_author_rules("BASE", admitted, body_floor=14)
+    fresh_facts = generation.template_exemplar_facts(admitted, context, content, body_floor=14)
+    assert "Relative text hierarchy:" in fresh_rules and "1x main body" in fresh_rules
+    assert "cell text main body weight" in fresh_rules
+    assert "header text main body or larger weight" in fresh_rules
+    assert "safety floor, not the normal body target" in fresh_rules
+    assert "template_text_metrics" in fresh_rules and "protected blank" in fresh_rules
+    assert not re.search(r"text \d+(?:\.\d+)?px", fresh_rules)
+    examples = "\n".join(fresh_facts["template_style_examples"])
+    assert "cell text main body weight" in examples
+    assert "header text main body or larger weight" in examples
+    assert not re.search(r"text \d+(?:\.\d+)?px", examples)
+    assert "#" in examples and "weight" in examples
+    assert all(word not in json.dumps(fresh_facts) for word in SECRET_WORDS)
+    assert package.model_dump(mode="json") == before
+
 
 def test_new_model_context_hides_source_geometry_without_mutating_page_proof(monkeypatch):
     from copy import deepcopy
