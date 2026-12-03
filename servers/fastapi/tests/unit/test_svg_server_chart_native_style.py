@@ -257,7 +257,7 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 def _chart_xml(name: str, tmp_path: Path):
     from tests.unit.test_svg_native_objects_end_to_end import _export, _frames
 
-    if name == "bar_compact":
+    if name.startswith("bar_compact"):
         raw = {"chartType": "bar", "categories": ["초안", "검토", "완료"],
                "series": [{"name": "처리량", "values": [2, 3, 5]}], "title": "항목별 처리량 (건)"}
         page, _record = _page(raw, box="634 272 534 277", body="20", ink="#000000")
@@ -269,8 +269,32 @@ def _chart_xml(name: str, tmp_path: Path):
     else:
         page, _record = _page(CASES[name][0])
     svg, content = _published(page)
+    if name == "bar_compact_transformed":
+        # Uniform scale is an export-marker capability, not a generation input.
+        # Supply the corresponding frozen scene and sidecar at that boundary.
+        root = ET.fromstring(svg)
+        group = next(node for node in root.iter(NS + "g") if node.get("id") == "native-chart-x")
+        index = list(root).index(group)
+        root.remove(group)
+        outer = ET.Element(NS + "g", {"transform": "translate(25,30)"})
+        inner = ET.SubElement(outer, NS + "g", {"transform": "scale(0.8)"})
+        group.set("transform", "translate(9,5) scale(1.1)")
+        inner.append(group)
+        root.insert(index, outer)
+        svg = ET.tostring(root, encoding="unicode")
+        content["__svg__"] = svg
+        chart = content["nativeObjects"]["objects"][0]
+        anchor = chart["anchor"]
+        scale = .8 * 1.1
+        anchor.update(x=25 + .8 * 9 + scale * anchor["x"],
+                      y=30 + .8 * 5 + scale * anchor["y"],
+                      width=scale * anchor["width"], height=scale * anchor["height"])
+        spec = chart["svgAppearance"]["serverChartStyle"]
+        spec["textPx"] *= scale
+        spec["title"]["px"] *= scale
+        spec["dataLabels"]["px"] *= scale
     frozen = json.loads(json.dumps(content))
-    if name == "bar_compact":
+    if name.startswith("bar_compact"):
         # Exercise the same frozen-server export branch before native conversion.
         annotated, _offers = _scene(tmp_path, svg, content)
         title = content["nativeObjects"]["objects"][0]["payload"]["title"]
@@ -280,11 +304,39 @@ def _chart_xml(name: str, tmp_path: Path):
                          for node in group.iter()}
         (retained,) = [node for node in projected.iter(NS + "text")
                        if node not in native_source and "".join(node.itertext()) == title]
-        (line,) = retained.findall(NS + "tspan")
-        assert tuple(float(line.get(key)) for key in ("x", "y")) == tuple(float(original.get(key)) for key in ("x", "y"))
+        assert tuple(float(retained.get(key)) for key in ("x", "y")) == tuple(float(original.get(key)) for key in ("x", "y"))
         assert float(retained.get("font-size")) == float(original.get("font-size"))
         for key in ("font-family", "font-weight", "fill"):
             assert retained.get(key) == original.get(key)
+        from services.generation_core.drivers.svg.native_geometry import collect_primitives, find_group
+        from services.generation_core.drivers.svg.native_chart import CHART_ELEMENTS
+        source_root = ET.fromstring(svg)
+        source_primitives = collect_primitives(*find_group(source_root, "native-chart-x"), CHART_ELEMENTS)
+        source_title = next(text for text in source_primitives.texts if text.text == title)
+        projected_titles = [text for text in collect_primitives(projected, (0, 0), {}, CHART_ELEMENTS).texts
+                            if text.text == title]
+        assert len(projected_titles) == 2  # Native marker source plus retained furniture.
+        assert all(text.points == source_title.points and text.size == source_title.size
+                   for text in projected_titles)
+        if name == "bar_compact_transformed":
+            # The operation's SVG admission stays translate-only. Prove scale
+            # specifically at the supported frozen scene/marker boundary.
+            assert content == frozen and _offers[0][2] is True
+            marker = next(node for node in projected.iter() if node.get("data-pptx-native") == "chart")
+            projected_chart = json.loads(marker.get("data-pptx-json"))
+            assert "title" not in projected_chart
+            assert {key: projected_chart[key] for key in ("x", "y", "width", "height")} == chart["anchor"]
+            assert projected_chart["plot_layout"] == spec["plotLayout"]
+            assert projected_chart["categories"] == chart["payload"]["categories"]
+            assert projected_chart["series"][0]["values"] == chart["payload"]["series"][0]["values"]
+            projected_texts = collect_primitives(projected, (0, 0), {}, CHART_ELEMENTS).texts
+            for category in chart["payload"]["categories"]:
+                expected = next(text for text in source_primitives.texts if text.text == category)
+                retained_categories = [text for text in projected_texts if text.text == category]
+                assert len(retained_categories) == 2
+                assert all(text.points == expected.points and text.size == expected.size
+                           for text in retained_categories)
+            return None
     deck, evidence = _export(tmp_path, [svg], [content])
     assert content == frozen
     charts = [shape for shape in _frames(deck.slides[0]) if shape.has_chart]
@@ -299,9 +351,13 @@ def _val(node, path):
     return None if found is None else found.get("val")
 
 
-@pytest.mark.parametrize("name", [*CASES, "bar_compact"])
+@pytest.mark.parametrize("name", [*CASES, "bar_compact", "bar_compact_transformed"])
 def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_path):
-    chart, space, frames, source = _chart_xml(name, tmp_path)
+    result = _chart_xml(name, tmp_path)
+    if name == "bar_compact_transformed":
+        assert result is None  # Export scene/marker coverage, not SVG admission.
+        return
+    chart, space, frames, source = result
     spec, payload = chart["svgAppearance"]["serverChartStyle"], chart["payload"]
     plot = space.find(f"{_C}chart/{_C}plotArea")
     series = plot.findall(f".//{_C}ser")
@@ -362,42 +418,47 @@ def test_every_v4_case_exports_one_native_chart_styled_by_its_spec(name, tmp_pat
         assert _val(legend, f"{_C}legendPos") == {"top": "t", "right": "r"}[spec["legend"]["position"]]
     if "holeRatio" in spec:
         assert _val(plot, f"{_C}doughnutChart/{_C}holeSize") == "58"
-    if name == "bar_compact":
+    if name.startswith("bar_compact"):
+        from services.generation_core.drivers.svg.native_geometry import collect_primitives, find_group
+        from services.generation_core.drivers.svg.native_chart import CHART_ELEMENTS
+        source_primitives = collect_primitives(*find_group(source, chart["id"]), CHART_ELEMENTS)
         assert space.find(f"{_C}chart/{_C}title") is None
         (title,) = [shape for shape in frames
                     if shape.has_text_frame and shape.text_frame.text == payload["title"]]
-        original_title = next(node for node in source.iter(NS + "text") if node.text == payload["title"])
+        original_title = next(text for text in source_primitives.texts if text.text == payload["title"])
         title_run = title.text_frame.paragraphs[0].runs[0]
         assert title_run.font.name == spec["fontFamily"]
         assert title_run.font.bold
-        assert abs(title_run.font.size.pt - spec["title"]["px"] * .75) < .1
-        assert abs(title.left / 9525 - float(original_title.get("x"))) < 1
+        assert abs(title_run.font.size.pt - original_title.size * .75) < .1
+        assert abs(title.left / 9525 - original_title.points[0][0]) < 1
         assert _val(plot, f"{_C}catAx/{_C}tickLblPos") == "none"
         assert _val(plot, f"{_C}catAx/{_C}delete") == "1"
         (native,) = [shape for shape in frames if shape.has_chart]
         assert list(native.chart.plots[0].categories) == payload["categories"]
         assert list(native.chart.plots[0].series[0].values) == payload["series"][0]["values"]
+        for actual, key in ((native.left, "x"), (native.top, "y"),
+                            (native.width, "width"), (native.height, "height")):
+            assert abs(actual / 9525 - chart["anchor"][key]) < 1
         labels = [shape for shape in frames
                   if shape.has_text_frame and shape.text_frame.text in payload["categories"]]
         assert len(labels) == len(payload["categories"])
         (later_cover,) = [shape for shape in frames if abs(shape.left / 9525 - 630) < 1
                          and abs(shape.top / 9525 - 330) < 1 and abs(shape.width / 9525 - 60) < 1]
-        assert all(frames.index(label) < frames.index(later_cover) for label in labels)
-        drawn = {node.text: node for node in source.iter(NS + "text") if node.text in payload["categories"]}
+        assert all(frames.index(label) < frames.index(later_cover) for label in [*labels, title])
+        drawn = {text.text: text for text in source_primitives.texts if text.text in payload["categories"]}
         for label in labels:
             original = drawn[label.text_frame.text]
             assert len(label.text_frame.paragraphs) == 1
-            assert abs(label.left / 9525 - float(original.get("x"))) < 1
+            assert abs(label.left / 9525 - original.points[0][0]) < 1
             run = label.text_frame.paragraphs[0].runs[0]
             assert run.font.name == spec["fontFamily"]
-            assert abs(run.font.size.pt - float(original.get("font-size")) * .75) < .1
+            assert abs(run.font.size.pt - original.size * .75) < .1
         layout = plot.find(f"{_C}layout/{_C}manualLayout")
         assert {key: float(_val(layout, f"{_C}{key}")) for key in ("x", "y", "w", "h")} == spec["plotLayout"]
-        (drawn_baseline,) = [node for node in source.iter(NS + "line")]
+        (drawn_baseline,) = [shape for shape in source_primitives.shapes if shape.tag == "line"]
         (baseline,) = [shape for shape in frames
-                       if abs(shape.left / 9525 - float(drawn_baseline.get("x1"))) < 1
-                       and abs(shape.top / 9525 - float(drawn_baseline.get("y1"))) < 1
+                       if abs(shape.left / 9525 - drawn_baseline.box.x0) < 1
+                       and abs(shape.top / 9525 - drawn_baseline.box.y0) < 1
                        and shape.width / 9525 <= 1]
-        assert abs(baseline.height / 9525 - float(drawn_baseline.get("y2"))
-                   + float(drawn_baseline.get("y1"))) < 1
-        assert abs(baseline.line.width.pt - float(drawn_baseline.get("stroke-width")) * .75) < .1
+        assert abs(baseline.height / 9525 - drawn_baseline.box.height) < 1
+        assert abs(baseline.line.width.pt - drawn_baseline.stroke_width * .75) < .1

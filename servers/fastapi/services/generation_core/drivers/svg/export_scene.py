@@ -299,7 +299,9 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
                 if source_legend is None:
                     source_legend = source_title
                 else:
-                    source_legend.extend(source_title)
+                    furniture = ET.Element(f"{{{SVG_NS}}}g")
+                    furniture.extend((source_legend, source_title))
+                    source_legend = furniture
             source_furniture_at_chart = True
         element.set("data-pptx-json", json.dumps(projected, ensure_ascii=False, separators=(",", ":")))
         ancestors, node = [], parents.get(element)
