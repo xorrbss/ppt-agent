@@ -2214,6 +2214,7 @@
     "sourceContentPreserved": "콘텐츠 · 원본 유지",
     "sourceContentPreservingSvgGenerationIsNot": "이 서버에서는 원본 콘텐츠 유지 SVG 생성을 아직 사용할 수 없습니다.",
     "svgSelectedTemplate": "생성 방식 · SVG · 선택 템플릿 {style}",
+    "sourceTemplatePreservationDescription": "원본 텍스트·이미지·표·지원되는 차트 값을 유지하고, 선택한 템플릿의 헤더·장식·크기에 맞춰 본문을 재배치합니다. 보존할 수 없는 내용이 있으면 생성을 중단합니다.",
     "svgSourcePreservationGenerationLimitation": "SVG 원본 보존 생성 제한",
     "theMaximumSizePerFileIsValue": "파일당 최대 크기는 {value0}MB입니다.",
     "uncertainItemsNotice": "서버가 확신하지 못한 항목 {count}개가 있습니다. 생성은 그대로 진행되며, 결과에서 해당 부분을 확인해 주세요.",

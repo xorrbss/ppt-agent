@@ -2,6 +2,8 @@ import type { SvgTemplateDraft, SvgTemplateFontSubstitution, SvgTemplateFrame, S
 
 export function templateReason(value: string | null | undefined): string {
   const code = value ?? "";
+  if (code === "svg_template_source_mode_unsupported") return "서버가 선택한 템플릿과 원본 보존 방식의 조합을 지원하지 않습니다. 원본 보존 선택은 유지됩니다. 등록된 양식의 템플릿 재디자인 지원 여부를 확인해 주세요.";
+  if (code === "svg_template_canvas_locked") return "선택한 템플릿의 원본 페이지 크기를 사용해야 합니다. 템플릿 크기 설정을 확인해 주세요. 원본 콘텐츠와 페이지 순서는 그대로 유지됩니다.";
   if (code === "svg_template_governing_source_missing") return "거버닝 원문이 없습니다. 현재 페이지의 ## 제목과 첫 ### 소제목 사이에 일반 문장 한 줄을 입력하거나 다른 헤더 역할을 선택해 주세요.";
   if (code === "svg_template_governing_source_ambiguous") return "거버닝 원문을 하나로 확정할 수 없습니다. ## 제목과 첫 ### 소제목 사이에 목록·표·코드가 아닌 일반 문장 한 줄만 남겨 주세요.";
   if (code === "svg_template_governing_overflow") return "거버닝 원문이 500자를 초과합니다. 원문을 줄이거나 다른 헤더 역할을 선택해 주세요. 문장을 자동으로 자르지 않습니다.";
