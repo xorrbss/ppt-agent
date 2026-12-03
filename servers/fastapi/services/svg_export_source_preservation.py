@@ -20,6 +20,49 @@ def source_receipts_present(receipts):
     return [receipt for receipt in receipts or () if receipt is not None]
 
 
+def _validate_chart_bindings(receipt, snapshot, *, whole_page):
+    """Bind admission to the generation chart proof; sealed source replay follows.
+
+    Checking a declaration against its numeric digest does not establish source
+    truth on its own. ``sealed_whole_page_manifest`` still replays every chart
+    against the owner-bound original, including its drawing and source values.
+    """
+    bindings = [item for item in receipt["bindings"] if item.get("kind") == "chart"]
+    records = receipt.get("source_native_charts", [])
+    if not bindings and not records:
+        return
+    from services.svg_source_charts import (
+        chart_semantics, validate_source_chart_contract,
+    )
+    from services.source_content.digests import digest_json
+    from services.generation_core.native_objects.payload import parse_chart_payload
+
+    try:
+        contract = validate_source_chart_contract(receipt.get("source_chart_contract"))
+        if (not whole_page or contract is None or snapshot.get("source_chart_contract") != contract
+                or not isinstance(records, list) or len(records) != len(bindings)):
+            raise ValueError("chart_contract_or_coverage_invalid")
+        identities = {(item["source_id"], item["element_id"]) for item in bindings}
+        if (len(identities) != len(bindings)
+                or any(not isinstance(record, dict) for record in records)
+                or {(record.get("source_id"), record.get("element_id")) for record in records} != identities):
+            raise ValueError("chart_binding_mismatch")
+        for record in records:
+            declaration = record.get("declaration")
+            if (record.get("axis_policy") != contract["axisPolicy"]
+                    or not isinstance(declaration, dict) or declaration.get("kind") != "chart"
+                    or declaration.get("id") != record["element_id"]
+                    or any(not isinstance(record.get(key), str) or not record[key].startswith("sha256:")
+                           for key in ("content_digest", "native_source_digest", "numeric_digest", "projection_digest"))):
+                raise ValueError("chart_proof_invalid")
+            semantics = chart_semantics(parse_chart_payload(chart_semantics(declaration["raw"])))
+            if (semantics["chartType"] not in contract["supportedChartTypes"]
+                    or digest_json(semantics) != record["numeric_digest"]):
+                raise ValueError("chart_numeric_mismatch")
+    except (ValueError, TypeError, KeyError) as error:
+        raise PublicExportOperationError("svg_source_export_chart_binding_invalid") from error
+
+
 def source_preservation_receipts(presentation, slides, canvas):
     theme = presentation.theme if isinstance(presentation.theme, dict) else {}
     svg_theme = theme.get("svg") if isinstance(theme.get("svg"), dict) else {}
@@ -134,12 +177,13 @@ def source_preservation_receipts(presentation, slides, canvas):
             raise PublicExportOperationError("svg_source_export_bindings_invalid")
         for binding in bindings:
             kind = binding.get("kind")
-            if kind not in {"text", "table_cell", "image", "shape"} or not binding.get("source_id"):
+            if kind not in {"text", "table_cell", "image", "shape", "chart"} or not binding.get("source_id"):
                 raise PublicExportOperationError("svg_source_export_bindings_invalid")
             if kind in {"text", "table_cell"} and not isinstance(binding.get("text"), str):
                 raise PublicExportOperationError("svg_source_export_text_binding_invalid")
             if kind == "image" and (not binding.get("slot_id") or not binding.get("asset_digest")):
                 raise PublicExportOperationError("svg_source_export_image_binding_invalid")
+        _validate_chart_bindings(receipt, svg_theme.get("styleSnapshot", {}), whole_page=whole_page)
     return receipts
 
 
