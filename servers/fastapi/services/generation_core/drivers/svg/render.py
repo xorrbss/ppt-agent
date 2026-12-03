@@ -768,10 +768,18 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
             template_source_manifest = ({slot: {"required": item["policy"]["required"],
                 "allowOmit": item["policy"]["allowOmit"]} for slot, item in ctx.manifests[index].items()}
                 if ctx.canonical_assets else None)
-            final = compose_template_page(ctx.snapshot, svg, template_page,
-                source_manifest=template_source_manifest,
-                allow_existing=bool(cache_remeasurement or payload.get("cached_author_render")
-                                    or allow_existing_common_header or allow_existing_template))
+            allow_existing = bool(cache_remeasurement or payload.get("cached_author_render")
+                                  or allow_existing_common_header or allow_existing_template)
+            if ctx.source_reflow:
+                from services.source_content.template_composition import compose_source_template
+                final, source_receipt = compose_source_template(
+                    svg, payload.get("source_preservation"), ctx.source_document, index,
+                    snapshot=ctx.snapshot, context=template_page, source_manifest=template_source_manifest,
+                    allow_existing=allow_existing, _validated_pages=ctx.source_units)
+                payload["source_preservation"] = source_receipt
+            else:
+                final = compose_template_page(ctx.snapshot, svg, template_page,
+                    source_manifest=template_source_manifest, allow_existing=allow_existing)
             # The page publishes this composition of the drawing; its declarations follow it.
             from services.generation_core.drivers.svg.native_declarations import rebind_native_declarations
             rebind_native_declarations(payload, svg, final)
@@ -942,7 +950,7 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
                 raise AuthoredStageError(slide_index=index, stage="render",
                     code="svg_asset_screen_derivative_failed", retryable=False) from error
         try:
-            font_profile = ctx.source_font_profile if ctx.source_reflow else None
+            font_profile = ctx.source_font_profile if ctx.source_reflow and template_page is None else None
             fixed_glyph_preview = None
             if template_page is not None:
                 from services.svg_templates.generation import context_frame
@@ -1219,7 +1227,8 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         if inset_repair is not None:
             return inset_repair
     if (readability_policy is not None and rendered.quality.get("passed") is False
-            and not payload.get("local_readability_repair") and not (header_page and header_page.get("applied"))):
+            and not payload.get("local_readability_repair") and not (header_page and header_page.get("applied"))
+            and not (payload.get("source_preservation") or {}).get("template_composition")):
         from services.document_canvas_generation import minimal_svg_readability_repair
         from services.generation_core.drivers.svg.native_declarations import PAYLOAD_KEY
 

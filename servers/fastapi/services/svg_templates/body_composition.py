@@ -644,6 +644,22 @@ def content_kinds(content: str) -> tuple[tuple[str, ...], int]:
     numbered sequence; hierarchies are organisation, role and layer words; cards are three or more
     list items or sub-headings. ``sections`` counts sub-headings (at least 1).
     """
+    # A source-preserving author receives typed facts, not outline markdown.
+    # Classify original content, never geometry coordinates or provenance IDs.
+    import json
+    try:
+        source = json.loads(content)
+    except (ValueError, TypeError):
+        source = None
+    if (isinstance(source, dict)
+            and source.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
+            and isinstance(source.get("source_facts"), list)):
+        facts = [fact for fact in source["source_facts"] if isinstance(fact, dict)]
+        text = "\n".join(str((fact.get("data") or {}).get("text", ""))
+                         for fact in facts if fact.get("kind") == "text")
+        inferred, sections = content_kinds(text)
+        typed = [kind for kind in ("table", "chart") if any(fact.get("kind") == kind for fact in facts)]
+        return tuple(dict.fromkeys(typed + list(inferred))), sections
     lines = [line for line in (content or "").splitlines() if line.strip()]
     body = lines[1:] if lines and lines[0].lstrip().startswith("#") else lines
     kinds = []

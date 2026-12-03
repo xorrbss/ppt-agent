@@ -520,7 +520,8 @@ def strip_template_furniture(svg: str) -> str:
 
 @font_validation_scope()
 def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body_svg: str, *,
-                      dynamic_values: dict, source_manifest: dict | None = None) -> str:
+                      dynamic_values: dict, source_manifest: dict | None = None,
+                      preserve_source_body: bool = False) -> str:
     """Compose a candidate. validate_body_paint must gate final publication."""
     if isinstance(frame, SvgTemplateFrameAdaptation):
         if artifact_digest(frame) != frame.digest:
@@ -541,16 +542,18 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     taken = {node.get("id") for node in body.iter() if node.get("id")}
     for index, node in enumerate(body.iter()):
         node_id = node.get("id")
-        if node_id and not node_id.startswith("body-"):
+        if node_id and (node_id.startswith("svg-system-") or
+                        (not preserve_source_body and not node_id.startswith("body-"))):
             # The detail is the repair hint of the next attempt (attempt_cause keeps only the code).
             raise ValueError(f"svg_template_body_namespace_required: id {node_id[:60]!r} must start with body-")
-        if not node_id:
+        if not node_id and not preserve_source_body:
             node_id, suffix = f"body-node-{index}", 0
             while node_id in taken:
                 suffix += 1
                 node_id = f"body-node-{index}-{suffix}"
             taken.add(node_id)
-        node.set("id", node_id)
+        if node_id:
+            node.set("id", node_id)
         if etree.QName(node).localname in {"text", "tspan"}:
             parent = node.getparent()
             family = node.get("font-family") or (parent.get("font-family") if parent is not None else None)
@@ -566,7 +569,8 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
                 # cover frame with only Pretendard 700) failed their first draft on regular-weight
                 # text, and 3 fell back after the retry failed the same way.
                 error = missing
-                asset = matched_font_asset(frame.font_manifest, family or "", weight)
+                asset = (None if preserve_source_body else
+                         matched_font_asset(frame.font_manifest, family or "", weight))
                 if asset is not None:
                     node.set("font-weight", str(asset.weight))
             if asset is None:

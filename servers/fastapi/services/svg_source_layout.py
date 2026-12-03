@@ -322,8 +322,8 @@ class ValidatedSourcePages:
         if not isinstance(receipt, dict):
             return None
         leaf = receipt
-        if receipt.get("common_header_composition"):
-            envelope = receipt["common_header_composition"]
+        if receipt.get("common_header_composition") or receipt.get("template_composition"):
+            envelope = receipt.get("common_header_composition") or receipt["template_composition"]
             leaf = envelope.get("body_receipt") if isinstance(envelope, dict) else None
             if not isinstance(leaf, dict):
                 return None
@@ -1039,6 +1039,9 @@ def _verify_source_header_composition(svg, receipt, manifest, page_index, *, _va
 
 
 def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_pages=None):
+    if isinstance(receipt, dict) and receipt.get("template_composition"):
+        from services.source_content.template_composition import verify_source_template
+        return verify_source_template(svg, receipt, manifest, page_index, _validated_pages=_validated_pages)
     if isinstance(receipt, dict) and receipt.get("common_header_composition"):
         return _verify_source_header_composition(svg, receipt, manifest, page_index,
             _validated_pages=_validated_pages)
