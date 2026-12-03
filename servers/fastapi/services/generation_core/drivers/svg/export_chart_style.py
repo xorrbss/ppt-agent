@@ -831,10 +831,13 @@ def _source_text_visible(root, group, value, *, unique):
 
 def _fixed_axis_source_titles(projected, item, prims, root, group):
     """Retain exact source title positions when Office shifts native titles."""
-    if item.payload.get("axisContract") != "native-chart-fixed-value-axis/v1":
+    fixed_axis = item.payload.get("axisContract") == "native-chart-fixed-value-axis/v1"
+    server_title = isinstance((item.svg_appearance or {}).get("serverChartStyle"), dict)
+    if not fixed_axis and not server_title:
         return None, set()
+    value_axis_title = item.payload.get("valueAxis", {}).get("title") if fixed_axis else None
     source = []
-    for value in (item.payload.get("title"), item.payload.get("valueAxis", {}).get("title")):
+    for value in (item.payload.get("title"), value_axis_title):
         if not value:
             continue
         matches = [text for text in prims.texts if normalize_text(text.text) == normalize_text(value)]
@@ -853,13 +856,29 @@ def _fixed_axis_source_titles(projected, item, prims, root, group):
     projected.pop("title", None)
     projected.pop("title_reserve_space", None)
     axes = projected.get("axis_titles")
-    if isinstance(axes, dict) and item.payload.get("valueAxis", {}).get("title"):
-        if axes.get("value") != item.payload["valueAxis"]["title"]:
+    if isinstance(axes, dict) and value_axis_title:
+        if axes.get("value") != value_axis_title:
             raise NativeRejection("native_chart_source_title_conflict")
         axes.pop("value")
         if not axes:
             projected.pop("axis_titles")
     return overlay, {id(text) for text in source}
+
+
+def retain_server_chart_title(projected, item, root):
+    """Use the existing editable title furniture for a proven frozen source title."""
+    if not isinstance((item.svg_appearance or {}).get("serverChartStyle"), dict):
+        return None
+    found = find_group(root, item.id)
+    if found is None:
+        return None
+    group, offset, inherited = found
+    try:
+        prims = collect_primitives(group, offset, inherited, CHART_ELEMENTS)
+        return _fixed_axis_source_titles(projected, item, prims, root, group)[0]
+    except NativeRejection:
+        # An unproven historical title retains its existing native projection.
+        return None
 
 
 def _fixed_axis_series_label_styles(projected, item, prims, categories, value_labels):
