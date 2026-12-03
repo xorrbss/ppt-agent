@@ -166,7 +166,34 @@ def signature(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def compare(source: dict, output: dict) -> dict:
+def normalized_source_images(source: dict, manifest: dict) -> list[Counter]:
+    unsigned = {key: value for key, value in manifest.items() if key != "manifestDigest"}
+    sealed = "sha256:" + digest(signature(unsigned).encode("utf-8"))
+    if manifest.get("manifestDigest") != sealed or manifest.get("sourceDigest") != "sha256:" + source["sha256"]:
+        raise ValueError("source_manifest_digest_or_document_mismatch")
+    units = manifest.get("units", [])
+    if len(units) != source["page_count"]:
+        raise ValueError("source_manifest_page_count_mismatch")
+    expected = []
+    for index, unit in enumerate(units):
+        if unit.get("sourceIndex") != index:
+            raise ValueError("source_manifest_page_order_mismatch")
+        originals, normalized = Counter(), Counter()
+        for block in unit.get("blocks", []):
+            if block.get("kind") != "image":
+                continue
+            payload = block["payload"]
+            original = (payload.get("colorTransformedFrom") or payload.get("croppedFrom") or payload)["contentDigest"]
+            originals[original.removeprefix("sha256:")] += 1
+            normalized[payload["contentDigest"].removeprefix("sha256:")] += 1
+        if originals != Counter(image["sha256"] for image in source["pages"][index]["images"]):
+            raise ValueError(f"source_manifest_image_occurrences_mismatch:page={index + 1}")
+        expected.append(normalized)
+    return expected
+
+
+def compare(source: dict, output: dict, manifest: dict | None = None) -> dict:
+    normalized_images = normalized_source_images(source, manifest) if manifest else None
     checks = []
     for index, src in enumerate(source["pages"]):
         if index >= output["page_count"]:
@@ -182,7 +209,9 @@ def compare(source: dict, output: dict) -> dict:
                               if output_text.count(text) < needed[text]}
         source_chars = Counter(src["normalized_text"])
         missing_chars = source_chars - Counter(output_text)
-        image_deficits = Counter(i["sha256"] for i in src["images"]) - Counter(i["sha256"] for i in out["images"])
+        embedded_image_deficits = Counter(i["sha256"] for i in src["images"]) - Counter(i["sha256"] for i in out["images"])
+        expected_images = normalized_images[index] if normalized_images is not None else Counter(i["sha256"] for i in src["images"])
+        image_deficits = expected_images - Counter(i["sha256"] for i in out["images"])
         table_deficits = Counter(signature(t) for t in src["tables"]) - Counter(signature(t) for t in out["tables"])
         source_charts = [c.get("series") for c in src["charts"]]
         output_charts = [c.get("series") for c in out["charts"]]
@@ -192,6 +221,7 @@ def compare(source: dict, output: dict) -> dict:
             "missing_paragraphs": paragraph_deficits,
             "missing_character_count": sum(missing_chars.values()),
             "missing_image_instances": dict(image_deficits),
+            "original_embedded_image_byte_deficits": dict(embedded_image_deficits),
             "missing_tables": sum(table_deficits.values()),
             "missing_charts": sum(chart_deficits.values()),
             "unresolved_content": unresolved,
@@ -203,6 +233,8 @@ def compare(source: dict, output: dict) -> dict:
         "source_sha256": source["sha256"], "output_sha256": output["sha256"],
         "source_pages": source["page_count"], "output_pages": output["page_count"],
         "equal_page_count": source["page_count"] == output["page_count"],
+        "image_comparison": "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes",
+        "source_manifest_digest": manifest.get("manifestDigest") if manifest else None,
         "pages": checks, "pages_with_deficits": [p["page"] for p in checks if not p["content_pass"]],
         "content_pass": source["page_count"] == output["page_count"] and all(p["content_pass"] for p in checks),
         "visual_pass": None, "limitations": source["limitations"],
@@ -228,6 +260,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, help="Optional generated PPTX to compare page by page")
+    parser.add_argument("--source-manifest", type=Path, help="Optional sealed admitted manifest for cropped/effect-normalized image bytes; does not establish visual equivalence")
     parser.add_argument("--evidence-dir", required=True, type=Path)
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -236,7 +269,8 @@ def main() -> None:
     if args.output:
         generated = inspect(args.output)
         artifacts["output-baseline.json"] = generated
-        artifacts["content-comparison.json"] = compare(source, generated)
+        manifest = json.loads(args.source_manifest.read_text(encoding="utf-8-sig")) if args.source_manifest else None
+        artifacts["content-comparison.json"] = compare(source, generated, manifest)
     for name, evidence in artifacts.items():
         (args.evidence_dir / name).write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     summary = {"source_pages": source["page_count"], "source_counts": source["summary"],
