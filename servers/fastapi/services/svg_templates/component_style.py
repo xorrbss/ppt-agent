@@ -439,6 +439,10 @@ def _text(style: dict) -> str:
     return f"{style['size_px']:g}px weight {style['weight']} {' or '.join(style['colors'])}"
 
 
+def _text_treatment(style: dict) -> str:
+    return f"weight {style['weight']} {' or '.join(style['colors'])}"
+
+
 def _geometry(item: dict) -> str:
     name = item["shape"]
     if name == "rounded":
@@ -526,7 +530,7 @@ def _ladder_roles(levels: list[dict], floor: float) -> list[tuple[str, dict]]:
 
 
 def component_style_rules(style: dict | None, *, body_floor: float | None = None,
-                          free_layout: bool = False) -> str:
+                          free_layout: bool = False, content_typography: bool = False) -> str:
     """The author-rule paragraph for a stored component style; empty when there is none.
 
     Text the source sets below ``body_floor`` (the page's body text minimum, CSS px) is given
@@ -538,13 +542,21 @@ def component_style_rules(style: dict | None, *, body_floor: float | None = None
         return ""
     style = SvgTemplateComponentStyle.model_validate(style).model_dump(mode="json")
     floor = float(body_floor or 0)
+    content_typography = content_typography and free_layout
     lines: list[tuple[str, str]] = []
     if style["type_ladder"]:
-        roles = _ladder_roles(style["type_ladder"], floor)
-        levels = "; ".join(f"{role} {_text(level)}" for role, level in roles)
-        smallest = roles[-1][0]
-        lines.append(("ladder", f"- Body text levels, largest first: {levels}. No text smaller than the {smallest};"
-                                " a key figure may be larger."))
+        roles = _ladder_roles(style["type_ladder"], 0 if content_typography else floor)
+        if content_typography:
+            body_size = next(level["size_px"] for role, level in roles if role == "body")
+            levels = "; ".join(f"{role} {level['size_px'] / body_size:g}x main body {_text_treatment(level)}"
+                               for role, level in roles)
+            lines.append(("ladder", f"- Relative text hierarchy: {levels}. Choose the main body size for"
+                                    " this content's readable fit; the physical minimum still applies."))
+        else:
+            levels = "; ".join(f"{role} {_text(level)}" for role, level in roles)
+            smallest = roles[-1][0]
+            lines.append(("ladder", f"- Body text levels, largest first: {levels}. No text smaller than the {smallest};"
+                                    " a key figure may be larger."))
     seen = set()
     for item in style["components"]:
         if item["kind"] in seen:
@@ -552,7 +564,7 @@ def component_style_rules(style: dict | None, *, body_floor: float | None = None
         seen.add(item["kind"])
         text, factor = _raised(item.get("text"), floor)
         item = {**item, **{key: _round(item[key] * factor, 1) for key in ("width_px", "height_px") if item.get(key)}}
-        words = f"; text {_text(text)}" if text else ""
+        words = f"; text {(_text_treatment if content_typography else _text)(text)}" if text else ""
         geometry = (_STEP_SHAPES[item["shape"]] if not free_layout and item["kind"] == "step" and item["shape"] in _STEP_SHAPES
                     else _geometry(item))
         dimensions = "" if free_layout else _size(item)
@@ -564,7 +576,9 @@ def component_style_rules(style: dict | None, *, body_floor: float | None = None
         # (native_table_background_not_solid) on most table pages of a data-heavy deck.
         parts = [f"header row fill {_cell_paint(table['header_fill'])}"]
         if table.get("header_text"):
-            parts.append(f"header text {_text(_raised(table['header_text'], floor)[0])}")
+            text = _raised(table['header_text'], floor)[0]
+            parts.append("header text " + ("main body or larger " + _text_treatment(text)
+                                           if content_typography else _text(text)))
         parts.append(f"body cells fill {_cell_paint(table['body_fill'])}")
         if table.get("band_fill"):
             parts.append(f"alternate rows {table['band_fill']}")
@@ -573,7 +587,9 @@ def component_style_rules(style: dict | None, *, body_floor: float | None = None
         if table.get("rule_color"):
             parts.append(f"cell rules {table['rule_color']}")
         if table.get("body_text"):
-            parts.append(f"cell text {_text(_raised(table['body_text'], floor)[0])}")
+            text = _raised(table['body_text'], floor)[0]
+            parts.append("cell text " + ("main body " + _text_treatment(text)
+                                         if content_typography else _text(text)))
         lines.append(("table", "- Table (every cell its own opaque filled rect): " + ", ".join(parts) + "."))
     if not lines:
         return ""
