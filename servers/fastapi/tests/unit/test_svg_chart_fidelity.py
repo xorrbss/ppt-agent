@@ -492,7 +492,8 @@ def test_source_grid_preserves_plot_and_legend_zone_through_worker(tmp_path, gri
 
 
 @pytest.mark.parametrize("source_frame", [False, True, "occupied"])
-def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp_path, source_frame, monkeypatch):
+@pytest.mark.parametrize("category_slack", [0, 4])
+def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp_path, source_frame, category_slack, monkeypatch):
     from copy import deepcopy
 
     values, categories = [240, 360, 520, 740], ["1월", "2월", "3월", "4월"]
@@ -520,7 +521,7 @@ def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp
         group += '<rect x="200" y="700" width="30" height="8" fill="#000000"/>'
     svg, content = _publish(group, 0)
     assert content["svgReceipt"]["nativeObjects"]["accepted"] == 1
-    content["nativeObjects"]["objects"][0]["anchor"] = {"x": 93, "y": 205, "width": 984, "height": 489}
+    content["nativeObjects"]["objects"][0]["anchor"] = {"x": 93, "y": 205, "width": 984, "height": 489 + category_slack}
     frozen = deepcopy(content)
     deck, evidence = _export(tmp_path, [svg], [content])
     assert content == frozen and evidence["structuralReadback"]["nativeObjects"]["native"] == 1
@@ -536,9 +537,10 @@ def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp
     layout = xml.xpath(".//c:plotArea/c:layout/c:manualLayout")[0]
     coords = {name: float(layout.xpath(f"./c:{name}")[0].get("val")) for name in ("x", "y", "w", "h")}
     left, top, width, height = (shape.left / 9525, shape.top / 9525, shape.width / 9525, shape.height / 9525)
-    assert abs(height - (510 if source_frame is True else 489)) < 1
+    assert abs(height - (510 if source_frame is True else 489 + category_slack)) < 1
     assert {node.get("sz") for node in xml.xpath(".//c:catAx/c:txPr//a:defRPr")} == {"1500"}
-    assert xml.xpath(".//c:catAx/c:lblOffset[@val='100']")
+    expected_offset = 100 if source_frame is True else category_slack * 5
+    assert xml.xpath(f".//c:catAx/c:lblOffset[@val='{expected_offset}']")
     assert abs(left + coords["x"] * width - 111) < 1
     assert abs(left + (coords["x"] + coords["w"]) * width - 1077) < 1
     assert abs(top + coords["y"] * height - 322) < 1
@@ -548,7 +550,17 @@ def test_source_baseline_preserves_plot_at_frozen_anchor_edge_through_worker(tmp
     from workers.public_svg_pptx_convert import VENDOR_ROOT
 
     monkeypatch.syspath_prepend(str(VENDOR_ROOT))
+    from svg_to_pptx.native_objects.chart_data import _chart_axes
     from svg_to_pptx.native_objects.chart_xml import _xy_axis_xml
+
+    if source_frame is False and category_slack == 0:
+        for invalid_offset in (-1, 1001, 1.5, float("nan"), float("inf"), True, None):
+            with pytest.raises(RuntimeError, match="label_offset"):
+                _chart_axes({"axes": {"category": {"label_offset": invalid_offset}}}, {"category"})
+        with pytest.raises(RuntimeError, match="label_offset"):
+            _chart_axes({"axes": {"value": {"label_offset": 0}}}, {"value"})
+        assert "label_offset" not in _chart_axes({"axes": {"category": {}}}, {"category"})["category"]
+        assert _chart_axes({"axes": {"category": {"kind": "date", "label_offset": 1000}}}, {"category"})["category"]["label_offset"] == 1000
 
     xy = ET.fromstring('<root xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
                        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
