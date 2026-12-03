@@ -74,6 +74,85 @@ def rect(node: ET.Element) -> dict | None:
     )))
 
 
+def image_inventory(package: ZipFile, slide_part: str, slide: ET.Element) -> tuple[list, list, list]:
+    """Inventory referenced layers without inferring meaning from repetition."""
+    def truth(value: str) -> bool:
+        return value.lower() in {"1", "true", "on"}
+
+    def ancestor(part: str, kind: str) -> tuple[str, ET.Element] | None:
+        targets = [r for r in relationships(package, part).values() if r["type"] == kind]
+        if not targets:
+            return None
+        if len(targets) != 1 or targets[0]["external"] or targets[0]["part"] not in package.namelist():
+            raise ValueError("source_image_ancestor_relationship_unresolved")
+        target = targets[0]["part"]
+        return target, ET.fromstring(package.read(target))
+
+    hidden_ancestors = not truth(slide.get("showMasterSp", "true"))
+    layers = []
+    layout = ancestor(slide_part, "slideLayout")
+    if layout is not None:
+        layout_part, layout_root = layout
+        master = ancestor(layout_part, "slideMaster")
+        if master is not None:
+            suppressed = ("slide_show_master_shapes_false" if hidden_ancestors else
+                          "layout_show_master_shapes_false"
+                          if not truth(layout_root.get("showMasterSp", "true")) else None)
+            layers.append(("master", *master, suppressed, (layout_root, slide)))
+        layers.append(("layout", layout_part, layout_root,
+                       "slide_show_master_shapes_false" if hidden_ancestors else None, (slide,)))
+    layers.append(("slide", slide_part, slide, None, ()))
+    background_part = next((part for _, part, root, _, _ in reversed(layers)
+                            if root.find("./p:cSld/p:bg", NS) is not None), None)
+    images, issues, references = [], [], []
+    for kind, part, root, suppression, descendants in layers:
+        rels = relationships(package, part)
+        parents = {child: parent for parent in root.iter() for child in parent}
+        for blip in root.findall(".//a:blip", NS):
+            chain, node = [], blip
+            while node in parents:
+                node = parents[node]
+                chain.append(node)
+            picture = next((n for n in chain if n.tag == f"{{{NS['p']}}}pic"), None)
+            background = any(n.tag == f"{{{NS['p']}}}bg" for n in chain)
+            reason = ("overridden_background" if part != background_part else None) if background else suppression
+            for node in chain:
+                prop = node.find("./*/p:cNvPr", NS)
+                if prop is not None and truth(prop.get("hidden", "false")):
+                    reason = "hidden_shape"
+            prop = picture.find("./p:nvPicPr/p:cNvPr", NS) if picture is not None else None
+            placeholder = picture.find("./p:nvPicPr/p:nvPr/p:ph", NS) if picture is not None else None
+            if placeholder is not None and kind != "slide":
+                key, default = ("type", "obj") if kind == "master" else ("idx", "0")
+                if any(placeholder.get(key, default) == other.get(key, default)
+                       for descendant in descendants
+                       for other in descendant.findall(".//p:nvPr/p:ph", NS)):
+                    reason = "overridden_picture_placeholder"
+            relation_id = blip.get(f"{{{NS['r']}}}embed") or blip.get(f"{{{NS['r']}}}link")
+            relation = rels.get(relation_id, {})
+            target = relation.get("part")
+            entry = {"source_part": part, "source_layer": kind,
+                     "relationship": relation_id, "shape_id": prop.get("id") if prop is not None else None,
+                     "reference_kind": "background" if background else "picture" if picture is not None else "fill_or_other",
+                     "suppression": reason, "visual_meaning": "unclassified",
+                     "occlusion": "not_evaluated", "included": False}
+            if not target or relation.get("external") or target not in package.namelist():
+                entry["issue"] = "unresolved_or_external"
+                if reason is None:
+                    issues.append(entry.copy())
+            else:
+                blob = package.read(target)
+                entry.update(part=target, sha256=digest(blob), bytes=len(blob))
+                # Ancestor backgrounds/fills remain explicit unassessed evidence.
+                entry["included"] = reason is None and (kind == "slide" or picture is not None)
+                if entry["included"]:
+                    images.append(entry.copy())
+                elif reason is None:
+                    issues.append({**entry, "issue": "inherited_nonpicture_reference_unassessed"})
+            references.append(entry)
+    return images, issues, references
+
+
 def inspect(path: Path) -> dict:
     with ZipFile(path) as package:
         presentation = ET.fromstring(package.read("ppt/presentation.xml"))
@@ -92,16 +171,7 @@ def inspect(path: Path) -> dict:
                     ["\n".join(paragraph_text(cell)) for cell in row.findall("a:tc", NS)]
                     for row in table.findall("a:tr", NS)
                 ])
-            images, image_issues = [], []
-            for blip in slide.findall(".//a:blip", NS):
-                relation_id = blip.get(f"{{{NS['r']}}}embed") or blip.get(f"{{{NS['r']}}}link")
-                relation = slide_rels.get(relation_id, {})
-                target = relation.get("part")
-                if not target or relation.get("external") or target not in package.namelist():
-                    image_issues.append({"relationship": relation_id, "reason": "unresolved_or_external"})
-                    continue
-                blob = package.read(target)
-                images.append({"part": target, "sha256": digest(blob), "bytes": len(blob)})
+            images, image_issues, image_references = image_inventory(package, part, slide)
             charts = []
             for chart in slide.findall(".//c:chart", NS):
                 relation = slide_rels.get(chart.get(f"{{{NS['r']}}}id"), {})
@@ -137,23 +207,28 @@ def inspect(path: Path) -> dict:
             pages.append({
                 "page": index, "part": part, "slide_id": entry.get("id"),
                 "paragraphs": paragraphs, "normalized_text": normal("".join(paragraphs)),
-                "images": images, "image_issues": image_issues, "tables": tables,
+                "images": images, "image_issues": image_issues, "image_references": image_references,
+                "tables": tables,
                 "charts": charts, "shapes": shapes,
             })
     return {
-        "schema": "source-template-content-audit-v1", "file": str(path.resolve()),
+        "schema": "source-template-content-audit-v2", "file": str(path.resolve()),
         "file_bytes": path.stat().st_size, "sha256": digest(path.read_bytes()),
         "dimensions_emu": dimensions, "page_count": len(pages), "pages": pages,
         "summary": {
             "paragraphs": sum(len(p["paragraphs"]) for p in pages),
             "characters": sum(len(p["normalized_text"]) for p in pages),
             "image_instances": sum(len(p["images"]) for p in pages),
+            "slide_image_instances": sum(i["source_layer"] == "slide" for p in pages for i in p["images"]),
+            "inherited_image_instances": sum(i["source_layer"] != "slide" for p in pages for i in p["images"]),
+            "suppressed_image_references": sum(i["suppression"] is not None for p in pages for i in p["image_references"]),
             "tables": sum(len(p["tables"]) for p in pages),
             "charts": sum(len(p["charts"]) for p in pages),
             "out_of_bounds_shapes": sum(s["outside_slide"] for p in pages for s in p["shapes"]),
         },
         "limitations": [
-            "PPTX visible slide XML only; inherited master/layout text/images and SmartArt not resolved.",
+            "Text/table/chart evidence covers slide XML; inherited text and SmartArt are not resolved.",
+            "Image inventory includes visible master/layout pictures, preserves suppressed references and flags unassessed inherited fills; occlusion and visual meaning require review.",
             "Image hashes require identical embedded bytes; re-encoding requires visual review.",
             "Chart comparison covers cached series/category/value fields; embedded workbook formulas require review.",
             "No render, overlap, OCR, text clipping, font substitution or visual fidelity verdict.",
@@ -178,7 +253,7 @@ def normalized_source_images(source: dict, manifest: dict) -> list[Counter]:
     for index, unit in enumerate(units):
         if unit.get("sourceIndex") != index:
             raise ValueError("source_manifest_page_order_mismatch")
-        originals, normalized = Counter(), Counter()
+        originals, normalized, inherited = Counter(), Counter(), Counter()
         for block in unit.get("blocks", []):
             if block.get("kind") != "image":
                 continue
@@ -186,8 +261,21 @@ def normalized_source_images(source: dict, manifest: dict) -> list[Counter]:
             original = (payload.get("colorTransformedFrom") or payload.get("croppedFrom") or payload)["contentDigest"]
             originals[original.removeprefix("sha256:")] += 1
             normalized[payload["contentDigest"].removeprefix("sha256:")] += 1
+            if payload.get("inherited") or payload.get("sourceLayer") in {"layout", "master"}:
+                inherited[(payload.get("sourceLayer"), payload.get("sourcePart"),
+                           payload.get("sourceMediaPart"), payload.get("sourceRelationshipId"),
+                           block.get("sourceBlockId", "").rsplit(":", 1)[-1],
+                           original.removeprefix("sha256:"))] += 1
         if originals != Counter(image["sha256"] for image in source["pages"][index]["images"]):
             raise ValueError(f"source_manifest_image_occurrences_mismatch:page={index + 1}")
+        expected_inherited = Counter(
+            (image["source_layer"], image["source_part"], image["part"],
+             image["relationship"], image["shape_id"], image["sha256"])
+            for image in source["pages"][index]["images"]
+            if image.get("source_layer", "slide") != "slide"
+        )
+        if inherited != expected_inherited:
+            raise ValueError(f"source_manifest_inherited_image_provenance_mismatch:page={index + 1}")
         expected.append(normalized)
     return expected
 
@@ -229,12 +317,19 @@ def compare(source: dict, output: dict, manifest: dict | None = None) -> dict:
                                      table_deficits, chart_deficits, unresolved)),
         })
     return {
-        "schema": "source-template-content-comparison-v1",
+        "schema": "source-template-content-comparison-v2",
         "source_sha256": source["sha256"], "output_sha256": output["sha256"],
         "source_pages": source["page_count"], "output_pages": output["page_count"],
         "equal_page_count": source["page_count"] == output["page_count"],
         "image_comparison": "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes",
         "source_manifest_digest": manifest.get("manifestDigest") if manifest else None,
+        "source_image_inventory": {
+            "slide_occurrences": sum(i.get("source_layer", "slide") == "slide" for p in source["pages"] for i in p["images"]),
+            "inherited_occurrences": sum(i.get("source_layer", "slide") != "slide" for p in source["pages"] for i in p["images"]),
+            "inherited_provenance_verified": True if manifest else None,
+            "meaning_classification": "unclassified_requires_content_review",
+            "suppressed_references_retained": sum(i.get("suppression") is not None for p in source["pages"] for i in p.get("image_references", [])),
+        },
         "pages": checks, "pages_with_deficits": [p["page"] for p in checks if not p["content_pass"]],
         "content_pass": source["page_count"] == output["page_count"] and all(p["content_pass"] for p in checks),
         "visual_pass": None, "limitations": source["limitations"],
