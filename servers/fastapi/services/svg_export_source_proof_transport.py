@@ -12,7 +12,7 @@ import json
 from services.isolated_worker_contracts import ArtifactRef
 
 KEY = "sourceProofTransport"
-VERSION = "svg-source-proof-blobs/v1"
+VERSION = "svg-source-proof-blobs/v2"
 MAX_BLOBS = 256
 MAX_BLOB_BYTES = 32 * 1024 * 1024
 MAX_POOL_BYTES = 32 * 1024 * 1024
@@ -62,19 +62,20 @@ def _walk(value, inline, *, budget, depth=0):
 
 
 def pack_source_proofs(bundle):
-    """Return a new wire tree and each unique binary, without changing proofs."""
+    """Return a new wire tree and canonical JSON checkpoints, without changing proofs."""
     if KEY in bundle:
         raise ValueError("svg_source_proof_transport_duplicate")
     blobs, cached, total = {}, {}, 0
 
     def pack(item):
         nonlocal total
-        if not isinstance(item, str) or len(item) > ((MAX_BLOB_BYTES + 2) // 3) * 4:
+        if not isinstance(item, str) or len(item) + 2 > MAX_BLOB_BYTES:
             raise ValueError("svg_source_proof_blob_invalid")
         if item not in cached:
-            payload = base64.b64decode(item, validate=True)
-            if not payload or base64.b64encode(payload).decode("ascii") != item:
+            binary = base64.b64decode(item, validate=True)
+            if not binary or base64.b64encode(binary).decode("ascii") != item:
                 raise ValueError("svg_source_proof_blob_invalid")
+            payload = _json(item).encode("ascii")
             digest = hashlib.sha256(payload).hexdigest()
             if digest not in blobs:
                 total += len(payload)
@@ -99,6 +100,22 @@ def pack_source_proofs(bundle):
         "receiptDigests": digests, "expandedBytes": expanded, "blobs": {}}}, blobs
 
 
+async def persist_source_proofs(bundle, *, service, session, claim, tenant_id):
+    """Use the same admitted immutable JSON checkpoint contract as other proofs."""
+    from services.public_export_operation import _worker_ref
+
+    packed, blobs = pack_source_proofs(bundle)
+    references = []
+    for digest, payload in blobs.items():
+        reference = await service.persist_bytes(
+            session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="checkpoint",
+            payload=payload, media_type="application/json",
+            created_by_operation_id=claim.operation_id, retention_class="ephemeral")
+        references.append(reference)
+        packed[KEY]["blobs"][digest] = _worker_ref(reference).to_wire()
+    return packed, references
+
+
 def source_proof_references(bundle, job):
     """Validate every CAS authority and expansion budget before any blob read."""
     if KEY not in bundle:
@@ -116,7 +133,7 @@ def source_proof_references(bundle, job):
     refs, total = {}, 0
     for digest, wire in metadata["blobs"].items():
         ref = ArtifactRef.from_wire(wire)
-        if (digest != ref.sha256 or ref.kind != "checkpoint" or ref.media_type != "application/octet-stream"
+        if (digest != ref.sha256 or ref.kind != "checkpoint" or ref.media_type != "application/json"
                 or ref.owner_id != job.input_artifact.owner_id or ref.tenant_id != job.input_artifact.tenant_id
                 or ref.created_by_operation_id != job.operation_id
                 or ref.created_by_operation_id != job.input_artifact.created_by_operation_id
@@ -135,7 +152,7 @@ def source_proof_references(bundle, job):
         if digest not in refs:
             raise ValueError("svg_source_proof_blob_missing")
         used.add(digest)
-        return item, 4 * ((refs[digest].size_bytes + 2) // 3) + 2
+        return item, refs[digest].size_bytes
 
     budget, expanded = [0], 0
     for slide in bundle["slides"]:
@@ -157,7 +174,13 @@ def restore_source_proofs(bundle, job, store):
         payload = store.read(ref)
         if len(payload) != ref.size_bytes or hashlib.sha256(payload).hexdigest() != ref.sha256:
             raise ValueError("svg_source_proof_blob_digest_mismatch")
-        pool[ref.sha256] = base64.b64encode(payload).decode("ascii")
+        value = json.loads(payload)
+        if not isinstance(value, str) or _json(value).encode("utf-8") != payload:
+            raise ValueError("svg_source_proof_blob_encoding_invalid")
+        binary = base64.b64decode(value, validate=True)
+        if not binary or base64.b64encode(binary).decode("ascii") != value:
+            raise ValueError("svg_source_proof_blob_encoding_invalid")
+        pool[ref.sha256] = value
 
     def restore(item):
         value = pool[item[MARKER]]
