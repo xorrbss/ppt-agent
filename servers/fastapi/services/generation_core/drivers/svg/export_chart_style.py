@@ -480,6 +480,8 @@ def _source_category_label_offset(projected, categories):
     after = frame_bottom - max(box.y1 for box in boxes)
     if not all(math.isfinite(value) and value >= 0 for value in (before, after)):
         return None
+    if after > size * .25:
+        return None  # Preserve default spacing when labels are away from the frame edge.
     # lblOffset is a font-relative percentage. Reserve the source text box
     # first, and never spend more than either adjacent gap on extra spacing.
     return math.floor(100 * (min(before, after, size) / size))
@@ -532,8 +534,8 @@ def _editable_source_categories(projected, item, categories, *, source_lines=(),
 
 
 def retain_server_chart_categories(projected, item, root, *, source_underlays):
-    """Keep a trusted bar's source labels and baseline outside Office's tick layout."""
-    if projected["type"] != "bar":
+    """Preserve trusted chart category spacing and a bar's source label overlays."""
+    if projected["type"] not in {"bar", "column"}:
         return None
     found = find_group(root, item.id)
     if found is None:
@@ -543,6 +545,15 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
         categories = _category_texts(item.payload, prims)
         bars = [shape for series in _bar_matrix(item.payload, prims, categories) for shape in series]
     except NativeRejection:
+        return None
+    if projected["type"] == "column":
+        # Frozen server styles bypass apply_drawn_chart_style. Budget their
+        # native labels too, without changing the plot, frame, or workbook binding.
+        axis = projected.get("axes", {}).get("category")
+        if isinstance(axis, dict) and projected.get("height") == item.anchor.height:
+            label_offset = _source_category_label_offset(projected, categories)
+            if label_offset is not None:
+                axis["label_offset"] = label_offset
         return None
     lines = [shape for shape in prims.shapes
              if shape.tag == "line" and shape.stroke and shape.stroke_alpha > 0]
