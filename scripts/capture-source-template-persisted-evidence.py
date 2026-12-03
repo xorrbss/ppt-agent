@@ -52,15 +52,17 @@ async def capture(args):
     args.output_directory.mkdir(parents=True, exist_ok=True)
     slide_directory = args.output_directory / "saved-svg"
     slide_directory.mkdir(exist_ok=True)
-    metadata, receipts = [], []
+    metadata, receipts, svg_receipts = [], [], []
     for row in rows:
         content = json_object(row["content"])
-        receipt = json_object(content.get("svgReceipt")).get("source_preservation")
+        svg_receipt = json_object(content.get("svgReceipt"))
+        receipt = svg_receipt.get("source_preservation")
         svg = row["svg_content"] or ""
         page = int(row["index"]) + 1
         svg_bytes = svg.encode("utf-8")
         (slide_directory / f"page-{page:03d}.svg").write_bytes(svg_bytes)
         receipts.append(receipt)
+        svg_receipts.append(svg_receipt)
         metadata.append({
             "page": page, "index": row["index"], "slide_id": str(row["id"]),
             "svg_utf8_sha256": hashlib.sha256(svg_bytes).hexdigest(),
@@ -78,6 +80,7 @@ async def capture(args):
         "limitations": ["Receipt presence does not prove validity, visibility or Office fidelity."],
     }
     save_json(args.output_directory / "ordered-source-retention-receipts.json", receipts)
+    save_json(args.output_directory / "ordered-svg-receipts.json", svg_receipts)
     save_json(args.output_directory / "persisted-slide-evidence.json", summary)
     print(json.dumps({key: value for key, value in summary.items() if key != "slides"}))
 
