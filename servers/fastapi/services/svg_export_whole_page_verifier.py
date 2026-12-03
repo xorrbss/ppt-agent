@@ -27,6 +27,8 @@ _FILES = (
     "services/generation_core/quality/vision_advisory.py",
     "services/generation_core/quality/vision_advisory_prompt.py",
     "services/svg_source_layout.py",
+    "services/source_content/template_composition.py",
+    "services/svg_templates/frame_composition.py",
     "services/svg_source_preset_shapes.py",
     "services/svg_source_charts.py",
     "services/svg_source_native_tables.py",

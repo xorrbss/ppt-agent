@@ -177,7 +177,8 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         image_slots, min_font_size_px, width, height, instructions, correction_hint,
         receipt_attempt_ordinal, before_dispatch, _validated_pages, visual_intent, previous_svg,
         correction_mode=None, previous_render_png=None, previous_render_png_digest=None,
-        writing_policy=None, header_page=None, author_attempt_identity=None):
+        writing_policy=None, header_page=None, author_attempt_identity=None,
+        template_content=None, template_role=None, template_chapter=None, physical_canvas=None):
     from services.generation_core.authoring.author_slide_svg import author_slide_svg
     from services.svg_source_layout import bind_whole_page_source_svg
 
@@ -218,6 +219,19 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         "Recompose chart geometry and style freely on the target canvas, preserving numeric relationships. "
         "Do not flatten, delete, summarize or relabel an original chart; fail if native projection cannot preserve it. "
     )
+    if style_snapshot.get("svg_template") is not None:
+        source_rules += (
+            "The registered template owns the header, footer, logos and decoration; the server adds them. "
+            "Compose every original source fact inside template_page.body_region, outside forbidden_regions. "
+            "Source element_id values override the template body- naming rule; keep them exactly. "
+            "Retain source title/footer facts in the body even when the template also displays a header. "
+            "Do not replace source text with template examples or repeat template furniture in the body. "
+            "Preserve this page's complete source inventory and reading order on this one output page. "
+            "Fit by changing grouping, columns, wrapping and decorative spacing, never by summarizing, "
+            "dropping facts, moving content to another page, clipping, or scaling below the reading minimum. "
+            f"Every source text and table cell must be at least {min_font_size_px:g} CSS px. "
+            "If the complete source cannot fit readably inside the body, fail instead of losing content. "
+        )
     if any(any(key in fact["data"] for key in ("headEnd", "tailEnd", "stCxn", "endCxn")) for fact in facts):
         source_rules += (
             "Native headEnd/tailEnd facts describe the source line's start/end markers; preserve their "
@@ -243,13 +257,17 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             correction_kwargs["previous_render_png"] = previous_render_png
         if previous_render_png_digest is not None:
             correction_kwargs["previous_render_png_digest"] = previous_render_png_digest
-    authored = await author_slide_svg(content=content, style_snapshot=style_snapshot, role="content",
+    authored = await author_slide_svg(content=content, style_snapshot=style_snapshot, role=template_role or "content",
         index=page_index, n=len(pages), instructions=(instructions or "") + "\n" + source_rules,
         correction_hint=correction_hint, source_images=source_images, canonical_source_images=True,
         receipt_attempt_ordinal=receipt_attempt_ordinal, before_dispatch=before_dispatch,
         visual_intent=visual_intent, previous_svg=previous_svg,
         writing_policy=writing_policy, source_preserved=True, header_page=header_page,
-        author_attempt_identity=author_attempt_identity, **correction_kwargs, **view_kwargs)
+        author_attempt_identity=author_attempt_identity,
+        **({"template_content": template_content, "template_chapter": template_chapter,
+            "physical_canvas": physical_canvas, "source_minimum_font_px": min_font_size_px}
+           if style_snapshot.get("svg_template") is not None else {}),
+        **correction_kwargs, **view_kwargs)
     authored.receipt["source_authoring_contract"] = style_snapshot["source_authoring_contract"]
     if authored.receipt.get("validation_error"):
         return authored
@@ -373,6 +391,10 @@ async def author_source_svg_layout(
     writing_policy=None,
     header_page=None,
     author_attempt_identity=None,
+    template_content=None,
+    template_role=None,
+    template_chapter=None,
+    physical_canvas=None,
 ):
     contract = style_snapshot.get("source_authoring_contract")
     if contract is not None:
@@ -386,7 +408,8 @@ async def author_source_svg_layout(
             correction_mode=correction_mode, previous_render_png=previous_render_png,
             previous_render_png_digest=previous_render_png_digest,
             writing_policy=writing_policy, header_page=header_page,
-            author_attempt_identity=author_attempt_identity)
+            author_attempt_identity=author_attempt_identity, template_content=template_content,
+            template_role=template_role, template_chapter=template_chapter, physical_canvas=physical_canvas)
     from services.provider_usage_instrumentation import (
         ProviderCallTimer,
         current_provider_idempotency_key,

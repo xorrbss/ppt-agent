@@ -1062,6 +1062,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            output_view: dict | None = None,
                            source_facts: list | None = None,
                            template_chapter: dict | None = None,
+                           template_content: str | None = None,
+                           source_minimum_font_px: float | None = None,
                            previous_native_declarations: dict | None = None,
                            required_icon_use: dict | None = None,
                            figure_advice: dict | None = None) -> SvgAuthorResult:
@@ -1097,8 +1099,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     template_facts: dict = {}
     if style_snapshot.get("svg_template") is not None:
         from services.svg_templates.generation import template_page_context, template_prompt_facts
-        template_page = template_page_context(style_snapshot, index, n, content, role, chapter=template_chapter)
-        template_facts = template_prompt_facts(template_page, content, quality_policy=quality_policy,
+        if source_preserved and template_content is None:
+            raise ValueError("svg_source_template_content_required")
+        template_outline = template_content if source_preserved else content
+        template_page = template_page_context(style_snapshot, index, n, template_outline, role, chapter=template_chapter)
+        template_facts = template_prompt_facts(template_page, template_outline, quality_policy=quality_policy,
                                                source_preserved=source_preserved, snapshot=style_snapshot)
     if source_grounded:
         visual_intent = enrich_visual_intent(content, role, index, visual_intent)
@@ -1126,6 +1131,10 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     design = svg_design_text(style_snapshot)
     from services.document_canvas_generation import generation_font_floor, svg_quality_font_floor
     body_floor = generation_font_floor(instructions, physical_canvas)
+    if source_preserved and source_minimum_font_px is not None:
+        if not math.isfinite(source_minimum_font_px) or source_minimum_font_px <= 0:
+            raise ValueError("svg_source_font_floor_invalid")
+        body_floor = max(body_floor, source_minimum_font_px)
     readability_policy = style_snapshot.get("readability_policy")
     if readability_policy is not None:
         body_floor = max(body_floor, svg_quality_font_floor(readability_policy))

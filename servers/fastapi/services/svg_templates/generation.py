@@ -568,6 +568,12 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             picture_guidance = template_picture_guidance(snapshot)
             if picture_guidance:
                 component_rules += "\n" + picture_guidance
+    source_body = snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
+    if source_body:
+        rules = rules.replace(
+            "When template_page.dynamic_fields contains title, do not repeat that page title in the body. Otherwise compose a title inside the body.",
+            "Retain every canonical source title and footer fact in the body; the template header is separate server furniture.",
+        )
     return rules + "\n" + "\n".join(snapshot["composition_guidance"]) + (
         "\nThe template_page input is authoritative. Return one full-canvas SVG coordinate system,"
         " with all body paint strictly inside body_region and outside forbidden_regions."
@@ -578,7 +584,8 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         " divider): text drawn directly on it uses body_background.text_color or another colour with at"
         " least 4.5:1 contrast to body_background.mean_color; a card behind text may set its own contrast."
         " Use transparent space outside the body; do not add a full-canvas background."
-        " All authored element IDs must start with body-. Never use svg-system- IDs."
+        + (" Preserve exact source element_id values. Never use svg-system- IDs."
+           if source_body else " All authored element IDs must start with body-. Never use svg-system- IDs.") +
         " Preserve every required fact and number. Treat every explicit local heading, subtitle and label"
         " in current source_content as required content; preserve each and its association with its content."
         " The rule against duplicating the system page title does not authorize omitting these local"
@@ -672,7 +679,10 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     when an older template package has no body-composition evidence."""
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
     free_body_style = snapshot_has_free_body_style(snapshot)
-    if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
+    source_body = (free_body_style and
+                   snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"})
+    if (not context or (source_preserved and not source_body)
+            or (not free_body_style and get_svg_template_body_exemplars_env() != "on")):
         return {}
     selection = template_selection(snapshot) or {}
     frame = (context_frame(snapshot, context) if selection.get("page_context_revision", 1) >= 3
@@ -687,7 +697,7 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
                        floor=float(body_floor or 0), **typography_options)
     key = "template_style_examples" if free_body_style else "template_exemplars"
     facts = {key: exemplars} if exemplars else {}
-    if free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
+    if not source_preserved and free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
         facts["template_content_composition"] = content_expression_facts(content)
     return facts
 
@@ -725,7 +735,8 @@ def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_exis
             clean = ET.Element(root.tag, dict(root.attrib))
             clean.extend(deepcopy(list(groups[0])))
             body = ET.tostring(clean, encoding="unicode")
-    result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest)
+    result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest,
+        preserve_source_body=snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"})
     if allow_existing and body != svg:
         def structure(node):
             return node.tag, sorted(node.attrib.items()), node.text or "", tuple(structure(child) for child in node)
