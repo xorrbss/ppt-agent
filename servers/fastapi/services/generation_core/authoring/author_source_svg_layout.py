@@ -184,8 +184,17 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
 
     pages = source_pages(manifest, chart_contract=style_snapshot.get("source_chart_contract")) if _validated_pages is None else _validated_pages
     facts = _whole_page_facts(pages[page_index], image_slots)
+    from services.source_content.retention import (
+        retention_policy, reviewable_backgrounds, source_content_view, retention_from_author_root)
+    retention_pin = retention_policy(style_snapshot)
+    eligible = reviewable_backgrounds(manifest, pages[page_index]) if retention_pin else {}
+    initial_retention = (retention_from_author_root(ET.Element("svg"), manifest, page_index, retention_pin)
+                         if retention_pin else None)
+    prompt_facts = ([fact for fact in facts if fact["source_id"] in initial_retention["required_block_ids"]]
+                    if initial_retention else facts)
     content = json.dumps({"source_authoring_contract": style_snapshot["source_authoring_contract"],
-        "source_page_id": pages[page_index].source_unit_id, "source_facts": facts}, ensure_ascii=False)
+        "source_page_id": pages[page_index].source_unit_id,
+        "source_facts": source_content_view(prompt_facts) if retention_pin else facts}, ensure_ascii=False)
     source_rules = (
         "Compose the entire page directly as free SVG; do not return a JSON layout plan. "
         "Source element_id values are provenance identities, not layout slots. Place and group content freely. "
@@ -232,6 +241,29 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             f"Every source text and table cell must be at least {min_font_size_px:g} CSS px. "
             "If the complete source cannot fit readably inside the body, fail instead of losing content. "
         )
+    if retention_pin:
+        source_rules += (
+            " Source_evidence is extraction provenance, not output geometry or typography. The template owns design. "
+            "Keep all text, numbers, table cells/merges, chart values and meaningful images, page count/order, "
+            "group membership and relationship directions. Restyle shapes and connectors to serve those meanings; "
+            "their original decorative geometry is not mandatory. Do not turn a shape/text diagram into a new "
+            "native chart or native table: native declarations are only for source facts of kind chart/table. "
+            "Unknown or complex diagram meaning must remain visible; never replace it with a list or failure placeholder. "
+            "Review eligible_background_images against the actual offered source images. Eligibility is NOT permission "
+            "to discard an image. Retain any logo, identity, photograph, label, number, chart, diagram, certificate, "
+            "screenshot or relationship-bearing art, and retain uncertainty. Only pure generic background decoration "
+            "may be omitted by emitting root data-source-retention as JSON {excluded_images:[{source_id,asset_digest,"
+            "reason:'background_decoration',evidence:'specific visual evidence',contains_text:false,contains_data:false,"
+            "contains_identity:false,contains_relationships:false}]}. Use valid JSON with double quotes, XML-escaped. "
+            "No declaration means every eligible image remains required. Never hide required content. "
+            "Do not emit excluded image IDs or image pixels elsewhere. "
+            "Eligible_background_images: " + json.dumps([
+                {"source_id": sid, "asset_digest": b.payload["contentDigest"], "slot_id": image_slots[sid]}
+                for sid, b in eligible.items()], ensure_ascii=False)
+        )
+        source_images = {slot: {**item, "required": False, "allowOmit": True}
+                         if slot in {image_slots[sid] for sid in eligible} else item
+                         for slot, item in source_images.items()}
     if any(any(key in fact["data"] for key in ("headEnd", "tailEnd", "stCxn", "endCxn")) for fact in facts):
         source_rules += (
             "Native headEnd/tailEnd facts describe the source line's start/end markers; preserve their "
@@ -264,6 +296,7 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         visual_intent=visual_intent, previous_svg=previous_svg,
         writing_policy=writing_policy, source_preserved=True, header_page=header_page,
         author_attempt_identity=author_attempt_identity,
+        **({"source_retention_context": (manifest, page_index)} if retention_pin else {}),
         **({"template_content": template_content, "template_chapter": template_chapter,
             "physical_canvas": physical_canvas, "source_minimum_font_px": min_font_size_px}
            if style_snapshot.get("svg_template") is not None else {}),
@@ -276,7 +309,8 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             facts=facts, width=width, height=height, style_snapshot=style_snapshot,
             minimum_font_px=min_font_size_px, _validated_pages=pages,
             native_declarations=authored.native_declarations,
-            restore_source_lf=True, raw_output_digest=source_digest(authored.raw_response))
+            restore_source_lf=True, raw_output_digest=source_digest(authored.raw_response),
+            source_content_retention=authored.receipt.get("source_content_retention"))
         authored.receipt.update(source_preservation=preservation, source_digest=source_digest(svg))
         return SvgAuthorResult(svg, authored.raw_response, authored.receipt, authored.native_declarations)
     except (ValueError, TypeError, KeyError) as error:

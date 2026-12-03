@@ -74,6 +74,9 @@ def source_preservation_receipts(presentation, slides, canvas):
             raise PublicExportOperationError("svg_source_export_template_contract_required")
         if whole_page:
             snapshot = svg_theme.get("styleSnapshot", {})
+            from services.source_content.retention import retention_policy
+            if (receipt.get("source_content_retention") or {}).get("policy") != retention_policy(snapshot):
+                raise PublicExportOperationError("svg_source_retention_pin_mismatch")
             quality = (slide.content or {}).get("svgReceipt", {}).get("quality", {})
             if (snapshot.get("source_authoring_contract") != receipt["source_authoring_contract"]
                     or not isinstance(pinned_template, dict)

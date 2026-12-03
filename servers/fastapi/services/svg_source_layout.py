@@ -863,11 +863,21 @@ def restore_source_empty_table_texts(svg, *, page, facts, manifest_digest,
 
 def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, height,
                                style_snapshot, minimum_font_px, _validated_pages=None,
-                               native_declarations=None, restore_source_lf=False, raw_output_digest=None):
+                               native_declarations=None, restore_source_lf=False, raw_output_digest=None,
+                               source_content_retention=None):
     """Bind a freely authored page to the existing exact source verifier."""
     chart_contract = style_snapshot.get("source_chart_contract")
     pages = source_pages(manifest, chart_contract=chart_contract) if _validated_pages is None else _validated_pages
     page = pages[page_index]
+    from services.source_content.retention import retention_policy, project_retained_page
+    policy = retention_policy(style_snapshot)
+    if (policy is None) != (source_content_retention is None) or (policy is not None
+            and source_content_retention.get("policy") != policy):
+        raise ValueError("svg_source_retention_pin_mismatch")
+    page = project_retained_page(manifest, page_index, source_content_retention, page=page)
+    if source_content_retention is not None:
+        required = set(source_content_retention["required_block_ids"])
+        facts = [fact for fact in facts if fact["source_id"] in required]
     restoration = empty_restoration = None
     if restore_source_lf:
         svg, empty_restoration = restore_source_empty_table_texts(
@@ -882,6 +892,8 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
     native_groups = [{"element_id": item["id"], "kind": "chart"}
                      for item in (native_declarations or {}).get("objects", [])
                      if item.get("kind") == "chart" and item["id"] not in source_chart_ids]
+    if policy is not None and native_groups:
+        raise ValueError("svg_source_retention_synthetic_native_forbidden")
     required_ids.update(item["element_id"] for item in native_groups)
     by_source = {fact["source_id"]: fact for fact in facts}
     for block in page.blocks:
@@ -963,6 +975,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         page_count=len(pages), page_digest=page_digest(manifest, page_index), svg_digest=source_digest(svg),
         style_digest=style_snapshot["digest"], canvas=dict(width=width, height=height), bindings=bindings,
         native_tables=native_tables, source_authoring_contract=style_snapshot["source_authoring_contract"],
+        **({"source_content_retention": source_content_retention} if source_content_retention is not None else {}),
         whole_page_native_groups=native_groups,
         **({"source_chart_contract": chart_contract, "source_native_charts": source_native_charts}
            if chart_contract is not None else {}),
@@ -1061,6 +1074,8 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
         page_count=len(pages), page_digest=page_digest(manifest, page_index), svg_digest=source_digest(svg))
     if not isinstance(receipt, dict) or any(receipt.get(k) != v for k, v in expected.items()):
         raise ValueError("svg_source_receipt_input_mismatch")
+    from services.source_content.retention import project_retained_page
+    page = project_retained_page(manifest, page_index, receipt.get("source_content_retention"), page=page)
     bindings = receipt.get("bindings", [])
     slots = {b["slot_id"]: {"required": True} for b in bindings if b.get("kind") == "image"}
     canvas = receipt["canvas"]

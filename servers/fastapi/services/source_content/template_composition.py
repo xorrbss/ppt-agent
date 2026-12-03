@@ -16,6 +16,9 @@ def compose_source_template(svg, receipt, manifest, page_index, *, snapshot, con
     from services.svg_templates.generation import compose_template_page, context_frame
 
     verify_source_receipt(svg, receipt, manifest, page_index, _validated_pages=_validated_pages)
+    from services.source_content.retention import retention_policy
+    if (receipt.get("source_content_retention") or {}).get("policy") != retention_policy(snapshot):
+        raise ValueError("svg_source_retention_pin_mismatch")
     if receipt.get(KEY):
         if not allow_existing:
             raise ValueError("svg_source_template_already_composed")

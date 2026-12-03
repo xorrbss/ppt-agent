@@ -303,11 +303,13 @@ def _extract_unit(
                 current_shape_index=current_shape_index,
                 element=element,
             ) -> dict[str, Any]:
+                from services.source_content.retention import extraction_retention_evidence
                 return {
                     "shapeId": shape_id,
                     "sourceSlideIndex": source_index,
                     "sourceShapeIndex": current_shape_index,
                     **_connector_properties(element),
+                    **extraction_retention_evidence(element),
                     **({"sourcePart": origin_part, "sourceLayer": origin_kind,
                         "inherited": layer is not None,
                         "sourceZOrder": {"layer": {"master": 0, "layout": 1, "slide": 2, "notes": 3}[origin_kind],
@@ -620,7 +622,7 @@ def extract_pptx_source_content(
     source_bytes = path.read_bytes()
     source_digest = digest_bytes(source_bytes)
     # Revision is part of the seed so an extractor upgrade seals a new manifest_id.
-    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1+image-crop-baked-v1+inherited-pictures-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
+    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1+image-crop-baked-v1+inherited-pictures-v1+retention-evidence-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
     manifest_id = f"scm_{sha256_hex(seed.encode('utf-8'))}"
 
     with ZipFile(path, "r") as package:

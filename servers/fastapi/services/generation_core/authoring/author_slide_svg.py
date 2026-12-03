@@ -1061,6 +1061,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            author_attempt_identity: dict | None = None,
                            output_view: dict | None = None,
                            source_facts: list | None = None,
+                           source_retention_context=None,
                            template_chapter: dict | None = None,
                            template_content: str | None = None,
                            source_minimum_font_px: float | None = None,
@@ -1488,6 +1489,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     vector_used: set = set()
     declarations = None
     coverage_receipt = {}
+    source_retention = None
     output_view_inbound = None
     fonts_pushed = 0
     fills_pushed = 0
@@ -1518,10 +1520,24 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 # (declarations, icons, classification coverage) reads the tree. The same
                 # restoration replays every stored raw (svg_author_output_view).
                 output_view_inbound = apply_plan(root, view_plan)
+            from services.source_content.retention import retention_from_author_root, retention_policy, DECLARATION
+            policy = retention_policy(style_snapshot)
+            if source_retention_context is not None:
+                source_retention = retention_from_author_root(root, *source_retention_context, policy)
+            elif root.get(DECLARATION) is not None or policy is not None and source_preserved:
+                raise ValueError("svg_source_retention_context_missing")
             # Declaration attributes are outside the SVG contract: strip them
             # before anything validates or stores the tree.
             from services.generation_core.drivers.svg.server_chart_data_ref import chart_literals
             declarations = extract_native_declarations(root, chart_literals=chart_literals(style_snapshot, content))
+            if source_retention is not None:
+                canonical_facts = source_facts
+                if canonical_facts is None:
+                    from services.generation_core.authoring.author_source_svg_layout import whole_page_view_facts
+                    canonical_facts = whole_page_view_facts(source_retention_context[0].units[source_retention_context[1]])
+                native_ids = {f["element_id"] for f in canonical_facts if f["kind"] in {"chart", "table"}}
+                if any(item["id"] not in native_ids for item in (declarations or {}).get("objects", [])):
+                    raise ValueError("svg_source_retention_synthetic_native_forbidden")
             vectors = {k: v["vector"] for k, v in manifest.items() if v.get("vector") is not None}
             used = set()
             if vectors:
@@ -1579,6 +1595,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **dedup_receipt,
             **reference_receipt,
             **coverage_receipt,
+            **({"source_content_retention": source_retention} if source_retention is not None else {}),
             **repair_receipt,
             **visual_intent_receipt(visual_intent),
             **({"figure_advice": dict(figure_advice)} if figure_advice is not None else {}),
