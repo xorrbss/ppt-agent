@@ -985,6 +985,15 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
             asset_refs.append(glyph_ref)
             payload["pdfFixedGlyphPreviewsRef"] = {
                 "artifactRef": _worker_ref(glyph_ref).to_wire(), "previewsDigest": canonical_json_digest(previews)}
+        from services.svg_export_source_proof_transport import pack_source_proofs, KEY as proof_transport_key
+        payload, proof_blobs = pack_source_proofs(payload)
+        for digest, content in proof_blobs.items():
+            proof_ref = await service.persist_bytes(
+                session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="checkpoint",
+                payload=content, media_type="application/octet-stream",
+                created_by_operation_id=claim.operation_id, retention_class="ephemeral")
+            asset_refs.append(proof_ref)
+            payload[proof_transport_key]["blobs"][digest] = _worker_ref(proof_ref).to_wire()
         bundle = await service.persist_bytes(
             session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="export-bundle",
             payload=json.dumps(payload).encode(), media_type="application/vnd.presenton.export-bundle+json",

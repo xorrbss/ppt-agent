@@ -18,6 +18,7 @@ _FILES = (
     "services/svg_export_whole_page_adapter.py",
     "services/svg_export_source_preservation.py",
     "services/svg_export_source_fonts.py",
+    "services/svg_export_source_proof_transport.py",
     "services/svg_export_assets.py",
     "utils/renderer_isolation.py",
     "services/svg_export_operation.py",

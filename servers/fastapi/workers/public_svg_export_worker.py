@@ -202,6 +202,11 @@ async def execute_svg_export(job, store, *, bundle=None):
     from services.svg_contract import SVG_CONTRACT_VERSION, validate_svg
     # ``bundle`` is this job's input already parsed by the caller (same process, same bytes).
     value = bundle if bundle is not None else json.loads(store.read(job.input_artifact))
+    from services.svg_export_source_proof_transport import restore_source_proofs
+    try:
+        value = restore_source_proofs(value, job, store)
+    except (ValueError, KeyError, TypeError) as error:
+        raise PublicWorkerExecutionError("svg_source_export_proof_transport_invalid") from error
     v2 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V2
     v3 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V3
     v4 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V4

@@ -1,0 +1,172 @@
+"""Bounded CAS transport of repeated inline assets in immutable source proofs.
+
+Only transport copies change. Receipts are reconstructed before their existing
+font, template, source and canonical export identity checks run.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+
+from services.isolated_worker_contracts import ArtifactRef
+
+KEY = "sourceProofTransport"
+VERSION = "svg-source-proof-blobs/v1"
+MAX_BLOBS = 256
+MAX_BLOB_BYTES = 32 * 1024 * 1024
+MAX_POOL_BYTES = 32 * 1024 * 1024
+# Logical proof size, not an input artifact size exception. The wire remains
+# subject to the unchanged 32 MiB export bundle admission limit.
+MAX_EXPANDED_BYTES = 512 * 1024 * 1024
+MAX_NODES = 1_000_000
+MAX_DEPTH = 64
+MARKER = "$sourceProofBlob"
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _digest(value):
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":")).iterencode(value):
+        digest.update(chunk.encode())
+    return digest.hexdigest()
+
+
+def _walk(value, inline, *, budget, depth=0):
+    budget[0] += 1
+    if budget[0] > MAX_NODES or depth > MAX_DEPTH:
+        raise ValueError("svg_source_proof_structure_limit")
+    if isinstance(value, dict):
+        result, size = {}, 2 + max(0, len(value) - 1)
+        for key, item in value.items():
+            if not isinstance(key, str) or key == MARKER:
+                raise ValueError("svg_source_proof_marker_invalid")
+            child, length = (inline(item) if key == "data_base64" else
+                             _walk(item, inline, budget=budget, depth=depth + 1))
+            result[key] = child
+            size += len(_json(key).encode()) + 1 + length
+    elif isinstance(value, list):
+        result, size = [], 2 + max(0, len(value) - 1)
+        for item in value:
+            child, length = _walk(item, inline, budget=budget, depth=depth + 1)
+            result.append(child)
+            size += length
+    else:
+        result, size = value, len(_json(value).encode())
+    if size > MAX_EXPANDED_BYTES:
+        raise ValueError("svg_source_proof_expansion_limit")
+    return result, size
+
+
+def pack_source_proofs(bundle):
+    """Return a new wire tree and each unique binary, without changing proofs."""
+    if KEY in bundle:
+        raise ValueError("svg_source_proof_transport_duplicate")
+    blobs, cached, total = {}, {}, 0
+
+    def pack(item):
+        nonlocal total
+        if not isinstance(item, str) or len(item) > ((MAX_BLOB_BYTES + 2) // 3) * 4:
+            raise ValueError("svg_source_proof_blob_invalid")
+        if item not in cached:
+            payload = base64.b64decode(item, validate=True)
+            if not payload or base64.b64encode(payload).decode("ascii") != item:
+                raise ValueError("svg_source_proof_blob_invalid")
+            digest = hashlib.sha256(payload).hexdigest()
+            if digest not in blobs:
+                total += len(payload)
+                if len(blobs) >= MAX_BLOBS or total > MAX_POOL_BYTES:
+                    raise ValueError("svg_source_proof_blob_limit")
+                blobs[digest] = payload
+            cached[item] = digest
+        return {MARKER: cached[item]}, len(item) + 2
+
+    slides, digests, expanded, budget = [], [], 0, [0]
+    for slide in bundle["slides"]:
+        receipt = slide.get("sourcePreservation")
+        packed, length = _walk(receipt, pack, budget=budget)
+        expanded += length
+        if expanded > MAX_EXPANDED_BYTES:
+            raise ValueError("svg_source_proof_expansion_limit")
+        slides.append({**slide, **({"sourcePreservation": packed} if "sourcePreservation" in slide else {})})
+        digests.append(_digest(receipt))
+    if not blobs:
+        return bundle, {}
+    return {**bundle, "slides": slides, KEY: {"schemaVersion": VERSION,
+        "receiptDigests": digests, "expandedBytes": expanded, "blobs": {}}}, blobs
+
+
+def source_proof_references(bundle, job):
+    """Validate every CAS authority and expansion budget before any blob read."""
+    if KEY not in bundle:
+        return ()
+    metadata = bundle[KEY]
+    if (not isinstance(metadata, dict)
+            or set(metadata) != {"schemaVersion", "receiptDigests", "expandedBytes", "blobs"}
+            or metadata["schemaVersion"] != VERSION
+            or not isinstance(metadata["blobs"], dict) or not 1 <= len(metadata["blobs"]) <= MAX_BLOBS
+            or not isinstance(metadata["receiptDigests"], list)
+            or len(metadata["receiptDigests"]) != len(bundle["slides"])
+            or type(metadata["expandedBytes"]) is not int
+            or not 0 < metadata["expandedBytes"] <= MAX_EXPANDED_BYTES):
+        raise ValueError("svg_source_proof_transport_invalid")
+    refs, total = {}, 0
+    for digest, wire in metadata["blobs"].items():
+        ref = ArtifactRef.from_wire(wire)
+        if (digest != ref.sha256 or ref.kind != "checkpoint" or ref.media_type != "application/octet-stream"
+                or ref.owner_id != job.input_artifact.owner_id or ref.tenant_id != job.input_artifact.tenant_id
+                or ref.created_by_operation_id != job.operation_id
+                or ref.created_by_operation_id != job.input_artifact.created_by_operation_id
+                or ref.retention_class != "ephemeral" or not 0 < ref.size_bytes <= MAX_BLOB_BYTES):
+            raise ValueError("svg_source_proof_blob_binding_mismatch")
+        refs[digest] = ref
+        total += ref.size_bytes
+    if total > MAX_POOL_BYTES:
+        raise ValueError("svg_source_proof_blob_limit")
+    used = set()
+
+    def measure(item):
+        if not isinstance(item, dict) or set(item) != {MARKER} or not isinstance(item[MARKER], str):
+            raise ValueError("svg_source_proof_marker_invalid")
+        digest = item[MARKER]
+        if digest not in refs:
+            raise ValueError("svg_source_proof_blob_missing")
+        used.add(digest)
+        return item, 4 * ((refs[digest].size_bytes + 2) // 3) + 2
+
+    budget, expanded = [0], 0
+    for slide in bundle["slides"]:
+        _, length = _walk(slide.get("sourcePreservation"), measure, budget=budget)
+        expanded += length
+        if expanded > MAX_EXPANDED_BYTES:
+            raise ValueError("svg_source_proof_expansion_limit")
+    if used != set(refs) or expanded != metadata["expandedBytes"]:
+        raise ValueError("svg_source_proof_transport_size_mismatch")
+    return tuple(refs.values())
+
+
+def restore_source_proofs(bundle, job, store):
+    refs = source_proof_references(bundle, job)
+    if not refs:
+        return bundle
+    pool = {}
+    for ref in refs:
+        payload = store.read(ref)
+        if len(payload) != ref.size_bytes or hashlib.sha256(payload).hexdigest() != ref.sha256:
+            raise ValueError("svg_source_proof_blob_digest_mismatch")
+        pool[ref.sha256] = base64.b64encode(payload).decode("ascii")
+
+    def restore(item):
+        value = pool[item[MARKER]]
+        return value, len(value) + 2
+
+    slides, budget = [], [0]
+    for slide, digest in zip(bundle["slides"], bundle[KEY]["receiptDigests"], strict=True):
+        receipt, _ = _walk(slide.get("sourcePreservation"), restore, budget=budget)
+        if _digest(receipt) != digest:
+            raise ValueError("svg_source_proof_receipt_digest_mismatch")
+        slides.append({**slide, **({"sourcePreservation": receipt} if "sourcePreservation" in slide else {})})
+    return {**{key: value for key, value in bundle.items() if key != KEY}, "slides": slides}
