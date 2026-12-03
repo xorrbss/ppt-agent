@@ -99,3 +99,36 @@ def test_round_caps_and_joins_reach_the_pptx_as_drawingml(tmp_path):
     assert len(lines) == 2, "both icon strokes became DrawingML lines"
     assert all('cap="rnd"' in line and "<a:round/>" in line for line in lines)
     assert not any(name.startswith("ppt/media/") for name in zipfile.ZipFile(target).namelist())
+
+
+@pytest.mark.parametrize("fill", ["none", "#456789"])
+def test_polyline_preserves_fill_without_closing_its_stroke(fill):
+    from workers.public_svg_export_worker import VENDOR_ROOT
+
+    sys.path.insert(0, str(VENDOR_ROOT))
+    try:
+        from svg_to_pptx.drawingml.context import ConvertContext
+        from svg_to_pptx.drawingml.elements import convert_polygon, convert_polyline
+
+        attributes = {"points": "10,10 30,10 20,30", "fill": fill, "stroke": "#123456"}
+        polyline = convert_polyline(ET.Element("polyline", attributes), ConvertContext())
+        polygon = convert_polygon(ET.Element("polygon", attributes), ConvertContext())
+    finally:
+        sys.path.remove(str(VENDOR_ROOT))
+
+    ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    for result, closed in [(polyline, False), (polygon, True)]:
+        assert result is not None
+        shape = ET.fromstring(
+            f'<root xmlns:p="{ns["p"]}" xmlns:a="{ns["a"]}">{result.xml}</root>')
+        properties = shape.find("p:sp/p:spPr", ns)
+        assert properties is not None
+        if fill == "none":
+            assert properties.find("a:noFill", ns) is not None
+            assert properties.find("a:solidFill", ns) is None
+        else:
+            assert properties.find("a:solidFill/a:srgbClr", ns).get("val") == fill[1:].upper()
+            assert properties.find("a:noFill", ns) is None
+        assert properties.find("a:ln/a:solidFill/a:srgbClr", ns).get("val") == "123456"
+        assert (properties.find("a:custGeom/a:pathLst/a:path/a:close", ns) is not None) is closed
