@@ -242,6 +242,10 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             "If the complete source cannot fit readably inside the body, fail instead of losing content. "
         )
     if retention_pin:
+        source_rules = source_rules.replace(
+            "Emit each source image once with its specified slot_id and element_id.",
+            "Emit each required source image once with its specified slot_id and element_id; "
+            "only an eligible image with an explicit valid background review below may be excluded.")
         source_rules += (
             " Source_evidence is extraction provenance, not output geometry or typography. The template owns design. "
             "Keep all text, numbers, table cells/merges, chart values and meaningful images, page count/order, "
