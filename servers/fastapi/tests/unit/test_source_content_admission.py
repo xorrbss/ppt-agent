@@ -430,22 +430,28 @@ def test_pptx_manifest_accepts_embedded_font_parts(tmp_path: Path) -> None:
     assert classified["rel:ppt/_rels/presentation.xml.rels:rIdFont2"].supported
 
 
-def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path) -> None:
+@pytest.mark.parametrize("extension", ["png", "jpeg"])
+@pytest.mark.parametrize("offsets", [(0.25, 0, 0.25, 0), (-0.1, 0, 0.25, 0),
+                                    (0.25, -0.1, -0.1, -0.2)])
+def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path, extension, offsets) -> None:
     from io import BytesIO
 
     from PIL import Image
 
     from services.source_content.pptx_image_crop import bake_crop
 
-    wide = tmp_path / "wide.png"
-    Image.new("RGB", (40, 20), (200, 30, 30)).save(wide)
+    from services.source_content.digests import digest_bytes
+    from services.svg_source_layout import source_pages
+
+    wide = tmp_path / f"wide.{extension}"
+    Image.new("RGBA" if extension == "png" else "RGB", (40, 20),
+              (200, 30, 30, 128) if extension == "png" else (200, 30, 30)).save(wide)
     deck = Presentation()
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     text = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(5), Inches(1))
     text.text_frame.text = "본문"
     picture = slide.shapes.add_picture(str(wide), Inches(1), Inches(2), Inches(4), Inches(2))
-    picture.crop_left = 0.25
-    picture.crop_right = 0.25
+    picture.crop_left, picture.crop_top, picture.crop_right, picture.crop_bottom = offsets
     source = tmp_path / "cropped.pptx"
     deck.save(source)
 
@@ -461,13 +467,32 @@ def test_pptx_cropped_picture_is_baked_into_its_own_asset(tmp_path: Path) -> Non
         if block.kind == "image"
     )
     assert not any(image.payload["crop"].values())
-    assert image.payload["croppedFrom"]["crop"]["left"] == 0.25
+    assert tuple(image.payload["croppedFrom"]["crop"][side]
+                 for side in ("left", "top", "right", "bottom")) == offsets
     asset = next(a for a in extracted.assets if a.asset_id == image.payload["assetId"])
     assert asset.content_digest == image.payload["contentDigest"]
     assert asset.content_digest != image.payload["croppedFrom"]["contentDigest"]
-    assert Image.open(BytesIO(asset.payload)).size == (20, 20)
+    assert source_pages(extracted.manifest) == extracted.manifest.units
+    left, top, right, bottom = offsets
+    expected_box = (round(40 * left), round(20 * top), 40 - round(40 * right), 20 - round(20 * bottom))
+    with Image.open(BytesIO(asset.payload)) as normalized:
+        assert normalized.size == (expected_box[2] - expected_box[0], expected_box[3] - expected_box[1])
+        if any(value < 0 for value in offsets):
+            assert normalized.format == "PNG" and normalized.mode == "RGBA"
+            assert asset.media_type == "image/png"
+            with Image.open(wide) as original_image:
+                expected = Image.new("RGBA", normalized.size)
+                intersection = (max(0, expected_box[0]), max(0, expected_box[1]),
+                                min(40, expected_box[2]), min(20, expected_box[3]))
+                expected.paste(original_image.convert("RGBA").crop(intersection),
+                    (intersection[0] - expected_box[0], intersection[1] - expected_box[1]))
+                assert normalized.tobytes() == expected.tobytes()
+            assert normalized.getchannel("A").getextrema() == (0, 128 if extension == "png" else 255)
 
     original = wide.read_bytes()
-    assert bake_crop(original, {"left": -0.1, "top": 0, "right": 0, "bottom": 0}) is None
+    assert image.payload["croppedFrom"]["contentDigest"] == digest_bytes(original)
+    assert bake_crop(original, {"left": -1e308, "top": 0, "right": 0, "bottom": 0}) is None
+    assert bake_crop(original, {"left": -100000, "top": 0, "right": 0, "bottom": 0}) is None
+    assert bake_crop(original, {"left": float("nan"), "top": 0, "right": 0, "bottom": 0}) is None
     assert bake_crop(original, {"left": 0.6, "top": 0, "right": 0.6, "bottom": 0}) is None
     assert bake_crop(b"not an image", {"left": 0.1, "top": 0, "right": 0, "bottom": 0}) is None
