@@ -507,8 +507,12 @@ def pin_svg_style(request: object) -> dict:
             apply_template_snapshot(frozen, request)
         if uses_registered_source_template(request):
             from services.svg_templates.source_restyle import source_template_binding, bind_registered_source_fonts
+            from services.source_content.retention import KEY as RETENTION_KEY, POLICY as RETENTION_POLICY
+            frozen[RETENTION_KEY] = dict(RETENTION_POLICY)
             bind_registered_source_fonts(frozen)
             frozen["source_template_binding"] = source_template_binding(request)
+            from services.svg_templates.glyph_fallback import bind_source_glyph_fallback
+            bind_source_glyph_fallback(frozen, request._source_content_manifest)
             frozen["digest"] = canonical_json_digest(
                 {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen
@@ -536,6 +540,8 @@ def pin_svg_style(request: object) -> dict:
             raise ValueError("svg_source_authoring_contract_invalid")
         from services.svg_author_output_view import snapshot_output_view
         snapshot_output_view(frozen)
+        from services.source_content.retention import retention_policy
+        retention_policy(frozen)
         from services.generation_core.authoring.author_input_dedup import snapshot_input_dedup
         snapshot_input_dedup(frozen)
         from utils.stage_model_tiers import SNAPSHOT_KEY as STAGE_TIERS_KEY, validate_frozen_stage_model_tiers

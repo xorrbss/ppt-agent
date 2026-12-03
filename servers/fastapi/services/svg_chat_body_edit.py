@@ -306,6 +306,7 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
     from services.document_canvas import DocumentCanvasMetadata, parse_canvas_metadata
     from services.svg_templates.generation import compose_template_page, apply_template_body_quality
     from services.svg_templates.selection_material import template_package
+    from services.svg_templates.glyph_fallback import effective_template_font_manifest
     from services.svg_master_furniture import master_furniture_receipt
     from services.svg_contract import finalize_svg
     from services.generation_core.drivers.svg.native_declarations import extract_native_declarations
@@ -358,7 +359,7 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
     physical = parse_canvas_metadata(presentation_canvas_metadata(deck.theme))
     kwargs = {"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}
     if context is not None:
-        kwargs.update(font_manifest=template_package(snapshot["svg_template"])["font_manifest"],
+        kwargs.update(font_manifest=effective_template_font_manifest(snapshot),
                       system_furniture=furniture)
     if assets is not None:
         from services.svg_document_mutations import rebound_placement, materialize_rebound_svg

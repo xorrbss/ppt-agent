@@ -12,7 +12,26 @@ from typing import Any
 from PIL import Image, ImageChops, ImageColor
 
 _MAX_PIXELS = 64_000_000
-_BAKED_EFFECTS = frozenset({"duotone", "biLevel", "colorChange"})
+_BAKED_EFFECTS = frozenset({"duotone", "biLevel", "colorChange", "alphaModFix"})
+
+
+def image_alpha_visibility(payload: bytes) -> dict[str, Any]:
+    """Describe sealed raster alpha, without treating transparency as deletion.
+
+    This does not resolve occlusion, clipping or slide geometry. Unsupported
+    media remains explicitly unknown rather than being assumed transparent.
+    """
+    try:
+        with Image.open(io.BytesIO(payload)) as source:
+            if (getattr(source, "n_frames", 1) != 1
+                    or source.width * source.height > _MAX_PIXELS):
+                return {"state": "not_evaluated"}
+            minimum, maximum = source.convert("RGBA").getchannel("A").getextrema()
+            return {"state": "fully_transparent" if maximum == 0 else
+                             "opaque" if minimum == 255 else "partially_transparent",
+                    "minimum": minimum, "maximum": maximum}
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return {"state": "not_evaluated"}
 
 
 def bake_image_effects(payload: bytes, effects: list[dict[str, Any]]) -> bytes | None:
@@ -29,7 +48,12 @@ def bake_image_effects(payload: bytes, effects: list[dict[str, Any]]) -> bytes |
             image = source.convert("RGBA")
         for effect in effects:
             kind = effect["kind"]
-            if kind == "duotone":
+            if kind == "alphaModFix":
+                amount = effect["amount"]
+                image.putalpha(image.getchannel("A").point([
+                    round(min(255, value * amount)) for value in range(256)
+                ]))
+            elif kind == "duotone":
                 # Interpolate between the two sRGB endpoints by pixel luminance.
                 # Alpha is independent: endpoint opacity modulates source opacity.
                 gray = image.convert("RGB").convert("L")

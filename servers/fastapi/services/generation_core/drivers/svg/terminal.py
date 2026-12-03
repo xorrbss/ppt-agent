@@ -61,6 +61,7 @@ from copy import deepcopy
 import logging
 
 from services.svg_templates.selection_material import template_package
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.authored_checkpoint_errors import AuthoredStageError
 from services.generation_core.quality.flag_classification import FAILURE_PLACEHOLDER_OUTCOME
 from services.generation_core.quality.page_failure_kind import (
@@ -498,7 +499,7 @@ async def _publish_template_body(*, ctx, request, index, body, context, payload,
             rendered = await render_svg_with_metrics(
                 svg, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
                 instructions=request.instructions, required_text=required_text,
-                font_manifest=template_package(ctx.snapshot["svg_template"])["font_manifest"],
+                font_manifest=effective_template_font_manifest(ctx.snapshot),
                 **({"system_furniture": furniture} if furniture is not None else {}), **ctx.physical_kwargs)
         apply_template_body_quality(rendered.quality, svg, ctx.snapshot, context)
     except (ValueError, TypeError, KeyError, IndexError):

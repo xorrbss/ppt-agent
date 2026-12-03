@@ -527,7 +527,7 @@ def strip_template_furniture(svg: str) -> str:
 @font_validation_scope()
 def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body_svg: str, *,
                       dynamic_values: dict, source_manifest: dict | None = None,
-                      preserve_source_body: bool = False) -> str:
+                      preserve_source_body: bool = False, body_font_manifest=None) -> str:
     """Compose a candidate. validate_body_paint must gate final publication."""
     if isinstance(frame, SvgTemplateFrameAdaptation):
         if artifact_digest(frame) != frame.digest:
@@ -541,6 +541,9 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     validate_svg(body_svg, width=canvas.width_px, height=canvas.height_px,
                  allow_system_page_number=False, source_manifest=source_manifest)
     body = secure_xml(body_svg.encode(), part_name="body.svg")
+    from services.svg_templates.glyph_fallback import checked_superset, materialize_body_fallbacks
+    fonts = (checked_superset(frame.font_manifest, body_font_manifest)
+             if body_font_manifest is not None else frame.font_manifest)
     # A repair is shown its previous composed page, whose id-less nodes had become body-node-N,
     # and copies some of those ids onto a drawing whose nodes sit at other positions. Measured
     # 2026-11-04: a retry then got a generated id equal to a copied one, failed
@@ -567,7 +570,7 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
             weight = {"normal": "400", "bold": "700"}.get(weight, weight)
             asset, error = None, None
             try:
-                asset = font_asset_for(frame.font_manifest, family or "", int(weight))
+                asset = font_asset_for(fonts, family or "", int(weight))
             except ValueError as missing:
                 # A weight this page lacks, of a family it has: write the face the browser's font
                 # matching draws for it anyway (frame_fonts.matched_font_asset), so the page, its
@@ -576,7 +579,7 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
                 # text, and 3 fell back after the retry failed the same way.
                 error = missing
                 asset = (None if preserve_source_body else
-                         matched_font_asset(frame.font_manifest, family or "", weight))
+                         matched_font_asset(fonts, family or "", weight))
                 if asset is not None:
                     node.set("font-weight", str(asset.weight))
             if asset is None:
@@ -588,8 +591,12 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
                     f" {(family or '')[:60]!r} weight {str(weight)[:12]}; this page has only the faces {faces}."
                     " Give every text an explicit font-family and font-weight from these faces"
                     " (a text without font-weight is weight 400).") from error
-            from services.svg_templates.frame_fonts import verify_font_text
-            verify_font_text(asset, "".join(node.itertext()))
+    if body_font_manifest is not None:
+        materialize_body_fallbacks(body, frame.font_manifest, fonts)
+    # Validate direct runs and tails with their inherited faces, never a parent's
+    # concatenated text against its font when a child has an explicit face.
+    from services.svg_renderer import _template_manifest_materials
+    _template_manifest_materials(fonts, etree.tostring(body, encoding="unicode"))
     root = svg_node("svg", width=canvas.width_px, height=canvas.height_px,
                     viewBox=f"0 0 {canvas.width_px} {canvas.height_px}")
     background, foreground = render_frame_groups(frame, dynamic_values=dynamic_values)

@@ -17,6 +17,7 @@ from services.svg_templates.generation import (
     validate_template_publication_page,
 )
 from services.svg_templates.selection_material import ensure_snapshot_material, template_package
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from utils.hashing import canonical_json_digest
 
 
@@ -164,7 +165,7 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
         raise ValueError("svg_template_page_native_witness_required")
     with observe_lifecycle_stage("renderValidationWallMillis"):
         capture = await render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
-            font_manifest=template_package(snapshot["svg_template"])["font_manifest"],
+            font_manifest=effective_template_font_manifest(snapshot),
             materialized_svg=materialized, system_furniture=furniture,
             readability_policy=receipt.get("readability_policy"), instructions=presentation.instructions,
             **({"physical_canvas": physical} if isinstance(physical, DocumentCanvasMetadata) else {}),
