@@ -136,4 +136,5 @@ def registered_source_font_profile(snapshot: dict) -> str:
     bind_registered_source_fonts(expected)
     if expected["source_template"]["fonts"] != roles:
         raise ValueError("svg_template_font_snapshot_invalid")
-    return TEMPLATE_FONT_PROFILE + "|" + manifest["digest"]
+    from services.svg_templates.glyph_fallback import effective_template_font_manifest
+    return TEMPLATE_FONT_PROFILE + "|" + effective_template_font_manifest(snapshot)["digest"]

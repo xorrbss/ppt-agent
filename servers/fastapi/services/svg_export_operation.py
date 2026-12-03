@@ -1510,7 +1510,8 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
             package = template_package(template_selection)
             if not isinstance(package, dict):
                 raise PublicExportOperationError("svg_template_font_manifest_missing")
-            font_manifest = package.get("font_manifest")
+            from services.svg_templates.glyph_fallback import effective_template_font_manifest
+            font_manifest = effective_template_font_manifest(svg_meta["styleSnapshot"])
             if font_manifest is None:
                 raise PublicExportOperationError("svg_template_font_manifest_missing")
             if source_preservation is not None:

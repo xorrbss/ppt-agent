@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from models.svg_template_frame import SvgTemplateFrame, SvgTemplateFrameAdaptation
 from models.svg_template_codec import unpack_adaptation_fonts
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.svg_templates.generation_guidance import (
     CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
 )
@@ -754,10 +755,11 @@ def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_exis
             clean.extend(deepcopy(list(groups[0])))
             body = ET.tostring(clean, encoding="unicode")
     result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest,
+        body_font_manifest=(effective_template_font_manifest(snapshot) if snapshot.get("template_glyph_fallback") else None),
         preserve_source_body=snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"})
     if allow_existing and body != svg:
         def structure(node):
-            return node.tag, sorted(node.attrib.items()), node.text or "", tuple(structure(child) for child in node)
+            return node.tag, sorted(node.attrib.items()), node.text or "", node.tail or "", tuple(structure(child) for child in node)
         if structure(ET.fromstring(svg)) != structure(ET.fromstring(result)):
             raise ValueError("svg_template_frame_changed")
     return result
@@ -960,8 +962,8 @@ def validate_template_publication_page(snapshot: dict, payload: dict, *, index: 
                 or marker["templatePin"] != pin
                 or marker["frameId"] != frame.frame_id or marker["frameDigest"] != frame.digest
                 or marker["adaptationDigest"] != expected["adaptation_digest"]
-                or marker["fontManifestDigest"] != frame.font_manifest.digest
-                or (quality.get("trusted_font_materialization") or {}).get("manifest_digest") != frame.font_manifest.digest
+                or marker["fontManifestDigest"] != effective_template_font_manifest(snapshot)["digest"]
+                or (quality.get("trusted_font_materialization") or {}).get("manifest_digest") != effective_template_font_manifest(snapshot)["digest"]
                 or not isinstance(marker["screenDisplaySvgDigest"], str)
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", marker["screenDisplaySvgDigest"])
                 or any(not isinstance(marker[k], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", marker[k])

@@ -147,11 +147,11 @@ def validate_svg(
         name = node.tag.removeprefix(f"{{{SVG_NS}}}")
         if name not in ELEMENT_ATTRIBUTES or len(node.attrib) > 24:
             raise ValueError("svg_contract_unsupported_element")
-        if (name == "svg" and parent is not None) or (name == "tspan" and parent != "text"):
+        if (name == "svg" and parent is not None) or (name == "tspan" and parent not in {"text", "tspan"}):
             raise ValueError("svg_contract_invalid_nesting")
         if parent in {"text", "tspan"} and name != "tspan":
             raise ValueError("svg_contract_invalid_text_child")
-        if parent not in {None, "svg", "g", "text"}:
+        if parent not in {None, "svg", "g", "text", "tspan"}:
             raise ValueError("svg_contract_invalid_parent")
         for key, value in node.attrib.items():
             if name in {"text", "tspan"} and key == "{http://www.w3.org/XML/1998/namespace}space":
