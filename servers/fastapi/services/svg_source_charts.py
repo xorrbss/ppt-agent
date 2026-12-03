@@ -77,6 +77,7 @@ def source_chart_record(svg, block, element_id, declaration, contract):
             or declaration.get("kind") != "chart" or not isinstance(declaration.get("raw"), dict)):
         raise ValueError("svg_source_chart_declaration_missing")
     from services.generation_core.drivers.svg.native_publish import _entry, _canvas_size
+    from services.generation_core.drivers.svg.native_declarations import native_binding_digest
     root = ET.fromstring(svg)
     group = next((node for node in root.iter() if node.get("id") == element_id), None)
     if group is None:
@@ -96,21 +97,45 @@ def source_chart_record(svg, block, element_id, declaration, contract):
                 if not re.fullmatch(r"[+\-]?[\d,.]+", text):
                     raise ValueError("svg_source_chart_label_mismatch")
     width, height = _canvas_size(root)
+    record = {"source_id": block.source_block_id, "element_id": element_id,
+              "content_digest": block.content_digest, "numeric_digest": digest_json(chart_semantics(expected)),
+              "native_source_digest": digest_json(block.payload["nativeSource"]),
+              "axis_policy": SOURCE_CHART_CONTRACT["axisPolicy"],
+              "declaration": deepcopy(declaration)}
+    binding_digest = native_binding_digest(svg)
+    if binding_digest is None:
+        raise ValueError("svg_source_native_chart_unprojectable")
+    from services.generation_core.drivers.svg.server_chart import trusted_server_chart_ids
+    # As at publication, trust a server declaration only after replaying it
+    # against this exact drawing. A render marker alone never establishes trust.
+    trusted = element_id in trusted_server_chart_ids(
+        {"svgDigest": binding_digest, "objects": [declaration]}, svg)
     try:
         # Same native projector used at publication/export; exact drawing proof.
-        entry = _entry(root, declaration, width=width, height=height, pt_per_px=1.)
+        # This proof owns this source chart, not all sibling native groups. Carry
+        # its real source identity and drawing digest without claiming complete
+        # sibling ownership or permitting generated fixed-axis source overrides.
+        entry = _entry(root, declaration, width=width, height=height, pt_per_px=1.,
+                       svg=svg, source_preservation={"source_chart_contract": contract,
+                           "source_native_charts": [record]},
+                       native_group_ids=frozenset({element_id}),
+                       native_group_ids_complete=False, binding_digest=binding_digest,
+                       trusted=trusted)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         raise ValueError("svg_source_native_chart_unprojectable") from error
-    if chart_semantics(entry.payload) != chart_semantics(expected):
+    projected_semantics, expected_semantics = chart_semantics(entry.payload), chart_semantics(expected)
+    if (trusted and "title" not in expected_semantics and len(expected["series"]) == 1
+            and projected_semantics.get("title") == expected["series"][0]["name"]):
+        # Server renderers can use the original sole series name as their title.
+        # Seal that exact, replay-proven duplicate into the export numeric proof.
+        expected_semantics["title"] = expected["series"][0]["name"]
+    if projected_semantics != expected_semantics:
         raise ValueError("svg_source_chart_numeric_mismatch")
+    record["numeric_digest"] = digest_json(projected_semantics)
     appearance = declaration["raw"]
     if not {"categoryOrder", "valueLabels", "markers"} <= set(appearance):
         raise ValueError("svg_source_chart_appearance_proof_required")
-    return {"source_id": block.source_block_id, "element_id": element_id,
-            "content_digest": block.content_digest, "numeric_digest": digest_json(chart_semantics(expected)),
-            "native_source_digest": digest_json(block.payload["nativeSource"]),
-            "axis_policy": SOURCE_CHART_CONTRACT["axisPolicy"],
-            "declaration": deepcopy(declaration), "projection_digest": digest_json(entry.to_wire())}
+    return {**record, "projection_digest": digest_json(entry.to_wire())}
 
 
 def verify_source_charts(svg, receipt, page):
