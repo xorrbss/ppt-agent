@@ -533,6 +533,29 @@ def _editable_source_categories(projected, item, categories, *, source_lines=(),
     return source
 
 
+def _retained_chart_parts(group, *, text_values=(), baseline=False):
+    """Clone local source furniture for insertion beside its original chart."""
+    retained = deepcopy(group)
+
+    def prune(node):
+        for child in list(node):
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "g":
+                prune(child)
+            elif ((baseline and tag == "line") or
+                  (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in text_values)):
+                continue
+            else:
+                node.remove(child)
+
+    prune(retained)
+    for node in retained.iter():
+        for key in tuple(node.attrib):
+            if key == "id" or key.startswith("data-"):
+                node.attrib.pop(key)
+    return retained
+
+
 def retain_server_chart_categories(projected, item, root, *, source_underlays):
     """Preserve trusted chart category spacing and a bar's source label overlays."""
     if projected["type"] not in {"bar", "column"}:
@@ -565,30 +588,9 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
         return None
     expected = {normalize_text(text.text) for text in categories}
 
-    def retained_parts(*, baseline):
-        # Insert beside the original chart so local transforms, inherited paint,
-        # opacity and later sibling occlusion retain their source meaning.
-        retained = deepcopy(found[0])
-        def prune(node):
-            for child in list(node):
-                tag = child.tag.rsplit("}", 1)[-1]
-                if tag == "g":
-                    prune(child)
-                elif ((baseline and tag == "line") or
-                      (not baseline and tag == "text" and normalize_text("".join(child.itertext())) in expected)):
-                    continue
-                else:
-                    node.remove(child)
-        prune(retained)
-        for node in retained.iter():
-            for key in tuple(node.attrib):
-                if key == "id" or key.startswith("data-"):
-                    node.attrib.pop(key)
-        return retained
-
     if lines:
-        source_underlays.append(retained_parts(baseline=True))
-    return retained_parts(baseline=False)
+        source_underlays.append(_retained_chart_parts(found[0], baseline=True))
+    return _retained_chart_parts(found[0], text_values=expected)
 
 
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:
@@ -875,7 +877,12 @@ def retain_server_chart_title(projected, item, root):
     group, offset, inherited = found
     try:
         prims = collect_primitives(group, offset, inherited, CHART_ELEMENTS)
-        return _fixed_axis_source_titles(projected, item, prims, root, group)[0]
+        overlay, _ = _fixed_axis_source_titles(projected, item, prims, root, group)
+        if overlay is None:
+            return None
+        # Global primitives prove the title, but its output stays in the source
+        # parent's coordinate system, including local transforms and opacity.
+        return _retained_chart_parts(group, text_values={normalize_text(item.payload["title"])})
     except NativeRejection:
         # An unproven historical title retains its existing native projection.
         return None
