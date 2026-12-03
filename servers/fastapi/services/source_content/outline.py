@@ -178,7 +178,7 @@ class SourceDocumentOutlineBuilder:
 
 
 def build_authored_text_image_slides(
-    *, manifest: Any, outline: SourceDocumentOutline
+    *, manifest: Any, outline: SourceDocumentOutline, bind_template_titles: bool = False
 ) -> list[str]:
     """Project the admitted source into ordinary authored slide markdown.
 
@@ -196,8 +196,20 @@ def build_authored_text_image_slides(
     ):
         raise ValueError("source_content_manifest_invalid")
     blocks: dict[str, Mapping[str, Any]] = {}
+    title_ids_by_unit: dict[str, str | None] = {}
     for raw_unit in _field(value, "units") or ():
         unit = _mapping(raw_unit)
+        if bind_template_titles:
+            from services.source_content.template_titles import source_template_title_block
+
+            size = _field(value, "slideSize", "slide_size") or {}
+            title_ids_by_unit[str(_field(unit, "sourceUnitId", "source_unit_id"))] = source_template_title_block(
+                {"blocks": [{"sourceBlockId": _field(_mapping(block), "sourceBlockId", "source_block_id"),
+                             "kind": _field(_mapping(block), "kind"),
+                             "semanticRole": _field(_mapping(block), "semanticRole", "semantic_role"),
+                             "payload": _field(_mapping(block), "payload")}
+                            for block in _field(unit, "blocks") or ()]},
+                page_height=_mapping(size).get("cy"))
         for raw_block in _field(unit, "blocks") or ():
             block = _mapping(raw_block)
             block_id = str(_field(block, "sourceBlockId", "source_block_id") or "")
@@ -208,6 +220,8 @@ def build_authored_text_image_slides(
     for slide in outline.slides:
         text_ids = set(slide.text_block_ids)
         title_ids = set(slide.title_block_ids)
+        if bind_template_titles:
+            title_ids = {title_ids_by_unit[slide.source_unit_id]} - {None}
         parts: list[str] = []
         for block_id in slide.reading_order:
             if block_id not in text_ids:

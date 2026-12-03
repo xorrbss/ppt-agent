@@ -450,7 +450,15 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
             if not (absent and all(field.hide_when_missing for field in governing_fields)):
                 raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = explicit_outline_title(content)
-    if "title" in frame.dynamic_fields and not title:
+    from services.svg_templates.header_fields import field_dependencies
+    source_restyle = isinstance(snapshot.get("source_template_binding"), dict)
+    title_elements = [element for element in frame.elements
+                      if ("title" in field_dependencies(element.header_field) if element.header_field is not None
+                          else element.dynamic_key == "title")]
+    optional_source_title = source_restyle and title_elements and all(
+        element.header_field is not None and element.header_field.hide_when_missing for element in title_elements)
+    requires_title = bool(title_elements) if source_restyle else "title" in frame.dynamic_fields
+    if requires_title and not title and not optional_source_title:
         raise ValueError("svg_template_title_required")
     section = re.match(r"^\s*(\d+(?:\.\d+)*)[.)\s]", title or "")
     values = {"title": title or "", "page_number": str(index + 1),
@@ -464,6 +472,16 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         frame, content=content, title=title or "", chapter=chapter,
         explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION,
         governing=governing))
+    if source_restyle:
+        # Source restyles cannot fabricate missing chapter/requirement/header
+        # facts. Respect reviewed optional slots, but reject every unresolved
+        # mandatory dependency before dispatching any body authoring.
+        for element in frame.elements:
+            field = element.header_field
+            if field is not None and not field.hide_when_missing:
+                missing = sorted(key for key in field_dependencies(field) if not str(values.get(key, "")).strip())
+                if missing:
+                    raise ValueError("svg_template_dynamic_value_missing:" + missing[0])
     # Validate the frozen fitting policy before body authoring. Reviewed text
     # keeps every character and fails closed if its reserved region cannot fit.
     render_frame_svg(frame, dynamic_values=values)

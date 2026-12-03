@@ -397,6 +397,12 @@ def _element_node(element, frame, values, *, require_dynamic):
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
             return node
+        if element.header_field is not None and element.header_field.hide_when_missing:
+            from services.svg_templates.header_fields import field_dependencies
+
+            dependencies = field_dependencies(element.header_field)
+            if dependencies <= values.keys() and any(not str(values[field]).strip() for field in dependencies):
+                return svg_node("g", id=node.get("id"))
         if element.header_typography is not None:
             from services.svg_templates.frame_header_typography import compose_reviewed_header
             return compose_reviewed_header(element, node, frame, values)
