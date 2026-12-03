@@ -59,7 +59,10 @@ from services.source_content.pptx_package_parts import (
     _rel_classification as _rel_classification,
 )
 from services.source_content.pptx_image_crop import bake_crop, has_crop
-from services.source_content.pptx_image_effects import bake_image_effects
+from services.source_content.pptx_image_effects import bake_image_effects, image_alpha_visibility
+from services.source_content.pptx_picture_inheritance import (
+    PictureLayer, inherited_picture_layers, shape_hidden,
+)
 from services.source_content.pptx_geometry import (
     _compose_affine as _compose_affine,
     _apply_affine as _apply_affine,
@@ -251,8 +254,15 @@ def _extract_unit(
     def visit_shapes(
         container: etree._Element,
         parent_transform: AffineTransform,
+        *,
+        layer: PictureLayer | None = None,
+        shape_path: tuple[int, ...] = (),
+        hidden_parent: bool = False,
     ) -> None:
         nonlocal order, source_shape_index
+        origin_part = layer.part if layer else part_name
+        origin_kind = layer.kind if layer else ("slide" if object_type == "slide_object" else "notes")
+        origin_rels = _relationship_map(package, origin_part) if layer else rels
         for ordinal, element in enumerate(container):
             local = etree.QName(element).localname
             if local in {"nvGrpSpPr", "grpSpPr", "extLst"}:
@@ -260,7 +270,28 @@ def _extract_unit(
             shape_id, shape_name = _shape_identity(element, ordinal)
             current_shape_index = source_shape_index
             source_shape_index += 1
-            object_id = f"{source_unit_id}:object:{shape_id}"
+            path = (*shape_path, ordinal)
+            hidden = hidden_parent or shape_hidden(element)
+            # Ancestor text and decoration are not source slide body blocks.
+            # Pictures, including nested pictures, are explicit source assets.
+            if layer and local not in {"pic", "grpSp"}:
+                continue
+            if layer and local == "grpSp" and element.find(".//p:pic", NS) is None:
+                continue
+            identity = f"{origin_kind}:{shape_id}" if layer else shape_id
+            object_id = f"{source_unit_id}:object:{identity}"
+            suppression = layer.suppression if layer else None
+            if hidden:
+                suppression = "hidden_shape"
+            if layer and local == "pic" and layer.placeholder_overridden(element):
+                suppression = "overridden_picture_placeholder"
+            if local == "pic" and suppression:
+                objects.append(SourceInventoryObject(
+                    object_id=object_id, object_type=object_type,
+                    classification=f"suppressed_picture:{suppression}",
+                    source_unit_id=source_unit_id, target_part=origin_part,
+                ))
+                continue
             content_bearing = True
             supported = True
             classification = "supported_slide_object"
@@ -277,6 +308,18 @@ def _extract_unit(
                     "sourceSlideIndex": source_index,
                     "sourceShapeIndex": current_shape_index,
                     **_connector_properties(element),
+                    **({"sourcePart": origin_part, "sourceLayer": origin_kind,
+                        "inherited": layer is not None,
+                        "sourceZOrder": {"layer": {"master": 0, "layout": 1, "slide": 2, "notes": 3}[origin_kind],
+                                         "shapePath": list(path)},
+                        "sourceParentTransform": list(parent_transform),
+                        "visibility": {"state": "visible", "basis": "ooxml_flags",
+                                       "occlusion": "not_evaluated"},
+                        "visualMeaning": "unclassified",
+                        "retentionPolicy": "preserve_source_picture",
+                        **({"inheritanceAmbiguity": "uninstantiated_picture_placeholder"}
+                           if layer and element.find("./p:nvPicPr/p:nvPr/p:ph", NS) is not None else {})}
+                       if local == "pic" else {}),
                 }
 
             def geometry_for(block_id: str, element=element) -> dict[str, Any]:
@@ -286,7 +329,7 @@ def _extract_unit(
                     inherited_shapes=typography.placeholder_shape_chain(
                         element, part_name=part_name
                     ),
-                    local_source="slide" if object_type == "slide_object" else "notes",
+                    local_source=origin_kind,
                     source_block_id=block_id,
                 )
 
@@ -356,8 +399,8 @@ def _extract_unit(
             elif local == "pic":
                 blip = element.find(".//a:blip", namespaces=NS)
                 rel_id = blip.get(f"{{{R_NS}}}embed") if blip is not None else None
-                target = rels.get(rel_id or "")
-                if target is None or target[0] not in package.namelist():
+                target = origin_rels.get(rel_id or "")
+                if target is None or not target[1].endswith("/image") or target[0] not in package.namelist():
                     supported = False
                     classification = "unclassified"
                 else:
@@ -377,7 +420,7 @@ def _extract_unit(
                             payload = baked_effects
                             media_type = "image/png"
                             color_transforms = []
-                        elif any(effect["kind"] in {"duotone", "biLevel"} for effect in color_transforms):
+                        elif any(effect["kind"] in {"duotone", "biLevel", "alphaModFix"} for effect in color_transforms):
                             raise SourceContentError(UNSUPPORTED_OBJECT, detail={
                                 "reason": "unsupported_image_color_transform",
                                 "detail": "image_effect_normalization_unsupported",
@@ -402,7 +445,7 @@ def _extract_unit(
                         ),
                     )
                     image_occurrences[asset_id] += 1
-                    block_id = f"{source_unit_id}:image:{shape_id}"
+                    block_id = f"{source_unit_id}:image:{identity}"
                     new_block = _block(
                         block_id=block_id,
                         kind="image",
@@ -420,6 +463,9 @@ def _extract_unit(
                             "colorTransforms": color_transforms,
                             **({"colorTransformedFrom": color_transformed_from} if color_transformed_from else {}),
                             "altText": shape_name,
+                            "sourceMediaPart": media_part,
+                            "sourceRelationshipId": rel_id,
+                            "rasterAlpha": image_alpha_visibility(payload),
                             **placeholder_payload(element),
                         },
                     )
@@ -472,9 +518,9 @@ def _extract_unit(
             elif local == "grpSp":
                 content_bearing = False
                 classification = "supported_group"
-                group_transform = _compose_affine(
+                group_transform = (parent_transform if layer and (hidden or suppression) else _compose_affine(
                     parent_transform, _group_child_transform(element)
-                )
+                ))
             else:
                 supported = False
                 classification = "unclassified"
@@ -487,14 +533,23 @@ def _extract_unit(
                     source_unit_id=source_unit_id,
                     content_bearing=content_bearing,
                     supported=supported,
+                    **({"target_part": origin_part} if layer else {}),
                 )
             )
             if new_block is not None:
                 blocks.append(new_block)
                 order += 1
             if group_transform is not None:
-                visit_shapes(element, group_transform)
+                visit_shapes(element, group_transform, layer=layer, shape_path=path,
+                             hidden_parent=hidden)
 
+    if object_type == "slide_object":
+        for layer in inherited_picture_layers(package, part_name, root):
+            ancestor_tree = layer.root.find("./p:cSld/p:spTree", NS)
+            if ancestor_tree is not None:
+                source_shape_index = 0
+                visit_shapes(ancestor_tree, IDENTITY_TRANSFORM, layer=layer)
+        source_shape_index = 0
     visit_shapes(shape_tree, IDENTITY_TRANSFORM)
     return (
         SourceContentUnit(
@@ -565,7 +620,7 @@ def extract_pptx_source_content(
     source_bytes = path.read_bytes()
     source_digest = digest_bytes(source_bytes)
     # Revision is part of the seed so an extractor upgrade seals a new manifest_id.
-    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1+image-crop-baked-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
+    seed = f"{MANIFEST_ID_EXTRACTOR_REVISION}+native-chart-facts-v1+connector-facts-v1+image-crop-baked-v1+inherited-pictures-v1\n{owner_id}\n{reference_snapshot_id}\n{source_digest}"
     manifest_id = f"scm_{sha256_hex(seed.encode('utf-8'))}"
 
     with ZipFile(path, "r") as package:

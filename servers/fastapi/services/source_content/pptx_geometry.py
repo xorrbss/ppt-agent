@@ -237,6 +237,14 @@ def _image_color_transforms(
             raise unsupported("effect_namespace_unsupported")
         if effect_name == "extLst":
             continue
+        if effect_name == "alphaModFix":
+            if len(effect):
+                raise unsupported("alpha_mod_fix_children_unsupported")
+            # CT_AlphaModulateFixedEffect defaults to 100%. Values above
+            # 100% are valid; saturation occurs when applying each effect.
+            amount = percentage(effect, "amt", maximum=None) if effect.get("amt") is not None else 1.0
+            result.append({"kind": "alphaModFix", "amount": amount})
+            continue
         if effect_name == "duotone":
             if len(effect) != 2:
                 raise unsupported("duotone_color_count_invalid")
