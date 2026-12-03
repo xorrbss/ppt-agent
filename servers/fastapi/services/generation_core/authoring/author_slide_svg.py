@@ -849,8 +849,8 @@ def free_composition_canvas_clause(width: int, height: int) -> str:
 def svg_design_text(style_snapshot: dict) -> str:
     """The design-system string the svg author prepends to every slide prompt.
 
-    Everything in the frozen style snapshot except the reference-image bytes
-    and admission diagnostics, dumped verbatim. The 16:9 goldens under
+    The model-facing view of the frozen style snapshot, without reference-image
+    or supplemental-font bytes and admission diagnostics. The 16:9 goldens under
     ``tests/fixtures/svg_design_16x9_baseline`` pin this exact string (and so
     the receipt-visible ``digest``) for every canonical style. Revision nine
     also leaves out the operational plans in ``_OPERATIONAL_DESIGN_FIELDS``;
@@ -886,13 +886,19 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         "_svg_recovery_source_evidence", "_svgRecoverySourceEvidence",
     }
 
-    def public(value):
+    def public(value, path=()):
         if isinstance(value, dict):
-            return {key: public(item) for key, item in value.items()
+            # Supplemental fonts are resolved and verified by the server. Keep
+            # their face metadata and frozen binding identities in the design
+            # view, but never tokenize the embedded font file on every page.
+            # Scope this to font assets: similarly named source data is content.
+            font_asset = path[-3:] == ("template_glyph_fallback", "manifest", "assets")
+            return {key: public(item, (*path, key)) for key, item in value.items()
                     if key not in {"data_url", "dataUrl"} | private_recovery_fields | private_template_fields
+                    and not (font_asset and key == "data_base64")
                     and key.replace("_", "").lower() not in {"owner", "ownerid", "owneruuid"}}
         if isinstance(value, (list, tuple)):
-            return [public(item) for item in value]
+            return [public(item, path) for item in value]
         return value
 
     profile = read_authoring_profile(style_snapshot)
