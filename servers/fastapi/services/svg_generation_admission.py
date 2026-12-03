@@ -509,6 +509,8 @@ def pin_svg_style(request: object) -> dict:
             from services.svg_templates.source_restyle import source_template_binding, bind_registered_source_fonts
             bind_registered_source_fonts(frozen)
             frozen["source_template_binding"] = source_template_binding(request)
+            from services.svg_templates.glyph_fallback import bind_source_glyph_fallback
+            bind_source_glyph_fallback(frozen, request._source_content_manifest)
             frozen["digest"] = canonical_json_digest(
                 {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen

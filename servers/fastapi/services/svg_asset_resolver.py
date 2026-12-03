@@ -141,13 +141,15 @@ async def resolve_fixed_glyph_slide_preview(
     adaptation = SvgTemplateFrameAdaptation.model_validate(unpack_adaptation_fonts(
         raw_adaptation, template_package(selection)))
     frame = adaptation.frame
+    from services.svg_templates.glyph_fallback import effective_template_font_manifest
+    render_fonts = effective_template_font_manifest(snapshot)
     authority = frame.fixed_glyph_preview
     if (authority is None or frame.frame_id != frame_id
             or frame.digest != marker.get("frameDigest")
             or adaptation.digest != marker.get("adaptationDigest")
             or authority.authority_digest != marker.get("authorityDigest")
             or authority.materializer_code_digest != marker.get("materializerCodeDigest")
-            or frame.font_manifest.digest != marker.get("fontManifestDigest")
+            or render_fonts["digest"] != marker.get("fontManifestDigest")
             or frame.source_canvas.width_px != width or frame.source_canvas.height_px != height):
         raise ValueError("svg_template_glyph_authority_mismatch")
     validate_frame_glyph_authority(frame)
@@ -165,12 +167,12 @@ async def resolve_fixed_glyph_slide_preview(
     resolved = await resolve_slide_svg_preview(slide, session=session, owner_id=owner_id,
         tenant_id=tenant_id, width=width, height=height)
     render_wrapper = svg_preview_html(canonical_svg, width=width, height=height,
-        materialized_svg=resolved, font_manifest=frame.font_manifest,
+        materialized_svg=resolved, font_manifest=render_fonts,
         system_furniture=furniture)
     result = materialize_fixed_glyph_svg(
         canonical_svg, _svg_fragment(render_wrapper).group(1), authority,
         trusted_font_css=template_manifest_font_css(
-            frame.font_manifest, _svg_fragment(render_wrapper).group(1)))
+            render_fonts, _svg_fragment(render_wrapper).group(1)))
     if (result.display_digest != marker.get("screenDisplaySvgDigest")
             or result.render_digest != marker.get("screenRenderSvgDigest")
             or result.projection_digest != marker.get("qidProjectionDigest")

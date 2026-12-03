@@ -11,6 +11,7 @@ from constants.user_messages import UserMessageKey, user_message
 from models.sql.slide import SlideModel
 from services.svg_templates.chapters import chapter_from_context
 from services.svg_templates.selection_material import template_package
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.authored_canvas import presentation_canvas_contract, presentation_canvas_metadata
 from services.slide_image_sets import _save_slide_pngs
 from services.svg_contract import finalize_svg, source_digest
@@ -410,7 +411,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
             readability_policy=readability_policy,
             materialized_svg=render_source if render_source != final else None,
             instructions=instruction,
-            **({"font_manifest": template_package(snapshot["svg_template"])["font_manifest"]} if template_page is not None else {}),
+            **({"font_manifest": effective_template_font_manifest(snapshot)} if template_page is not None else {}),
             **({"timeline_ink_probe": True} if v7_source else {}),
             **({"required_text": _required_numeric_claims(source)} if local_edit else {}),
             **({"system_furniture": furniture} if furniture is not None else {}),
@@ -600,7 +601,7 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         readability_policy=readability_policy,
         materialized_svg=render_source if render_source != svg else None,
         instructions=data.get("instruction"),
-        **({"font_manifest": template_package(frozen_snapshot["svg_template"])["font_manifest"]} if template_page is not None else {}),
+        **({"font_manifest": effective_template_font_manifest(frozen_snapshot)} if template_page is not None else {}),
         **({"required_text": _required_numeric_claims((target.content or {}).get("source", ""))} if local_edit else {}),
         **({"timeline_ink_probe": True} if _v7_source_profile(presentation.theme.get("svg", {}).get("styleSnapshot", {})) else {}),
         **({"system_furniture": furniture} if furniture is not None else {}),

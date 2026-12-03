@@ -277,7 +277,8 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
                 from utils.svg_template_glyph_materialization import materialize_fixed_glyph_svg
                 authority = validate_frame_glyph_authority(frame)
                 display = page.get("displaySvg", final)
-                font_manifest = template_package(target["svg_template"])["font_manifest"]
+                from services.svg_templates.glyph_fallback import effective_template_font_manifest
+                font_manifest = effective_template_font_manifest(target)
                 page["displaySvg"] = materialize_fixed_glyph_svg(final, display, authority,
                     trusted_font_css=template_manifest_font_css(font_manifest, display)).display_svg
         pages.append(page)
@@ -302,7 +303,8 @@ async def preview_header_change(session, presentation_id, request):
     combined = ET.Element("svg")
     for page in result["slides"]:
         combined.append(ET.fromstring(page["svg"]))
-    font_css = template_manifest_font_css(template_package(target["svg_template"])["font_manifest"],
+    from services.svg_templates.glyph_fallback import effective_template_font_manifest
+    font_css = template_manifest_font_css(effective_template_font_manifest(target),
         ET.tostring(combined, encoding="unicode"))
     return {**result, "fontCss": font_css,
             "slides": [{"id": p["id"], "slideNumber": p["slideNumber"],
