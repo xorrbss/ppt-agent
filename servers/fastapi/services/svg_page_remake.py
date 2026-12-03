@@ -141,9 +141,16 @@ def _source_candidate_quality(quality, svg, source):
 
 
 def _native_candidate(svg, authored_svg, declarations):
-    from services.generation_core.drivers.svg.native_declarations import bind_native_declarations, native_binding_digest
+    from services.generation_core.drivers.svg.native_declarations import (
+        bind_native_declarations, native_binding_digest, rebind_native_declarations,
+    )
     payload = {"svgDigest": source_digest(svg), "nativeBindingDigest": native_binding_digest(svg)}
     bind_native_declarations(payload, authored_svg, declarations)
+    # Callers have just composed this exact authored body with the verified
+    # server frame. Follow that composition as the generation renderer does;
+    # later edits still invalidate the declaration digest.
+    if declarations and not rebind_native_declarations(payload, authored_svg, svg):
+        raise ValueError("svg_page_remake_native_binding_invalid")
     return payload
 
 
