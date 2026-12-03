@@ -568,7 +568,11 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         " least 4.5:1 contrast to body_background.mean_color; a card behind text may set its own contrast."
         " Use transparent space outside the body; do not add a full-canvas background."
         " All authored element IDs must start with body-. Never use svg-system- IDs."
-        " Preserve every required fact and number. template_page.font_faces is authoritative for this page;"
+        " Preserve every required fact and number. Treat every explicit local heading, subtitle and label"
+        " in current source_content as required content; preserve each and its association with its content."
+        " The rule against duplicating the system page title does not authorize omitting these local"
+        " headings, subtitles or labels. Choose their placement, grouping and visual hierarchy freely."
+        " template_page.font_faces is authoritative for this page;"
         " choose only its exact families and weights, even when global font tokens suggest a different face."
         + BODY_LIMIT_RULES +
         " This body boundary also applies to correction, quality recovery and free composition instructions."
