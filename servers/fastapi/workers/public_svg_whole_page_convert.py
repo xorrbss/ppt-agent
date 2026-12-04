@@ -701,14 +701,17 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         original_copy_text_attrs = flatten_tspan.copy_text_attrs
         original_create_line = flatten_tspan._create_text_element_from_line
         claims = []
+        source_chart_claims = []
         named = {}
         fragment_sources = {}
         named_fragments = {}
 
         def prepared(page_paths, pages, *, width, height, pt_per_px):
             scene = original_prepare(page_paths, pages, width=width, height=height,
-                                     pt_per_px=pt_per_px)
+                                     pt_per_px=pt_per_px, canonical_sources=source_originals)
             for page_index, path in enumerate(page_paths):
+                source_chart_claims.append([claim for (index, _), claim in
+                    scene.source_chart_projections.items() if index == page_index])
                 with projection_page(page_index):
                     if receipts[page_index] is None:
                         claims.append([])  # a failure placeholder claims no source text
@@ -857,13 +860,14 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                     for binding in claim["overlayIds"]}
         from pptx import Presentation
         from pptx.enum.chart import XL_TICK_LABEL_POSITION
+        from workers.public_svg_pptx_readback import iter_shapes
 
         deck = Presentation(str(target))
         for page_index, page_claims in enumerate(claims):
-            charts = [shape for shape in deck.slides[page_index].shapes if shape.has_chart]
+            charts = [shape for shape in iter_shapes(deck.slides[page_index].shapes) if shape.has_chart]
             by_name = {shape.name: shape for shape in charts}
             if len(by_name) != len(charts) or set(by_name) != {
-                    claim["chartId"] for claim in page_claims}:
+                    claim["chartId"] for claim in [*page_claims, *source_chart_claims[page_index]]}:
                 raise ValueError("svg_source_export_native_chart_owner_mismatch")
             for claim in page_claims:
                 chart = by_name[claim["chartId"]].chart
@@ -896,6 +900,8 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         readback["nativeCoverageOoxml"]["measurements"].update(
             verifiedRightAlignedCells=len(style_readback["rightAlignedCells"]),
             verifiedSourceGridColorCharts=len(style_readback["uniformGridCharts"]))
+        for page_claims, source_claims in zip(claims, source_chart_claims, strict=True):
+            page_claims.extend(source_claims)
         return readback, claims, fragments
     finally:
         sys.path.remove(str(VENDOR_ROOT))

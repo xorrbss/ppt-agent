@@ -432,7 +432,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                         Presentation(str(target)), source_preservation, expected_image_digests,
                         native_objects=native_objects or [PageNativeObjects() for _ in sources],
                         source_svgs=canonical_sources, ownership_claims=ownership_claims,
-                        fragment_claims=fragment_claims)
+                        fragment_claims=fragment_claims, font_manifest=font_manifest)
                 except (ValueError, TypeError, KeyError, IndexError) as error:
                     raise PublicWorkerExecutionError("svg_source_export_readback_invalid") from error
             else:

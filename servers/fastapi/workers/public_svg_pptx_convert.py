@@ -163,7 +163,9 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
         width_emu, height_emu = canvas_physical_size(canvas)
         source_pt_per_px = (0.75 if isinstance(canvas, AuthoredCanvasMetadata)
                              else width_emu / 12700 / canvas.width_px)
-        scene = prepare_svg_pptx_inputs(paths, native_objects, width=canvas.width_px, height=canvas.height_px, pt_per_px=source_pt_per_px)
+        scene = prepare_svg_pptx_inputs(paths, native_objects, width=canvas.width_px, height=canvas.height_px,
+            pt_per_px=source_pt_per_px,
+            **({"canonical_sources": native_coverage_sources} if native_coverage_sources is not None else {}))
         if font_manifest is not None:
             # Source/sidecar bindings are validated above, before font projection.
             for index, path in enumerate(paths):
