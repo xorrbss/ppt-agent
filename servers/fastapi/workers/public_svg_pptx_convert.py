@@ -100,7 +100,8 @@ def _declared_font_coverage(font_manifest):
 
 def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
                  expected_image_digests=None, font_embedding=False, native_objects=None,
-                 native_coverage_sources=None, font_manifest=None, font_usage=None, system_furniture=None):
+                 native_coverage_sources=None, font_manifest=None, font_usage=None, system_furniture=None,
+                 furniture_sources=None, furniture_source_manifests=None):
     """Convert page files to an editable PPTX and read the result back.
 
     ``native_objects`` is one ``PageNativeObjects`` per page (``None``: no
@@ -110,15 +111,21 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
     converter_digest()
     capture = None
     fixed_text = None
+    if ((furniture_sources is not None and
+            (system_furniture is None or len(furniture_sources) != len(paths)))
+            or (furniture_source_manifests is not None and furniture_sources is None)):
+        raise ValueError("svg_template_native_layout_context_missing")
     if system_furniture is not None:
         from services.svg_templates.frame_native_text import NativeFixedTextExport
         from models.svg_template_frame import SvgTemplateFontManifest
         if font_manifest is None or source_preservation is not None:
             raise ValueError("svg_template_native_layout_context_missing")
         fixed_text = NativeFixedTextExport(
+            furniture_sources if furniture_sources is not None else
             native_coverage_sources if native_coverage_sources is not None else
             [path.read_text(encoding="utf-8") for path in paths], system_furniture, canvas,
-            SvgTemplateFontManifest.model_validate(font_manifest))
+            SvgTemplateFontManifest.model_validate(font_manifest),
+            source_manifests=furniture_source_manifests)
     from workers.svg_common_header_export import CommonHeaderExport
     width_emu, height_emu = canvas_physical_size(canvas)
     source_pt_per_px = (0.75 if isinstance(canvas, AuthoredCanvasMetadata)

@@ -827,7 +827,16 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                 source_preservation=None, font_embedding=False,
                 native_objects=native_objects,
                 **({"font_manifest": font_manifest, "font_usage": font_usage,
-                    "system_furniture": system_furniture} if font_manifest is not None else {}))
+                    # Furniture receipts attest canonical slot SVGs, while paths
+                    # contain the separately admitted materialized image bytes.
+                    "system_furniture": system_furniture,
+                    "furniture_sources": source_originals,
+                    "furniture_source_manifests": [
+                        {binding["slot_id"]: {"required": True}
+                         for binding in (receipt or {}).get("bindings", [])
+                         if binding.get("kind") == "image"}
+                        for receipt in receipts]
+                    } if font_manifest is not None else {}))
         finally:
             capture.restore()
             svg_to_pptx.create_pptx_with_native_svg = original_create_pptx
