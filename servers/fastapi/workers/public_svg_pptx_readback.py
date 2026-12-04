@@ -19,17 +19,22 @@ _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 
 def _style_matches_xml(run_properties, source_style, emu_per_unit, *, text=None,
-                       font_bindings=None, office_svg_text=False):
+                       font_bindings=None, svg_source_weight=None):
     expected_family = source_style["fontFamily"]
     expected_bold = source_style["bold"]
     if font_bindings is not None:
-        bound = font_bindings.get((expected_family.casefold(), 700 if expected_bold else 400))
+        weight = 700 if expected_bold else 400
+        if svg_source_weight is not None:
+            value = str(svg_source_weight).lower()
+            weight = {"normal": 400, "bold": 700}.get(
+                value, int(value) if value.isdigit() else None)
+        bound = font_bindings.get((expected_family.casefold(), weight))
         if bound is None:
             return False
         expected_family = bound[0]
-        if office_svg_text:
-            # The existing SVG projection selects a physical weight-specific face
-            # and clears synthetic bold; native chart XML keeps its style bits.
+        if svg_source_weight is not None and weight not in {400, 700}:
+            # SVG projection clears synthetic bold only for a weight-specific face.
+            # Standard SVG weights and native chart XML retain their style bits.
             expected_bold = False
     elif text is not None and expected_family == "Noto Sans KR":
         from utils.svg_template_fonts import trusted_font_fallback_plan
@@ -347,6 +352,8 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
             raise ValueError("svg_source_pptx_chart_source_text_invalid")
         source_styles = {node.get("id"): _style(text)
                          for node, text in zip(source_nodes, source_texts, strict=True)}
+        source_weights = {node.get("id"): text.weight
+                          for node, text in zip(source_nodes, source_texts, strict=True)}
         if (len(source_styles) != len(source_nodes)
                 or claim.get("sourceStyles") != source_styles):
             raise ValueError("svg_source_pptx_chart_source_style_mismatch")
@@ -417,7 +424,8 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
                                or not _style_matches_xml(properties, source_styles[source_id],
                                                          emu_per_unit,
                                                          text=run.findtext(f"{{{_DRAWING_NS}}}t", ""),
-                                                         font_bindings=font_bindings, office_svg_text=True)
+                                                         font_bindings=font_bindings,
+                                                         svg_source_weight=source_weights[source_id])
                                for run in text_runs)):
                     raise ValueError("svg_source_pptx_overlay_readback_mismatch")
             categories = [_readback_text(category.label) for category in chart.plots[0].categories]
@@ -622,12 +630,13 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
         if eligible is None:
             continue
         lines, fragments = eligible
-        style = _style(_single_text(node))
+        primitive = _single_text(node)
+        style = _style(primitive)
         for index, fragment in enumerate(fragments):
             key = (source_id, index)
             if key in source:
                 raise ValueError("svg_source_pptx_fragment_source_duplicate")
-            source[key] = (fragment["x"], fragment["y"], lines[index], style)
+            source[key] = (fragment["x"], fragment["y"], lines[index], style, primitive.weight)
     claimed = {}
     for claim in claims:
         key = (claim.get("sourceId"), claim.get("fragmentIndex"))
@@ -641,7 +650,7 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
     if any(shape_names.count(name) != 1 for name in expected_names):
         raise ValueError("svg_source_pptx_fragment_shape_ambiguous")
     by_name = {shape.name: shape for shape in shapes if shape.name in expected_names}
-    for key, (x, y, value, style) in source.items():
+    for key, (x, y, value, style, weight) in source.items():
         claim = claimed[key]
         name = fragment_shape_name(page_index, *key)
         shape = by_name[name]
@@ -664,10 +673,10 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
                 or any((properties := run.find(f"{{{_DRAWING_NS}}}rPr")) is None
                        or not _style_matches_xml(properties, style, emu_per_unit,
                                                  text=run.findtext(f"{{{_DRAWING_NS}}}t", ""),
-                                                 font_bindings=font_bindings, office_svg_text=True)
+                                                 font_bindings=font_bindings, svg_source_weight=weight)
                        for run in runs)):
             raise ValueError("svg_source_pptx_fragment_readback_mismatch")
-    return Counter(_expected_visible_text(value) for _, _, value, _ in source.values()), len(source)
+    return Counter(_expected_visible_text(value) for _, _, value, _, _ in source.values()), len(source)
 
 
 def source_preservation_readback(deck, receipts, expected_image_digests, *,
