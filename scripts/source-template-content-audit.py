@@ -242,6 +242,29 @@ def signature(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def chart_signature(series: list[dict]) -> str:
+    """Compare numeric chart caches by exact finite IEEE value, retaining raw evidence."""
+    from math import isfinite
+
+    normalized = []
+    for fields in series:
+        copied = dict(fields)
+        for key in ("val", "xVal", "yVal", "bubbleSize"):
+            if key not in fields:
+                continue
+            values = []
+            for raw in fields[key]:
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    values.append(raw)
+                else:
+                    values.append({"finiteIeeeValue": value.hex()} if isfinite(value) else raw)
+            copied[key] = values
+        normalized.append(copied)
+    return signature(normalized)
+
+
 def normalized_source_images(source: dict, manifest: dict) -> list[Counter]:
     unsigned = {key: value for key, value in manifest.items() if key != "manifestDigest"}
     sealed = "sha256:" + digest(signature(unsigned).encode("utf-8"))
@@ -348,7 +371,7 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
         table_deficits = Counter(signature(t) for t in src["tables"]) - Counter(signature(t) for t in out["tables"])
         source_charts = [c.get("series") for c in src["charts"]]
         output_charts = [c.get("series") for c in out["charts"]]
-        chart_deficits = Counter(signature(c) for c in source_charts) - Counter(signature(c) for c in output_charts)
+        chart_deficits = Counter(chart_signature(c) for c in source_charts) - Counter(chart_signature(c) for c in output_charts)
         unresolved = bool(src["image_issues"] or out["image_issues"] or None in source_charts or None in output_charts)
         checks.append({"page": index + 1,
             "missing_paragraphs": paragraph_deficits,
