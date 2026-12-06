@@ -308,7 +308,10 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             "Retain source title/footer facts in the body even when the template also displays a header.",
             "The server has verified exact visible frame text for frame_represented_source_ids. "
             "Those source facts remain required and are supplied by the frame; do not repeat them in the body. "
-            "Every remaining source_facts entry is required in the body with its exact text and element_id.")
+            "Every remaining source_facts entry is required in the body with its exact text and element_id. "
+            "If no visible body text facts remain, the body may contain no visible text. "
+            "Keep every required image, chart, table, shape and relationship; if no body facts remain, "
+            "return an empty SVG root on the target canvas. Never add dummy text or duplicate frame text.")
     if any(any(key in fact["data"] for key in ("headEnd", "tailEnd", "stCxn", "endCxn")) for fact in facts):
         source_rules += (
             "Native headEnd/tailEnd facts describe the source line's start/end markers; preserve their "

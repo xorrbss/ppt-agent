@@ -1084,6 +1084,14 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
     from services.source_content.template_composition import verify_source_frame_content, FRAME_CONTENT
     frame_sources = verify_source_frame_content(receipt.get(FRAME_CONTENT), manifest, page_index,
                                                 style_digest=receipt.get("style_digest"))
+    # A textless body is valid only when the reconstructed frame accounts for
+    # every visible source text obligation. Native tables/charts still require
+    # their own body witnesses, as do all meaningful images and shapes below.
+    frame_only_text = bool(frame_sources) and all(
+        block.kind not in {"table", "chart"} and (
+            block.kind != "text" or not block.payload.get("text", "").strip()
+            or block.source_block_id in frame_sources)
+        for block in page.blocks)
     bindings = receipt.get("bindings", [])
     slots = {b["slot_id"]: {"required": True} for b in bindings if b.get("kind") == "image"}
     canvas = receipt["canvas"]
@@ -1093,7 +1101,8 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
     width=canvas["width"],
     height=canvas["height"],
     source_manifest=slots,
-     allow_system_page_number=False, trusted_furniture_images=furniture.get("images"))
+     allow_system_page_number=False, trusted_furniture_images=furniture.get("images"),
+     _allow_textless_frame_review=frame_only_text)
     root = ET.fromstring(svg)
     elements = {e.get("id"): e for e in root.iter() if e.get("id")}
     bound_ids = [b["element_id"] for b in bindings]

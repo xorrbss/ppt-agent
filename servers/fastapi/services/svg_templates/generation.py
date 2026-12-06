@@ -740,7 +740,7 @@ def template_body_edges(context: dict) -> dict:
 
 
 def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_existing=False,
-                          source_manifest: dict | None = None) -> str:
+                          source_manifest: dict | None = None, source_body_proof=None) -> str:
     from services.svg_templates.frame_composition import compose_frame_svg
 
     frame = context_frame(snapshot, context)
@@ -754,9 +754,19 @@ def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_exis
             clean = ET.Element(root.tag, dict(root.attrib))
             clean.extend(deepcopy(list(groups[0])))
             body = ET.tostring(clean, encoding="unicode")
+            if source_body_proof is not None:
+                from services.svg_source_layout import verify_source_receipt
+                manifest, page_index, receipt = source_body_proof
+                verify_source_receipt(svg, receipt, manifest, page_index)
+                envelope = receipt["template_composition"]
+                # Use the canonical body bytes, rather than a namespace-altered
+                # serialization of the already composed body's children.
+                body = envelope["body_svg"]
+                source_body_proof = (manifest, page_index, envelope["body_receipt"])
     result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest,
         body_font_manifest=(effective_template_font_manifest(snapshot) if snapshot.get("template_glyph_fallback") else None),
-        preserve_source_body=snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"})
+        preserve_source_body=snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"},
+        **({"source_body_proof": source_body_proof} if source_body_proof is not None else {}))
     if allow_existing and body != svg:
         def structure(node):
             return node.tag, sorted(node.attrib.items()), node.text or "", node.tail or "", tuple(structure(child) for child in node)

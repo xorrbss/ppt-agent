@@ -156,14 +156,17 @@ def compose_source_template(svg, receipt, manifest, page_index, *, snapshot, con
     if receipt.get(FRAME_CONTENT) is not None and receipt[FRAME_CONTENT] != source_frame_content(
             manifest, page_index, snapshot, context):
         raise ValueError("svg_source_frame_admission_mismatch")
+    body_proof = ({"source_body_proof": (manifest, page_index, receipt)}
+                  if receipt.get(FRAME_CONTENT) is not None else {})
     if receipt.get(KEY):
         if not allow_existing:
             raise ValueError("svg_source_template_already_composed")
-        compose_template_page(snapshot, svg, context, source_manifest=source_manifest, allow_existing=True)
+        compose_template_page(snapshot, svg, context, source_manifest=source_manifest,
+                              allow_existing=True, **body_proof)
         return svg, deepcopy(receipt)
     if receipt.get("common_header_composition"):
         raise ValueError("svg_source_template_header_conflict")
-    final = compose_template_page(snapshot, svg, context, source_manifest=source_manifest)
+    final = compose_template_page(snapshot, svg, context, source_manifest=source_manifest, **body_proof)
     from services.svg_templates.glyph_fallback import effective_template_font_manifest
     composed = {**deepcopy(receipt), "svg_digest": source_digest(final), "rendering_verified": False,
         KEY: {"version": VERSION, "body_svg": svg, "body_receipt": deepcopy(receipt),
@@ -204,7 +207,8 @@ def verify_source_template(svg, receipt, manifest, page_index, *, _validated_pag
     expected = compose_frame_svg(SvgTemplateFrame.model_validate(envelope["frame"]),
         envelope["body_svg"], dynamic_values=envelope["dynamic_values"], source_manifest=slots,
         body_font_manifest=envelope.get("body_font_manifest"),
-        preserve_source_body=True)
+        preserve_source_body=True,
+        **({"source_body_proof": (manifest, page_index, original)} if original.get(FRAME_CONTENT) is not None else {}))
     def structure(node):
         return (node.tag, sorted(node.attrib.items()), node.text or "", node.tail or "",
                 tuple(structure(child) for child in node))

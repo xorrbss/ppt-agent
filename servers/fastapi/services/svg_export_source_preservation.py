@@ -169,7 +169,15 @@ def source_preservation_receipts(presentation, slides, canvas):
         elif receipt["source_digest"] != source_digest:
             raise PublicExportOperationError("svg_source_export_source_digest_mismatch")
         bindings = receipt.get("bindings")
-        if not isinstance(bindings, list) or not bindings:
+        frame_proof = receipt.get("source_frame_content")
+        # Empty body bindings still require a composed, source-bound frame
+        # receipt. The sealed manifest verifier replays its visible text proof.
+        frame_only = (whole_page and isinstance(frame_proof, dict)
+                      and frame_proof.get("version") == "svg-source-frame-content/v1"
+                      and frame_proof.get("page_context", {}).get("source_header_bindings")
+                      and receipt.get("template_composition", {}).get("body_receipt", {}).get(
+                          "source_frame_content") == frame_proof)
+        if not isinstance(bindings, list) or not bindings and not frame_only:
             raise PublicExportOperationError("svg_source_export_bindings_invalid")
         element_ids = [binding.get("element_id") for binding in bindings if isinstance(binding, dict)]
         if (len(element_ids) != len(bindings) or any(not value for value in element_ids)

@@ -527,7 +527,8 @@ def strip_template_furniture(svg: str) -> str:
 @font_validation_scope()
 def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body_svg: str, *,
                       dynamic_values: dict, source_manifest: dict | None = None,
-                      preserve_source_body: bool = False, body_font_manifest=None) -> str:
+                      preserve_source_body: bool = False, body_font_manifest=None,
+                      source_body_proof=None) -> str:
     """Compose a candidate. validate_body_paint must gate final publication."""
     if isinstance(frame, SvgTemplateFrameAdaptation):
         if artifact_digest(frame) != frame.digest:
@@ -538,8 +539,24 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     if any(issue.severity == "blocked" for issue in frame.issues):
         raise ValueError("svg_template_frame_unsupported")
     canvas = frame.source_canvas
+    frame_proven_body = False
+    if source_body_proof is not None:
+        # This internal tuple carries the admitted manifest and exact body
+        # receipt, not an author-controlled request to disable text validation.
+        from services.svg_source_layout import verify_source_receipt
+        from services.source_content.template_composition import FRAME_CONTENT
+
+        manifest, page_index, receipt = source_body_proof
+        proof = receipt.get(FRAME_CONTENT)
+        if (not preserve_source_body or receipt.get("template_composition")
+                or not isinstance(proof, dict) or proof.get("frame") != frame.model_dump(mode="json")
+                or proof.get("page_context", {}).get("dynamic_values") != dynamic_values):
+            raise ValueError("svg_source_frame_admission_mismatch")
+        verify_source_receipt(body_svg, receipt, manifest, page_index)
+        frame_proven_body = True
     validate_svg(body_svg, width=canvas.width_px, height=canvas.height_px,
-                 allow_system_page_number=False, source_manifest=source_manifest)
+                 allow_system_page_number=False, source_manifest=source_manifest,
+                 _allow_textless_frame_review=frame_proven_body)
     body = secure_xml(body_svg.encode(), part_name="body.svg")
     from services.svg_templates.glyph_fallback import checked_superset, materialize_body_fallbacks
     fonts = (checked_superset(frame.font_manifest, body_font_manifest)
