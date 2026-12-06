@@ -864,7 +864,7 @@ def restore_source_empty_table_texts(svg, *, page, facts, manifest_digest,
 def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, height,
                                style_snapshot, minimum_font_px, _validated_pages=None,
                                native_declarations=None, restore_source_lf=False, raw_output_digest=None,
-                               source_content_retention=None):
+                               source_content_retention=None, source_frame_content=None):
     """Bind a freely authored page to the existing exact source verifier."""
     chart_contract = style_snapshot.get("source_chart_contract")
     pages = source_pages(manifest, chart_contract=chart_contract) if _validated_pages is None else _validated_pages
@@ -875,15 +875,19 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
             and source_content_retention.get("policy") != policy):
         raise ValueError("svg_source_retention_pin_mismatch")
     page = project_retained_page(manifest, page_index, source_content_retention, page=page)
+    from services.source_content.template_composition import verify_source_frame_content, FRAME_CONTENT
+    frame_sources = verify_source_frame_content(source_frame_content, manifest, page_index,
+                                                style_digest=style_snapshot["digest"])
     if source_content_retention is not None:
         required = set(source_content_retention["required_block_ids"])
         facts = [fact for fact in facts if fact["source_id"] in required]
+    body_facts = [fact for fact in facts if fact["source_id"] not in frame_sources]
     restoration = empty_restoration = None
     if restore_source_lf:
         svg, empty_restoration = restore_source_empty_table_texts(
-            svg, page=page, facts=facts, manifest_digest=manifest.manifest_digest,
+            svg, page=page, facts=body_facts, manifest_digest=manifest.manifest_digest,
             source_page_digest=page_digest(manifest, page_index), raw_output_digest=raw_output_digest)
-        svg, restoration = restore_source_linefeeds(svg, facts=facts, manifest_digest=manifest.manifest_digest,
+        svg, restoration = restore_source_linefeeds(svg, facts=body_facts, manifest_digest=manifest.manifest_digest,
             source_page_id=page.source_unit_id, raw_output_digest=raw_output_digest)
     root = ET.fromstring(svg)
     elements = {node.get("id"): node for node in root.iter() if node.get("id")}
@@ -897,7 +901,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
     required_ids.update(item["element_id"] for item in native_groups)
     by_source = {fact["source_id"]: fact for fact in facts}
     for block in page.blocks:
-        if block.kind == "source_note":
+        if block.kind == "source_note" or block.source_block_id in frame_sources:
             continue
         fact = by_source[block.source_block_id]
         if block.kind == "chart":
@@ -976,6 +980,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         style_digest=style_snapshot["digest"], canvas=dict(width=width, height=height), bindings=bindings,
         native_tables=native_tables, source_authoring_contract=style_snapshot["source_authoring_contract"],
         **({"source_content_retention": source_content_retention} if source_content_retention is not None else {}),
+        **({FRAME_CONTENT: source_frame_content} if source_frame_content is not None else {}),
         whole_page_native_groups=native_groups,
         **({"source_chart_contract": chart_contract, "source_native_charts": source_native_charts}
            if chart_contract is not None else {}),
@@ -1076,6 +1081,9 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
         raise ValueError("svg_source_receipt_input_mismatch")
     from services.source_content.retention import project_retained_page
     page = project_retained_page(manifest, page_index, receipt.get("source_content_retention"), page=page)
+    from services.source_content.template_composition import verify_source_frame_content, FRAME_CONTENT
+    frame_sources = verify_source_frame_content(receipt.get(FRAME_CONTENT), manifest, page_index,
+                                                style_digest=receipt.get("style_digest"))
     bindings = receipt.get("bindings", [])
     slots = {b["slot_id"]: {"required": True} for b in bindings if b.get("kind") == "image"}
     canvas = receipt["canvas"]
@@ -1143,9 +1151,12 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
             if block.kind == "shape" and block.payload.get("customGeometry"):
                 metadata = {"geometry_digest": digest_json(block.payload["customGeometry"])}
             expected_sources[block.source_block_id] = (block.kind, block.payload.get("text"), metadata)
-    if {b["source_id"] for b in bindings} != set(expected_sources):
+    body_sources = {b["source_id"] for b in bindings}
+    if body_sources & frame_sources or body_sources | frame_sources != set(expected_sources):
         raise ValueError("svg_source_receipt_coverage_mismatch")
     for sid, (kind, text, metadata) in expected_sources.items():
+        if sid in frame_sources:
+            continue  # Exact canonical text is independently witnessed in the frozen frame.
         entries = [b for b in bindings if b["source_id"] == sid]
         cursor = 0
         for b in entries:

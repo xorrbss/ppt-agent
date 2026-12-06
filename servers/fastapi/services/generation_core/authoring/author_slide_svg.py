@@ -748,6 +748,26 @@ def svg_author_rules(style_snapshot: dict, body_floor: float, *, new_copy: bool 
     return rules
 
 
+def _source_retention_image_rules(rules: str, style_snapshot: dict, *, source_preserved: bool) -> str:
+    """Align layered image instructions with the already pinned review contract."""
+    if (not source_preserved
+            or style_snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}):
+        return rules
+    from services.source_content.retention import retention_policy
+
+    if retention_policy(style_snapshot) is None:
+        return rules
+    rules = rules.replace(
+        "Place every offered image slot exactly once.",
+        "Place every required source image slot exactly once. An eligible background image "
+        "may be omitted only with the explicit valid data-source-retention review required "
+        "by the source contract; eligibility or optional slot flags alone never authorize "
+        "omission. Retain uncertain content.",
+    )
+    return rules.replace("Preserve every source image group and native binding.",
+                         "Preserve every required source image group and native binding.")
+
+
 def _native_grid_rules(readability_policy: object) -> str:
     """The clustered bar grid contract, offered with the second physical readability policy."""
     return (SVG_NATIVE_GRID_GEOMETRY_RULES_V2
@@ -1068,6 +1088,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            output_view: dict | None = None,
                            source_facts: list | None = None,
                            source_retention_context=None,
+                           source_frame_content: dict | None = None,
                            template_chapter: dict | None = None,
                            template_content: str | None = None,
                            source_minimum_font_px: float | None = None,
@@ -1112,6 +1133,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         template_page = template_page_context(style_snapshot, index, n, template_outline, role, chapter=template_chapter)
         template_facts = template_prompt_facts(template_page, template_outline, quality_policy=quality_policy,
                                                source_preserved=source_preserved, snapshot=style_snapshot)
+    if source_frame_content is not None:
+        if (not source_preserved or template_page is None
+                or source_frame_content.get("style_digest") != style_snapshot["digest"]
+                or source_frame_content.get("page_context") != template_page):
+            raise ValueError("svg_source_frame_admission_mismatch")
     if source_grounded:
         visual_intent = enrich_visual_intent(content, role, index, visual_intent)
     previous_render_part = None
@@ -1420,6 +1446,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         dedup_receipt = {**dedup_receipt, "input_assembly_version": input_dedup,
                          "input_dedup_v2": input_dedup_counts}
     rules = "".join(stable_rules)
+    rules = _source_retention_image_rules(rules, style_snapshot, source_preserved=source_preserved)
     if header_applied:
         rules = _common_header_author_rules(rules, style_snapshot, header_page)
     if cacheable_layout:

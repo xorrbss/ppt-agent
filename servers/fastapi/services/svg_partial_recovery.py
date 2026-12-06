@@ -2558,6 +2558,7 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
     author_svg = ET.tostring(root, encoding="unicode")
     if request.source_mode == "source_content_restyle":
         from services.svg_source_layout import bind_whole_page_source_svg
+        from services.source_content.template_composition import replay_source_frame_content
         from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
         try:
@@ -2582,7 +2583,8 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
                 height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
                 _validated_pages=pages, native_declarations=declarations,
                 restore_source_lf=True, raw_output_digest="sha256:" + sha256_hex(raw.encode()),
-                source_content_retention=retention)
+                source_content_retention=retention,
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline))
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
@@ -2894,6 +2896,7 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
     author_svg = ET.tostring(root, encoding='unicode')
     if request.source_mode == 'source_content_restyle':
         from services.svg_source_layout import bind_whole_page_source_svg
+        from services.source_content.template_composition import replay_source_frame_content
         from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
         try:
@@ -2918,7 +2921,8 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
                 height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
                 _validated_pages=pages, native_declarations=declarations,
                 restore_source_lf=True, raw_output_digest='sha256:' + sha256_hex(raw.encode()),
-                source_content_retention=retention)
+                source_content_retention=retention,
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline))
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
@@ -3889,6 +3893,7 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
     if asset.digest != payload.get("source_manifest_digest") or binding not in (None, current_binding):
         reject("svg_partial_recovery_asset_binding_changed")
     from services.svg_source_layout import bind_whole_page_source_svg
+    from services.source_content.template_composition import replay_source_frame_content
     from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
     from services.generation_core.drivers.svg.native_declarations import extract_native_declarations, declaration_receipt
     from services.svg_contract import normalize_svg_response
@@ -3951,7 +3956,8 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
         bound_svg, preservation = bind_whole_page_source_svg(svg, source, row.slide_index,
             facts=_whole_page_facts(pages[row.slide_index], image_slots), width=canvas.width_px,
             height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
-            _validated_pages=pages, native_declarations=declarations)
+            _validated_pages=pages, native_declarations=declarations,
+            source_frame_content=replay_source_frame_content(source, row.slide_index, job.svg_style_snapshot, job.authored_outline))
     except PartialRecoveryRejected:
         raise
     except (ValueError, TypeError, KeyError, ET.ParseError) as failure:

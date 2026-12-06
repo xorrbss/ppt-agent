@@ -3,11 +3,145 @@ from __future__ import annotations
 
 from copy import deepcopy
 import xml.etree.ElementTree as ET
+import math
 
 from services.svg_contract import source_digest
+from services.source_content.digests import digest_json
 
 VERSION = "svg-source-template-composition/v1"
 KEY = "template_composition"
+FRAME_CONTENT = "source_frame_content"
+
+
+def source_frame_content(manifest, page_index, snapshot, context):
+    """Freeze admitted frame evidence; this never changes source obligations."""
+    if not context.get("source_header_bindings"):
+        return None
+    from services.svg_templates.generation import context_frame
+
+    proof = dict(version="svg-source-frame-content/v1", style_digest=snapshot["digest"],
+        source_template_binding=deepcopy(snapshot.get("source_template_binding")),
+        page_evidence=deepcopy(snapshot.get("source_template_page_evidence")),
+        page_context=deepcopy(context), frame=context_frame(snapshot, context).model_dump(mode="json"))
+    proof["digest"] = digest_json(proof)
+    verify_source_frame_content(proof, manifest, page_index, style_digest=snapshot["digest"])
+    return proof
+
+
+def _visible_frame_text(root, node_id, frame):
+    """Accept only painted, on-canvas text, never metadata or hidden descendants."""
+    nodes = [node for node in root.iter() if node.get("id") == node_id]
+    if len(nodes) != 1:
+        raise ValueError("svg_source_frame_text_missing")
+    node = nodes[0]
+    parents = {child: parent for parent in root.iter() for child in parent}
+    texts = [item for item in node.iter() if item.tag.rsplit("}", 1)[-1] == "text"]
+    if not texts or any(item.tag.rsplit("}", 1)[-1] not in {"g", "text", "tspan"} for item in node.iter()):
+        raise ValueError("svg_source_frame_text_hidden")
+    for item in node.iter():
+        current = item
+        while current is not None:
+            if (any(key in current.attrib for key in ("style", "transform", "clip-path", "mask", "filter"))
+                    or current.get("display", "inline") == "none"
+                    or current.get("visibility", "visible") != "visible"
+                    or any(not math.isfinite(float(current.get(key, "1"))) or float(current.get(key, "1")) <= 0
+                           for key in ("opacity", "fill-opacity"))
+                    or current.get("fill", "black").lower() in {"none", "transparent"}):
+                raise ValueError("svg_source_frame_text_hidden")
+            current = parents.get(current)
+        if item.tag.rsplit("}", 1)[-1] in {"text", "tspan"}:
+            for key, limit in (("x", frame.source_canvas.width_px), ("y", frame.source_canvas.height_px)):
+                if key in item.attrib and not 0 <= float(item.get(key)) <= limit:
+                    raise ValueError("svg_source_frame_text_hidden")
+            if "font-size" in item.attrib and not float(item.get("font-size")) > 0:
+                raise ValueError("svg_source_frame_text_hidden")
+    return "".join("".join(text.itertext()) for text in texts)
+
+
+def verify_source_frame_content(proof, manifest, page_index, *, style_digest, final_svg=None):
+    """Replay the frozen frame and prove exact canonical source text is visible."""
+    if proof is None:
+        return set()
+    from models.svg_template_frame import SvgTemplateFrame
+    from services.svg_templates.frame_composition import render_frame_svg
+    from services.svg_templates.header_fields import field_dependencies
+
+    if (not isinstance(proof, dict) or proof.get("version") != "svg-source-frame-content/v1"
+            or proof.get("style_digest") != style_digest
+            or proof.get("digest") != digest_json({k: v for k, v in proof.items() if k != "digest"})):
+        raise ValueError("svg_source_frame_content_invalid")
+    evidence, binding, context = (proof.get(key) for key in ("page_evidence", "source_template_binding", "page_context"))
+    if (not all(isinstance(value, dict) for value in (evidence, binding, context))
+            or evidence.get("schema_version") != "source-template-page-evidence/v1"
+            or evidence.get("digest") != digest_json({k: v for k, v in evidence.items() if k != "digest"})
+            or evidence.get("manifest_digest") != manifest.manifest_digest
+            or binding.get("version") != "svg-source-registered-template/v1"
+            or binding.get("manifestDigest") != manifest.manifest_digest
+            or binding.get("sourceDigest") != manifest.source_digest
+            or binding.get("pageIds") != [page.source_unit_id for page in manifest.units]
+            or len(evidence.get("pages", [])) != len(manifest.units)
+            or context.get("page_index") != page_index or context.get("page_count") != len(manifest.units)
+            or context.get("digest") != digest_json({k: v for k, v in context.items() if k != "digest"})):
+        raise ValueError("svg_source_frame_page_mismatch")
+    page = manifest.units[page_index]
+    page_evidence = evidence["pages"][page_index]
+    frame = SvgTemplateFrame.model_validate(proof["frame"])
+    if (page_evidence.get("source_unit_id") != page.source_unit_id
+            or context.get("source_page_evidence_digest") != digest_json(page_evidence)
+            or context.get("content_digest") != page_evidence.get("content_digest")
+            or context.get("frame_id") != frame.frame_id or context.get("frame_digest") != frame.digest):
+        raise ValueError("svg_source_frame_page_mismatch")
+    rendered = ET.fromstring(render_frame_svg(frame, dynamic_values=context["dynamic_values"]))
+    final = ET.fromstring(final_svg) if final_svg is not None else rendered
+    blocks = {block.source_block_id: block for block in page.blocks}
+    accounted = set()
+    for record in context.get("source_header_bindings", []):
+        ids, text = record.get("source_block_ids"), record.get("text")
+        if (not isinstance(ids, list) or len(ids) != 1 or ids[0] in accounted
+                or ids[0] not in blocks or blocks[ids[0]].kind != "text"
+                or not isinstance(text, str) or not text.strip() or blocks[ids[0]].payload.get("text") != text):
+            raise ValueError("svg_source_frame_source_mismatch")
+        sources = [key for key, value in page_evidence.get("source_fields", {}).items()
+                   if value == {"source_block_ids": ids, "text": text}]
+        elements = [item for item in frame.elements if item.element_id == record.get("element_id")]
+        if len(sources) != 1 or len(elements) != 1:
+            raise ValueError("svg_source_frame_source_mismatch")
+        element = elements[0]
+        dependencies = (field_dependencies(element.header_field) if element.header_field is not None
+                        else {element.dynamic_key} if element.dynamic_key else set())
+        keys = {"chapter_title", "breadcrumb"} if sources[0] == "section_label" else {sources[0]}
+        values = context["dynamic_values"]
+        if (element.layer != "foreground" or record.get("field_key") != element.dynamic_key
+                or not dependencies or any(not str(values.get(key, "")).strip() for key in dependencies)
+                or not any(values.get(key) == text for key in dependencies & keys)):
+            raise ValueError("svg_source_frame_source_mismatch")
+        # A later foreground object must not cover the source-bearing field.
+        box = element.bounds
+        for later in frame.elements[frame.elements.index(element) + 1:]:
+            other = later.bounds
+            if (later.layer == "foreground" and min(box.x + box.width, other.x + other.width) > max(box.x, other.x)
+                    and min(box.y + box.height, other.y + other.height) > max(box.y, other.y)):
+                raise ValueError("svg_source_frame_text_occluded")
+        node_id = ET.fromstring(element.svg).get("id")
+        expected_text = _visible_frame_text(rendered, node_id, frame)
+        if text not in expected_text or _visible_frame_text(final, node_id, frame) != expected_text:
+            raise ValueError("svg_source_frame_text_mismatch")
+        accounted.update(ids)
+    if not accounted:
+        raise ValueError("svg_source_frame_content_empty")
+    return accounted
+
+
+def replay_source_frame_content(manifest, page_index, snapshot, outline):
+    """Recovery derives the same proof from admission, never from author metadata."""
+    if snapshot.get("source_template_page_evidence") is None:
+        return None
+    from services.svg_templates.generation import template_page_context
+
+    slide = outline["slides"][page_index]
+    context = template_page_context(snapshot, page_index, len(manifest.units), slide["content"],
+                                    slide.get("page_role") or "content", chapter=slide.get("chapter"))
+    return source_frame_content(manifest, page_index, snapshot, context)
 
 
 def compose_source_template(svg, receipt, manifest, page_index, *, snapshot, context,
@@ -19,6 +153,9 @@ def compose_source_template(svg, receipt, manifest, page_index, *, snapshot, con
     from services.source_content.retention import retention_policy
     if (receipt.get("source_content_retention") or {}).get("policy") != retention_policy(snapshot):
         raise ValueError("svg_source_retention_pin_mismatch")
+    if receipt.get(FRAME_CONTENT) is not None and receipt[FRAME_CONTENT] != source_frame_content(
+            manifest, page_index, snapshot, context):
+        raise ValueError("svg_source_frame_admission_mismatch")
     if receipt.get(KEY):
         if not allow_existing:
             raise ValueError("svg_source_template_already_composed")
@@ -73,4 +210,12 @@ def verify_source_template(svg, receipt, manifest, page_index, *, _validated_pag
                 tuple(structure(child) for child in node))
     if structure(ET.fromstring(svg)) != structure(ET.fromstring(expected)):
         raise ValueError("svg_source_template_body_or_frame_changed")
+    proof = original.get(FRAME_CONTENT)
+    if proof is not None:
+        if (proof["frame"] != envelope["frame"]
+                or proof["page_context"]["dynamic_values"] != envelope["dynamic_values"]
+                or proof["page_context"]["digest"] != envelope["page_context_digest"]):
+            raise ValueError("svg_source_frame_admission_mismatch")
+        verify_source_frame_content(proof, manifest, page_index,
+                                    style_digest=receipt["style_digest"], final_svg=svg)
     return True
