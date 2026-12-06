@@ -242,10 +242,45 @@ def build_authored_text_image_slides(
     return slides
 
 
+def build_source_template_page_evidence(*, manifest: Any, outline: SourceDocumentOutline) -> dict:
+    """Freeze page hierarchy separately from the lossless historical markdown.
+
+    References point to admitted source blocks. Geometry is used by the reader
+    as hierarchy evidence only and is never copied to the body layout contract.
+    """
+    from services.source_content.template_titles import source_template_page_evidence
+    from utils.hashing import canonical_json_digest
+
+    value = _mapping(manifest)
+    contents = build_authored_text_image_slides(manifest=manifest, outline=outline, bind_template_titles=True)
+    units = {str(_field(_mapping(unit), "sourceUnitId", "source_unit_id")): _mapping(unit)
+             for unit in _field(value, "units") or ()}
+    ordered = []
+    for slide in outline.slides:
+        unit = units.get(slide.source_unit_id)
+        if unit is None or _field(unit, "sourceIndex", "source_index") != slide.source_index:
+            raise ValueError("source_content_outline_invalid")
+        ordered.append({"blocks": [{"sourceBlockId": _field(_mapping(block), "sourceBlockId", "source_block_id"),
+                                     "kind": _field(_mapping(block), "kind"),
+                                     "semanticRole": _field(_mapping(block), "semanticRole", "semantic_role"),
+                                     "payload": _mapping(_field(_mapping(block), "payload"))}
+                                    for block in _field(unit, "blocks") or ()]})
+    size = _mapping(_field(value, "slideSize", "slide_size") or {})
+    pages = source_template_page_evidence(ordered, page_height=size.get("cy"))
+    for page, slide, content in zip(pages, outline.slides, contents):
+        page.update(source_unit_id=slide.source_unit_id, source_index=slide.source_index,
+                    content_digest=canonical_json_digest({"content": content}))
+    result = {"schema_version": "source-template-page-evidence/v1",
+              "manifest_digest": outline.manifest_pin.digest, "pages": pages}
+    result["digest"] = canonical_json_digest(result)
+    return result
+
+
 __all__ = [
     "OUTLINE_VERSION",
     "SourceDocumentOutline",
     "SourceDocumentOutlineBuilder",
     "SourceDocumentOutlineSlide",
     "build_authored_text_image_slides",
+    "build_source_template_page_evidence",
 ]
