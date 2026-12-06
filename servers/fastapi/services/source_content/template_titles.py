@@ -6,6 +6,8 @@ No body excerpt, first-in-extraction-order fallback, or generated text is used.
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from statistics import median
 
 
@@ -69,3 +71,135 @@ def source_template_title_block(unit, *, page_height=None):
     # Cover/section pages can place their unique, clearly prominent title below
     # the header band. Equal-size alternatives remain ambiguous.
     return prominent["sourceBlockId"] if prominent is not None else None
+
+
+def source_template_page_evidence(units, *, page_height):
+    """Read hierarchy from source evidence, without prescribing body positions.
+
+    The historical title projection above remains unchanged for saved jobs.
+    New admissions can distinguish a repeated running section from the numbered
+    page heading below it, and retain original covers and chapter dividers.
+    """
+    from services.svg_templates.chapters import chapter_ordinal
+    from utils.outline_utils import explicit_outline_title
+
+    def text(block):
+        return str(block["payload"].get("text") or "").strip()
+
+    def box(block):
+        value = block["payload"].get("geometry") or {}
+        return value if all(isinstance(value.get(key), (int, float))
+                            and math.isfinite(value[key]) for key in ("x", "y", "cx", "cy")) else None
+
+    def size(block):
+        value = block["payload"].get("dominantSizePt")
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else 0
+
+    def label(block):
+        value = text(block)
+        return len(value) <= 200 and "\n" not in value and "\r" not in value and explicit_outline_title("# " + value) == value
+
+    def chapter(value):
+        match = re.fullmatch(r"(?:(?:PART|CHAPTER)\s+)?([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|[IVX]+|\d+)[.)]\s*(.+)",
+                             value, re.IGNORECASE)
+        if match and chapter_ordinal(match[1]) is not None:
+            return {"number": match[1], "title": match[2]}
+        return None
+
+    def structured_content(unit):
+        for block in unit["blocks"]:
+            if block["kind"] in {"table", "chart", "image"}:
+                return True
+            if block["kind"] != "shape" or block.get("semanticRole") in {"background", "decoration"}:
+                continue
+            payload = block["payload"]
+            geometry = box(block)
+            if payload.get("visible") is False:
+                continue
+            # Plain horizontal rules provide no diagram relationships. Unknown
+            # shapes and connectors keep the conservative body classification.
+            if (payload.get("preset") == "line" and geometry is not None and usable_height
+                    and geometry["cy"] <= page_height * .002
+                    and not any(payload.get(key) for key in ("connections", "startConnection", "endConnection"))):
+                continue
+            return True
+        return False
+
+    usable_height = isinstance(page_height, (int, float)) and math.isfinite(page_height) and page_height > 0
+    text_units = [[block for block in unit["blocks"] if block["kind"] == "text" and text(block)] for unit in units]
+    repeated = Counter(value for blocks in text_units for value in {text(block) for block in blocks})
+    result = []
+    for index, (unit, blocks) in enumerate(zip(units, text_units)):
+        selected = source_template_title_block(unit, page_height=page_height)
+        title = next((block for block in blocks if block["sourceBlockId"] == selected), None)
+        item = {"role": None, "title": text(title) if title else "",
+                "title_block_ids": [selected] if selected else [], "chapter": None,
+                "section_number": "", "source_fields": {}}
+        if title is not None:
+            item["source_fields"]["title"] = {"source_block_ids": [selected], "text": text(title)}
+        footers = [block for block in blocks if text(block) == str(index + 1) and (
+            block["payload"].get("placeholderType") == "sldNum" or block.get("semanticRole") == "page_number")]
+        if len(footers) == 1:
+            item["source_fields"]["page_number"] = {"source_block_ids": [footers[0]["sourceBlockId"]],
+                                                     "text": text(footers[0])}
+        # Only a repeated, separated running header plus an unambiguous numbered
+        # heading below it warrants reversing their typographical prominence.
+        if title is not None and usable_height and box(title) is not None and repeated[text(title)] >= 2:
+            header_box = box(title)
+            candidates = []
+            if 0 <= header_box["y"] < page_height * .15:
+                band = [block for block in blocks if box(block) is not None
+                        and header_box["y"] + header_box["cy"] <= box(block)["y"] < page_height * .15]
+                for heading in band:
+                    if not label(heading):
+                        continue
+                    heading_box = box(heading)
+                    numbers = [block for block in band if re.fullmatch(r"\d+(?:\.\d+)*[.)]?", text(block))
+                               and box(block)["x"] + box(block)["cx"] <= heading_box["x"] + page_height * .002
+                               and 0 <= heading_box["x"] - box(block)["x"] - box(block)["cx"] < page_height * .1
+                               and abs(box(block)["y"] - heading_box["y"]) < max(box(block)["cy"], heading_box["cy"]) * .5]
+                    if len(numbers) == 1 and size(heading) > 0:
+                        candidates.append((heading, numbers[0]))
+                if len(candidates) == 1:
+                    heading, number = candidates[0]
+                    item.update(title=text(heading), title_block_ids=[heading["sourceBlockId"]],
+                                chapter=chapter(text(title)) or {"number": "", "title": text(title)},
+                                section_number=text(number).rstrip(".)"))
+                    item["source_fields"].update({
+                        "title": {"source_block_ids": [heading["sourceBlockId"]], "text": text(heading)},
+                        "section_label": {"source_block_ids": [title["sourceBlockId"]], "text": text(title)},
+                        "section_number": {"source_block_ids": [number["sourceBlockId"]], "text": text(number)}})
+        # A title floating in the middle is evidence only when it is uniquely
+        # prominent and the page has no source table/chart/image to misclassify.
+        structured = structured_content(unit)
+        if title is not None and usable_height and box(title) is not None and not structured:
+            peers = [block for block in blocks if block is not title]
+            prominent = bool(peers) and size(title) >= max(size(block) for block in peers) * 1.4
+            centered = .2 <= box(title)["y"] / page_height <= .65
+            if prominent and centered:
+                parsed = chapter(text(title))
+                if parsed:
+                    item.update(role="section", chapter=parsed)
+                elif index == 0:
+                    item["role"] = "cover"
+        result.append(item)
+
+    # A numbered list alone is not a contents page. It must name at least two
+    # actual divider headings elsewhere in the same source document.
+    normalize = lambda value: re.sub(r"\s+", "", value)
+    divider_titles = {normalize(item["title"]) for item in result if item["role"] == "section"}
+    for item, unit, blocks in zip(result, units, text_units):
+        entries = [block for block in blocks if label(block) and chapter(text(block))]
+        if entries:
+            largest = max(size(block) for block in entries)
+            entries = [block for block in entries if size(block) >= largest * .9]
+        ordinals = [chapter_ordinal(chapter(text(block))["number"]) for block in entries]
+        aligned = bool(entries) and all(box(block) is not None for block in entries) and (
+            max(box(block)["x"] for block in entries) - min(box(block)["x"] for block in entries) < page_height * .02
+            if usable_height else False)
+        if (item["role"] is None and len(entries) >= 3 and len(set(ordinals)) == len(ordinals)
+                and ordinals == sorted(ordinals) and aligned
+                and len({normalize(text(block)) for block in entries} & divider_titles) >= 2
+                and not structured_content(unit)):
+            item["role"] = "contents"
+    return result
