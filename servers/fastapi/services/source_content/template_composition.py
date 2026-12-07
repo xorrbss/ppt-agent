@@ -50,6 +50,13 @@ def _visible_frame_text(root, node_id, frame):
                 raise ValueError("svg_source_frame_text_hidden")
             current = parents.get(current)
         if item.tag.rsplit("}", 1)[-1] in {"text", "tspan"}:
+            value = item.text or ""
+            if value != value.strip() or "  " in value or any(char in value for char in "\t\r\n"):
+                current = item
+                while current is not None and "{http://www.w3.org/XML/1998/namespace}space" not in current.attrib:
+                    current = parents.get(current)
+                if current is None or current.get("{http://www.w3.org/XML/1998/namespace}space") != "preserve":
+                    raise ValueError("svg_source_frame_text_hidden")
             for key, limit in (("x", frame.source_canvas.width_px), ("y", frame.source_canvas.height_px)):
                 if key in item.attrib and not 0 <= float(item.get(key)) <= limit:
                     raise ValueError("svg_source_frame_text_hidden")
@@ -187,6 +194,7 @@ def verify_source_frame_content(proof, manifest, page_index, *, style_digest, fi
         ids, text = record.get("source_block_ids"), record.get("text")
         if (not isinstance(ids, list) or len(ids) != 1 or ids[0] in accounted
                 or ids[0] not in blocks or blocks[ids[0]].kind != "text"
+                or sum(block.source_block_id == ids[0] for block in page.blocks) != 1
                 or not isinstance(text, str) or not text.strip() or blocks[ids[0]].payload.get("text") != text):
             raise ValueError("svg_source_frame_source_mismatch")
         sources = [key for key, value in page_evidence.get("source_fields", {}).items()

@@ -126,6 +126,10 @@ def source_template_page_evidence(units, *, page_height):
         return False
 
     usable_height = isinstance(page_height, (int, float)) and math.isfinite(page_height) and page_height > 0
+    for unit in units:
+        ids = [block["sourceBlockId"] for block in unit["blocks"]]
+        if len(ids) != len(set(ids)):
+            raise ValueError("source_template_page_source_ambiguous")
     text_units = [[block for block in unit["blocks"] if block["kind"] == "text" and text(block)] for unit in units]
     repeated = Counter(value for blocks in text_units for value in {text(block) for block in blocks})
     result = []
@@ -202,4 +206,17 @@ def source_template_page_evidence(units, *, page_height):
                 and len({normalize(text(block)) for block in entries} & divider_titles) >= 2
                 and not structured_content(unit)):
             item["role"] = "contents"
+        # Classification may inspect stripped labels; source witnesses may not.
+        # Resolve each selected ID against this exact page and freeze the complete
+        # canonical fact, including whitespace. Never reconstruct source text from
+        # a normalized label or silently choose between duplicate source IDs.
+        for source in item["source_fields"].values():
+            ids = source["source_block_ids"]
+            matches = [block for block in unit["blocks"] if block["sourceBlockId"] in ids]
+            if (len(ids) != 1 or len(matches) != 1 or matches[0]["kind"] != "text"
+                    or not isinstance(matches[0]["payload"].get("text"), str)):
+                raise ValueError("source_template_page_source_ambiguous")
+            source["text"] = matches[0]["payload"]["text"]
+        if "title" in item["source_fields"]:
+            item["title"] = item["source_fields"]["title"]["text"]
     return result
