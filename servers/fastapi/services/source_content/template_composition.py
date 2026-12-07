@@ -58,6 +58,94 @@ def _visible_frame_text(root, node_id, frame):
     return "".join("".join(text.itertext()) for text in texts)
 
 
+def _rendered_text_boxes(node, frame):
+    """Conservative painted-run bounds, rather than the reserved text region.
+
+    Unknown positioning stays unproven: callers retain the original element
+    bounds. Only the rendered tree and its frozen font bytes supply geometry.
+    """
+    from io import BytesIO
+    from PIL import ImageFont
+    from services.svg_templates.frame_fonts import font_asset_for, verify_font_text, verify_font_asset
+
+    if node is None:
+        return None
+    parents = {child: parent for parent in node.iter() for child in parent}
+    boxes = []
+
+    def inherited(item, key, default=None):
+        while item is not None:
+            if key in item.attrib:
+                return item.get(key)
+            item = parents.get(item)
+        return default
+
+    try:
+        for item in node.iter():
+            if (item.tag.rsplit("}", 1)[-1] not in {"g", "text", "tspan"}
+                    or any(key in item.attrib for key in ("transform", "style", "filter", "clip-path", "mask", "textLength", "lengthAdjust",
+                        "rotate", "writing-mode", "direction", "unicode-bidi", "dominant-baseline", "baseline-shift",
+                        "alignment-baseline", "word-spacing", "font-style", "font-stretch", "font-variant",
+                        "font-feature-settings", "font-variation-settings", "font-kerning"))
+                    or item.get("text-anchor", "start") != "start"
+                    or item.get("stroke", "none") != "none"):
+                return None
+        for text in (item for item in node.iter() if item.tag.rsplit("}", 1)[-1] == "text"):
+            if any(child.tag.rsplit("}", 1)[-1] != "tspan" or len(child) or child.tail for child in text):
+                return None
+            x, y = float(text.get("x")), float(text.get("y"))
+            previous_text = False
+            for run in (text, *text):
+                if previous_text and "x" not in run.attrib:
+                    return None  # Cross-run shaping/kerning is not independently positioned.
+                x, y = float(run.get("x", x)), float(run.get("y", y))
+                x += float(run.get("dx", "0")); y += float(run.get("dy", "0"))
+                value = run.text or ""
+                if not value:
+                    continue
+                # Collapse-sensitive whitespace and unhandled bidi runs must
+                # not be used to prove separation from later paint.
+                import unicodedata
+                if (any(char in value for char in "\n\r\t")
+                        or any(unicodedata.bidirectional(char) in {"R", "AL", "AN", "RLE", "RLO", "LRE", "LRO", "PDF", "LRI", "RLI", "FSI", "PDI"} for char in value)
+                        or (value != value.strip() or "  " in value)
+                        and inherited(run, "{http://www.w3.org/XML/1998/namespace}space") != "preserve"):
+                    return None
+                size = float(inherited(run, "font-size"))
+                spacing = float(inherited(run, "letter-spacing", "0"))
+                weight = inherited(run, "font-weight", "400")
+                weight = {"normal": "400", "bold": "700"}.get(weight, weight)
+                asset = font_asset_for(frame.font_manifest, inherited(run, "font-family"), int(weight))
+                verify_font_text(asset, value)
+                face = ImageFont.truetype(BytesIO(verify_font_asset(asset)), max(1, round(size * 4)),
+                                          index=asset.collection_index)
+                scale = size / face.size
+                advance = face.getlength(value) * scale
+                ascent, descent = (part * scale for part in face.getmetrics())
+                left, top, right, bottom = (part * scale for part in face.getbbox(value, anchor="ls"))
+                # This is an envelope, not an asserted cluster advance: the
+                # number of spacing boundaries cannot exceed UTF-16 units.
+                # Include unligated/unkerned metrics when spacing is present.
+                # BASIC already uses that layout; feature switches need RAQM.
+                if spacing and face.layout_engine == ImageFont.Layout.RAQM:
+                    unspaced = face.getbbox(value, anchor="ls", features=["-liga", "-clig", "-kern"])
+                    left, top = min(left, unspaced[0] * scale), min(top, unspaced[1] * scale)
+                    right, bottom = max(right, unspaced[2] * scale), max(bottom, unspaced[3] * scale)
+                    advance = max(advance, face.getlength(value, features=["-liga", "-clig", "-kern"]) * scale)
+                spread = abs(spacing) * len(value.encode("utf-16-le")) / 2
+                bounds = (x + min(0, left) - spread - .5, y + min(-ascent, top) - .5,
+                          x + max(advance, right) + spread + .5,
+                          y + max(descent, bottom) + .5)
+                if not all(math.isfinite(part) for part in (*bounds, size, spacing)) or size <= 0:
+                    return None
+                if value.strip():
+                    boxes.append(bounds)
+                previous_text = True
+        return boxes
+    except (ValueError, TypeError, OSError):
+        return None
+
+
 def verify_source_frame_content(proof, manifest, page_index, *, style_digest, final_svg=None):
     """Replay the frozen frame and prove exact canonical source text is visible."""
     if proof is None:
@@ -115,17 +203,24 @@ def verify_source_frame_content(proof, manifest, page_index, *, style_digest, fi
                 or not dependencies or any(not str(values.get(key, "")).strip() for key in dependencies)
                 or not any(values.get(key) == text for key in dependencies & keys)):
             raise ValueError("svg_source_frame_source_mismatch")
-        # A later foreground object must not cover the source-bearing field.
-        box = element.bounds
-        for later in frame.elements[frame.elements.index(element) + 1:]:
-            other = later.bounds
-            if (later.layer == "foreground" and min(box.x + box.width, other.x + other.width) > max(box.x, other.x)
-                    and min(box.y + box.height, other.y + other.height) > max(box.y, other.y)):
-                raise ValueError("svg_source_frame_text_occluded")
         node_id = ET.fromstring(element.svg).get("id")
         expected_text = _visible_frame_text(rendered, node_id, frame)
         if text not in expected_text or _visible_frame_text(final, node_id, frame) != expected_text:
             raise ValueError("svg_source_frame_text_mismatch")
+        # Registration bounds reserve space; dynamic fitting/wrapping determines
+        # where text actually paints. A reserved-region overlap alone is not
+        # occlusion. Unsupported paint keeps the conservative original bounds.
+        rendered_nodes = {item.get("id"): item for item in rendered.iter() if item.get("id")}
+        def paint_boxes(item):
+            boxes = _rendered_text_boxes(rendered_nodes.get(ET.fromstring(item.svg).get("id")), frame)
+            box = item.bounds
+            return boxes if boxes is not None else [(box.x, box.y, box.x + box.width, box.y + box.height)]
+        source_boxes = paint_boxes(element)
+        for later in frame.elements[frame.elements.index(element) + 1:]:
+            if later.layer == "foreground" and any(
+                    min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+                    for a in source_boxes for b in paint_boxes(later)):
+                raise ValueError("svg_source_frame_text_occluded")
         accounted.update(ids)
     if not accounted:
         raise ValueError("svg_source_frame_content_empty")
