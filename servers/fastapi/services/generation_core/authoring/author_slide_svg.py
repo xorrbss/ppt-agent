@@ -748,6 +748,26 @@ def svg_author_rules(style_snapshot: dict, body_floor: float, *, new_copy: bool 
     return rules
 
 
+def _source_retention_image_rules(rules: str, style_snapshot: dict, *, source_preserved: bool) -> str:
+    """Align layered image instructions with the already pinned review contract."""
+    if (not source_preserved
+            or style_snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}):
+        return rules
+    from services.source_content.retention import retention_policy
+
+    if retention_policy(style_snapshot) is None:
+        return rules
+    rules = rules.replace(
+        "Place every offered image slot exactly once.",
+        "Place every required source image slot exactly once. An eligible background image "
+        "may be omitted only with the explicit valid data-source-retention review required "
+        "by the source contract; eligibility or optional slot flags alone never authorize "
+        "omission. Retain uncertain content.",
+    )
+    return rules.replace("Preserve every source image group and native binding.",
+                         "Preserve every required source image group and native binding.")
+
+
 def _native_grid_rules(readability_policy: object) -> str:
     """The clustered bar grid contract, offered with the second physical readability policy."""
     return (SVG_NATIVE_GRID_GEOMETRY_RULES_V2
@@ -849,8 +869,8 @@ def free_composition_canvas_clause(width: int, height: int) -> str:
 def svg_design_text(style_snapshot: dict) -> str:
     """The design-system string the svg author prepends to every slide prompt.
 
-    Everything in the frozen style snapshot except the reference-image bytes
-    and admission diagnostics, dumped verbatim. The 16:9 goldens under
+    The model-facing view of the frozen style snapshot, without reference-image
+    or supplemental-font bytes and admission diagnostics. The 16:9 goldens under
     ``tests/fixtures/svg_design_16x9_baseline`` pin this exact string (and so
     the receipt-visible ``digest``) for every canonical style. Revision nine
     also leaves out the operational plans in ``_OPERATIONAL_DESIGN_FIELDS``;
@@ -886,13 +906,19 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
         "_svg_recovery_source_evidence", "_svgRecoverySourceEvidence",
     }
 
-    def public(value):
+    def public(value, path=()):
         if isinstance(value, dict):
-            return {key: public(item) for key, item in value.items()
+            # Supplemental fonts are resolved and verified by the server. Keep
+            # their face metadata and frozen binding identities in the design
+            # view, but never tokenize the embedded font file on every page.
+            # Scope this to font assets: similarly named source data is content.
+            font_asset = path[-3:] == ("template_glyph_fallback", "manifest", "assets")
+            return {key: public(item, (*path, key)) for key, item in value.items()
                     if key not in {"data_url", "dataUrl"} | private_recovery_fields | private_template_fields
+                    and not (font_asset and key == "data_base64")
                     and key.replace("_", "").lower() not in {"owner", "ownerid", "owneruuid"}}
         if isinstance(value, (list, tuple)):
-            return [public(item) for item in value]
+            return [public(item, path) for item in value]
         return value
 
     profile = read_authoring_profile(style_snapshot)
@@ -1061,7 +1087,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            author_attempt_identity: dict | None = None,
                            output_view: dict | None = None,
                            source_facts: list | None = None,
+                           source_retention_context=None,
+                           source_frame_content: dict | None = None,
                            template_chapter: dict | None = None,
+                           template_content: str | None = None,
+                           source_minimum_font_px: float | None = None,
                            previous_native_declarations: dict | None = None,
                            required_icon_use: dict | None = None,
                            figure_advice: dict | None = None) -> SvgAuthorResult:
@@ -1097,9 +1127,17 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     template_facts: dict = {}
     if style_snapshot.get("svg_template") is not None:
         from services.svg_templates.generation import template_page_context, template_prompt_facts
-        template_page = template_page_context(style_snapshot, index, n, content, role, chapter=template_chapter)
-        template_facts = template_prompt_facts(template_page, content, quality_policy=quality_policy,
+        if source_preserved and template_content is None:
+            raise ValueError("svg_source_template_content_required")
+        template_outline = template_content if source_preserved else content
+        template_page = template_page_context(style_snapshot, index, n, template_outline, role, chapter=template_chapter)
+        template_facts = template_prompt_facts(template_page, template_outline, quality_policy=quality_policy,
                                                source_preserved=source_preserved, snapshot=style_snapshot)
+    if source_frame_content is not None:
+        if (not source_preserved or template_page is None
+                or source_frame_content.get("style_digest") != style_snapshot["digest"]
+                or source_frame_content.get("page_context") != template_page):
+            raise ValueError("svg_source_frame_admission_mismatch")
     if source_grounded:
         visual_intent = enrich_visual_intent(content, role, index, visual_intent)
     previous_render_part = None
@@ -1126,6 +1164,10 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     design = svg_design_text(style_snapshot)
     from services.document_canvas_generation import generation_font_floor, svg_quality_font_floor
     body_floor = generation_font_floor(instructions, physical_canvas)
+    if source_preserved and source_minimum_font_px is not None:
+        if not math.isfinite(source_minimum_font_px) or source_minimum_font_px <= 0:
+            raise ValueError("svg_source_font_floor_invalid")
+        body_floor = max(body_floor, source_minimum_font_px)
     readability_policy = style_snapshot.get("readability_policy")
     if readability_policy is not None:
         body_floor = max(body_floor, svg_quality_font_floor(readability_policy))
@@ -1404,6 +1446,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         dedup_receipt = {**dedup_receipt, "input_assembly_version": input_dedup,
                          "input_dedup_v2": input_dedup_counts}
     rules = "".join(stable_rules)
+    rules = _source_retention_image_rules(rules, style_snapshot, source_preserved=source_preserved)
     if header_applied:
         rules = _common_header_author_rules(rules, style_snapshot, header_page)
     if cacheable_layout:
@@ -1479,6 +1522,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     vector_used: set = set()
     declarations = None
     coverage_receipt = {}
+    source_retention = None
     output_view_inbound = None
     fonts_pushed = 0
     fills_pushed = 0
@@ -1509,10 +1553,24 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 # (declarations, icons, classification coverage) reads the tree. The same
                 # restoration replays every stored raw (svg_author_output_view).
                 output_view_inbound = apply_plan(root, view_plan)
+            from services.source_content.retention import retention_from_author_root, retention_policy, DECLARATION
+            policy = retention_policy(style_snapshot)
+            if source_retention_context is not None:
+                source_retention = retention_from_author_root(root, *source_retention_context, policy)
+            elif root.get(DECLARATION) is not None or policy is not None and source_preserved:
+                raise ValueError("svg_source_retention_context_missing")
             # Declaration attributes are outside the SVG contract: strip them
             # before anything validates or stores the tree.
             from services.generation_core.drivers.svg.server_chart_data_ref import chart_literals
             declarations = extract_native_declarations(root, chart_literals=chart_literals(style_snapshot, content))
+            if source_retention is not None:
+                canonical_facts = source_facts
+                if canonical_facts is None:
+                    from services.generation_core.authoring.author_source_svg_layout import whole_page_view_facts
+                    canonical_facts = whole_page_view_facts(source_retention_context[0].units[source_retention_context[1]])
+                native_ids = {f["element_id"] for f in canonical_facts if f["kind"] in {"chart", "table"}}
+                if any(item["id"] not in native_ids for item in (declarations or {}).get("objects", [])):
+                    raise ValueError("svg_source_retention_synthetic_native_forbidden")
             vectors = {k: v["vector"] for k, v in manifest.items() if v.get("vector") is not None}
             used = set()
             if vectors:
@@ -1570,6 +1628,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **dedup_receipt,
             **reference_receipt,
             **coverage_receipt,
+            **({"source_content_retention": source_retention} if source_retention is not None else {}),
             **repair_receipt,
             **visual_intent_receipt(visual_intent),
             **({"figure_advice": dict(figure_advice)} if figure_advice is not None else {}),

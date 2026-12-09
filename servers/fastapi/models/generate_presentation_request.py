@@ -101,6 +101,15 @@ class SvgTemplatePinInput(StrictCamelModel):
     digest: Digest
 
 
+def uses_registered_source_template(request: Any) -> bool:
+    pin = getattr(request, "svg_template_pin", None)
+    template_id = (pin.get("templateId", "") if isinstance(pin, dict)
+                   else getattr(pin, "template_id", ""))
+    return (getattr(request, "source_mode", None) == "source_content_restyle"
+            and getattr(request, "svg_template_mode", None) == "template-redesign"
+            and bool(template_id) and not template_id.startswith("builtin:"))
+
+
 def validate_svg_template_selection(request: Any) -> None:
     pin = request.svg_template_pin
     mode = request.svg_template_mode
@@ -117,11 +126,9 @@ def validate_svg_template_selection(request: Any) -> None:
         raise ValueError("svg_template_selection_conflict")
     if "authored_style" in request.model_fields_set and request.authored_style is not None:
         raise ValueError("svg_template_authored_style_conflict")
-    if request.source_mode == "source_content_restyle":
+    if request.source_mode is not None and not uses_registered_source_template(request):
         raise ValueError("svg_template_source_mode_unsupported")
     if mode == "template-redesign":
-        if request.source_mode is not None:
-            raise ValueError("svg_template_source_mode_unsupported")
         if (request.common_header_mode in {"uniform", "reduced"} or request.common_header_design is not None
                 or request.common_header_cover_exception):
             raise ValueError("svg_template_common_header_conflict")
@@ -526,7 +533,12 @@ class GeneratePresentationRequest(BaseModel):
             raise ValueError("source_content_policy_required")
         if self.template.strip().lower() != "authored":
             raise ValueError("generation_strategy_conflict")
-        if not (self.authored_style or "").strip():
+        if uses_registered_source_template(self):
+            if (self.content_policy.text != "verbatim" or self.content_policy.allow_summarization
+                    or not self.content_policy.preserve_all_table_cells
+                    or not self.content_policy.preserve_all_chart_values):
+                raise ValueError("source_content_preservation_policy_required")
+        elif not (self.authored_style or "").strip():
             raise ValueError("source_content_template_required")
         if self.export_as != "pptx":
             raise ValueError("source_content_format_not_supported")

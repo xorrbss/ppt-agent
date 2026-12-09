@@ -275,19 +275,22 @@ def validate_mapping(svg, mapping, canvas, manifest):
 
 class NativeFixedTextExport:
     """Invocation-local adapter consumed only by canonical convert_text."""
-    def __init__(self, sources, receipts, canvas, manifest):
+    def __init__(self, sources, receipts, canvas, manifest, *, source_manifests=None):
         _require(len(sources) == len(receipts))
+        _require(source_manifests is None or len(source_manifests) == len(sources))
         self.pages, self.used, self.emitted = [], set(), {}
         self.canvas, self.manifest = canvas, manifest
         resolve_font_manifest(manifest)
         from services.svg_pptx_font_embedding import manifest_office_font_bindings
         self.office_font_bindings = manifest_office_font_bindings(manifest)
-        for source, receipt in zip(sources, receipts, strict=True):
+        for index, (source, receipt) in enumerate(zip(sources, receipts, strict=True)):
             binding = (receipt or {}).get("generated_template_frame", {})
             mapping = binding.get("native_fixed_text", {})
             if binding.get("schema_version") in {"svg-template-furniture/v2", "svg-template-furniture/v3"}:
                 from services.svg_master_furniture import attested_svg_furniture
-                attested_svg_furniture(source, receipt, width=canvas.width_px, height=canvas.height_px)
+                attested_svg_furniture(source, receipt,
+                    source_manifest=source_manifests[index] if source_manifests is not None else None,
+                    width=canvas.width_px, height=canvas.height_px)
                 _require(binding.get("font_manifest_digest") == manifest.digest
                          and bool(mapping or binding.get("dynamic_text_elements")))
                 validate_mapping(source, mapping, canvas, manifest)

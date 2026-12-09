@@ -59,7 +59,8 @@ def _source_bytes(candidate):
 
 
 async def prepare_source_manifest(session, service, *, context, revision, presentation_id,
-                                  planned, saved_pointer=None, source_preservation_required=False, inherited_operation_id=None):
+                                  planned, saved_pointer=None, source_preservation_required=False, inherited_operation_id=None,
+                                  reviewable_source_occurrences=frozenset()):
     """Pin one metadata-only document input; retries reuse its artifact refs."""
     if saved_pointer is not None:
         manifest = await load_source_manifest_pointer(session, service, pointer=saved_pointer,
@@ -117,7 +118,8 @@ async def prepare_source_manifest(session, service, *, context, revision, presen
             # A planned illustration/icon (AssetOffer) is never a source to preserve.
             policy=decide_preservation_policy(selected=True, preservation_class="supporting",
                                               source_preservation_required=source_preservation_required
-                                              and not original_locator.get("assetOffer")),
+                                              and not original_locator.get("assetOffer")
+                                              and candidate.occurrence_id not in reviewable_source_occurrences),
             selectionReason=(f"asset_offer_{original_locator['assetOffer']}"
                              if original_locator.get("assetOffer") else "existing_source_image_plan"),
             modelDerivative=derivative))

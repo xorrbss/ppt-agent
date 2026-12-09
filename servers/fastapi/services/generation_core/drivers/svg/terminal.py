@@ -61,6 +61,7 @@ from copy import deepcopy
 import logging
 
 from services.svg_templates.selection_material import template_package
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.authored_checkpoint_errors import AuthoredStageError
 from services.generation_core.quality.flag_classification import FAILURE_PLACEHOLDER_OUTCOME
 from services.generation_core.quality.page_failure_kind import (
@@ -498,7 +499,7 @@ async def _publish_template_body(*, ctx, request, index, body, context, payload,
             rendered = await render_svg_with_metrics(
                 svg, width=ctx.canvas.width_px, height=ctx.canvas.height_px,
                 instructions=request.instructions, required_text=required_text,
-                font_manifest=template_package(ctx.snapshot["svg_template"])["font_manifest"],
+                font_manifest=effective_template_font_manifest(ctx.snapshot),
                 **({"system_furniture": furniture} if furniture is not None else {}), **ctx.physical_kwargs)
         apply_template_body_quality(rendered.quality, svg, ctx.snapshot, context)
     except (ValueError, TypeError, KeyError, IndexError):
@@ -770,13 +771,13 @@ async def _placeholder(*, ctx, request, index, content, payload, error, job, che
     try:
         if ctx.source_reflow:
             from services.generation_core.drivers.svg.source_fallback import source_page_title
-            from utils.svg_template_fonts import FONT_FAMILY
+            from utils.svg_template_fonts import FONT_FAMILY, trusted_font_marker
 
             title = source_page_title(ctx.source_units[index]) or str(content or "")
             svg = placeholder_page_svg(title=title, width=width, height=height, font_family=FONT_FAMILY)
             # The same hard minimum every source page renders under.
             render_kwargs = {"instructions": None, "minimum_font_px": _source_fallback_floor(ctx, request),
-                             "source_font_profile": ctx.source_font_profile}
+                             "source_font_profile": trusted_font_marker()}
         else:
             from services.svg_trusted_fonts import DEFAULT_FONT_FAMILY
 
