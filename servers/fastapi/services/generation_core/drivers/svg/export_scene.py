@@ -58,6 +58,7 @@ class SvgPptxInputs:
     offers: list[NativeOffer] = field(default_factory=list)
     original_sources: dict[Path, str] = field(default_factory=dict)
     required_source_charts: set[tuple[int, str]] = field(default_factory=set)
+    source_chart_projections: dict[tuple[int, str], dict] = field(default_factory=dict)
 
     @property
     def native_requested(self) -> bool:
@@ -316,6 +317,13 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
             offer.reason = f"converter_rejected:{error}"[:_MAX_REASON]
             continue
         offer.native = True
+        if (index, item.id) in inputs.required_source_charts:
+            inputs.source_chart_projections[(index, item.id)] = {
+                "kind": "sourceNativeChart", "chartId": item.id,
+                "payload": projected,
+                "retainedTexts": ["".join(node.itertext()) for node in source_legend.iter()
+                                  if node.tag == f"{{{SVG_NS}}}text"] if source_legend is not None else [],
+            }
         for underlay in source_underlays:
             parent = parents[element]
             parent.insert(list(parent).index(element), underlay)
@@ -378,21 +386,28 @@ def _canonicalize_native_uniform_matrix_transforms(
 
 
 def prepare_svg_pptx_inputs(paths: list[Path], pages: list[PageNativeObjects] | None, *,
-                            width: float, height: float, pt_per_px: float = 0.75) -> SvgPptxInputs:
+                            width: float, height: float, pt_per_px: float = 0.75,
+                            canonical_sources: list[str] | None = None) -> SvgPptxInputs:
     """Annotate native objects on the page files in place (converter on sys.path).
 
     ``pages`` is one entry per path (``None``: no sidecars); ``width``/
-    ``height`` are the canvas size the anchors must lie within.
+    ``height`` are the canvas size the anchors must lie within. Immutable chart
+    proofs bind ``canonical_sources`` before image materialization; the caller
+    must admit that materialization before supplying the separate paint paths.
     """
     if pages is not None and len(pages) != len(paths):
         raise ValueError("svg_native_objects_page_count_mismatch")
+    if canonical_sources is not None and (len(canonical_sources) != len(paths)
+            or any(not isinstance(source, str) for source in canonical_sources)):
+        raise ValueError("svg_native_objects_canonical_sources_invalid")
     inputs = SvgPptxInputs()
     for index, path in enumerate(paths):
         source = path.read_text(encoding="utf-8")
+        canonical_source = canonical_sources[index] if canonical_sources is not None else source
         root = ET.fromstring(source)
         page = pages[index] if pages else PageNativeObjects()
         from services.svg_source_charts import validate_source_chart_export_policy
-        required = validate_source_chart_export_policy(page.source_chart_policy, page.sidecar, source)
+        required = validate_source_chart_export_policy(page.source_chart_policy, page.sidecar, canonical_source)
         inputs.required_source_charts.update((index, chart_id) for chart_id in required)
         entries = [(item, False) for item in _page_entries(index, pages[index] if pages else PageNativeObjects(),
                                                             inputs)]
@@ -404,7 +419,7 @@ def prepare_svg_pptx_inputs(paths: list[Path], pages: list[PageNativeObjects] | 
                 inputs.raster_cell_overlays[(index, table_id)] = count
             entries.extend((item, True) for item in raster)
         from services.generation_core.drivers.svg.native_declarations import native_binding_digest
-        source_svg_digest = native_binding_digest(source)
+        source_svg_digest = native_binding_digest(canonical_source)
         _canonicalize_native_uniform_matrix_transforms(root, entries)
         if entries and _annotate(root, entries, index, inputs, width=width, height=height,
                                  pt_per_px=pt_per_px, source_svg_digest=source_svg_digest):
