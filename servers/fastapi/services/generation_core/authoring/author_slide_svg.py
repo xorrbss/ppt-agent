@@ -1512,6 +1512,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 provider_idempotency_capable=supports_provider_idempotency(client, provider_id=provider)):
             call = provider_generate_call(client, provider_id=provider, kwargs=kwargs,
                     idempotency_key=current_provider_idempotency_key(), outcome_scope="authored",
+                    timeout_seconds=svg_author_call_timeout_seconds(budget),
                     wall_timeout_seconds=svg_author_call_timeout_seconds(budget))
             if cacheable_layout and provider == LLMProvider.ANTHROPIC.value:
                 # The deck-stable system block is the prompt-cache breakpoint; the
