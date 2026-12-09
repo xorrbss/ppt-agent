@@ -486,6 +486,10 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                     _validated_pages=ctx.source_units,
                     header_page=(getattr(ctx, "header_pages", None) or [None] * count)[index],
                     **({"previous_svg": payload.get("last_valid_svg")} if whole_page_source and hint else {}),
+                    **({"template_content": content, "template_role": role,
+                        "template_chapter": page_chapter(ctx, index),
+                        "physical_canvas": getattr(request, "_document_canvas", None)}
+                       if ctx.snapshot.get("svg_template") is not None else {}),
                     **recovery_kwargs,
                     **intent_kwargs,
                 )

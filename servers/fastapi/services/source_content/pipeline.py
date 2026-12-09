@@ -240,7 +240,10 @@ def prepare_source_content_svg_reflow(request: Any) -> str:
     outline = getattr(request, "_source_document_outline", None)
     if manifest is None or outline is None or not getattr(request, "_svg_source_binding", None):
         raise _source_error("source_content_manifest_invalid", status_code=409)
-    request.slides_markdown = build_authored_text_image_slides(manifest=manifest, outline=outline)
+    request.slides_markdown = build_authored_text_image_slides(
+        manifest=manifest, outline=outline,
+        bind_template_titles=(getattr(request, "svg_template_pin", None) is not None
+                              and getattr(request, "svg_template_mode", None) == "template-redesign"))
     request.n_slides = outline.source_slide_count
     request.include_title_slide = False
     request.include_table_of_contents = False
