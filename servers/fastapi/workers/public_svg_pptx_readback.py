@@ -218,6 +218,113 @@ def _source_native_tables(shapes, receipt, deck):
     return consumed, evidence
 
 
+def _source_chart_label_readback(chart, projected, policy):
+    """Compare sealed label semantics with projection and effective OOXML values."""
+    mismatch = "svg_source_pptx_chart_data_label_mismatch"
+    flags = {"showValue": ("show_value", "showVal"),
+             "showPercent": ("show_percent", "showPercent"),
+             "showCategory": ("show_category", "showCatName"),
+             "showSeries": ("show_series", "showSerName")}
+    if (not isinstance(policy, dict) or set(policy) != {"version", "series"}
+            or policy.get("version") != "source-chart-labels/v1"
+            or not isinstance(policy.get("series"), list)
+            or len(policy["series"]) != len(projected["series"])):
+        raise ValueError(mismatch)
+    plots = chart._chartSpace.xpath("./c:chart/c:plotArea/*")
+    plots = [node for node in plots if node.tag.rsplit("}", 1)[-1].endswith("Chart")]
+    xml_series = plots[0].xpath("./c:ser") if len(plots) == 1 else []
+    if len(xml_series) != len(policy["series"]):
+        raise ValueError(mismatch)
+    count = len(projected["categories"])
+
+    def label_set(parent):
+        found = parent.xpath("./c:dLbls")
+        if len(found) > 1:
+            raise ValueError(mismatch)
+        labels = found[0] if found else None
+        points = {}
+        for point in labels.xpath("./c:dLbl") if labels is not None else ():
+            indices = point.xpath("./c:idx")
+            value = indices[0].get("val", "") if len(indices) == 1 else ""
+            if not value.isdecimal() or int(value) not in range(count) or int(value) in points:
+                raise ValueError(mismatch)
+            points[int(value)] = point
+        return labels, points
+
+    def xml_value(contexts, name):
+        value = None
+        for node in contexts:
+            if node is None:
+                continue
+            found = node.xpath(f"./c:{name}")
+            if len(found) > 1:
+                raise ValueError(mismatch)
+            if found:
+                value = found[0]
+        return value
+
+    def boolean(node):
+        value = node.get("val", "1") if node is not None else "0"
+        if value not in {"0", "1", "false", "true"}:
+            raise ValueError(mismatch)
+        return value in {"1", "true"}
+
+    plot_labels, plot_points = label_set(plots[0])
+    for expected, projection, native in zip(policy["series"], projected["series"], xml_series, strict=True):
+        if (not isinstance(expected, dict) or set(expected) != {"points"}
+                or not isinstance(expected["points"], list) or len(expected["points"]) != count):
+            raise ValueError(mismatch)
+        by_index = {}
+        for point in expected["points"]:
+            if (not isinstance(point, dict)
+                    or set(point) != {"index", "numberFormat", *flags}
+                    or type(point.get("index")) is not int or point["index"] not in range(count)
+                    or point["index"] in by_index
+                    or not isinstance(point.get("numberFormat"), str)
+                    or any(type(point.get(key)) is not bool for key in flags)):
+                raise ValueError(mismatch)
+            by_index[point["index"]] = point
+        series_labels, series_points = label_set(native)
+        projected_labels = [projected.get("data_labels"), projection.get("data_labels")]
+        projected_point_sets = []
+        for labels in projected_labels:
+            projected_points = {}
+            if labels is not None and not isinstance(labels, dict):
+                raise ValueError(mismatch)
+            points = labels.get("points", []) if labels is not None else []
+            if not isinstance(points, list):
+                raise ValueError(mismatch)
+            for point in points:
+                if (not isinstance(point, dict) or type(point.get("idx")) is not int
+                        or point["idx"] not in range(count) or point["idx"] in projected_points):
+                    raise ValueError(mismatch)
+                projected_points[point["idx"]] = point
+            projected_point_sets.append(projected_points)
+        for index, point in by_index.items():
+            contexts = [plot_labels, plot_points.get(index), series_labels, series_points.get(index)]
+            if (any(node is not None and node.xpath("./c:tx") for node in contexts)
+                    or boolean(xml_value(contexts, "delete"))):
+                raise ValueError(mismatch)
+            number_format = xml_value(contexts, "numFmt")
+            if (number_format is None or number_format.get("formatCode") != point["numberFormat"]
+                    or number_format.get("sourceLinked") not in {"0", "false"}):
+                raise ValueError(mismatch)
+            effective = {}
+            for labels in [projected_labels[0], projected_point_sets[0].get(index),
+                           projected_labels[1], projected_point_sets[1].get(index)]:
+                if labels is not None:
+                    if not isinstance(labels, dict):
+                        raise ValueError(mismatch)
+                    effective.update(labels)
+            if effective.get("number_format") != point["numberFormat"]:
+                raise ValueError(mismatch)
+            for key, (projected_key, xml_key) in flags.items():
+                if (type(effective.get(projected_key)) is not bool
+                        or effective[projected_key] != point[key]
+                        or boolean(xml_value(contexts, xml_key)) != point[key]):
+                    raise ValueError(mismatch)
+
+
 def _source_chart_readback(shape, item, record, claim, source_root):
     """Read an original chart against its sealed data and actual scene projection."""
     from services.source_content.digests import digest_json
@@ -226,7 +333,18 @@ def _source_chart_readback(shape, item, record, claim, source_root):
     payload = item.payload
     projected = claim.get("payload")
     retained = claim.get("retainedTexts")
-    if (set(claim) != {"kind", "chartId", "payload", "retainedTexts"}
+    v2_labels = isinstance(record.get("source_chart_contract"), dict) and (
+        record["source_chart_contract"].get("version") == "svg-source-native-chart/v2")
+    label_policy = None
+    label_keys = {"source_chart_contract", "data_labels", "label_digest"}
+    if v2_labels:
+        if (not label_keys.issubset(record) or not label_keys.issubset(claim)
+                or any(claim[key] != record[key] for key in label_keys)
+                or record["label_digest"] != (digest_json(record["data_labels"])
+                                               if record["data_labels"] is not None else None)):
+            raise ValueError("svg_source_pptx_chart_data_label_policy_mismatch")
+        label_policy = record["data_labels"]
+    if (set(claim) != {"kind", "chartId", "payload", "retainedTexts"} | (label_keys if v2_labels else set())
             or not isinstance(projected, dict) or not isinstance(retained, list)
             or any(not isinstance(text, str) for text in retained)
             or record.get("numeric_digest") != digest_json(chart_semantics(payload))
@@ -261,6 +379,8 @@ def _source_chart_readback(shape, item, record, claim, source_root):
                    for actual, expected in zip(series, payload["series"], strict=True))):
         raise ValueError("svg_source_pptx_chart_data_mismatch")
     _chart_workbook_bound(chart, payload)
+    if label_policy is not None:
+        _source_chart_label_readback(chart, projected, label_policy)
     title = projected.get("title")
     title = title.get("text") if isinstance(title, dict) else title
     actual_title = chart.chart_title.text_frame.text if chart.has_title else None
@@ -272,7 +392,8 @@ def _source_chart_readback(shape, item, record, claim, source_root):
     return {"elementId": item.id, "sourceId": record["source_id"],
             "seriesCount": len(series), "categoryCount": len(payload["categories"]),
             "numericDigest": record["numeric_digest"], "nativeDataVerified": True,
-            "workbookVerified": True, "retainedTextCount": sum(retained_text.values())}, retained_text
+            "workbookVerified": True, "retainedTextCount": sum(retained_text.values()),
+            **({"dataLabelsVerified": True} if label_policy is not None else {})}, retained_text
 
 
 def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
