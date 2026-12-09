@@ -203,6 +203,8 @@ def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_h
     payload = {**old_payload, "frame_reviews": reviews,
                "expected_head_revision": expected_head_revision,
                "representative_frame_id": representative_frame_id or old_payload.get("representative_frame_id")}
+    if frame_reviews or font_substitutions is not None or representative_frame_id is not None:
+        payload.pop("reuse_reviewed_version", None)
     if font_substitutions is not None:
         payload.pop("font_substitutions", None)
         if font_substitutions:
@@ -376,6 +378,9 @@ class SvgTemplateOperationHandler:
         settings = claim.request_payload.get("generation_settings", {})
         payload = settings.get("svg_template_registration", {})
         await context.raise_if_cancelled()
+        if payload.get("reuse_reviewed_version"):
+            from services.svg_templates.reviewed_reuse import reuse_reviewed_draft
+            return await reuse_reviewed_draft(context, payload)
         await context.progress(stage="template-analysis", percent=10, message=user_message(UserMessageKey.SVG_TEMPLATE_ANALYSIS_CHECKING))
         async with async_session_maker() as session:
             if claim.kind == "svg.template.prepare":

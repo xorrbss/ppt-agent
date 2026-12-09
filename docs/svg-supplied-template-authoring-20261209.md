@@ -41,3 +41,13 @@ Validation of message construction is offline and provider-free. It does not
 establish visual quality, whole-deck generation, another-template acceptance,
 PowerPoint acceptance or deployment. Historical diagnostic responses without
 original element IDs cannot be promoted to valid source-preservation receipts.
+
+The existing clone endpoint can additionally accept `authoringProfile`. That
+explicit profile-only clone retains the entire immutable published package and
+its original verified review images, without opening PowerPoint again. The
+worker resolves the scoped source pin, verifies the original package, fonts and
+retained review assets, and rejects changed extraction selectors. It records
+that evidence was reused and no new render occurred. Frame/font/representative
+review changes discard this reuse path. Normal publication still creates a new
+template identity and pin; the original template remains unchanged. Later edits
+and clones preserve the authoring profile in their analysis payload.

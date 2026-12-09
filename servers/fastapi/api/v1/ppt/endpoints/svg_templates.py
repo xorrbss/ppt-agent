@@ -135,6 +135,7 @@ class TemplateUpdateRequest(Wire):
 
 
 class TemplateCloneRequest(Wire):
+    authoring_profile: SvgTemplateAuthoringProfile | None = Field(default=None, alias="authoringProfile")
     expected_head_revision: int = Field(alias="expectedHeadRevision", ge=1)
     name: str = Field(min_length=1, max_length=160)
 
@@ -322,6 +323,7 @@ async def clone(template_id: uuid.UUID, request: TemplateCloneRequest, session=D
     from services.svg_templates.lifecycle import clone_template
     try:
         return await clone_template(session, template_id=template_id, name=request.name,
+                                    authoring_profile=request.authoring_profile.model_dump() if request.authoring_profile else None,
                                     expected_head_revision=request.expected_head_revision)
     except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
         raise public_error(error) from error
