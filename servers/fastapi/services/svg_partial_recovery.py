@@ -2266,6 +2266,11 @@ def _frozen_vector_offer(seed_row, job, operation, owner, tenant):
         "plan_digest": digest(seed), "files": files}
 
 
+def _replay_source_chart_labels(job, source, index):
+    from services.svg_source_charts import source_chart_render_labels
+    return source_chart_render_labels(source, index, job.svg_style_snapshot)
+
+
 def _replay_chart_literals(job, index):
     """The chart literals the page's author was given (server charts by reference only).
 
@@ -2539,7 +2544,8 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
             reject("svg_partial_recovery_source_transform_unproven")
         if retention != receipt.get("source_content_retention"):
             reject("svg_partial_recovery_source_transform_unproven")
-    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
+    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index),
+        source_chart_labels=_replay_source_chart_labels(job, source, index))
     if retention is not None:
         _replay_retained_native_declarations(declarations, source=source, index=index)
     if declaration_receipt(declarations).get("native_declarations") != receipt.get("native_declarations"):
@@ -2896,7 +2902,8 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
         from services.source_content.governing_copy import replay_governing
         governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
                                       index=index, outline=job.authored_outline)
-    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
+    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index),
+        source_chart_labels=_replay_source_chart_labels(job, source, index))
     if retention is not None:
         _replay_retained_native_declarations(declarations, source=source, index=index)
     from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
@@ -3033,7 +3040,8 @@ async def _completed_repair_author_projection(payload, row, *, job, operation, s
     view, view_facts = _replay_output_view(job, source, row.slide_index, _source_validation)
     native = extract_native_declarations(parse_author_response(
         completed['raw_response'], view=view, source_facts=view_facts)[0],
-        chart_literals=_replay_chart_literals(job, row.slide_index))
+        chart_literals=_replay_chart_literals(job, row.slide_index),
+        source_chart_labels=_replay_source_chart_labels(job, source, row.slide_index))
     bound, binding_valid = bound_declarations(payload, payload['svg_content'])
     if (native is None) != (bound is None) or (native is not None and (not binding_valid or not isinstance(bound, dict) or native.get('objects') != bound.get('objects') or (native.get('dropped') != bound.get('dropped')))):
         reject('svg_partial_recovery_completed_native_unproven')
@@ -3950,7 +3958,8 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
             index=row.slide_index, outline=job.authored_outline)
         if governing != receipt.get("source_governing_copy"):
             reject(code)
-        declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index))
+        declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index),
+            source_chart_labels=_replay_source_chart_labels(job, source, row.slide_index))
         from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
         used = replace_vector_icon_images(root, vectors, id_prefix=vector_icon_id_prefix(job.svg_style_snapshot)) if vectors else set()
         if sorted(used) != sorted(receipt.get("vector_icons_used") or []):

@@ -152,7 +152,8 @@ def _drop(dropped: list, node, kind: str, reason: str) -> None:
     dropped.append({"id": node.get("id") or "", "kind": kind, "reason": reason})
 
 
-def extract_native_declarations(root: ET.Element, *, chart_literals: dict | None = None) -> dict | None:
+def extract_native_declarations(root: ET.Element, *, chart_literals: dict | None = None,
+                                source_chart_labels: dict | None = None) -> dict | None:
     """Strip declaration attributes from ``root`` in place and return them.
 
     Returns ``None`` when the tree declares nothing, else
@@ -231,7 +232,8 @@ def extract_native_declarations(root: ET.Element, *, chart_literals: dict | None
             try:
                 if chart_literals is not None and REF_ATTRIBUTE in node.attrib:
                     raw, data_ref = resolve_reference(node, raw, chart_literals)
-                revision, box, extras = render_server_chart(root, node, raw)
+                revision, box, extras = render_server_chart(root, node, raw,
+                    source_labels=(source_chart_labels or {}).get(node.get("id")))
             except ServerChartUnsupported as error:
                 node.attrib.pop(RENDER_ATTRIBUTE, None)
                 node.attrib.pop(BOX_ATTRIBUTE, None)

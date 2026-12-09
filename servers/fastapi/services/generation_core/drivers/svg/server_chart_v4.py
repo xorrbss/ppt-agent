@@ -403,6 +403,13 @@ class _Plan:
         if not all(math.isfinite(value) for row in self.values for value in row):
             raise ServerChartUnsupported("server_chart_value_invalid")
         self.labels = [[value_label(value) + self.unit for value in item["values"]] for item in self.series]
+        source_labels = self.decisions.get("sourceLabels")
+        if source_labels is not None:
+            from services.svg_source_charts import _validate_label_policy, _formatted_source_value
+            _validate_label_policy(source_labels, raw)
+            self.labels = [[_formatted_source_value(value, point["numberFormat"])
+                for value, point in zip(series["values"], labels["points"], strict=True)]
+                for series, labels in zip(self.series, source_labels["series"], strict=True)]
         declared_labels = raw.get("valueLabels") if isinstance(raw.get("valueLabels"), dict) else {}
         self.wants_labels = declared_labels.get("shown", True) is not False
         self.position_preference = declared_labels.get("position")

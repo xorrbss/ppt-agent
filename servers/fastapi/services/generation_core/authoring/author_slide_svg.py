@@ -1589,7 +1589,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             # Declaration attributes are outside the SVG contract: strip them
             # before anything validates or stores the tree.
             from services.generation_core.drivers.svg.server_chart_data_ref import chart_literals
-            declarations = extract_native_declarations(root, chart_literals=chart_literals(style_snapshot, content))
+            from services.svg_source_charts import source_chart_render_labels
+            source_labels = (source_chart_render_labels(source_retention_context[0],
+                source_retention_context[1], style_snapshot) if source_retention_context is not None else None)
+            declarations = extract_native_declarations(root, chart_literals=chart_literals(style_snapshot, content),
+                                                       source_chart_labels=source_labels)
             if source_retention is not None:
                 canonical_facts = source_facts
                 if canonical_facts is None:

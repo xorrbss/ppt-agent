@@ -273,6 +273,41 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
             "null means no value label. Keep numeric series values unchanged. Quoted units are literal suffixes, "
             "not a request to rescale values. Set valueLabels.shown accordingly. These labels are permitted source "
             "content. Keep source provenance, dataLabelTexts and numberFormat out of data-native-chart JSON.")
+        from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8, server_chart_rule
+        if snapshot.get("server_chart_render") == SERVER_CHART_REVISION_V8:
+            direct_protocol = payload["source_chart_label_protocol"]
+            payload["server_chart_protocol"] = server_chart_rule(snapshot)
+            payload["source_chart_label_protocol"] = (
+                "For each chart supplied with serverChartPlaceholder, emit only that empty g. "
+                "Serialize data-native-chart as XML-escaped JSON; replace the data-chart-box placeholder "
+                "with your chosen X Y WIDTH HEIGHT inside body_region. Preserve its exact id, chartType, "
+                "categories, series names and numeric values, and any original title/axis titles. "
+                "Do not add a title or rename a series to carry a unit. The server receives original label "
+                "formats from frozen source facts and draws exact source values with their literal units; "
+                "it also restores those formats in editable PPTX. Do not draw chart children, labels, "
+                "legend or slices. Choose the chart box and surrounding page font/palette/layout. "
+                "Source dataLabelTexts describe server output, not extra text to add. categoryOrder is "
+                "the supplied direction string; valueLabels is an object, markers is a boolean. "
+                "Keep source provenance, numberFormat and dataLabelTexts out of data-native-chart JSON. "
+                "For source charts WITHOUT serverChartPlaceholder, retain the existing author-drawn protocol: "
+                + direct_protocol)
+            from services.generation_core.drivers.svg.server_chart import ServerChartUnsupported
+            from services.generation_core.drivers.svg.server_chart_v4 import _validated
+            for fact in facts:
+                if "nativeChartDeclaration" in fact.get("data", {}):
+                    declaration = fact["data"]["nativeChartDeclaration"]
+                    # Keep author-drawn support outside the existing renderer's range;
+                    # the renderer currently has no original axis-title layout.
+                    if "categoryAxis" in declaration or "valueAxis" in declaration:
+                        continue
+                    try:
+                        _validated(declaration)
+                    except ServerChartUnsupported:
+                        continue
+                    fact["data"]["serverChartPlaceholder"] = {
+                        "id": fact["element_id"], "data-chart-render": SERVER_CHART_REVISION_V8,
+                        "data-chart-box": "X Y WIDTH HEIGHT",
+                        "data-native-chart": deepcopy(fact["data"]["nativeChartDeclaration"])}
     from utils.svg_validation import ELEMENT_ATTRIBUTES, _COMMON
     payload["allowed_attributes_by_element"] = {name: sorted(attributes | _COMMON)
                                                for name, attributes in ELEMENT_ATTRIBUTES.items()}
@@ -295,7 +330,12 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
     if policy["request_instruction"]:
         prompt += "\n\nADDITIONAL USER REQUEST (within the frozen template and source contract):\n" + policy["request_instruction"]
     prompt += "\n\n" + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    messages = author_messages(OUTPUT_CONTRACT, prompt, None, image_parts=images, enabled=False)
+    output_contract = OUTPUT_CONTRACT
+    if "server_chart_protocol" in payload:
+        output_contract = output_contract.replace(
+            "Draw every original category, series and title; drawing must agree with values.",
+            "Follow the supplied chart protocol; server placeholders draw original chart content automatically.")
+    messages = author_messages(output_contract, prompt, None, image_parts=images, enabled=False)
     return dict(messages=messages, template_context=context, body_floor=minimum_font_px, image_count=len(images),
         image_bytes=sum(len(part.data) for part in images), repair_receipt=repair_receipt,
         reference_receipt={KEY: {key: policy[key] for key in (

@@ -193,6 +193,20 @@ def _verify_source_labels(group, payload, policy):
     return set(expected)
 
 
+def source_chart_render_labels(source, index, snapshot):
+    """Server-owned label policies keyed by canonical chart id, never author JSON."""
+    from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
+    if source is None or snapshot.get("server_chart_render") != SERVER_CHART_REVISION_V8:
+        return None
+    from services.generation_core.authoring.author_source_svg_layout import whole_page_view_facts
+    page = source.units[index]
+    blocks = {block.source_block_id: block for block in page.blocks if block.kind == "chart"}
+    contract = snapshot.get("source_chart_contract")
+    return {fact["element_id"]: source_chart_label_policy(blocks[fact["source_id"]], contract,
+                source_chart_payload(blocks[fact["source_id"]], contract))
+            for fact in whole_page_view_facts(page) if fact["kind"] == "chart"}
+
+
 def source_chart_record(svg, block, element_id, declaration, contract):
     expected = source_chart_payload(block, contract)
     if (not isinstance(declaration, dict) or declaration.get("id") != element_id
@@ -205,6 +219,12 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     if group is None:
         raise ValueError("svg_source_chart_group_missing")
     label_policy = source_chart_label_policy(block, contract, expected)
+    from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
+    if declaration.get("render") == SERVER_CHART_REVISION_V8:
+        style = declaration.get("style") or {}
+        if ("sourceLabels" not in style or style["sourceLabels"] != label_policy
+                or style.get("sourceLabelDigest") != (digest_json(label_policy) if label_policy is not None else None)):
+            raise ValueError("svg_source_chart_label_policy_mismatch")
     from services.generation_core.drivers.svg.native_geometry import normalize_text
     labels = set(expected["categories"]) | {item["name"] for item in expected["series"]}
     labels.update(expected[key]["title"] for key in ("categoryAxis", "valueAxis") if key in expected)
