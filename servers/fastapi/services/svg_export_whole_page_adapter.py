@@ -408,7 +408,10 @@ def source_text_lines(node):
     for child in children:
         if child.tag != f"{{{SVG_NS}}}tspan" or list(child):
             return None
-        positioned = "x" in child.attrib and "y" in child.attrib
+        positioned = "x" in child.attrib and (
+            "y" in child.attrib
+            or ("y" in node.attrib and not any(key in child.attrib for key in ("dx", "dy")))
+        )
         if not positioned and any(key in child.attrib for key in ("x", "y", "dx", "dy")):
             return None
         if positioned or not raw_lines:
