@@ -23,8 +23,14 @@ def governing_request(policy, manifest, index, context):
                  if b.kind == "text" and b.semantic_role in {"governing", "summary"}]
     existing_frame_copy = bool(context.get("dynamic_values", {}).get("governing"))
     required = policy["governing"] == "grounded-body" and not originals and not existing_frame_copy
+    candidates = sorted((block for block in manifest.units[index].blocks
+                         if block.kind == "text" and block.payload.get("text", "").strip()),
+                        key=lambda block: (-len(block.payload["text"]), block.order))[:8]
     return {"version": VERSION, "required": required, "owner": "body",
         "original_governing_source_ids": originals, "original_governing_in_frame": existing_frame_copy,
+        "offered_evidence": [{"source_id": block.source_block_id, "start": 0,
+                              "end": min(160, len(block.payload["text"])),
+                              "quote": block.payload["text"][:160]} for block in candidates] if required else [],
         "protocol": (
             "Write exactly one additional visible governing sentence in the free body, with id governing-copy. "
             "It is newly written copy, never an original source fact. Support it only with this page's source "
@@ -32,6 +38,8 @@ def governing_request(policy, manifest, index, context):
             "XML-escaped JSON {element_id:'governing-copy',text:'exact rendered copy',evidence:["
             "{source_id:'original text block ID',start:0,end:12,quote:'exact original substring'}]}. "
             "Use double-quoted valid JSON, one to eight nonempty exact evidence ranges and at most400 characters. "
+            "Copy relevant objects from offered_evidence verbatim into evidence; their source_id is an original "
+            "source block ID, not an output element_id. Do not invent IDs or recalculate the offered ranges. "
             "Do not invent evidence IDs or claim citation verification proves factual entailment."
             if required else "No governing addition is authorized; retain any original governing exactly.")}
 
