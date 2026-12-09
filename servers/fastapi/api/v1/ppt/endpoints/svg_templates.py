@@ -42,7 +42,11 @@ class FontSubstitution(Wire):
     target_weight: int = Field(alias="targetWeight", ge=100, le=900)
 
 
+from models.svg_template_authoring import SvgTemplateAuthoringProfile
+
+
 class RegistrationRequest(Wire):
+    authoring_profile: SvgTemplateAuthoringProfile | None = Field(default=None, alias="authoringProfile")
     name: str = Field(min_length=1, max_length=160)
     reference_snapshot_id: uuid.UUID = Field(alias="referenceSnapshotId")
     registration_mode: Literal["framed", "style-only"] = Field(default="framed", alias="registrationMode")
@@ -105,6 +109,7 @@ class FrameReview(Wire):
 
 
 class DraftRevisionRequest(Wire):
+    authoring_profile: SvgTemplateAuthoringProfile | None = Field(default=None, alias="authoringProfile")
     operation_id: uuid.UUID = Field(alias="operationId")
     expected_head_revision: int = Field(alias="expectedHeadRevision", ge=0)
     frame_reviews: list[FrameReview] = Field(alias="frameReviews", default_factory=list, max_length=200)
@@ -158,6 +163,7 @@ async def availability():
 async def register(request: RegistrationRequest, session=Depends(get_async_session)):
     try:
         return await register_template(session, name=request.name.strip(), snapshot_id=request.reference_snapshot_id,
+            authoring_profile=request.authoring_profile.model_dump() if request.authoring_profile else None,
             registration_mode=request.registration_mode, template_id=request.template_id,
             expected_head_revision=request.expected_head_revision, conversation_id=request.conversation_id,
             native_fixed_text_layout=request.native_fixed_text_layout, fixed_glyph_preview=request.fixed_glyph_preview,
@@ -222,6 +228,7 @@ async def correct_draft(template_id: uuid.UUID, request: DraftRevisionRequest, s
     if len({item.frame_id for item in request.frame_reviews}) != len(request.frame_reviews):
         raise HTTPException(422, "svg_template_duplicate_frame_review")
     return await revise_draft(session, template_id=template_id, operation_id=request.operation_id,
+        authoring_profile=request.authoring_profile.model_dump() if request.authoring_profile else None,
         expected_head_revision=request.expected_head_revision,
         frame_reviews={item.frame_id: item.model_dump(exclude={"frame_id"}) for item in request.frame_reviews},
         representative_frame_id=request.representative_frame_id,

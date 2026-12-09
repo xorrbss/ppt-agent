@@ -513,6 +513,8 @@ def pin_svg_style(request: object) -> dict:
             frozen["source_template_binding"] = source_template_binding(request)
             from services.svg_templates.glyph_fallback import bind_source_glyph_fallback
             bind_source_glyph_fallback(frozen, request._source_content_manifest)
+            from services.svg_templates.supplied_authoring import freeze_policy
+            freeze_policy(frozen, request)
             frozen["digest"] = canonical_json_digest(
                 {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen
@@ -524,6 +526,10 @@ def pin_svg_style(request: object) -> dict:
                 raise ValueError("svg_template_execution_snapshot_conflict")
         from services.generation_core.drivers.svg.icon_flatten import asset_projection_revision
         asset_projection_revision(frozen)
+        from services.svg_templates.supplied_authoring import read_policy
+        supplied_policy = read_policy(frozen)
+        if supplied_policy is not None and supplied_policy["request_instruction"] != (getattr(request, "instructions", None) or ""):
+            raise ValueError("svg_supplied_template_instruction_conflict")
         validate_profile_agreement(request, frozen)
         validate_quality_recovery_agreement(request, frozen)
         from services.svg_common_header_design_plan import require_header_design_plan, validate_header_design_plan

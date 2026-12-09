@@ -864,7 +864,7 @@ def restore_source_empty_table_texts(svg, *, page, facts, manifest_digest,
 def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, height,
                                style_snapshot, minimum_font_px, _validated_pages=None,
                                native_declarations=None, restore_source_lf=False, raw_output_digest=None,
-                               source_content_retention=None, source_frame_content=None):
+                               source_content_retention=None, source_frame_content=None, source_governing=None):
     """Bind a freely authored page to the existing exact source verifier."""
     chart_contract = style_snapshot.get("source_chart_contract")
     pages = source_pages(manifest, chart_contract=chart_contract) if _validated_pages is None else _validated_pages
@@ -891,7 +891,14 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
             source_page_id=page.source_unit_id, raw_output_digest=raw_output_digest)
     root = ET.fromstring(svg)
     elements = {node.get("id"): node for node in root.iter() if node.get("id")}
-    bindings, native_tables, source_native_charts, required_ids = [], [], [], set()
+    from services.source_content.governing_copy import verify_governing
+    from services.svg_templates.supplied_authoring import read_policy
+    governing_policy = read_policy(style_snapshot)
+    if source_governing is not None and governing_policy is None:
+        raise ValueError("svg_source_governing_not_authorized")
+    governing_ids = verify_governing(svg, source_governing, manifest, page_index,
+        style_digest=style_snapshot["digest"], policy=governing_policy)
+    bindings, native_tables, source_native_charts, required_ids = [], [], [], set(governing_ids)
     source_chart_ids = {fact["element_id"] for fact in facts if fact["kind"] == "chart"}
     native_groups = [{"element_id": item["id"], "kind": "chart"}
                      for item in (native_declarations or {}).get("objects", [])
@@ -981,6 +988,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         native_tables=native_tables, source_authoring_contract=style_snapshot["source_authoring_contract"],
         **({"source_content_retention": source_content_retention} if source_content_retention is not None else {}),
         **({FRAME_CONTENT: source_frame_content} if source_frame_content is not None else {}),
+        **({"source_governing_copy": source_governing} if source_governing is not None else {}),
         whole_page_native_groups=native_groups,
         **({"source_chart_contract": chart_contract, "source_native_charts": source_native_charts}
            if chart_contract is not None else {}),
@@ -1106,6 +1114,11 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
     root = ET.fromstring(svg)
     elements = {e.get("id"): e for e in root.iter() if e.get("id")}
     bound_ids = [b["element_id"] for b in bindings]
+    from services.source_content.governing_copy import verify_governing
+    governing_ids = verify_governing(svg, receipt.get("source_governing_copy"), manifest, page_index,
+                                    style_digest=receipt.get("style_digest"))
+    if governing_ids.intersection(bound_ids):
+        raise ValueError("svg_source_governing_original_binding_conflict")
     from services.svg_source_native_tables import verify_source_table_groups
     table_group_ids = verify_source_table_groups(root, receipt, page)
     from services.svg_source_charts import verify_source_charts
@@ -1137,7 +1150,7 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
                 or set(furniture_ids).intersection(bound_ids)):
             raise ValueError("svg_source_furniture_receipt_mismatch")
     if (len(set(bound_ids)) != len(bound_ids)
-            or set(elements) != set(bound_ids) | set(furniture_ids) | table_group_ids | extra_ids | chart_owned_ids):
+            or set(elements) != set(bound_ids) | set(furniture_ids) | table_group_ids | extra_ids | chart_owned_ids | governing_ids):
         raise ValueError("svg_source_receipt_binding_mismatch")
     expected_sources = {}
     for block in page.blocks:
@@ -1188,6 +1201,6 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
             raise ValueError("svg_source_receipt_range_mismatch")
     visible_ids = {node.get("id") for node in root.iter() if node.tag in {f"{{{SVG_NS}}}text", f"{{{SVG_NS}}}image"}}
     expected_visible = {b["element_id"] for b in bindings if b["kind"] in {"text", "table_cell", "image"}}
-    if visible_ids - set(furniture_ids) - chart_visible_ids != expected_visible - chart_visible_ids:
+    if visible_ids - set(furniture_ids) - chart_visible_ids - governing_ids != expected_visible - chart_visible_ids:
         raise ValueError("svg_source_receipt_unbound_content")
     return True

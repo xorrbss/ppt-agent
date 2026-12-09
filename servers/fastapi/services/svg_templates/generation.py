@@ -344,6 +344,12 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
     package, adaptations = template_package(selection), template_adaptations(selection)
     frames = package["frames"]
     selected_id = selection["frame_map"].get(str(index + 1))
+    from services.svg_templates.supplied_authoring import read_policy
+    supplied_policy = read_policy(snapshot)
+    if supplied_policy is not None:
+        if selected_id is not None and selected_id != supplied_policy["frame_id"]:
+            raise ValueError("svg_supplied_template_shared_frame_conflict")
+        selected_id = supplied_policy["frame_id"]
     if selected_id is None:
         selected_id = automatic_frame_id(frames, index, chapter,
                                          shared_body_frame_id=package.get("shared_body_frame_id"),

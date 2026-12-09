@@ -2532,6 +2532,11 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
     retention = None
     if request.source_mode == "source_content_restyle":
         retention = _replay_source_retention(root, job=job, source=source, index=index)
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+                                      index=index, outline=job.authored_outline)
+        if governing != receipt.get("source_governing_copy"):
+            reject("svg_partial_recovery_source_transform_unproven")
         if retention != receipt.get("source_content_retention"):
             reject("svg_partial_recovery_source_transform_unproven")
     declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
@@ -2584,7 +2589,8 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
                 _validated_pages=pages, native_declarations=declarations,
                 restore_source_lf=True, raw_output_digest="sha256:" + sha256_hex(raw.encode()),
                 source_content_retention=retention,
-                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline))
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline),
+                source_governing=governing)
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
@@ -2885,6 +2891,11 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
         raise PartialRecoveryRejected('svg_partial_recovery_author_transform_unproven') from error
     retention = (_replay_source_retention(root, job=job, source=source, index=index)
                  if request.source_mode == 'source_content_restyle' else None)
+    governing = None
+    if request.source_mode == 'source_content_restyle':
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+                                      index=index, outline=job.authored_outline)
     declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
     if retention is not None:
         _replay_retained_native_declarations(declarations, source=source, index=index)
@@ -2922,12 +2933,15 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
                 _validated_pages=pages, native_declarations=declarations,
                 restore_source_lf=True, raw_output_digest='sha256:' + sha256_hex(raw.encode()),
                 source_content_retention=retention,
-                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline))
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline),
+                source_governing=governing)
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise PartialRecoveryRejected('svg_partial_recovery_source_transform_unproven') from error
         source_projection['source_preservation'] = deepcopy(preservation)
+        if governing is not None:
+            source_projection['source_governing_copy'] = deepcopy(governing)
         if retention is not None:
             source_projection['source_content_retention'] = deepcopy(retention)
         if view_receipt is not None:
@@ -3931,6 +3945,11 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
     historical_grid = None
     try:
         root, _ = parse_author_response(raw, view=view, source_facts=view_facts)
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+            index=row.slide_index, outline=job.authored_outline)
+        if governing != receipt.get("source_governing_copy"):
+            reject(code)
         declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index))
         from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
         used = replace_vector_icon_images(root, vectors, id_prefix=vector_icon_id_prefix(job.svg_style_snapshot)) if vectors else set()
@@ -3957,7 +3976,8 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
             facts=_whole_page_facts(pages[row.slide_index], image_slots), width=canvas.width_px,
             height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
             _validated_pages=pages, native_declarations=declarations,
-            source_frame_content=replay_source_frame_content(source, row.slide_index, job.svg_style_snapshot, job.authored_outline))
+            source_frame_content=replay_source_frame_content(source, row.slide_index, job.svg_style_snapshot, job.authored_outline),
+            source_governing=governing)
     except PartialRecoveryRejected:
         raise
     except (ValueError, TypeError, KeyError, ET.ParseError) as failure:

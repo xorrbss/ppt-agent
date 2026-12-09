@@ -73,7 +73,15 @@ def validate_source_template_export(snapshot, marker, receipts, canvas) -> None:
             or len(binding["pageIds"]) != marker["pageCount"]
             or len(set(binding["pageIds"])) != marker["pageCount"]):
         raise ValueError("svg_source_template_binding_mismatch")
+    from services.svg_templates.supplied_authoring import read_policy
+    governing_policy = read_policy(snapshot)
     for index, receipt in enumerate(receipts):
+        governing = (receipt or {}).get("source_governing_copy")
+        if governing is not None and (governing_policy is None
+                or governing_policy["governing"] != "grounded-body"
+                or governing.get("policy_digest") != governing_policy["digest"]
+                or governing.get("template_profile_digest") != governing_policy["template_profile_digest"]):
+            raise ValueError("svg_source_governing_policy_mismatch")
         if receipt is not None and (
                 receipt.get("source_page_id") != binding["pageIds"][index]
                 or receipt.get("source_digest") != binding.get("sourceDigest")):

@@ -322,7 +322,9 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         )
     from services.svg_author_output_view import outbound_source_rules, output_view_plan, snapshot_output_view
 
-    output_view = snapshot_output_view(style_snapshot)
+    from services.svg_templates.supplied_authoring import read_policy
+    supplied_policy = read_policy(style_snapshot)
+    output_view = None if supplied_policy is not None else snapshot_output_view(style_snapshot)
     source_rules = outbound_source_rules(source_rules, output_view_plan(output_view, facts))
     view_kwargs = {"output_view": output_view, "source_facts": facts} if output_view is not None else {}
     from services.svg_authoring_profile import read_quality_recovery_policy
@@ -338,7 +340,8 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         if previous_render_png_digest is not None:
             correction_kwargs["previous_render_png_digest"] = previous_render_png_digest
     authored = await author_slide_svg(content=content, style_snapshot=style_snapshot, role=template_role or "content",
-        index=page_index, n=len(pages), instructions=(instructions or "") + "\n" + source_rules,
+        index=page_index, n=len(pages), instructions=(supplied_policy["instruction"] if supplied_policy is not None
+            else (instructions or "") + "\n" + source_rules),
         correction_hint=correction_hint, source_images=source_images, canonical_source_images=True,
         receipt_attempt_ordinal=receipt_attempt_ordinal, before_dispatch=before_dispatch,
         visual_intent=visual_intent, previous_svg=previous_svg,
@@ -360,7 +363,8 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             native_declarations=authored.native_declarations,
             restore_source_lf=True, raw_output_digest=source_digest(authored.raw_response),
             source_content_retention=authored.receipt.get("source_content_retention"),
-            source_frame_content=frame_content)
+            source_frame_content=frame_content,
+            source_governing=authored.receipt.get("source_governing_copy"))
         authored.receipt.update(source_preservation=preservation, source_digest=source_digest(svg))
         return SvgAuthorResult(svg, authored.raw_response, authored.receipt, authored.native_declarations)
     except (ValueError, TypeError, KeyError) as error:
