@@ -566,6 +566,8 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     # 2026-11-04: a retry then got a generated id equal to a copied one, failed
     # svg_contract_invalid_id (duplicate) and the page fell back. A generated id skips taken ones.
     taken = {node.get("id") for node in body.iter() if node.get("id")}
+    from services.svg_text_defaults import _inherited
+    parents = {child: parent for parent in body.iter() for child in parent}
     for index, node in enumerate(body.iter()):
         node_id = node.get("id")
         if node_id and (node_id.startswith("svg-system-") or
@@ -581,9 +583,8 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
         if node_id:
             node.set("id", node_id)
         if etree.QName(node).localname in {"text", "tspan"}:
-            parent = node.getparent()
-            family = node.get("font-family") or (parent.get("font-family") if parent is not None else None)
-            weight = node.get("font-weight") or (parent.get("font-weight", "400") if parent is not None else "400")
+            family = _inherited(node, "font-family", parents, None)
+            weight = _inherited(node, "font-weight", parents, "400")
             weight = {"normal": "400", "bold": "700"}.get(weight, weight)
             asset, error = None, None
             try:
