@@ -1156,7 +1156,7 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
     writing_hint = None
     if getattr(request, "writing_policy", None) is not None:
         from services.ppt_writing_visible import (
-            assess_visible_nodes, svg_text_nodes, svg_writing_repair_witnesses,
+            assess_visible_nodes, svg_text_nodes,
         )
 
         from services.generation_core.drivers.svg.server_chart import server_chart_group_ids, server_chart_policy
@@ -1165,20 +1165,10 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         substitution = payload["attempts"][-1].get("writing_policy_substitution")
         if substitution:
             writing["local_substitution"] = substitution
+        # Expression preferences are diagnostics, not source-fidelity defects.
+        # Preserve the measured text and never request a provider repair for them.
+        writing["enforcement"] = "advisory"
         rendered.quality["writing_policy"] = writing
-        if writing["hard_violation_counts"]:
-            rendered.quality["passed"] = False
-            rendered.quality.setdefault("failures", []).append({
-                "kind": "writing_policy_visible_symbols",
-                "counts": writing["hard_violation_counts"],
-            })
-            writing_hint = json.dumps({
-                "kind": "writing_policy_visible_symbols",
-                "counts": writing["hard_violation_counts"],
-                "witnesses": svg_writing_repair_witnesses(final, source_values=source_values,
-                                                          excluded_ids=chart_groups),
-                "instruction": "Repair the witnessed unprotected symbols in newly phrased text using commas or words, preserving every term, scope and relation. Preserve protected literals, native cells and labels, official names, quotations, numbers and formulas exactly. Do not change frozen header fields or delete wording. Keep facts and slide layout intact.",
-            }, ensure_ascii=False, separators=(",", ":"))
     from services.generation_core.drivers.svg.embed_assets import apply_vector_icon_quality
     apply_vector_icon_quality(rendered.quality, payload)
     from services.generation_core.drivers.svg.icon_use_policy import apply_icon_use_quality
