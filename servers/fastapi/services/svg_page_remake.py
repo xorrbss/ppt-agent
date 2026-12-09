@@ -148,7 +148,7 @@ def _native_candidate(svg, authored_svg, declarations):
 
 
 def _candidate_digest(svg, image, native=None, *, mode='author', source_binding=None, generated_offer=None,
-                      source_preservation=None):
+                      source_preservation=None, source_failure_recovery=None):
     from services.page_remake_core import _canonical_digest
     payload = {'svg': svg, 'image': image, **({'native': native} if native is not None else {})}
     if mode in {'remeasure_source', 'local_svg'}:
@@ -157,6 +157,8 @@ def _candidate_digest(svg, image, native=None, *, mode='author', source_binding=
         payload['generated_asset_offer'] = generated_offer
     if source_preservation is not None:
         payload['source_preservation'] = source_preservation
+    if source_failure_recovery is not None:
+        payload["source_failure_recovery"] = source_failure_recovery
     return _canonical_digest(payload)
 
 
@@ -189,6 +191,9 @@ async def _remake_source_context(session, presentation, slides, index, snapshot,
     marker = (presentation.theme.get('svg') or {}).get('sourcePreservation')
     target = slides[index]
     receipt = ((target.content or {}).get('svgReceipt') or {}).get('source_preservation')
+    if marker and not receipt:
+        from services.svg_source_failed_page_remake import failed_source_recovery_context
+        return await failed_source_recovery_context(session, presentation, slides, index, snapshot, context)
     if marker is None and receipt is None and snapshot.get('source_authoring_contract') is None:
         return None
     if (not isinstance(marker, dict) or not isinstance(receipt, dict)
@@ -376,13 +381,21 @@ async def preview_svg(presentation, slides, index, request, task, session):
     snapshot, template_page = _template_context(presentation, slides, index)
     source_context = await _remake_source_context(session, presentation, slides, index, snapshot, template_page)
     preservation = deepcopy(source_context['receipt']) if source_context is not None else None
+    source_recovery = source_context.get("recovery") if source_context else None
+    recovery_asset_envelope = None
+    if source_recovery and mode != "author":
+        raise ValueError("svg_source_remake_failed_target_requires_author")
     if local_measurement and preservation is not None and (
             preservation.get('whole_page_native_groups') or preservation.get('source_native_charts')):
         raise ValueError('svg_source_remake_chart_remeasurement_unsupported')
     from services.svg_document_mutations import read_svg_slide_assets, rebound_placement, materialize_rebound_svg
-    assets = await read_svg_slide_assets(session, presentation, target)
+    assets = ((source_context["assets_source"], None, None) if source_recovery
+              else await read_svg_slide_assets(session, presentation, target))
     if source_context is not None:
-        _verify_remake_image_bindings(preservation, source_context, assets, index)
+        if source_recovery:
+            _remake_source_image_slots(source_context, assets, index)
+        else:
+            _verify_remake_image_bindings(preservation, source_context, assets, index)
     canvas = presentation_canvas_contract(presentation.theme)
     from services.document_canvas import DocumentCanvasMetadata, parse_canvas_metadata
     metadata = parse_canvas_metadata(presentation_canvas_metadata(presentation.theme))
@@ -401,7 +414,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
                                                 "description": "Preserve this existing source image"}
     contract = None
     if assets is not None:
-        source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
+        source_index = (index if source_recovery else target.content["svgAssetManifest"].get("sourcePageIndex", index))
     if assets is not None and local:
         from services.svg_asset_resolver import _contract_manifest
         offered = next(page.slot_ids for page in assets[0].offered_pages if page.page_index == source_index)
@@ -417,6 +430,8 @@ async def preview_svg(presentation, slides, index, request, task, session):
             manifest=assets[0], page_index=source_index)
         contract = {key: value for key, value in _contract_manifest(assets[0]).items() if key in manifest}
     source = target.content.get("source") or "\n".join(ET.fromstring(target.svg_content).itertext())
+    if source_recovery:
+        source = source_context["template_content"]
     baseline_digest = authored_page_source_digest(target)
     await _set_task(session, task, status="running",
                     message=user_message(UserMessageKey.REMAKE_SVG_RUNNING, page=index + 1))
@@ -426,7 +441,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
     source_minimum = None
     if source_context is not None:
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
-        source_minimum = max(preservation['font_policy']['minimum_px'],
+        source_minimum = max((preservation or {}).get("font_policy", {}).get("minimum_px", 0),
             source_restyle_font_floor(instruction, metadata),
             svg_quality_font_floor(readability_policy) if readability_policy is not None else 0)
     generated_asset_offer = None
@@ -521,11 +536,11 @@ async def preview_svg(presentation, slides, index, request, task, session):
                     result = await author_source_svg_layout(source_context['manifest'], index, snapshot,
                         source_images=manifest, image_slots=_remake_source_image_slots(source_context, assets, index),
                         min_font_size_px=source_minimum, width=canvas.width_px, height=canvas.height_px,
-                        instructions=author_instruction, previous_svg=preservation['template_composition']['body_svg'],
+                        instructions=author_instruction, previous_svg=None if source_recovery else preservation['template_composition']['body_svg'],
                         _validated_pages=source_context['verifier'].pages_for(snapshot.get('source_chart_contract')),
                         template_content=source, template_role=template_page['role'],
                         template_chapter=saved_template_page_chapter(presentation, target, template_page),
-                        physical_canvas=metadata)
+                        physical_canvas=metadata, source_recovery_budget=("published-source-xml-recovery/v1" if source_recovery else None))
                 else:
                     fresh_offer = await refresh_remake_vectors(session, presentation, target, snapshot, source,
                         provider_plan=getattr(request, "_svg_preview_provider_plan", None))
@@ -546,6 +561,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
                 final, preservation = compose_source_template(result.svg_content,
                     result.receipt.get('source_preservation'), source_context['manifest'], index,
                     snapshot=snapshot, context=template_page, source_manifest=contract)
+                _verify_remake_image_bindings(preservation, source_context, assets, index)
                 _verify_remake_source(final, preservation, source_context, snapshot, template_page, index)
             elif template_page is not None:
                 from services.svg_templates.generation import compose_template_page
@@ -573,11 +589,21 @@ async def preview_svg(presentation, slides, index, request, task, session):
                 width=canvas.width_px, height=canvas.height_px, source_manifest=contract,
                 template_page_context=template_page)
         if assets is not None:
-            placement = rebound_placement(final, assets[0], assets[1], revision=presentation.revision + 1,
-                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
-                **({'page_index': source_index} if source_context is not None else {}))
-            render_source = await materialize_rebound_svg(session, presentation, final, assets[0], placement, source_index,
-                system_furniture=furniture)
+            if source_recovery:
+                from services.svg_generation_assets import preview_screen_placement
+                from services.artifact_store import configured_public_artifact_service
+                recovery_asset_envelope, render_source, placement = await preview_screen_placement(
+                    session, configured_public_artifact_service(), presentation=presentation,
+                    task=task, manifest=assets[0], source_pointer=source_context["source_pointer"],
+                    svg=final, page_index=index, candidates=None,
+                    width=canvas.width_px, height=canvas.height_px, system_furniture=furniture)
+                assets = (assets[0], placement, render_source)
+            else:
+                placement = rebound_placement(final, assets[0], assets[1], revision=presentation.revision + 1,
+                    system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
+                    **({'page_index': source_index} if source_context is not None else {}))
+                render_source = await materialize_rebound_svg(session, presentation, final, assets[0], placement, source_index,
+                    system_furniture=furniture)
         # No chart witness manifest: v5 chart paint is verified after publication.
         render = await render_svg_with_metrics(final, width=canvas.width_px, height=canvas.height_px,
             readability_policy=readability_policy,
@@ -630,7 +656,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
                candidate_quality=render.quality)
     source_binding = source_digest(target.svg_content) if local else None
     digest = _candidate_digest(final, image, native, mode=mode, source_binding=source_binding,
-        generated_offer=generated_asset_offer, source_preservation=preservation)
+        generated_offer=generated_asset_offer, source_preservation=preservation, source_failure_recovery=source_recovery)
     if failure:
         evidence = {**({"generated_asset_offer": generated_asset_offer} if generated_asset_offer is not None else {}), 
             "kind": PREVIEW_KIND, "phase": "preview_rejected", "source_format": "svg",
@@ -661,7 +687,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
         **({"local_source_digest": source_binding} if local_edit else {}),
         "candidate_svg": final, "candidate_image": image, "svg_quality": render.quality,
         "candidate_native": native,
-        **({'candidate_source_preservation': preservation} if preservation is not None else {}),
+        **({'candidate_source_preservation': preservation, "source_failure_recovery": source_recovery, "source_recovery_assets": recovery_asset_envelope} if preservation is not None else {}),
         **({"raw_response": result.raw_response, "provider_receipt": result.receipt} if result is not None else {}),
         "instruction": instruction,
         "validation": {"candidate_render": "passed", "candidate_dom": "warning", "candidate_change": "unchanged_source" if local_measurement else "changed",
@@ -699,10 +725,19 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
             or data.get("source_digest") != authored_page_source_digest(target)):
         raise AuthoredPageRemakeError("svg_page_remake_source_changed", stage="publish_validation")
     source_context = await _remake_source_context(session, presentation, slides, index, frozen_snapshot, template_page)
+    source_recovery = source_context.get("recovery") if source_context else None
+    if not current_candidate and data.get("source_failure_recovery") != source_recovery:
+        raise ValueError("svg_source_remake_failed_target_changed")
+    if source_recovery:
+        from services.svg_source_failed_page_remake import recovery_candidate_assets, recovery_asset_target
+        assets = await recovery_candidate_assets(session, source_context, data)
     preservation = data.get('candidate_source_preservation')
     if source_context is not None:
         try:
-            _verify_remake_image_bindings(source_context['receipt'], source_context, assets, index)
+            if source_recovery:
+                _remake_source_image_slots(source_context, assets, index)
+            else:
+                _verify_remake_image_bindings(source_context['receipt'], source_context, assets, index)
             _verify_remake_source(data.get('candidate_svg'), preservation, source_context,
                 frozen_snapshot, template_page, index)
             _verify_remake_image_bindings(preservation, source_context, assets, index)
@@ -736,7 +771,7 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
             raise AuthoredPageRemakeError(str(error), stage="publish_validation") from error
     if not isinstance(svg, str) or not isinstance(image, str) or (
             data.get("candidate_digest") != _candidate_digest(svg, image, native, mode=mode, source_binding=source_binding,
-                generated_offer=data.get('generated_asset_offer'), source_preservation=preservation)):
+                generated_offer=data.get('generated_asset_offer'), source_preservation=preservation, source_failure_recovery=data.get("source_failure_recovery"))):
         raise AuthoredPageRemakeError("svg_page_remake_candidate_invalid", stage="publish_validation")
     from services.generation_core.native_objects import SLIDE_CONTENT_KEY as NATIVE_OBJECTS_KEY
     if local_measurement:
@@ -757,7 +792,7 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
             source_contract = None
             if assets is not None:
                 from services.svg_asset_resolver import _contract_manifest
-                source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
+                source_index = (index if source_recovery else target.content["svgAssetManifest"].get("sourcePageIndex", index))
                 offered = next(page.slot_ids for page in assets[0].offered_pages if page.page_index == source_index)
                 source_contract = {slot: policy for slot, policy in _contract_manifest(assets[0]).items() if slot in offered}
             compose_template_page(frozen_snapshot, svg, template_page, allow_existing=True, source_manifest=source_contract)
@@ -770,14 +805,14 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
     source_minimum = None
     if source_context is not None:
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
-        source_minimum = max(source_context['receipt']['font_policy']['minimum_px'],
+        source_minimum = max((source_context.get("receipt") or {}).get("font_policy", {}).get("minimum_px", 0),
             source_restyle_font_floor(data.get('instruction'), metadata),
             svg_quality_font_floor(readability_policy) if readability_policy is not None else 0)
     from services.svg_master_furniture import master_furniture_receipt
     furniture_manifest = None
     if header_page is not None and assets is not None:
         from services.svg_asset_resolver import _contract_manifest
-        source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
+        source_index = (index if source_recovery else target.content["svgAssetManifest"].get("sourcePageIndex", index))
         offered = next(page.slot_ids for page in assets[0].offered_pages if page.page_index == source_index)
         furniture_manifest = {slot: policy for slot, policy in _contract_manifest(assets[0]).items() if slot in offered}
     furniture = (master_furniture_receipt(svg, presentation.theme["svg"]["styleSnapshot"],
@@ -793,11 +828,11 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
     if assets is not None:
         if current_candidate:
             from services.svg_document_mutations import materialize_rebound_svg
-            source_index = target.content["svgAssetManifest"].get("sourcePageIndex", index)
+            source_index = (index if source_recovery else target.content["svgAssetManifest"].get("sourcePageIndex", index))
             render_source = await materialize_rebound_svg(session, presentation, svg, assets[0], assets[1], source_index,
                 system_furniture=furniture)
         else:
-            envelope, render_source = await rebind_svg_assets(session, presentation, target, svg, assets,
+            envelope, render_source = await rebind_svg_assets(session, presentation, recovery_asset_target(target, data) if source_recovery else target, svg, assets,
                 page_index=index, operation_id=operation_id, attempt_token=attempt_token,
                 expected_revision=expected_revision, system_furniture=furniture)
     from services.svg_presentation_checkpoint import _required_numeric_claims
