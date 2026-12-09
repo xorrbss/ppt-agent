@@ -59,6 +59,7 @@ class SvgPptxInputs:
     original_sources: dict[Path, str] = field(default_factory=dict)
     required_source_charts: set[tuple[int, str]] = field(default_factory=set)
     source_chart_projections: dict[tuple[int, str], dict] = field(default_factory=dict)
+    source_chart_label_policies: dict[tuple[int, str], dict] = field(default_factory=dict)
 
     @property
     def native_requested(self) -> bool:
@@ -304,6 +305,10 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
                     furniture.extend((source_legend, source_title))
                     source_legend = furniture
             source_furniture_at_chart = True
+        label_proof = inputs.source_chart_label_policies.get((index, item.id))
+        if label_proof is not None:
+            from services.svg_source_charts import apply_original_chart_labels
+            apply_original_chart_labels(projected, label_proof["data_labels"])
         element.set("data-pptx-json", json.dumps(projected, ensure_ascii=False, separators=(",", ":")))
         ancestors, node = [], parents.get(element)
         while node is not None:
@@ -323,6 +328,7 @@ def _annotate(root: ET.Element, entries: list[tuple[NativeObject, bool]], index:
                 "payload": projected,
                 "retainedTexts": ["".join(node.itertext()) for node in source_legend.iter()
                                   if node.tag == f"{{{SVG_NS}}}text"] if source_legend is not None else [],
+                **(label_proof or {}),
             }
         for underlay in source_underlays:
             parent = parents[element]
@@ -409,6 +415,12 @@ def prepare_svg_pptx_inputs(paths: list[Path], pages: list[PageNativeObjects] | 
         from services.svg_source_charts import validate_source_chart_export_policy
         required = validate_source_chart_export_policy(page.source_chart_policy, page.sidecar, canonical_source)
         inputs.required_source_charts.update((index, chart_id) for chart_id in required)
+        if page.source_chart_policy and page.source_chart_policy["contract"].get("dataLabels"):
+            for record in page.source_chart_policy["charts"]:
+                inputs.source_chart_label_policies[(index, record["id"])] = {
+                    "source_chart_contract": page.source_chart_policy["contract"],
+                    "data_labels": record["dataLabels"], "label_digest": record["labelDigest"],
+                }
         entries = [(item, False) for item in _page_entries(index, pages[index] if pages else PageNativeObjects(),
                                                             inputs)]
         if is_redesign_svg(root):

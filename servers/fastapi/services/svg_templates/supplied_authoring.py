@@ -137,6 +137,26 @@ def compact_fact(fact, block):
         "table": {"mergedCells"},
     }[fact["kind"]]
     result["data"] = {key: deepcopy(value) for key, value in data.items() if key in keys}
+    if fact["kind"] == "chart" and block.payload.get("nativeSource", {}).get("version") == "pptx-native-chart-facts/v2":
+        from services.svg_source_charts import (
+            SOURCE_CHART_CONTRACT, source_chart_payload, source_chart_label_policy, _formatted_source_value,
+        )
+        chart = source_chart_payload(block, SOURCE_CHART_CONTRACT)
+        labels = source_chart_label_policy(block, SOURCE_CHART_CONTRACT, chart)
+        shown = labels["series"][0]["points"][0]["showValue"] if labels is not None else True
+        result["data"]["nativeChartDeclaration"] = {
+            **{key: deepcopy(chart[key]) for key in ("chartType", "categories", "series", "title",
+                                                    "categoryAxis", "valueAxis") if key in chart},
+            "categoryOrder": {"bar": "topToBottom", "column": "leftToRight", "pie": "clockwise",
+                              "donut": "clockwise"}[chart["chartType"]],
+            "valueLabels": {"shown": shown, "position": ("bestFit" if chart["chartType"] in {"pie", "donut"}
+                                                        else "outsideEnd") if shown else None},
+            "markers": False,
+        }
+        if labels is not None:
+            result["data"]["dataLabelTexts"] = [[_formatted_source_value(value, point["numberFormat"])
+                if point["showValue"] else None for value, point in zip(series["values"], label_series["points"], strict=True)]
+                for series, label_series in zip(chart["series"], labels["series"], strict=True)]
     for key in ("slot_id", "connections"):
         if key in fact:
             result[key] = deepcopy(fact[key])
@@ -232,6 +252,18 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
         correction=correction)
     from services.source_content.governing_copy import governing_request
     payload["governing_output"] = governing_request(policy, source_manifest, index, context)
+    if any("nativeChartDeclaration" in fact.get("data", {}) for fact in facts):
+        payload["source_chart_label_protocol"] = (
+            "Use each nativeChartDeclaration as the data-native-chart JSON schema and source data. "
+            "categories is the array of source category names; categoryOrder is the supplied direction string, "
+            "never the categories array. valueLabels is an object with shown:boolean and position:string-or-null, "
+            "never a boolean; markers is a boolean. Preserve source numeric and semantic fields exactly. "
+            "Choose a supported valueLabels.position matching the drawing: bar/column center, insideEnd, "
+            "insideBase or outsideEnd; pie/donut center, bestFit or outsideEnd; null when shown is false. "
+            "For each chart with dataLabelTexts, draw these exact visible value labels in series/category order; "
+            "null means no value label. Keep numeric series values unchanged. Quoted units are literal suffixes, "
+            "not a request to rescale values. Set valueLabels.shown accordingly. These labels are permitted source "
+            "content. Keep source provenance, dataLabelTexts and numberFormat out of data-native-chart JSON.")
     from utils.svg_validation import ELEMENT_ATTRIBUTES, _COMMON
     payload["allowed_attributes_by_element"] = {name: sorted(attributes | _COMMON)
                                                for name, attributes in ELEMENT_ATTRIBUTES.items()}
