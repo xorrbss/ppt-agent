@@ -137,12 +137,16 @@ def compact_fact(fact, block):
         "table": {"mergedCells"},
     }[fact["kind"]]
     result["data"] = {key: deepcopy(value) for key, value in data.items() if key in keys}
-    if fact["kind"] == "chart" and block.payload.get("nativeSource", {}).get("version") == "pptx-native-chart-facts/v2":
+    native_version = block.payload.get("nativeSource", {}).get("version") if fact["kind"] == "chart" else None
+    if native_version in {"pptx-native-chart-facts/v1", "pptx-native-chart-facts/v2"}:
         from services.svg_source_charts import (
-            SOURCE_CHART_CONTRACT, source_chart_payload, source_chart_label_policy, _formatted_source_value,
+            SOURCE_CHART_CONTRACT, LEGACY_SOURCE_CHART_CONTRACT, source_chart_payload,
+            source_chart_label_policy, _formatted_source_value,
         )
-        chart = source_chart_payload(block, SOURCE_CHART_CONTRACT)
-        labels = source_chart_label_policy(block, SOURCE_CHART_CONTRACT, chart)
+        chart_contract = (SOURCE_CHART_CONTRACT if native_version == "pptx-native-chart-facts/v2"
+                          else LEGACY_SOURCE_CHART_CONTRACT)
+        chart = source_chart_payload(block, chart_contract)
+        labels = source_chart_label_policy(block, chart_contract, chart)
         shown = labels["series"][0]["points"][0]["showValue"] if labels is not None else True
         result["data"]["nativeChartDeclaration"] = {
             **{key: deepcopy(chart[key]) for key in ("chartType", "categories", "series", "title",
