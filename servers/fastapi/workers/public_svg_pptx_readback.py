@@ -800,9 +800,35 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
     return Counter(_expected_visible_text(value) for _, _, value, _, _ in source.values()), len(source)
 
 
+def _governing_copy_text_binding(source, receipt, source_manifest, *, claimed_ids):
+    record = receipt.get("source_governing_copy")
+    if record is None or (isinstance(record, dict) and record.get("owner") != "body"):
+        return None
+    if not isinstance(record, dict) or source is None or source_manifest is None:
+        raise ValueError("svg_source_governing_readback_context_missing")
+    from services.source_content.governing_copy import verify_governing
+    from services.svg_master_furniture import attested_source_furniture
+
+    page_id = receipt.get("source_page_id")
+    matches = [index for index, page in enumerate(source_manifest.units)
+               if page.source_unit_id == page_id]
+    if (len(matches) != 1 or receipt.get("source_page_index") != matches[0]
+            or receipt.get("manifest_digest") != source_manifest.manifest_digest
+            or record.get("source_page_id") != page_id):
+        raise ValueError("svg_source_governing_readback_source_mismatch")
+    ids = verify_governing(source, record, source_manifest, matches[0],
+                           style_digest=receipt.get("style_digest"))
+    owned = {binding.get("element_id") for binding in receipt["bindings"]}
+    owned.update(claimed_ids)
+    owned.update(attested_source_furniture(source, receipt))
+    if len(ids) != 1 or ids & owned:
+        raise ValueError("svg_source_governing_readback_owner_mismatch")
+    return {"kind": "text", "element_id": next(iter(ids)), "text": record["text"]}
+
+
 def source_preservation_readback(deck, receipts, expected_image_digests, *,
                                  native_objects=None, source_svgs=None, ownership_claims=None,
-                                 fragment_claims=None, font_manifest=None):
+                                 fragment_claims=None, font_manifest=None, source_manifest=None):
     font_bindings = None
     if font_manifest is not None:
         from services.svg_pptx_font_embedding import manifest_office_font_bindings
@@ -848,11 +874,15 @@ def source_preservation_readback(deck, receipts, expected_image_digests, *,
         fragment_ids = {claim["sourceId"] for claim in fragment_claims[index]} if whole_page else set()
         if fragment_ids & native_role_ids:
             raise ValueError("svg_source_pptx_fragment_native_conflict")
+        governing_binding = _governing_copy_text_binding(
+            source_svgs[index] if whole_page else None, receipt, source_manifest,
+            claimed_ids=fragment_ids | native_role_ids)
+        expected_text_bindings = [*text_bindings, governing_binding] if governing_binding is not None else text_bindings
         ordinary_lines = {}
         if whole_page:
             from services.svg_export_whole_page_adapter import fragment_lines_match, source_text_lines
             source_nodes = {node.get("id"): node for node in ET.fromstring(source_svgs[index]).iter() if node.get("id")}
-            for binding in text_bindings:
+            for binding in expected_text_bindings:
                 node = source_nodes.get(binding["element_id"])
                 if (binding["kind"] == "text" and node is not None and binding["element_id"] not in fragment_ids
                         and binding.get("block_id") not in native_blocks
@@ -863,7 +893,7 @@ def source_preservation_readback(deck, receipts, expected_image_digests, *,
                         if not fragment_lines_match(lines, binding["text"]):
                             raise ValueError("svg_source_pptx_text_line_mismatch")
                         ordinary_lines[binding["element_id"]] = lines
-        expected_text = Counter(_expected_visible_text(binding["text"]) for binding in text_bindings
+        expected_text = Counter(_expected_visible_text(binding["text"]) for binding in expected_text_bindings
                                 if binding.get("block_id") not in native_blocks
                                 and binding["element_id"] not in native_role_ids
                                 and binding["element_id"] not in fragment_ids
