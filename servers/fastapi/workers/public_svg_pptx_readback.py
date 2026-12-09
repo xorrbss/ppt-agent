@@ -18,9 +18,25 @@ _BINDING_URI = "{4e7bc59a-8a06-4a9f-9c7e-4eeb9930a54f}"
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 
-def _style_matches_xml(run_properties, source_style, emu_per_unit, *, text=None):
+def _style_matches_xml(run_properties, source_style, emu_per_unit, *, text=None,
+                       font_bindings=None, svg_source_weight=None):
     expected_family = source_style["fontFamily"]
-    if text is not None and expected_family == "Noto Sans KR":
+    expected_bold = source_style["bold"]
+    if font_bindings is not None:
+        weight = 700 if expected_bold else 400
+        if svg_source_weight is not None:
+            value = str(svg_source_weight).lower()
+            weight = {"normal": 400, "bold": 700}.get(
+                value, int(value) if value.isdigit() else None)
+        bound = font_bindings.get((expected_family.casefold(), weight))
+        if bound is None:
+            return False
+        expected_family = bound[0]
+        if svg_source_weight is not None and weight not in {400, 700}:
+            # SVG projection clears synthetic bold only for a weight-specific face.
+            # Standard SVG weights and native chart XML retain their style bits.
+            expected_bold = False
+    elif text is not None and expected_family == "Noto Sans KR":
         from utils.svg_template_fonts import trusted_font_fallback_plan
 
         try:
@@ -38,18 +54,18 @@ def _style_matches_xml(run_properties, source_style, emu_per_unit, *, text=None)
     fonts = run_properties.findall(f"{{{_DRAWING_NS}}}latin")
     return (run_properties.get("sz") is not None
             and int(run_properties.get("sz")) == expected_hpt
-            and run_properties.get("b") in ({"1", "true"} if source_style["bold"]
+            and run_properties.get("b") in ({"1", "true"} if expected_bold
                                             else {None, "0", "false"})
             and len(fills) == 1 and fills[0].get("val", "").upper() == source_style["fill"]
             and len(fonts) == 1 and fonts[0].get("typeface") == expected_family)
 
 
-def _chart_text_style_matches(node, source_style, emu_per_unit):
+def _chart_text_style_matches(node, source_style, emu_per_unit, font_bindings=None):
     properties = node.findall(
         f"{{{_CHART_NS}}}txPr/{{{_DRAWING_NS}}}p/{{{_DRAWING_NS}}}pPr/"
         f"{{{_DRAWING_NS}}}defRPr")
     return len(properties) == 1 and _style_matches_xml(
-        properties[0], source_style, emu_per_unit)
+        properties[0], source_style, emu_per_unit, font_bindings=font_bindings)
 
 
 def _chart_binding_records(parent, role):
@@ -202,8 +218,65 @@ def _source_native_tables(shapes, receipt, deck):
     return consumed, evidence
 
 
+def _source_chart_readback(shape, item, record, claim, source_root):
+    """Read an original chart against its sealed data and actual scene projection."""
+    from services.source_content.digests import digest_json
+    from services.svg_source_charts import chart_semantics
+
+    payload = item.payload
+    projected = claim.get("payload")
+    retained = claim.get("retainedTexts")
+    if (set(claim) != {"kind", "chartId", "payload", "retainedTexts"}
+            or not isinstance(projected, dict) or not isinstance(retained, list)
+            or any(not isinstance(text, str) for text in retained)
+            or record.get("numeric_digest") != digest_json(chart_semantics(payload))
+            or projected.get("categories") != payload["categories"]
+            or [{"name": series.get("name"), "values": series.get("values")}
+                for series in projected.get("series", [])] != chart_semantics(payload)["series"]):
+        raise ValueError("svg_source_pptx_chart_projection_mismatch")
+    group = next((node for node in source_root.iter() if node.get("id") == item.id), None)
+    if group is None:
+        raise ValueError("svg_source_pptx_chart_binding_mismatch")
+    source_text = Counter(_readback_text("".join(node.itertext())) for node in group.iter()
+                          if node.tag == "{http://www.w3.org/2000/svg}text")
+    retained_text = Counter(_readback_text(text) for text in retained if _readback_text(text))
+    if retained_text - source_text:
+        raise ValueError("svg_source_pptx_chart_retained_text_mismatch")
+    chart = shape.chart
+    expected_type = {"bar": "barChart", "column": "barChart", "pie": "pieChart",
+                     "donut": "doughnutChart"}[payload["chartType"]]
+    plot_area = chart._chartSpace.xpath("./c:chart/c:plotArea")
+    plots = [] if len(plot_area) != 1 else [node for node in plot_area[0]
+                                           if node.tag.rsplit("}", 1)[-1].endswith("Chart")]
+    if len(plots) != 1 or plots[0].tag != f"{{{_CHART_NS}}}{expected_type}":
+        raise ValueError("svg_source_pptx_chart_type_mismatch")
+    if payload["chartType"] in {"bar", "column"}:
+        direction = plots[0].find(f"{{{_CHART_NS}}}barDir")
+        if direction is None or direction.get("val") != ("bar" if payload["chartType"] == "bar" else "col"):
+            raise ValueError("svg_source_pptx_chart_type_mismatch")
+    series = list(chart.series)
+    if ([category.label for category in chart.plots[0].categories] != payload["categories"]
+            or len(series) != len(payload["series"])
+            or any(actual.name != expected["name"] or list(actual.values) != expected["values"]
+                   for actual, expected in zip(series, payload["series"], strict=True))):
+        raise ValueError("svg_source_pptx_chart_data_mismatch")
+    _chart_workbook_bound(chart, payload)
+    title = projected.get("title")
+    title = title.get("text") if isinstance(title, dict) else title
+    actual_title = chart.chart_title.text_frame.text if chart.has_title else None
+    if _readback_text(actual_title) != _readback_text(title):
+        raise ValueError("svg_source_pptx_chart_title_mismatch")
+    expected_legend = bool(projected.get("show_legend", projected.get("style", {}).get("show_legend", False)))
+    if chart.has_legend != expected_legend:
+        raise ValueError("svg_source_pptx_chart_legend_mismatch")
+    return {"elementId": item.id, "sourceId": record["source_id"],
+            "seriesCount": len(series), "categoryCount": len(payload["categories"]),
+            "numericDigest": record["numeric_digest"], "nativeDataVerified": True,
+            "workbookVerified": True, "retainedTextCount": sum(retained_text.values())}, retained_text
+
+
 def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
-                              slide_width_emu):
+                              slide_width_emu, font_bindings=None):
     """Assign source-bound chart text to an exact native chart readback."""
     from services.svg_contract import source_digest
 
@@ -215,14 +288,29 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
               if item.get("kind") == "chart"]
     declared = {item.id: item for item in (
         native_page.sidecar.objects if native_page.sidecar is not None else ()) if item.kind == "chart"}
+    source_records = receipt.get("source_native_charts") or []
+    source_by_id = {record.get("element_id"): record for record in source_records}
+    group_ids = {item.get("element_id") for item in groups}
+    source_ids = set(source_by_id)
+    from services.svg_source_charts import validate_source_chart_export_policy
+    required_source_ids = validate_source_chart_export_policy(
+        native_page.source_chart_policy, native_page.sidecar, source)
+    bindings = [binding for binding in receipt["bindings"] if binding.get("kind") == "chart"]
+    if (len(source_by_id) != len(source_records) or source_ids & group_ids
+            or source_ids != required_source_ids or len(groups) != len(group_ids)
+            or len(bindings) != len(source_records)
+            or {(b.get("source_id"), b.get("element_id")) for b in bindings}
+               != {(r.get("source_id"), r.get("element_id")) for r in source_records}):
+        raise ValueError("svg_source_pptx_chart_binding_mismatch")
     chart_shapes = [shape for shape in shapes if shape.has_chart]
     actual = {shape.name: shape for shape in chart_shapes}
     claims_by_id = {claim.get("chartId"): claim for claim in claims}
-    if (len(groups) != len(declared) or len(actual) != len(declared)
+    if (group_ids | source_ids != set(declared) or len(actual) != len(declared)
             or len(chart_shapes) != len(actual)
-            or {item.get("element_id") for item in groups} != set(declared)
             or set(actual) != set(declared) or len(claims_by_id) != len(claims)
-            or set(claims_by_id) != set(declared)):
+            or set(claims_by_id) != set(declared)
+            or {key for key, claim in claims_by_id.items() if claim.get("kind") == "sourceNativeChart"}
+               != source_ids):
         raise ValueError("svg_source_pptx_chart_binding_mismatch")
     root = ET.fromstring(source)
     view_box = (root.get("viewBox") or "").split()
@@ -238,8 +326,14 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
     from services.svg_export_whole_page_adapter import _style
     bound_text_ids = {item["element_id"] for item in receipt["bindings"]
                       if item["kind"] in {"text", "table_cell"}}
-    native_role_ids, evidence = set(), []
+    native_role_ids, evidence, source_chart_text = set(), [], Counter()
     for chart_id, item in declared.items():
+        if chart_id in source_ids:
+            proof, retained = _source_chart_readback(actual[chart_id], item, source_by_id[chart_id],
+                                                   claims_by_id[chart_id], root)
+            evidence.append(proof)
+            source_chart_text.update(retained)
+            continue
         group = nodes.get(chart_id)
         if group is None:
             raise ValueError("svg_source_pptx_chart_binding_mismatch")
@@ -258,6 +352,8 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
             raise ValueError("svg_source_pptx_chart_source_text_invalid")
         source_styles = {node.get("id"): _style(text)
                          for node, text in zip(source_nodes, source_texts, strict=True)}
+        source_weights = {node.get("id"): text.weight
+                          for node, text in zip(source_nodes, source_texts, strict=True)}
         if (len(source_styles) != len(source_nodes)
                 or claim.get("sourceStyles") != source_styles):
             raise ValueError("svg_source_pptx_chart_source_style_mismatch")
@@ -327,7 +423,9 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
                         or any((properties := run.find(f"{{{_DRAWING_NS}}}rPr")) is None
                                or not _style_matches_xml(properties, source_styles[source_id],
                                                          emu_per_unit,
-                                                         text=run.findtext(f"{{{_DRAWING_NS}}}t", ""))
+                                                         text=run.findtext(f"{{{_DRAWING_NS}}}t", ""),
+                                                         font_bindings=font_bindings,
+                                                         svg_source_weight=source_weights[source_id])
                                for run in text_runs)):
                     raise ValueError("svg_source_pptx_overlay_readback_mismatch")
             categories = [_readback_text(category.label) for category in chart.plots[0].categories]
@@ -385,7 +483,7 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
             if (len(legends) != 1 or not legend_styles
                     or any(style != legend_styles[0] for style in legend_styles)
                     or not _chart_text_style_matches(legends[0], legend_styles[0],
-                                                    emu_per_unit)):
+                                                    emu_per_unit, font_bindings)):
                 raise ValueError("svg_source_pptx_legend_style_mismatch")
             _chart_workbook_bound(chart, payload)
             xml_series = chart._chartSpace.xpath(".//c:ser")
@@ -444,7 +542,7 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
                             or label.xpath("./c:showVal")[0].get("val") not in {"1", "true"}
                             or not _chart_text_style_matches(
                                 label, source_styles[expected_record["sourceId"]],
-                                emu_per_unit)):
+                                emu_per_unit, font_bindings)):
                         raise ValueError("svg_source_pptx_data_label_static_or_hidden")
                     formats = label.xpath("./c:numFmt")
                     if (len(formats) != 1
@@ -466,7 +564,7 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
             if (len(category_axes) != 1 or not category_styles
                     or any(style != category_styles[0] for style in category_styles)
                     or not _chart_text_style_matches(category_axes[0], category_styles[0],
-                                                    emu_per_unit)):
+                                                    emu_per_unit, font_bindings)):
                 raise ValueError("svg_source_pptx_category_style_mismatch")
             label_sets = chart._chartSpace.xpath(".//c:dLbls")
             if not label_sets:
@@ -490,10 +588,11 @@ def _whole_page_native_charts(shapes, receipt, source, native_page, claims,
                          "nativeLegendBindingCount": len(native_ids), "nativeDataVerified": True})
         evidence[-1]["nativeCategoryBindingCount"] = len(categories_claim)
         evidence[-1]["nativeValueBindingCount"] = len(values_claim)
-    return native_role_ids, evidence
+    return native_role_ids, evidence, source_chart_text
 
 
-def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, slide_width):
+def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, slide_width,
+                              font_bindings=None):
     from services.svg_export_whole_page_adapter import (
         _single_text, _style, fragment_shape_name, source_fragment_lines,
     )
@@ -531,12 +630,13 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
         if eligible is None:
             continue
         lines, fragments = eligible
-        style = _style(_single_text(node))
+        primitive = _single_text(node)
+        style = _style(primitive)
         for index, fragment in enumerate(fragments):
             key = (source_id, index)
             if key in source:
                 raise ValueError("svg_source_pptx_fragment_source_duplicate")
-            source[key] = (fragment["x"], fragment["y"], lines[index], style)
+            source[key] = (fragment["x"], fragment["y"], lines[index], style, primitive.weight)
     claimed = {}
     for claim in claims:
         key = (claim.get("sourceId"), claim.get("fragmentIndex"))
@@ -550,7 +650,7 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
     if any(shape_names.count(name) != 1 for name in expected_names):
         raise ValueError("svg_source_pptx_fragment_shape_ambiguous")
     by_name = {shape.name: shape for shape in shapes if shape.name in expected_names}
-    for key, (x, y, value, style) in source.items():
+    for key, (x, y, value, style, weight) in source.items():
         claim = claimed[key]
         name = fragment_shape_name(page_index, *key)
         shape = by_name[name]
@@ -572,15 +672,20 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
                 or not runs
                 or any((properties := run.find(f"{{{_DRAWING_NS}}}rPr")) is None
                        or not _style_matches_xml(properties, style, emu_per_unit,
-                                                 text=run.findtext(f"{{{_DRAWING_NS}}}t", ""))
+                                                 text=run.findtext(f"{{{_DRAWING_NS}}}t", ""),
+                                                 font_bindings=font_bindings, svg_source_weight=weight)
                        for run in runs)):
             raise ValueError("svg_source_pptx_fragment_readback_mismatch")
-    return Counter(_expected_visible_text(value) for _, _, value, _ in source.values()), len(source)
+    return Counter(_expected_visible_text(value) for _, _, value, _, _ in source.values()), len(source)
 
 
 def source_preservation_readback(deck, receipts, expected_image_digests, *,
                                  native_objects=None, source_svgs=None, ownership_claims=None,
-                                 fragment_claims=None):
+                                 fragment_claims=None, font_manifest=None):
+    font_bindings = None
+    if font_manifest is not None:
+        from services.svg_pptx_font_embedding import manifest_office_font_bindings
+        font_bindings = manifest_office_font_bindings(font_manifest)
     whole_page = native_objects is not None or source_svgs is not None
     if whole_page and (native_objects is None or source_svgs is None or ownership_claims is None
                        or fragment_claims is None
@@ -606,18 +711,18 @@ def source_preservation_readback(deck, receipts, expected_image_digests, *,
             continue
         shapes = list(iter_shapes(slide.shapes))
         native_blocks, native_table_evidence = _source_native_tables(shapes, receipt, deck)
-        native_role_ids, native_chart_evidence = (
+        native_role_ids, native_chart_evidence, source_chart_text = (
             _whole_page_native_charts(shapes, receipt, source_svgs[index],
                                       native_objects[index], ownership_claims[index],
-                                      deck.slide_width)
-            if whole_page else (set(), []))
+                                      deck.slide_width, font_bindings)
+            if whole_page else (set(), [], Counter()))
         text_bindings = [
             binding for binding in receipt["bindings"]
             if binding["kind"] in {"text", "table_cell"} and binding["text"]
         ]
         fragment_text, fragment_count = (
             _source_fragment_readback(shapes, receipt, source_svgs[index],
-                                      fragment_claims[index], index, deck.slide_width)
+                                      fragment_claims[index], index, deck.slide_width, font_bindings)
             if whole_page else (Counter(), 0))
         fragment_ids = {claim["sourceId"] for claim in fragment_claims[index]} if whole_page else set()
         if fragment_ids & native_role_ids:
@@ -644,6 +749,7 @@ def source_preservation_readback(deck, receipts, expected_image_digests, *,
                                 and binding["element_id"] not in ordinary_lines)
         expected_text.update(_expected_visible_text(line) for lines in ordinary_lines.values() for line in lines)
         expected_text.update(fragment_text)
+        expected_text.update(source_chart_text)
         furniture = receipt.get("_export_furniture") or {}
         furniture_text = Counter(value for text in furniture.get("texts", []) if (value := _readback_text(text)))
         expected_text.update(furniture_text)
