@@ -406,7 +406,7 @@ def source_text_lines(node):
     if normalize_text(node.text or ""):
         raw_lines.append(node.text)
     for child in children:
-        if child.tag != f"{{{SVG_NS}}}tspan" or list(child) or (child.tail and child.tail.strip()):
+        if child.tag != f"{{{SVG_NS}}}tspan" or list(child):
             return None
         positioned = "x" in child.attrib and "y" in child.attrib
         if not positioned and any(key in child.attrib for key in ("x", "y", "dx", "dy")):
@@ -415,7 +415,8 @@ def source_text_lines(node):
             raw_lines.append(child.text or "")
         else:
             raw_lines[-1] += child.text or ""
-        # A whitespace-only tail separates this run from an inline run that follows.
+        # Tail text inherits the parent style and follows the child's current
+        # position; an empty positioned tspan may carry the entire next line.
         raw_lines[-1] += child.tail or ""
     lines = [line for line in (normalize_text(raw) for raw in raw_lines) if line]
     return lines if len(lines) >= 2 else None
