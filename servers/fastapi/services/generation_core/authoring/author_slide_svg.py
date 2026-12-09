@@ -1069,11 +1069,15 @@ def _previous_render_part(data: bytes, expected_digest: str | None) -> ImageCont
 
 
 def _source_retry_output_budget(client, model: str, budget: int, *, source_preserved: bool,
-                               correction_hint: str | None) -> int:
-    # This code is produced from a failed source response's measured output limit,
-    # or from the same evidence sealed by partial recovery; ordinary repairs keep
-    # their existing budget. Never infer a limit from source/model prose.
-    if not source_preserved or not (correction_hint or "").startswith("svg_source_output_token_limit:"):
+                               correction_hint: str | None, source_recovery_budget: str | None = None) -> int:
+    # The error code requires a measured output limit. A separately verified
+    # published-source XML recovery can request its bounded fresh-author budget
+    # without claiming that the historic provider reported a token-limit finish.
+    if source_recovery_budget is not None and (not source_preserved
+            or source_recovery_budget != "published-source-xml-recovery/v1"):
+        raise ValueError("svg_source_recovery_budget_invalid")
+    if not source_preserved or (source_recovery_budget is None
+            and not (correction_hint or "").startswith("svg_source_output_token_limit:")):
         return budget
     from utils.anthropic_structured_output import UNKNOWN_MODEL_DEFAULT_MAX_TOKENS
 
@@ -1103,6 +1107,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                            previous_render_png_digest: str | None = None,
                            writing_policy: str | None = None,
                            source_preserved: bool = False,
+                           source_recovery_budget: str | None = None,
                            language: str | None = None,
                            header_page: dict | None = None,
                            author_attempt_identity: dict | None = None,
@@ -1508,7 +1513,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     budget, effort = _authoring_output_profile(role=role, reference_mode="style_reference", structured_context=None,
                                                correction_hint=correction_hint)
     budget = _source_retry_output_budget(client, str(model), budget, source_preserved=source_preserved,
-                                        correction_hint=correction_hint)
+        correction_hint=correction_hint, source_recovery_budget=source_recovery_budget)
     kwargs = get_generate_kwargs(model=model, messages=messages, max_tokens=budget)
     log_author_request_sizes(messages, role=role, index=index)
     extra = _authoring_extra_body(reasoning_effort or effort, model=model)
@@ -1559,6 +1564,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     terminal = getattr(call, "terminal_outcome", None)
     reported_output = response_usage(response)[2]
     source_output_budget = ({"version": "svg-source-output-budget/v1", "requested_tokens": budget,
+        **({"recovery_kind": source_recovery_budget} if source_recovery_budget is not None else {}),
         "reported_output_tokens": reported_output,
         "finish_reason": getattr(terminal, "finish_reason", None),
         "output_truncated": bool(getattr(terminal, "output_truncated", False)

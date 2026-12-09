@@ -178,7 +178,8 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         receipt_attempt_ordinal, before_dispatch, _validated_pages, visual_intent, previous_svg,
         correction_mode=None, previous_render_png=None, previous_render_png_digest=None,
         writing_policy=None, header_page=None, author_attempt_identity=None,
-        template_content=None, template_role=None, template_chapter=None, physical_canvas=None):
+        template_content=None, template_role=None, template_chapter=None, physical_canvas=None,
+        source_recovery_budget=None):
     from services.generation_core.authoring.author_slide_svg import author_slide_svg
     from services.svg_source_layout import bind_whole_page_source_svg
 
@@ -346,6 +347,7 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         receipt_attempt_ordinal=receipt_attempt_ordinal, before_dispatch=before_dispatch,
         visual_intent=visual_intent, previous_svg=previous_svg,
         writing_policy=writing_policy, source_preserved=True, header_page=header_page,
+        **({"source_recovery_budget": source_recovery_budget} if source_recovery_budget is not None else {}),
         author_attempt_identity=author_attempt_identity,
         **({"source_frame_content": frame_content} if frame_content is not None else {}),
         **({"source_retention_context": (manifest, page_index)} if retention_pin else {}),
@@ -483,8 +485,12 @@ async def author_source_svg_layout(
     template_role=None,
     template_chapter=None,
     physical_canvas=None,
+    source_recovery_budget=None,
 ):
     contract = style_snapshot.get("source_authoring_contract")
+    if source_recovery_budget is not None and (contract != {"version": "svg-source-whole-page/v1"}
+            or source_recovery_budget != "published-source-xml-recovery/v1"):
+        raise ValueError("svg_source_recovery_budget_invalid")
     if contract is not None:
         if contract != {"version": "svg-source-whole-page/v1"}:
             raise ValueError("svg_source_authoring_contract_invalid")
@@ -497,7 +503,8 @@ async def author_source_svg_layout(
             previous_render_png_digest=previous_render_png_digest,
             writing_policy=writing_policy, header_page=header_page,
             author_attempt_identity=author_attempt_identity, template_content=template_content,
-            template_role=template_role, template_chapter=template_chapter, physical_canvas=physical_canvas)
+            template_role=template_role, template_chapter=template_chapter, physical_canvas=physical_canvas,
+            **({"source_recovery_budget": source_recovery_budget} if source_recovery_budget is not None else {}))
     from services.provider_usage_instrumentation import (
         ProviderCallTimer,
         current_provider_idempotency_key,
