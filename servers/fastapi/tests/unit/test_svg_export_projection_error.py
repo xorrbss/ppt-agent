@@ -86,9 +86,16 @@ def _job():
 
 
 
-def _source_readback_wire_error():
+def _source_readback_wire_error(page_index=None):
     try:
-        source_preservation_readback(None, [], [], native_objects=[])
+        if page_index is None:
+            source_preservation_readback(None, [], [], native_objects=[])
+        else:
+            from pptx import Presentation
+            deck = Presentation()
+            for _ in range(page_index + 1):
+                deck.slides.add_slide(deck.slide_layouts[6])
+            source_preservation_readback(deck, [None] * (page_index + 1), [{}] * page_index + [{'unexpected': 'private source'}])
     except ValueError as error:
         return SvgExportReadbackError(error)
     raise AssertionError('readback guard did not reject malformed input')
@@ -102,6 +109,7 @@ def _source_readback_wire_error():
     ValueError("private authored source"),
     PublicWorkerExecutionError("public_export_hybrid_not_editable"),
         _source_readback_wire_error(),
+        _source_readback_wire_error(1),
         SvgExportReadbackError(ValueError('private source text')),
     ])
 def test_projection_failure_crosses_real_worker_wire_and_authored_evidence_stays_empty(
@@ -151,11 +159,14 @@ def test_projection_failure_crosses_real_worker_wire_and_authored_evidence_stays
         assert classified.retryable is False
         if isinstance(error, SvgExportReadbackError):
             assert classified.code == 'svg_source_export_readback_invalid'
+            assert classified.detail['page_index'] == error.detail['page_index']
             assert classified.detail['exception_type'] == error.detail['exception_type']
             assert classified.detail['source_reason_code'] == error.detail['source_reason_code']
             assert classified.detail['code_frames'] == error.detail['code_frames']
             assert readback_failure_detail(error.detail) == error.detail
             assert 'private source' not in json.dumps(classified.detail)
+            if error.detail['source_reason_code'] == 'svg_source_pptx_image_expectation_mismatch':
+                assert classified.detail['page_index'] == 1
             if error.detail['source_reason_code'] is not None:
                 assert error.detail['code_frames'][-1]['module'] == 'workers.public_svg_pptx_readback'
                 assert error.detail['code_frames'][-1]['function'] == 'source_preservation_readback'

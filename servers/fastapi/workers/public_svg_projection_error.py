@@ -155,6 +155,25 @@ def readback_failure_detail(value: object) -> dict:
     return result
 
 
+def _readback_page_index(frame) -> int | None:
+    if frame.f_globals.get('__name__') != 'workers.public_svg_pptx_readback' or frame.f_code.co_name != 'source_preservation_readback':
+        return None
+    values = frame.f_locals
+    index, receipts = values.get('index'), values.get('receipts')
+    pages = values.get('pages')
+    if type(index) is not int or not isinstance(receipts, (list, tuple)) or not 0 <= index < len(receipts):
+        return None
+    if not isinstance(pages, list) or len(pages) != index:
+        return None
+    try:
+        slides = values['deck'].slides
+        if len(slides) != len(receipts) or slides[index] is not values.get('slide') or receipts[index] is not values.get('receipt'):
+            return None
+    except (AttributeError, TypeError, KeyError, IndexError, ValueError):
+        return None
+    return index
+
+
 class SvgExportReadbackError(PublicWorkerExecutionError):
     def __init__(self, error: BaseException):
         super().__init__('svg_source_export_readback_invalid')
@@ -163,15 +182,19 @@ class SvgExportReadbackError(PublicWorkerExecutionError):
         if candidate is None and isinstance(error, ValueError) and len(error.args) == 1:
             candidate = error.args[0]
         frames = []
+        page_indices = set()
         cursor = error.__traceback__
         while cursor is not None:
+            page_index = _readback_page_index(cursor.tb_frame)
+            if page_index is not None:
+                page_indices.add(page_index)
             module = cursor.tb_frame.f_globals.get('__name__')
             function = cursor.tb_frame.f_code.co_name
             if isinstance(module, str) and _READBACK_MODULE.fullmatch(module) and _READBACK_FUNCTION.fullmatch(function):
                 frames.append({'module': module, 'function': function, 'line': cursor.tb_lineno})
             cursor = cursor.tb_next
         self.detail = readback_failure_detail({
-            'page_index': None,
+            'page_index': next(iter(page_indices)) if len(page_indices) == 1 else None,
             'exception_type': exception_type if exception_type in _READBACK_EXCEPTION_TYPES else 'Exception',
             'source_reason_code': candidate if isinstance(candidate, str) and candidate in _READBACK_REASON_CODES else None,
             'code_frames': frames[-3:],
