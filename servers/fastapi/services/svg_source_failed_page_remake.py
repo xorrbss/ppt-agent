@@ -219,7 +219,7 @@ async def recovery_candidate_assets(session, source, data):
             or placement.slide_revision != envelope.get("slideRevision")
             or placement.purpose != "screen"):
         _reject()
-    placement.validate_source(asset)
+    placement.validate_source(asset, page_index=source["recovery"]["index"])
     return asset, placement, None
 
 
