@@ -15,6 +15,7 @@ from workers.public_svg_converter_aliases import converter_digest_accepted
 from workers.public_svg_pptx_convert import CONVERTER_VERSION, VENDOR_ROOT, convert_pptx, converter_digest
 from workers.public_svg_pptx_readback import source_preservation_readback as _source_preservation_readback
 from workers.public_worker_runtime import PublicWorkerExecutionError, WorkerOutput
+from workers.public_svg_projection_error import SvgExportReadbackError
 
 SVG_EXPORT_SCHEMA = "public-svg-export-bundle/v1"
 SVG_EXPORT_SCHEMA_V2 = "public-svg-export-bundle/v2"
@@ -404,7 +405,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                         source_svgs=canonical_sources, ownership_claims=ownership_claims,
                         fragment_claims=fragment_claims)
                 except (ValueError, TypeError, KeyError, IndexError) as error:
-                    raise PublicWorkerExecutionError("svg_source_export_readback_invalid") from error
+                    raise SvgExportReadbackError(error) from error
             else:
                 readback = convert_pptx(
                     paths, target, notes, canvas,

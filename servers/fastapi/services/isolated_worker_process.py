@@ -407,6 +407,12 @@ async def execute_isolated_worker_job(
                     result.execution_evidence["svgProjectionFailure"])
             except ValueError as error:
                 raise IsolatedWorkerProcessError("svg_export_projection_failure_detail_invalid") from error
+        if result.error_code == 'svg_source_export_readback_invalid' and 'svgReadbackFailure' in result.execution_evidence:
+            from workers.public_svg_projection_error import readback_failure_detail
+            try:
+                failure_metrics['svgReadbackFailure'] = readback_failure_detail(result.execution_evidence['svgReadbackFailure'])
+            except ValueError:
+                raise IsolatedWorkerProcessError('svg_export_readback_failure_detail_invalid') from None
         raise IsolatedWorkerProcessError(
             result.error_code or "public_worker_execution_failed",
             resource_metrics=failure_metrics,

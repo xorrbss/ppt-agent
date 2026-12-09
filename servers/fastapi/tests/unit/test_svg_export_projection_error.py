@@ -20,6 +20,8 @@ from workers.public_worker_store import PublicWorkerExecutionError
 from workers.public_svg_projection_error import (
     SvgExportProjectionError, projection_failure_detail, projection_page,
 )
+from workers.public_svg_projection_error import SvgExportReadbackError, readback_failure_detail
+from workers.public_svg_pptx_readback import source_preservation_readback
 
 
 @pytest.mark.parametrize("inner", [
@@ -82,6 +84,16 @@ def _job():
     )
 
 
+
+
+def _source_readback_wire_error():
+    try:
+        source_preservation_readback(None, [], [], native_objects=[])
+    except ValueError as error:
+        return SvgExportReadbackError(error)
+    raise AssertionError('readback guard did not reject malformed input')
+
+
 @pytest.mark.parametrize("error", [
     SvgExportProjectionError(2, ValueError("svg_source_export_fragment_duplicate")),
     SvgExportProjectionError(2, type("_Private_Error", (ValueError,), {})("private source")),
@@ -89,7 +101,9 @@ def _job():
     SvgExportProjectionError(2, type("lowercase_error", (TypeError,), {})("private source")),
     ValueError("private authored source"),
     PublicWorkerExecutionError("public_export_hybrid_not_editable"),
-])
+        _source_readback_wire_error(),
+        SvgExportReadbackError(ValueError('private source text')),
+    ])
 def test_projection_failure_crosses_real_worker_wire_and_authored_evidence_stays_empty(
     tmp_path, monkeypatch, error,
 ):
@@ -114,7 +128,7 @@ def test_projection_failure_crosses_real_worker_wire_and_authored_evidence_stays
 
         assert await public_worker_runtime.run_worker("export", execute) == 1
         wire, = results
-        expected = {"svgProjectionFailure": error.detail} if isinstance(error, SvgExportProjectionError) else {}
+        expected = ({'svgReadbackFailure': error.detail} if isinstance(error, SvgExportReadbackError) else {"svgProjectionFailure": error.detail} if isinstance(error, SvgExportProjectionError) else {})
         assert wire["executionEvidence"] == expected
         assert "private" not in json.dumps(wire)
 
@@ -135,7 +149,17 @@ def test_projection_failure_crosses_real_worker_wire_and_authored_evidence_stays
             received, strategy="svg", detail=received.resource_metrics,
         )
         assert classified.retryable is False
-        if expected:
+        if isinstance(error, SvgExportReadbackError):
+            assert classified.code == 'svg_source_export_readback_invalid'
+            assert classified.detail['exception_type'] == error.detail['exception_type']
+            assert classified.detail['source_reason_code'] == error.detail['source_reason_code']
+            assert classified.detail['code_frames'] == error.detail['code_frames']
+            assert readback_failure_detail(error.detail) == error.detail
+            assert 'private source' not in json.dumps(classified.detail)
+            if error.detail['source_reason_code'] is not None:
+                assert error.detail['code_frames'][-1]['module'] == 'workers.public_svg_pptx_readback'
+                assert error.detail['code_frames'][-1]['function'] == 'source_preservation_readback'
+        elif expected:
             assert classified.code == "svg_source_export_projection_invalid"
             assert classified.detail["page_index"] == 2
             assert classified.detail["reason_code"] == error.reason_code
