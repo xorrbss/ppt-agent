@@ -29,7 +29,7 @@ from services.generation_core.drivers.svg.visual_intent import (
     SOURCE_GROUNDED_INTENT_RULES, VISUAL_INTENT_RULES, enrich_visual_intent, visual_intent_receipt,
 )
 from services.provider_usage_instrumentation import (
-    ProviderCallTimer, current_provider_idempotency_key, provider_call_admission, record_provider_call,
+    ProviderCallTimer, current_provider_idempotency_key, provider_call_admission, record_provider_call, response_usage,
 )
 from services.ppt_writing_policy import WRITING_POLICY_ID, writing_policy_prompt
 from services.svg_contract import SVG_CONTRACT_VERSION, source_digest, validate_raster_data_url
@@ -1068,6 +1068,27 @@ def _previous_render_part(data: bytes, expected_digest: str | None) -> ImageCont
     return ImageContentPart(data=data, mime_type="image/png")
 
 
+def _source_retry_output_budget(client, model: str, budget: int, *, source_preserved: bool,
+                               correction_hint: str | None) -> int:
+    # This code is produced from a failed source response's measured output limit,
+    # or from the same evidence sealed by partial recovery; ordinary repairs keep
+    # their existing budget. Never infer a limit from source/model prose.
+    if not source_preserved or not (correction_hint or "").startswith("svg_source_output_token_limit:"):
+        return budget
+    from utils.anthropic_structured_output import UNKNOWN_MODEL_DEFAULT_MAX_TOKENS
+
+    ceiling = UNKNOWN_MODEL_DEFAULT_MAX_TOKENS
+    capabilities = getattr(client, "get_model_capabilities", None)
+    if callable(capabilities):
+        advertised = capabilities(model).max_output_tokens.value
+        if type(advertised) is int and advertised > 0:
+            ceiling = min(ceiling, advertised)
+    configured = getattr(getattr(client, "_generation_defaults", None), "max_output_tokens_cap", None)
+    if type(configured) is int and configured > 0:
+        ceiling = min(ceiling, configured)
+    return max(budget, ceiling)
+
+
 async def author_slide_svg(content: str, style_snapshot: dict, role: str, index: int, n: int,
                            *, reference_images: Sequence[Path] = (), instructions: str | None = None,
                            reasoning_effort: str | None = None, correction_hint: str | None = None,
@@ -1486,6 +1507,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     provider = str(get_llm_provider().value)
     budget, effort = _authoring_output_profile(role=role, reference_mode="style_reference", structured_context=None,
                                                correction_hint=correction_hint)
+    budget = _source_retry_output_budget(client, str(model), budget, source_preserved=source_preserved,
+                                        correction_hint=correction_hint)
     kwargs = get_generate_kwargs(model=model, messages=messages, max_tokens=budget)
     log_author_request_sizes(messages, role=role, index=index)
     extra = _authoring_extra_body(reasoning_effort or effort, model=model)
@@ -1533,6 +1556,14 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                        outcome=call_outcome,
                                        retry_class="initial" if receipt_attempt_ordinal == 1 else "recovery")
     raw = extract_text(response.content) or ""
+    terminal = getattr(call, "terminal_outcome", None)
+    reported_output = response_usage(response)[2]
+    source_output_budget = ({"version": "svg-source-output-budget/v1", "requested_tokens": budget,
+        "reported_output_tokens": reported_output,
+        "finish_reason": getattr(terminal, "finish_reason", None),
+        "output_truncated": bool(getattr(terminal, "output_truncated", False)
+                                 or reported_output is not None and reported_output >= budget)}
+        if source_preserved else None)
     from services.svg_contract import normalize_svg_response
     svg = normalize_svg_response(raw)
     # Only resolve owned, pre-admitted slots. Unknown or external references
@@ -1647,6 +1678,10 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             # Keep the actual first response and usage receipt, including an
             # invalid image-slot response. The bounded caller owns repair.
             validation_error = str(error)
+            if (isinstance(error, ET.ParseError) and source_output_budget is not None
+                    and source_output_budget["output_truncated"]):
+                validation_error = ("svg_source_output_token_limit: provider output reached its limit; "
+                    "return one complete SVG with every required source fact. " + validation_error)
     return SvgAuthorResult(svg, raw, {"contract_version": SVG_CONTRACT_VERSION,
             "style_digest": style_snapshot["digest"],
             "requested_model": str(model), "provider": provider, "attempt_ordinal": receipt_attempt_ordinal,
@@ -1658,6 +1693,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **({"source_governing_copy": source_governing} if source_governing is not None else {}),
             **declaration_receipt(declarations),
             **input_receipt,
+            **({"source_output_budget": source_output_budget} if source_output_budget is not None else {}),
             **dedup_receipt,
             **reference_receipt,
             **coverage_receipt,
