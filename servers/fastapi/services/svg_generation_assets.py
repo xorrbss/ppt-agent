@@ -222,6 +222,87 @@ async def screen_placement(session, service, *, context, revision, manifest, sou
     return envelope, materialized
 
 
+async def preview_screen_placement(session, service, *, presentation, task, manifest, source_pointer,
+                                   svg, page_index, candidates=None, width, height, system_furniture=None):
+    """Use the preview's live operation claim with the existing fenced asset writer."""
+    from sqlalchemy import or_, select
+    from models.sql.workspace import WorkspaceOperation
+    from services.artifact_store import _locked_current_operation
+    from services.provider_usage_instrumentation import _PUBLIC_OPERATION_FENCE
+    from services.svg_asset_persistence import load_placement_manifest_pointer
+    from services.workspace_operation_principal import PRINCIPAL_TENANT_PAYLOAD_KEY
+    from utils.datetime_utils import get_current_utc_datetime
+    from utils.owner_context import get_current_owner_id, get_current_tenant_id
+
+    owner, tenant = get_current_owner_id(), get_current_tenant_id()
+    fence = _PUBLIC_OPERATION_FENCE.get()
+    if (owner is None or not tenant or owner != presentation.owner_id or task.owner_id != owner
+            or fence is None or not fence.attempt_token or fence.fencing_token is None
+            or task.id != f"workspace-page-preview-{fence.operation_id}"):
+        raise ValueError("svg_asset_preview_fence_required")
+    now = get_current_utc_datetime()
+    operation = await session.scalar(select(WorkspaceOperation).where(
+        WorkspaceOperation.id == fence.operation_id, WorkspaceOperation.owner_id == owner,
+        WorkspaceOperation.presentation_id == presentation.id,
+        WorkspaceOperation.kind == "slide.regenerate.preview", WorkspaceOperation.state == "running",
+        WorkspaceOperation.attempt_token == fence.attempt_token,
+        WorkspaceOperation.fencing_token == fence.fencing_token,
+        WorkspaceOperation.expected_revision == presentation.revision,
+        WorkspaceOperation.cancel_requested_at.is_(None), WorkspaceOperation.lease_expires_at > now,
+        or_(WorkspaceOperation.deadline_at.is_(None), WorkspaceOperation.deadline_at > now)
+    ).execution_options(populate_existing=True))
+    payload = operation.request_payload if operation is not None else {}
+    target = payload.get("context") or {}
+    if (operation is None or payload.get(PRINCIPAL_TENANT_PAYLOAD_KEY) != tenant
+            or type(target.get("slide_index")) is not int or target["slide_index"] != page_index
+            or target.get("mode", "author") != "author"):
+        raise ValueError("svg_asset_preview_fence_lost")
+    context = SvgPublicationContext(operation_id=operation.id, owner_id=owner, tenant_id=tenant,
+        attempt_number=operation.attempt_number, attempt_token=fence.attempt_token,
+        fencing_token=fence.fencing_token)
+    # Preview already has a generation admission; its own attempt, never the
+    # completed source generation job's attempt, owns these immutable artifacts.
+    if await _locked_current_operation(session, **context.fence()) is None:
+        raise ValueError("svg_asset_preview_fence_lost")
+    original = await load_source_manifest_pointer(session, service, pointer=source_pointer,
+        owner_id=owner, tenant_id=tenant)
+    if (original != manifest or manifest.presentation_id != presentation.id
+            or manifest.source_revision > presentation.revision):
+        raise ValueError("svg_asset_preview_source_mismatch")
+    offered = next((set(page.slot_ids) for page in manifest.offered_pages if page.page_index == page_index), None)
+    if offered is None:
+        raise ValueError("svg_asset_preview_source_mismatch")
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from services.svg_export_assets import _load_original_bytes
+
+    # The existing original-asset loader proves owned canonical bytes. Temporary
+    # candidates only bridge its bytes to the unchanged generation writer.
+    with TemporaryDirectory(prefix="svg-preview-source-") as temporary:
+        if candidates is None:
+            candidates = {}
+            for slot in manifest.slots:
+                if slot.slot_id not in offered:
+                    continue
+                payload = await _load_original_bytes(slot, session=session,
+                    owner_id=owner, tenant_id=tenant)
+                path = Path(temporary) / slot.source_sha256
+                path.write_bytes(payload)
+                candidates[slot.slot_id] = SimpleNamespace(path=path, digest=slot.source_sha256)
+        if any(slot.slot_id not in candidates
+                or candidates[slot.slot_id].digest.removeprefix("sha256:") != slot.source_sha256
+                for slot in manifest.slots if slot.slot_id in offered):
+            raise ValueError("svg_asset_preview_source_mismatch")
+        envelope, materialized = await screen_placement(session, service, context=context,
+            revision=presentation.revision + 1, manifest=manifest, source_pointer=source_pointer,
+            svg=svg, page_index=page_index, candidates=candidates, width=width, height=height,
+            system_furniture=system_furniture)
+    placement = await load_placement_manifest_pointer(session, service,
+        pointer=envelope["screenPlacement"], owner_id=owner, tenant_id=tenant)
+    return envelope, materialized, placement
+
+
 async def _verify_inherited_source_manifest(session, manifest, pointer, *, context, presentation_id, operation_id,
                                             _episode_proofs=None):
     from models.sql.workspace import WorkspaceOperation
