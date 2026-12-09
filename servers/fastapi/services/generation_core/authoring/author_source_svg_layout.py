@@ -622,6 +622,8 @@ template_digest=source_template.digest and layout_id=free-svg (an identity marke
                 kwargs=kwargs,
                 idempotency_key=current_provider_idempotency_key(),
                 outcome_scope="authored",
+                # Use the selected author budget for both bounded read and wall limits.
+                timeout_seconds=svg_author_call_timeout_seconds(budget),
                 wall_timeout_seconds=svg_author_call_timeout_seconds(budget),
             )
             if before_dispatch is not None:
