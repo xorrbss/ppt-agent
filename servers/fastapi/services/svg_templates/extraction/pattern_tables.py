@@ -22,6 +22,9 @@ def _layout(cells, xs, ys, pad, font, s, measures, totals, signed):
         sizes = {}
         for i, j, _, _, value in cells:
             size = heading if not i else stub if not j else body
+            if boost and i and j in measures:
+                # Reserve space for larger figures before allocating bar width.
+                size = max(size, (26 if totals else 28) * s)
             sizes[i, j] = size
             needed = _width(value) * size * 1.12 + 3 * s
             widths[j] = max(widths[j], needed + 2 * gap)

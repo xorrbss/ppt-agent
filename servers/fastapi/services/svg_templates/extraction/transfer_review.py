@@ -308,20 +308,29 @@ def _comparison(area, items):
         row.field(i, item, "detail", (0.823, 0.12, 0.17, 0.76), 19, "section", 700)
 
 
-def _text_stats(p):
+def _text_stats(p, *, count_lines=False):
     result = {}
     for node in p.layer.iter("text"):
         key = p.bindings[node.get("id")]
-        sizes = [float(span.get("font-size")) for span in node.iter("tspan") if span.text]
-        if not sizes or node.get("data-fit") != "ok":
+        spans = [span for span in node.iter("tspan") if span.text]
+        if not spans or node.get("data-fit") != "ok" or key in result:
             return None
-        result[key] = (min(sizes), len(sizes), "".join(node.itertext()))
+        # One baseline can contain several font runs. Preserve v1 span accounting.
+        lines = len(spans)
+        if count_lines:
+            baselines = {span.get("y") for span in spans}
+            if None in baselines:
+                return None
+            lines = len(baselines)
+        size = min(float(span.get("font-size")) for span in spans)
+        result[key] = (size, lines, "".join(node.itertext()))
     return result
 
 
-def _decision(base, candidate, treatment):
+def _decision(base, candidate, treatment, *, count_lines=False):
     """Require source equivalence and a readable treatment. Never reward extra graphics."""
-    before, after = _text_stats(base), _text_stats(candidate)
+    before = _text_stats(base, count_lines=count_lines)
+    after = _text_stats(candidate, count_lines=count_lines)
     if not before or not after:
         return "fit_unverified"
     if before.keys() != after.keys() or any(v[2] != after[k][2] for k, v in before.items()):
@@ -342,7 +351,7 @@ def _decision(base, candidate, treatment):
     return "selected"
 
 
-def review_body(base, frame, style, page, detected, *, repeated_cards=False):
+def review_body(base, frame, style, page, detected, *, repeated_cards=False, count_lines=False):
     treatment = _treatment(page, detected, repeated_cards)
     if not treatment:
         return base, {"selected": "original", "reason": "no_candidate"}
@@ -370,7 +379,7 @@ def review_body(base, frame, style, page, detected, *, repeated_cards=False):
             "candidate": treatment,
             "reason": "insufficient_space_or_contrast",
         }
-    reason = _decision(base, candidate, treatment)
+    reason = _decision(base, candidate, treatment, count_lines=count_lines)
     if reason != "selected":
         return base, {"selected": "original", "candidate": treatment, "reason": reason}
     base.root.remove(base.layer)
