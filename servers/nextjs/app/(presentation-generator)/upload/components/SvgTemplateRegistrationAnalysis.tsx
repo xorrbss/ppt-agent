@@ -232,6 +232,14 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
           </div>
         ))}
       </dl>
+      {extraction.visualReviewPages && extraction.visualReviewPages.length > 0 && (
+        <p className="text-muted-foreground">
+          {english
+            ? `AI reviewed ${format(extraction.visualReviewPages.length)} of ${format(extraction.pageCount)} pages. Original page numbers are shown below.`
+            : `AI가 총 ${format(extraction.pageCount)}쪽 중 ${format(extraction.visualReviewPages.length)}쪽의 디자인을 분석했습니다. 아래는 원본 쪽 번호입니다.`}
+          {" "}{extraction.visualReviewPages.map(i => format(i + 1)).join(", ")}
+        </p>
+      )}
       <p className="text-muted-foreground">{labels.note}</p>
       <div className="max-h-64 overflow-auto" role="region" aria-label={labels.title} tabIndex={0}>
         <table className="w-full whitespace-nowrap text-left tabular-nums">

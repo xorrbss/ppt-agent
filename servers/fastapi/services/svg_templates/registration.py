@@ -158,7 +158,9 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
         if extract_design_skill:
             payload["extract_design_skill"] = True
             if source_pages is None:
+                from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
                 payload["analyze_all_pages"] = True
+                payload["visual_review_policy"] = VISUAL_REVIEW_POLICY
         if compare_design or extract_design_skill:
             from services.svg_templates.extraction.bundle import SCHEMA
             payload["extraction_schema"] = SCHEMA
@@ -584,6 +586,8 @@ class SvgTemplateOperationHandler:
                     session=session, operation_id=claim.operation_id, package=package,
                     review_evidence=evidence, style_projection=profile,
                     **({"extraction": extraction} if extraction is not None else {}),
+                    **({"visual_review_policy": payload["visual_review_policy"]}
+                       if "visual_review_policy" in payload else {}),
                     **({"ai_improve": payload["ai_improve"]} if improving else {}),
                 )
                 if improving and (not generated or generated.get("source") != "improved"

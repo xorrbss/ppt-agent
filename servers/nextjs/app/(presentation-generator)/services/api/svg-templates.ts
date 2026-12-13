@@ -104,6 +104,7 @@ export interface SvgTemplateDesignExtraction {
   patternCount: number;
   unsupportedCount: number;
   verifiedPageCount: number;
+  visualReviewPages?: number[];
   holdout: { trainCount: number; testCount: number };
   pages: Array<{
     qualitySelection?: {

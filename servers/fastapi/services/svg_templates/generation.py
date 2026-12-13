@@ -18,7 +18,9 @@ from services.svg_templates.glyph_fallback import effective_template_font_manife
 from services.svg_templates.frame_selection import (
     AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, line_widths,
 )
-from services.svg_templates.extraction.design_patterns import REVISION as COMPARISON_GUIDANCE, author_pattern
+from services.svg_templates.extraction.design_patterns import (
+    REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, author_pattern,
+)
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
 )
@@ -61,8 +63,8 @@ async def bind_approved_design(session, selection: dict, *, frozen: dict | None 
     if design is not None:
         selection["approved_design"] = design
         if frozen is None or "comparison_guidance" in frozen:
-            revision = COMPARISON_GUIDANCE if frozen is None else frozen["comparison_guidance"]
-            if revision not in (_PREVIOUS_GUIDANCE, COMPARISON_GUIDANCE):
+            revision = STRUCTURE_REVISION if frozen is None else frozen["comparison_guidance"]
+            if revision not in (_PREVIOUS_GUIDANCE, COMPARISON_GUIDANCE, STRUCTURE_REVISION):
                 raise HTTPException(409, "svg_template_design_pin_conflict")
             selection["comparison_guidance"] = revision
 
@@ -839,17 +841,20 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
                 selection["approved_design"], role=context.get("role") or frame.role,
                 content=content, index=context["page_index"], count=context["page_count"],
                 source_page=frame.source_page)
-        revision = selection.get("comparison_guidance")
-        if revision == COMPARISON_GUIDANCE:
-            hint = author_pattern(content, visual_intent, context["page_index"], context.get("role") or frame.role)
-            if hint:
-                facts["template_design_case"]["composition"] = hint
-        elif revision == _PREVIOUS_GUIDANCE:
-            from services.svg_templates.extraction.admission import comparison_guidance
-            hints = comparison_guidance(content)
-            if hints:
-                facts["template_design_case"]["comparison_guidance"] = hints
-        elif "comparison_guidance" in selection:
+            revision = selection.get("comparison_guidance")
+            if revision in (COMPARISON_GUIDANCE, STRUCTURE_REVISION):
+                hint = author_pattern(content, visual_intent, context["page_index"],
+                                      context.get("role") or frame.role, revision=revision)
+                if hint:
+                    facts["template_design_case"]["composition"] = hint
+            elif revision == _PREVIOUS_GUIDANCE:
+                from services.svg_templates.extraction.admission import comparison_guidance
+                hints = comparison_guidance(content)
+                if hints:
+                    facts["template_design_case"]["comparison_guidance"] = hints
+            elif "comparison_guidance" in selection:
+                raise ValueError("svg_template_design_pin_conflict")
+        elif selection is not None and "comparison_guidance" in selection:
             raise ValueError("svg_template_design_pin_conflict")
         facts["template_text_metrics"] = template_text_metrics(snapshot, context)
     if not source_preserved:

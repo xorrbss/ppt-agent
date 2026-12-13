@@ -111,7 +111,13 @@ async def _source_images(session, operation_id, request, review_evidence):
         # Also verifies the original PDF capture receipt and producer identity.
         await verify_source_review_assets(session, review_evidence)
     parts = []
-    for item in request["image_refs"]:
+    review_images = request.get("review_images")
+    if review_images is None:
+        review_images = [(True, item) for item in request["image_refs"]]
+    elif (canonical_json_digest([item for _, item in review_images]) != request["validation"].get("all_images_digest")
+          or [item for selected, item in review_images if selected] != request["image_refs"]):
+        raise ValueError(_IMAGE)
+    for selected, item in review_images:
         artifact_id = UUID(item["artifact_id"])
         ref = await service.resolve_ref(session, artifact_id=artifact_id, owner_id=owner, tenant_id=tenant,
                                         expected_digest=item["sha256"], check_object=False)
@@ -129,7 +135,8 @@ async def _source_images(session, operation_id, request, review_evidence):
                 png.verify()
         except (OSError, SyntaxError, Image.DecompressionBombError):
             raise ValueError(_IMAGE) from None
-        parts.append(ImageContentPart(data=data, mime_type=ref.media_type))
+        if selected:
+            parts.append(ImageContentPart(data=data, mime_type=ref.media_type))
     if not parts:
         raise ValueError(_IMAGE)
     return parts
@@ -320,13 +327,18 @@ async def _dispatch(operation_id, request, images, provenance, fence, settings, 
 
 async def extract_design_instructions(*, session, operation_id: UUID, package: dict, review_evidence: dict,
                                       style_projection: dict, ai_improve: dict | None = None,
-                                      extraction: dict | None = None) -> dict:
+                                      extraction: dict | None = None, visual_review_policy: str | None = None) -> dict:
     """Dispatch a single, bound registration request. Never commit the caller's session."""
     try:
         extra = {}
         if extraction is not None:
             from services.svg_templates.extraction.bundle import page_signals
             extra["page_signals"] = page_signals(extraction)
+        if visual_review_policy is not None:
+            from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY, visual_review_pages
+            if visual_review_policy != VISUAL_REVIEW_POLICY or extraction is None or ai_improve is not None:
+                raise ValueError(_SCOPE)
+            extra["review_pages"] = visual_review_pages(extraction)
         request = build_design_extraction_request(
             package=package, review_evidence=review_evidence, style_projection=style_projection, ai_improve=ai_improve,
             **extra,
@@ -353,7 +365,7 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
             from services.svg_templates.extraction.bundle import bind_visual_analysis
             visual = {}
             result = await _dispatch(*args, visual_analysis=visual)
-            bind_visual_analysis(extraction, visual)
+            bind_visual_analysis(extraction, visual, representative=visual_review_policy is not None)
             return result
     except Exception as error:
         # Registration exposes the reason code. Never expose SDK text, paths, or inputs.
