@@ -8,7 +8,9 @@ from hashlib import sha256
 from defusedxml.ElementTree import fromstring
 
 from services.svg_templates.frame_ooxml import MAX_IMAGE_BYTES, SVG_NS
+from utils.hashing import canonical_json_digest
 from .assets import materialize_page
+from .chart_source import chart_value, matches_chart
 from .objects import NS, R_NS, _TABLE, _paragraph_text, _target
 
 _SVG = f"{{{SVG_NS}}}"
@@ -34,6 +36,11 @@ class SourceValues:
             if _hash(value) != obj["text_hash"]:
                 raise ValueError("svg_template_source_text_mismatch")
             values[key] = value
+        elif kind == "chart":
+            value = chart_value(context, relationships, shape, obj)
+            if value is not None:
+                obj["chart_digest"] = canonical_json_digest(value)
+                values[key] = value
         elif kind == "table" and obj.get("grid", {}).get("valid"):
             cells = shape.find(_TABLE, NS).findall("a:tr/a:tc", NS)
             content = {}
@@ -90,7 +97,14 @@ def replay_case(page: dict, values: dict) -> tuple[str, dict]:
                 counts[f"missing_{kind}"] += 1
             continue
         value, node = values[key], nodes[slot]
-        if kind == "table":
+        if kind == "chart":
+            from .chart_preview import verify_chart
+
+            obj = next((o for o in page["objects"] if o["id"] == key), None)
+            if obj is None or not matches_chart(value, obj) or verify_chart(node, value, obj) is not True:
+                raise ValueError("svg_template_replay_chart_loss")
+            counts["points"] += len(value["categories"])
+        elif kind == "table":
             for cell, expected in value.items():
                 if "".join(nodes[slot + "-" + cell].itertext()) != expected:
                     raise ValueError("svg_template_replay_cell_loss")
