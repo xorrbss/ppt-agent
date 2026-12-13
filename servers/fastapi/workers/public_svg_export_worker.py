@@ -197,9 +197,33 @@ def _evidence(value, slides, digests, mode, readback, stage_timings):
     }
 
 
+def _template_font_usage(font_manifest, canonical_sources):
+    from services.svg_renderer import _template_manifest_materials
+    from services.svg_templates.frame_fonts import font_validation_scope
+
+    usage = {}
+    # Scope verified font bytes and character maps to this synchronous deck pass.
+    # Each canonical page still checks the manifest digest, faces and every text run.
+    with font_validation_scope():
+        for source in canonical_sources:
+            _manifest, _entries, used = _template_manifest_materials(font_manifest, source)
+            for family, weight, _asset in used:
+                usage.setdefault(family, set()).add(weight)
+    return usage
+
+
 async def execute_svg_export(job, store, *, bundle=None):
     stage_started = time.monotonic()
     stage_timings = {}
+    bundle_timings = {}
+    span_started = stage_started
+
+    def finish_bundle_span(name):
+        nonlocal span_started
+        now = time.monotonic()
+        bundle_timings[name] = bundle_timings.get(name, 0.0) + (now - span_started)
+        span_started = now
+
     from services.svg_contract import SVG_CONTRACT_VERSION, validate_svg
     # ``bundle`` is this job's input already parsed by the caller (same process, same bytes).
     value = bundle if bundle is not None else json.loads(store.read(job.input_artifact))
@@ -208,6 +232,7 @@ async def execute_svg_export(job, store, *, bundle=None):
         value = restore_source_proofs(value, job, store)
     except (ValueError, KeyError, TypeError) as error:
         raise PublicWorkerExecutionError("svg_source_export_proof_transport_invalid") from error
+    finish_bundle_span("proofTransport")
     v2 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V2
     v3 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V3
     v4 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V4
@@ -280,6 +305,7 @@ async def execute_svg_export(job, store, *, bundle=None):
     sources, notes, digests, admitted_assets, canonical_sources = [], [], [], [], []
     source_preservation, expected_image_digests = [], []
     source_manifest_cache = {}
+    finish_bundle_span("bundleValidation")
     for index, entry in enumerate(slides):
         expected_slide_keys = ({"slideIndex", "artifactRef", "notes", "assets", "sourcePreservation"}
                                if v3 or v4 else {"slideIndex", "artifactRef", "notes", "assets"}
@@ -296,6 +322,7 @@ async def execute_svg_export(job, store, *, bundle=None):
             raise PublicWorkerExecutionError("svg_export_source_binding_invalid")
         source = store.read(ref).decode("utf-8")
         canonical_sources.append(source)
+        finish_bundle_span("slideRead")
         if v3 or v4:
             source_preservation.append(_validate_source_preservation_entry(
                 source, entry["sourcePreservation"], index=index,
@@ -303,6 +330,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                 pages_resolver=pages_resolver,
                 system_furniture=entry.get("systemFurniture"),
             ))
+        finish_bundle_span("sourcePreservation")
         # A placeholder (no receipt) admits its assets as an ordinary page does.
         page_receipt = entry["sourcePreservation"] if v3 or v4 else None
         assets = entry.get("assets")
@@ -325,6 +353,7 @@ async def execute_svg_export(job, store, *, bundle=None):
             validate_svg(source, width=canvas.width_px, height=canvas.height_px)
             source_contract = None
             admitted_assets.append(None)
+        finish_bundle_span("assetsAndSvg")
         if "systemFurniture" in entry:
             from services.svg_master_furniture import attested_svg_furniture
             if font_manifest is None:
@@ -349,6 +378,7 @@ async def execute_svg_export(job, store, *, bundle=None):
         sources.append(source)
         notes.append(entry["notes"])
         digests.append(ref.sha256)
+        finish_bundle_span("furnitureAndBindings")
     present = [receipt for receipt in source_preservation if receipt is not None]
     if (v3 or v4) and (len({receipt["manifest_digest"] for receipt in present}) > 1
                or len({receipt["source_digest"] for receipt in present}) > 1):
@@ -387,17 +417,14 @@ async def execute_svg_export(job, store, *, bundle=None):
             validate_pdf_glyph_bindings(pdf_glyph_previews, slides, canonical_sources, font_manifest)
     except (ValueError, TypeError, KeyError) as error:
         raise PublicWorkerExecutionError("svg_pdf_glyph_previews_invalid") from error
-    template_font_usage = None
-    if font_manifest is not None:
-        from services.svg_renderer import _template_manifest_materials
-        template_font_usage = {}
-        for source in canonical_sources:
-            _manifest, _entries, used = _template_manifest_materials(font_manifest, source)
-            for family, weight, _asset in used:
-                template_font_usage.setdefault(family, set()).add(weight)
+    finish_bundle_span("deckIdentityAndPreviews")
+    template_font_usage = (_template_font_usage(font_manifest, canonical_sources)
+                           if font_manifest is not None else None)
+    finish_bundle_span("fontUsage")
     with tempfile.TemporaryDirectory(prefix="public-svg-export-") as temporary:
-        stage_timings["bundleRead"] = time.monotonic() - stage_started
-        stage_started = time.monotonic()
+        finish_bundle_span("scratchSetup")
+        stage_timings["bundleRead"] = span_started - stage_started
+        stage_started = span_started
         scratch = Path(temporary)
         target = scratch / f"result.{fmt}"
         if time.time() >= job.deadline_epoch_seconds:
@@ -521,6 +548,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                 officeRenderMeasured=False)
             coverage["coverageDigest"] = "sha256:" + canonical_json_sha256(coverage)
         evidence = _evidence(value, slides, digests, mode, readback, stage_timings)
+        evidence["bundleReadTimingsSeconds"] = bundle_timings
         if fmt == "pdf":
             evidence["pdfTextLayer"] = "vector" if readback["vectorText"] else "none"
         LOGGER.info("svg_export_io phase=worker operation=%s cas_reads=%s cas_bytes_hashed=%s",
