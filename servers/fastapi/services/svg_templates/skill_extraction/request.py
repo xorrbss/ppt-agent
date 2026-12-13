@@ -195,7 +195,8 @@ def _frame_marks(package: dict) -> list[str]:
     return sorted(marks)
 
 
-def _page_fonts(package: dict, style_projection: dict) -> dict[int, list[str]]:
+def observed_page_fonts(package: dict, style_projection: dict) -> dict[int, list[str]]:
+    """Eligible source faces for both representative selection and response validation."""
     # The identity list also includes theme-only faces. Frame manifests track
     # faces resolved for actual runs, after explicit registration substitutions.
     observed = style_projection["identity"].get("observed_fonts")
@@ -244,7 +245,7 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
         raise ValueError(_MISSING)
     pages = []
     refs = []
-    families = _page_fonts(package, style_projection)
+    families = observed_page_fonts(package, style_projection)
     if page_signals is not None and set(page_signals) != {p["source_page"] for p in evidence["pages"]}:
         raise ValueError(_MISMATCH)
     reviewed = evidence["pages"]
