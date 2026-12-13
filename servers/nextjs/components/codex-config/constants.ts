@@ -14,7 +14,8 @@ export type CodexGenerationPresetId =
   | "sol6-medium"
   | "sol6-high"
   | "astra-low"
-  | "astra-medium";
+  | "astra-medium"
+  | "astra63-low";
 
 export interface CodexGenerationPreset {
   id: CodexGenerationPresetId;
@@ -26,6 +27,7 @@ export interface CodexGenerationPreset {
 export const CHATGPT_MODELS: CodexModel[] = [
   { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
   { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
+  { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
   { id: "gpt-5.6-luna", name: "GPT-5.6 Luna" },
   { id: "gpt-5.5", name: "GPT-5.5" },
   { id: "gpt-5.4", name: "GPT-5.4" },
@@ -49,6 +51,7 @@ export const CODEX_GENERATION_PRESETS: CodexGenerationPreset[] = [
   { id: "sol6-high", modelId: "gpt-6.1-sol", effort: "high", name: "GPT-6.1 · High" },
   { id: "astra-low", modelId: "gpt-6.1-sol", effort: "low", name: "GPT-6.1 · Low" },
   { id: "astra-medium", modelId: "gpt-6.1-sol", effort: "medium", name: "GPT-6.1 · Medium" },
+  { id: "astra63-low", modelId: "gpt-6.3-astra", effort: "low", name: "GPT-6.3 Astra · Low" },
 ];
 
 export const DEFAULT_CODEX_MODEL = "gpt-6.1-sol";
