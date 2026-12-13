@@ -158,7 +158,7 @@ def _foreground(obj, backgrounds, theme, role, editable):
                 continue
             if (_readable(old, backgrounds) and new != old
                     and min(_contrast(new, bg) for bg in backgrounds)
-                    < min(_contrast(old, bg) for bg in backgrounds) * .85):
+                    < min(_contrast(old, bg) for bg in backgrounds)):
                 continue
             # Do not collapse a semantic color distinction into two nearly identical greys.
             if any(dist(_rgb(new), _rgb(value)) < min(48, dist(_rgb(old), _rgb(key)) * .7)
