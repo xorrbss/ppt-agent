@@ -66,23 +66,31 @@ def _graph(p, items, links, u):
         _arrow(p, a, b, path, (right, end), (1, 0), u)
 
     c = p.colors
+    # Direct attention to the entry point and intermediate joins.
+    # Pure output nodes remain neutral, even when several paths end there.
+    upstream = {a for a, _ in links}
+    degree = [sum(b == i for _, b in links) for i in range(len(items))]
+    focus = {i for i in upstream if degree[i] != 1}
     for i, item in enumerate(items):
         left, center = centers[i]
         top = center - height / 2
-        p.rect(left, top, width, height, c["soft"])
-        p.rect(left, top, width, 5 * u, c["accent"])
+        dark = i in focus
+        panel = c["section"] if dark else c["soft"]
+        heading = c["paper"] if dark else c["section"]
+        p.rect(left, top, width, height, panel)
+        p.rect(left, top, width, 5 * u, c["accent" if dark else "section"])
         l, inner = left + 14 * u, width - 28 * u
         p.text(f"ordinal.{i}", f"{i + 1:02d}", [l, top + 11*u, 38*u, 36*u],
-               20*u, color=c["section"], weight=700)
+               20*u, color=heading, weight=700)
         key = f"items.{i}."
         p.text(key + "detail", item["detail"], [l + 44*u, top + 11*u, inner - 44*u, 36*u],
-               20*u, align="right")
+               20*u, color=heading, align="right")
         p.text(key + "title", item["title"], [l, top + 49*u, inner, 46*u],
-               27*u, color=c["ink"], weight=800)
+               27*u, color=heading, weight=800)
         p.line(l, top + 101*u, l + inner, top + 101*u, c["line"], sw=1.5*u)
         p.text(key + "metric", item["metric"], [l, top + 107*u, inner, 40*u],
-               22*u, color=c["section"], weight=700)
-        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u)
+               22*u, color=heading, weight=700)
+        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u, color=heading)
 
 
 def _strip(p, items, u):
@@ -97,7 +105,7 @@ def _strip(p, items, u):
     for i, item in enumerate(items):
         left, width = x + pitch*i + 7*u, pitch - 24*u
         p.circle(left + 15*u, rail, 13*u, c["section"])
-        p.circle(left + 15*u, rail, 7*u, c["paper"])
+        p.circle(left + 15*u, rail, 7*u, c["accent" if i == 0 else "paper"])
         p.text(f"ordinal.{i}", f"{i + 1:02d}", [left, rail - 169*u, width, 42*u],
                23*u, color=c["section"], weight=700)
         key = f"items.{i}."

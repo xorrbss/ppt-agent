@@ -206,7 +206,7 @@ def _horizontal(p, series, top, bottom, s, paired):
     return _verified_count(marks, values, left, right, low, high, s)
 
 
-def _line(p, page, top, bottom, s):
+def _line(p, page, top, bottom, s, *, highlight_turns=False):
     x, _, w, _ = p.box
     c = p.colors
     series = page["series"]
@@ -222,6 +222,19 @@ def _line(p, page, top, bottom, s):
     ys = [upper + (high - v) / extent * (lower - upper) for v in values]
     marks = []
     accent = _accent(c)
+    focus = {len(values) - 1}
+    if highlight_turns:
+        # Highlight the most pronounced reversal and the maximum. Guide lines
+        # use the observed chart scale, without inventing axis label values.
+        turns = [i for i in range(1, len(ys)-1)
+                 if (ys[i] - ys[i-1]) * (ys[i+1] - ys[i]) < 0]
+        if turns:
+            focus.add(max(turns, key=lambda i: min(abs(ys[i] - ys[i-1]), abs(ys[i] - ys[i+1]))))
+        if high != low:
+            focus.add(values.index(high))
+        for j in range(5):
+            y = upper + j * (lower - upper) / 4
+            p.line(x, y, x + w, y, c["line"], sw=s)
     target_y = ys[-1]
     show_target = _target(page) and all(
         y == target_y or abs(y - target_y) >= 16 * s for y in ys[:-1]
@@ -250,7 +263,7 @@ def _line(p, page, top, bottom, s):
         plateau = values[i] == values[i - 1] == values[-1]
         _segment(p, xs[i - 1], ys[i - 1], xs[i], ys[i], accent if plateau else c["section"], 4 * s)
     for i, (cx, cy) in enumerate(zip(xs, ys)):
-        node = _point(p, cx, cy, s, accent if i == len(values) - 1 else c["section"], hollow=True)
+        node = _point(p, cx, cy, s, accent if i in focus else c["section"], hollow=True)
         marks.append(float(node.get("cy")))
         _field(p, f"series.{i}.value", str(values[i]), [cx - span / 2, labels[i], span, 46 * s],
                29 * s, c["ink"], 700, center=True)

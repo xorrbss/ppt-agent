@@ -1,10 +1,41 @@
 """Source-bound comparison bars in unmerged numeric tables."""
 
 import re
+from fractions import Fraction
+
+from .design_variants import _mix
 
 from . import semantic_tables
 from .table_rules import INELIGIBLE, _NUMBER, table_measures
 from .transfer_data import _plain, _width
+
+
+def _named_sum(page, totals):
+    """Use a named subtotal only if a unique additive column proves it."""
+    rows = page["rows"]
+    if totals != {len(rows)}:
+        return None
+    message = " ".join(page.get(k, "") for k in ("title", "lead", "takeaway"))
+    compact = semantic_tables._compact(message)
+    named = {i for i, row in enumerate(rows[:-1], 1)
+             if len(row[0].strip()) >= 2 and semantic_tables._compact(row[0]) in compact}
+    if not 2 <= len(named) < len(rows)-1:
+        return None
+    amounts = {Fraction(value.replace(",", "")) for value in re.findall(
+        r"(?<![\d.,+−-])\d{1,16}(?:,\d{3})*(?:\.\d{1,8})?(?![\d.,]|\s*[%％])", message)}
+    candidates = []
+    for j in range(1, len(page["columns"])):
+        values = [row[j].strip() for row in rows]
+        if not all(len(v) <= 32 and _NUMBER.fullmatch(v) for v in values):
+            continue
+        numbers = [Fraction(v.replace(",", "").replace("−", "-")) for v in values]
+        if min(numbers) < 0 or numbers[-1] <= 0 or sum(numbers[:-1]) != numbers[-1]:
+            continue
+        subtotal = sum(numbers[i-1] for i in named)
+        if 0 < subtotal < numbers[-1] and subtotal in amounts:
+            peak = max(numbers[:-1])
+            candidates.append((j, {i: float(v / peak) for i, v in enumerate(numbers[:-1], 1)}, named))
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _plan(page):
@@ -33,7 +64,7 @@ def _plan(page):
     if pattern == "composition_bar":
         parts = values[:-1]
         peak = max(parts)
-        return "composition_table", column, {i: float(v / peak) for i, v in enumerate(parts, 1)}, {len(rows)}
+        return "composition_table", column, {i: float(v / peak) for i, v in enumerate(parts, 1)}, {len(rows)}, {i for i, v in enumerate(parts, 1) if v == peak}
 
     try:
         totals, measures = table_measures(page, signed=False)
@@ -41,6 +72,10 @@ def _plan(page):
         if str(exc) != INELIGIBLE:
             raise
         return None
+    subtotal = _named_sum(page, totals)
+    if subtotal:
+        column, ratios, named = subtotal
+        return "density_table", column, ratios, totals, named
     messages = [semantic_tables._compact(page.get(k) or "") for k in ("title", "lead", "takeaway")]
     candidates = [j for j in measures if any(semantic_tables._compact(columns[j]) in m for m in messages)]
     if len(candidates) != 1:
@@ -48,7 +83,7 @@ def _plan(page):
     column = candidates[0]
     ratios = measures[column]
     peak = max(ratios.values())
-    return "density_table", column, {i: v / peak for i, v in ratios.items()}, totals
+    return "density_table", column, {i: v / peak for i, v in ratios.items()}, totals, set()
 
 
 def propose(page: dict) -> str | None:
@@ -75,7 +110,7 @@ def draw(p, page: dict, name: str) -> int:
     plan = _plan(page)
     if not plan or plan[0] != name:
         raise ValueError("v6_layout_ineligible")
-    _, focus, ratios, totals = plan
+    _, focus, ratios, totals, named = plan
     rows, columns = page["rows"], page["columns"]
     x, y, w, h = p.box
     scale = min(w / 1193, h / 577)
@@ -109,7 +144,9 @@ def draw(p, page: dict, name: str) -> int:
         for j, (value, width) in enumerate(zip(row, widths)):
             key = f"columns.{j}" if header else f"rows.{i - 1}.{j}"
             strong = header or total or j == focus or j == 0
-            fill = colors["ink" if header else "soft" if total or j == focus else "paper"]
+            fill = colors["ink" if header else "soft" if total else "paper"]
+            if i in named:
+                fill = _mix(colors["paper"], colors["accent"], .10)
             p.rect(left, top, width, height, fill)
             if not header:
                 rule = (2 if total else 1) * scale
@@ -120,7 +157,7 @@ def draw(p, page: dict, name: str) -> int:
                 bar = (left + pad, top + (height - thickness) / 2, lane * ratios[i], thickness)
                 if bar[2] < .001:
                     raise ValueError("v6_layout_ineligible")
-                p.rect(*bar, colors["accent"])
+                p.rect(*bar, colors["accent" if not named or i in named else "muted"])
                 p.layer[-1].set("data-source-field", key)
             box = [left + pad + offset, top + 2 * scale, width - 2 * pad - offset, height - 4 * scale]
             p.text(key, value, box, font, weight=700 if strong else 400,

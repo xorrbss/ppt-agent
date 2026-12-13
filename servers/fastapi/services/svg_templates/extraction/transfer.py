@@ -17,7 +17,8 @@ from .direction import direction_brief
 from .transfer_data import draw_data
 from .transfer_frame import compile_frames, render_frame, select_frame
 from .transfer_layout import Painter, draw_cards, draw_flow, draw_image
-from .pattern_review import ADAPTIVE_POLICY, LEGACY_POLICY, POLICY, STRUCTURED_POLICY, select_body
+from .pattern_review import ADAPTIVE_POLICY, LEGACY_POLICY, POLICY as SEMANTIC_POLICY, STRUCTURED_POLICY, select_body
+from .composition import POLICY, try_body
 from .transfer_review import POLICY as PREVIOUS_POLICY, review_body
 
 _SCHEMA = "svg-content-transfer/v2"
@@ -212,7 +213,7 @@ def render_transfer(compiled, document, *, images=None):
     legacy = compiled["schema"] == _LEGACY
     # Existing compilations keep the precise chart and body behavior they were admitted with.
     review = "design_review" in compiled
-    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, ADAPTIVE_POLICY, POLICY)
+    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, ADAPTIVE_POLICY, SEMANTIC_POLICY, POLICY)
     _require(not review or (not legacy and compiled["design_review"] in policies), "design_review")
     _check_document(document)
     images = images or {}
@@ -252,7 +253,15 @@ def render_transfer(compiled, document, *, images=None):
         visual = kind
         detected = None
         image = None
-        if kind == "cover":
+        # A dedicated layout can fit when the existing side-note layout
+        # cannot. Both must still pass the final SVG and cell readback.
+        v6 = compiled.get("design_review") == POLICY
+        candidate, trial = try_body(painter, frame, style, page) if v6 else (None, None)
+        if candidate is not None:
+            painter, decision = candidate, trial
+            if kind in ("architecture", "timeline"):
+                expected.update({f"ordinal.{i}": f"{i + 1:02d}" for i in range(len(page["items"]))})
+        elif kind == "cover":
             for i, box in enumerate(frame["icon_boxes"]):
                 key = f"ordinal.{i}"
                 text = expected[key] = f"{i+1:02d}"
@@ -279,20 +288,23 @@ def render_transfer(compiled, document, *, images=None):
                 draw_diagram(painter, page)
             else:
                 draw_cards(painter, page["items"])
-        if review:
+        if review and candidate is None:
             if compiled["design_review"] == PREVIOUS_POLICY:
                 painter, decision = review_body(painter, frame, style, page, detected,
                                                 repeated_cards=seen_cards)
             else:
                 painter, decision = select_body(painter, frame, style, page, detected,
                                                 repeated_cards=seen_cards, image=image,
-                                                policy=compiled["design_review"], previous_cards=previous_cards)
+                                                policy=SEMANTIC_POLICY if v6 else compiled["design_review"], previous_cards=previous_cards)
+                if trial:
+                    decision["attempts"].insert(0, trial)
                 if kind == "cards":
                     previous_cards = decision["selected"]
+        if review:
             seen_cards |= kind == "cards"
             if decision["selected"] == "paired_columns":
                 visual = "grouped_bar"
-            if compiled["design_review"] == POLICY and kind == "chart":
+            if compiled["design_review"] in (SEMANTIC_POLICY, POLICY) and kind == "chart":
                 visual = {
                     "period_line": "line", "ranked_bars": "horizontal_bar",
                     "paired_dumbbell": "dumbbell", "signed_focus": "diverging",

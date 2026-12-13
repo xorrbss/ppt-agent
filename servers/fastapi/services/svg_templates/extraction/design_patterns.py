@@ -16,6 +16,7 @@ REVISION = "svg-comparison-guidance/v2"
 STRUCTURE_REVISION = "svg-comparison-guidance/v3"
 LAYOUT_REVISION = "svg-comparison-guidance/v4"
 SEMANTIC_REVISION = "svg-comparison-guidance/v5"
+COMPOSITION_REVISION = "svg-comparison-guidance/v6"
 
 
 @dataclass(frozen=True)
@@ -287,6 +288,10 @@ _LAYOUT_ADVICE = {
 }
 
 
+_NO_LAYOUT = re.compile(r"\b(?:do not|don't|avoid|without|no)\s+(?:use\s+)?(?:a\s+)?(?:\w+\s+)?"
+                 r"(?:charts?|graphs?|tables?|layout)\b|(?:차트|그래프|표|레이아웃).{0,12}(?:금지|없이|쓰지|하지\s*마)", re.I)
+
+
 def _layout_pattern(content, intent, flow, *, semantic=False):
     """Choose one local arrangement. Never project source excerpts into the hint."""
     evidence = intent.get("source_evidence") or {}
@@ -300,9 +305,7 @@ def _layout_pattern(content, intent, flow, *, semantic=False):
         content = "\n".join(b["text"] for b in evidence.get("blocks", ()) if b.get("text"))
     if not content.strip() or content.lstrip().startswith(("{", "[")):
         return None
-    if re.search(r"\b(?:do not|don't|avoid|without|no)\s+(?:use\s+)?(?:a\s+)?(?:\w+\s+)?"
-                 r"(?:charts?|graphs?|tables?|layout)\b|(?:차트|그래프|표|레이아웃).{0,12}(?:금지|없이|쓰지|하지\s*마)",
-                 content, re.I):
+    if _NO_LAYOUT.search(content):
         return None
 
     table = re.search(r"\b(?:tables?|matrix|tabular)\b|테이블|(?:^|\s)표(?:로|를|에서)?(?:\s|$)", content, re.I)
@@ -373,6 +376,12 @@ def author_pattern(content, intent, index, role, *, revision=REVISION):
         return None
     intent = intent or {}
     flow = (intent.get("reading_flow") or {}).get("intent")
+    if revision == COMPOSITION_REVISION:
+        from .composition_input import proposal
+        choice = proposal(content, intent, role)
+        if choice:
+            return choice.guidance(intent, index)
+        revision = SEMANTIC_REVISION
     if revision in (LAYOUT_REVISION, SEMANTIC_REVISION):
         semantic = revision == SEMANTIC_REVISION
         name = _layout_pattern(content, intent, flow, semantic=semantic)

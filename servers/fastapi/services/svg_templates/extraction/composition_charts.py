@@ -103,32 +103,43 @@ def _signed(p, series, top, bottom, s):
 
 def draw(p: Painter, page: dict, name: str) -> int:
     """Revalidate a proposal and return the number of rows or observations."""
-    if name is None or name != propose(page):
+    # A compact Markdown series has no annotation objects. Its surrounding
+    # narrative stays with the author rather than becoming synthetic notes.
+    relation = propose(page) if "notes" in page else semantic._classify(page)
+    if name is None or name != relation:
         raise ValueError("v6_layout_ineligible")
     x, y, w, h = p.box
     s = min(w / 1200, h / 580)
-    notes, series = page["notes"], page["series"]
+    notes, series = page.get("notes", ()), page["series"]
     try:
         _require(21 * s >= 16 and len(p.layer) == 0 and p.cells == {})
-        note_w = (w - (len(notes) - 1) * 48 * s) / len(notes)
-        rows = max(_lines(n["body"], note_w * 0.92, 21 * s) for n in notes)
-        body_h = (32 * rows + 8) * s
-        note_y = y + h - body_h - 60 * s
+        note_y = y + h
+        if notes:
+            note_w = (w - (len(notes) - 1) * 48 * s) / len(notes)
+            rows = max(_lines(n["body"], note_w * 0.92, 21 * s) for n in notes)
+            body_h = (32 * rows + 8) * s
+            note_y = y + h - body_h - 60 * s
         top, bottom = y + 42 * s, note_y - 12 * s
         _field(p, "unit", page["unit"], [x, y, w, 38 * s], 21 * s, p.colors["section"], 600)
         if name == "period_line":
             # Reserve room for labels above and below turns as well as the period row.
             span = semantic._span([r["value"] for r in series], 29)
-            line_s = min(s, (bottom - top) / 410, w / len(series) / max(96, span + 12))
+            pitch = w / len(series)
+            line_s = min(s, (bottom - top) / 410, (pitch if notes else pitch - 0.01) / max(96, span + 12))
             _require(23 * line_s >= 16)
-            count = semantic._line(p, page, top, bottom, line_s)
+            # With no footnotes a tall plot can make both neighbouring segments
+            # intrude on a direct label. Keep the same label-safe aspect as full charts.
+            if not notes:
+                bottom = min(bottom, top + 410 * line_s)
+            count = semantic._line(p, {**page, "notes": notes}, top, bottom, line_s, highlight_turns=True)
         elif name == "ranked_bars":
             count = semantic._horizontal(p, series, top, bottom, s, paired=False)
         elif name == "paired_dumbbell":
             count = _pairs(p, series, top, bottom, s)
         else:
             count = _signed(p, series, top, bottom, s)
-        _notes(p, notes, note_y, note_w, body_h, s, adaptive=len(notes) == 2)
+        if notes:
+            _notes(p, notes, note_y, note_w, body_h, s, adaptive=len(notes) == 2)
         return count
     except ValueError as exc:
         if str(exc) in {"svg_pattern_ineligible", "svg_transfer_outside_body"}:

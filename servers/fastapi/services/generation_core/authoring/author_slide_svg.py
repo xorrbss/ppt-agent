@@ -1212,6 +1212,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         validate_common_header_binding(style_snapshot.get("common_header"), header_page, index=index, count=n,
                                        **({} if source_preserved else {"content": content}))
         template_page = None
+        template_component = None
         template_facts: dict = {}
         if style_snapshot.get("svg_template") is not None:
             from services.svg_templates.generation import template_page_context, template_prompt_facts
@@ -1221,6 +1222,14 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             template_page = template_page_context(style_snapshot, index, n, template_outline, role, chapter=template_chapter)
             template_facts = template_prompt_facts(template_page, template_outline, quality_policy=quality_policy,
                                                    source_preserved=source_preserved, snapshot=style_snapshot, visual_intent=visual_intent)
+            if (not source_preserved and not manifest and not previous_svg and not correction_hint
+                    and not correction_mode and not previous_native_declarations and not required_icon_use
+                    and not figure_advice and skill_policy is None and preview_amendment is None
+                    and "template_design_case" in template_facts):
+                from services.svg_templates.extraction.composition_slot import prepare_component
+                template_component = prepare_component(template_outline, visual_intent, template_facts, style_snapshot)
+                if template_component is not None:
+                    template_facts["template_design_case"]["component"] = template_component.brief()
         if source_frame_content is not None:
             if (not source_preserved or template_page is None
                     or source_frame_content.get("style_digest") != style_snapshot["digest"]
@@ -1709,6 +1718,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if not re.search(r"<!|<\?", svg):
         try:
             root = ET.fromstring(svg)
+            if template_component is not None:
+                template_component.materialize(root)
             if skill_policy is not None:
                 from .skill_render import validate_design_skill_font_families
                 validate_design_skill_font_families(root)
