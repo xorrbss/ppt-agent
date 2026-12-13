@@ -11,9 +11,44 @@ POLICY = "svg-transfer-review/v2"
 _CRITICAL = ("series.", "columns.", "rows.")
 
 
+def _data_geometry(p):
+    """Check the reserved text boxes of column charts and unmerged tables."""
+    boxes = {}
+    for node in p.layer.iter("text"):
+        slot = node.get("id")
+        x, y, w, h = p.bounds[slot]
+        if min(w, h) <= 0:
+            return "fit_unverified"
+        if slot in p.cells:
+            left, top, width, height = p.cells[slot]
+            if (x < left - 0.01 or y < top - 0.01
+                    or x + w > left + width + 0.01 or y + h > top + height + 0.01):
+                return "cell_overflow"
+        for left, top, right, bottom in boxes.values():
+            if (min(x + w, right) - max(x, left) > 0.01
+                    and min(y + h, bottom) - max(y, top) > 0.01):
+                return "label_collision"
+        boxes[p.bindings[slot]] = x, y, x + w, y + h
+
+    previous = None
+    count = sum(key.startswith("series.") and key.endswith(".label") for key in boxes)
+    for i in range(count):
+        label = boxes[f"series.{i}.label"]
+        value = boxes[f"series.{i}.value"]
+        center = (label[0] + label[2]) / 2
+        if abs(center - (value[0] + value[2]) / 2) > 0.01 or value[3] > label[1] + 0.01:
+            return "label_alignment"
+        if previous is not None and center <= previous:
+            return "label_order"
+        previous = center
+    return None
+
+
 def _compare(original, target):
     """Require readable fields, measuring the smallest painted span of each binding."""
-    before, after = _text_stats(original), _text_stats(target)
+    data = bool(original.cells) or any(k.startswith("series.") for k in original.bindings.values())
+    before = _text_stats(original, count_lines=data)
+    after = _text_stats(target, count_lines=data)
     if not before or not after:
         return "fit_unverified", {}
     if before.keys() != after.keys() or any(a[2] != after[k][2] for k, a in before.items()):
@@ -26,7 +61,8 @@ def _compare(original, target):
         raise ValueError("svg_transfer_table_cell_coverage")
 
     larger = shorter = smaller = 0
-    risk = None
+    risk = _data_geometry(target) if data else None
+    data_gain = False
     floor = min(v[0] for v in before.values())
     for k, (size, spans, _) in before.items():
         new, lines, _ = after[k]
@@ -34,12 +70,14 @@ def _compare(original, target):
         shorter += lines < spans
         smaller += new + 0.01 < size
         critical = k.startswith(_CRITICAL) or k == "unit" or k.endswith(".metric")
+        if k.startswith(_CRITICAL) and (new >= size + 0.5 or lines < spans):
+            data_gain = True
         if critical and (new + 0.01 < size or lines > spans):
             risk = "label_regression"
         elif new + 0.01 < max(floor, 0.95 * size):
             risk = risk or "font_regression"
     measures = {"compared": len(before), "larger": larger, "smaller": smaller, "fewer_lines": shorter}
-    if not (larger or shorter):
+    if not (larger or shorter) or (data and not data_gain):
         risk = risk or "no_measured_gain"
     return risk, measures
 
@@ -65,7 +103,10 @@ def _paint(frame, style, base, page, name, image):
 
 def select_body(base, frame, style, page, detected, *, repeated_cards, image):
     """Keep the original and the previous reviewed body as independent alternatives."""
-    incumbent, previous = review_body(base, frame, style, page, detected, repeated_cards=repeated_cards)
+    incumbent, previous = review_body(
+        base, frame, style, page, detected, repeated_cards=repeated_cards,
+        count_lines=page["type"] in ("chart", "table"),
+    )
     attempts = []
     choice, selected = base, "original"
     if incumbent is not base:
@@ -87,12 +128,7 @@ def select_body(base, frame, style, page, detected, *, repeated_cards, image):
         else:
             reason, measures = _compare(base, trial)
             if not reason and choice is not base:
-                # Relative to the incumbent require a gain too. A proven visual
-                # encoding of table values adds a comparison even at equal size.
-                regression, delta = _compare(choice, trial)
-                if regression == "no_measured_gain" and page["type"] == "table" and not delta["smaller"]:
-                    regression = None
-                reason = regression
+                reason, _ = _compare(choice, trial)
             if marks is not None:
                 measures["verified_bars"] = marks
             attempts.append({"pattern": name, "reason": reason or "eligible", **measures})
