@@ -9,7 +9,7 @@ from .table_rules import table_measures as _measures
 from .transfer_data import _table_geometry, _width
 
 
-def _layout(cells, xs, ys, pad, font, s, measures, totals, signed):
+def _layout(cells, xs, ys, pad, font, s, measures, totals, signed, *, boost_numbers=True):
     """Reserve aligned numeric gutters before assigning spare width to the plot."""
     gap = min(pad, 13 * s)
     count = len(xs) - 1
@@ -22,7 +22,7 @@ def _layout(cells, xs, ys, pad, font, s, measures, totals, signed):
         sizes = {}
         for i, j, _, _, value in cells:
             size = heading if not i else stub if not j else body
-            if boost and i and j in measures:
+            if boost_numbers and boost and i and j in measures:
                 # Reserve space for larger figures before allocating bar width.
                 size = max(size, (26 if totals else 28) * s)
             sizes[i, j] = size
@@ -47,7 +47,7 @@ def _layout(cells, xs, ys, pad, font, s, measures, totals, signed):
     raise ValueError(_INELIGIBLE)
 
 
-def draw_table_pattern(p, page, pattern):
+def draw_table_pattern(p, page, pattern, *, boost_numbers=True):
     """Draw one validated, unmerged table. The caller owns candidate selection."""
     _require(pattern in ("metric_table", "balance_table") and page.get("type") == "table")
     _require(not page.get("merges") and not p.cells)
@@ -60,7 +60,9 @@ def draw_table_pattern(p, page, pattern):
         raise ValueError(_INELIGIBLE) from exc
     _require(all("\n" not in v for *_, v in cells))
     totals, measures = _measures(page, signed)
-    xs, gap, sizes, plot, gutter = _layout(cells, xs, ys, pad, font, s, measures, totals, signed)
+    xs, gap, sizes, plot, gutter = _layout(
+        cells, xs, ys, pad, font, s, measures, totals, signed, boost_numbers=boost_numbers,
+    )
     c = p.colors
     extent = plot / 2 if signed else plot
     _require(all(not v or abs(v) * extent >= s for values in measures.values() for v in values.values()))

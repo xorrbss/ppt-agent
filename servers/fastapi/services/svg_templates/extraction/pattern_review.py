@@ -7,7 +7,8 @@ from .transfer_layout import Painter
 from .transfer_review import _text_stats, review_body
 
 
-POLICY = "svg-transfer-review/v2"
+LEGACY_POLICY = "svg-transfer-review/v2"
+POLICY = "svg-transfer-review/v3"
 _CRITICAL = ("series.", "columns.", "rows.")
 
 
@@ -44,9 +45,11 @@ def _data_geometry(p):
     return None
 
 
-def _compare(original, target):
+def _compare(original, target, *, legacy=False):
     """Require readable fields, measuring the smallest painted span of each binding."""
-    data = bool(original.cells) or any(k.startswith("series.") for k in original.bindings.values())
+    data = not legacy and (bool(original.cells) or any(
+        k.startswith("series.") for k in original.bindings.values()
+    ))
     before = _text_stats(original, count_lines=data)
     after = _text_stats(target, count_lines=data)
     if not before or not after:
@@ -82,14 +85,14 @@ def _compare(original, target):
     return risk, measures
 
 
-def _paint(frame, style, base, page, name, image):
+def _paint(frame, style, base, page, name, image, *, legacy):
     candidate = Painter(frame, ET.Element("svg", {"viewBox": base.root.get("viewBox")}), style)
     candidate.cells = {}
     marks = None
     if page["type"] == "table":
         from .pattern_tables import draw_table_pattern
 
-        marks = draw_table_pattern(candidate, page, name)
+        marks = draw_table_pattern(candidate, page, name, boost_numbers=not legacy)
     elif page["type"] == "chart":
         from .pattern_charts import draw_chart_pattern
 
@@ -101,16 +104,19 @@ def _paint(frame, style, base, page, name, image):
     return candidate, marks
 
 
-def select_body(base, frame, style, page, detected, *, repeated_cards, image):
+def select_body(base, frame, style, page, detected, *, repeated_cards, image, policy=POLICY):
     """Keep the original and the previous reviewed body as independent alternatives."""
+    if policy not in (LEGACY_POLICY, POLICY):
+        raise ValueError("svg_transfer_design_review")
+    legacy = policy == LEGACY_POLICY
     incumbent, previous = review_body(
         base, frame, style, page, detected, repeated_cards=repeated_cards,
-        count_lines=page["type"] in ("chart", "table"),
+        count_lines=not legacy and page["type"] in ("chart", "table"),
     )
     attempts = []
     choice, selected = base, "original"
     if incumbent is not base:
-        reason, measures = _compare(base, incumbent)
+        reason, measures = _compare(base, incumbent, legacy=legacy)
         attempts.append({"pattern": previous["selected"], "reason": reason or "eligible", **measures})
         if not reason:
             choice, selected = incumbent, previous["selected"]
@@ -120,15 +126,18 @@ def select_body(base, frame, style, page, detected, *, repeated_cards, image):
     name = structured_pattern(page, detected, repeated_cards=repeated_cards)
     if name:
         try:
-            trial, marks = _paint(frame, style, base, page, name, image)
+            trial, marks = _paint(frame, style, base, page, name, image, legacy=legacy)
         except ValueError as exc:
             if str(exc) not in {"svg_pattern_ineligible", "svg_transfer_outside_body"}:
                 raise
             attempts.append({"pattern": name, "reason": "layout_ineligible"})
         else:
-            reason, measures = _compare(base, trial)
+            reason, measures = _compare(base, trial, legacy=legacy)
             if not reason and choice is not base:
-                reason, _ = _compare(choice, trial)
+                reason, delta = _compare(choice, trial, legacy=legacy)
+                # A frozen v2 table could add bars without enlarging its labels.
+                if legacy and reason == "no_measured_gain" and page["type"] == "table" and not delta["smaller"]:
+                    reason = None
             if marks is not None:
                 measures["verified_bars"] = marks
             attempts.append({"pattern": name, "reason": reason or "eligible", **measures})
