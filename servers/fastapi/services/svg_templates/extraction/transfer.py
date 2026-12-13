@@ -17,7 +17,7 @@ from .direction import direction_brief
 from .transfer_data import draw_data
 from .transfer_frame import compile_frames, render_frame, select_frame
 from .transfer_layout import Painter, draw_cards, draw_flow, draw_image
-from .pattern_review import LEGACY_POLICY, POLICY, select_body
+from .pattern_review import LEGACY_POLICY, POLICY, STRUCTURED_POLICY, select_body
 from .transfer_review import POLICY as PREVIOUS_POLICY, review_body
 
 _SCHEMA = "svg-content-transfer/v2"
@@ -207,7 +207,8 @@ def render_transfer(compiled, document, *, images=None):
     legacy = compiled["schema"] == _LEGACY
     # Existing compilations keep the precise chart and body behavior they were admitted with.
     review = "design_review" in compiled
-    _require(not review or (not legacy and compiled["design_review"] in (PREVIOUS_POLICY, LEGACY_POLICY, POLICY)), "design_review")
+    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, POLICY)
+    _require(not review or (not legacy and compiled["design_review"] in policies), "design_review")
     _check_document(document)
     images = images or {}
     _require({p["imageKey"] for p in document["pages"] if p["type"] == "image"} == set(images), "image_set")
