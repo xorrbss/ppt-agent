@@ -14,6 +14,7 @@ from .table_rules import INELIGIBLE, table_measures
 
 REVISION = "svg-comparison-guidance/v2"
 STRUCTURE_REVISION = "svg-comparison-guidance/v3"
+LAYOUT_REVISION = "svg-comparison-guidance/v4"
 
 
 @dataclass(frozen=True)
@@ -237,12 +238,108 @@ def _series_pattern(content, requested):
     return "category_comparison"
 
 
+_LAYOUT_ADVICE = {
+    "native_chart": "Keep the native chart and its type intact. Reserve room inside its bounds for the "
+                    "longest labels and legend. Keep commentary clear of marks and units.",
+    "native_table": "Keep the editable grid, headers and merged spans intact. Size columns to the "
+                    "longest entries and rows to wrapped labels. Keep notes outside the grid.",
+    "ruled_totals": "Fit the full grid to its contents. Wrap descriptive cells first, keep values with "
+                    "their units and align numeric columns under their own headers.",
+    "metric_table": "Align rates by column with their original precision and units. Reserve a wider "
+                    "label column and separate supplied totals without adding calculated cells.",
+    "balance_table": "Reserve space for signs in each numeric column. Keep labels and signed values "
+                     "on the same row and distinguish supplied totals without recomputing them.",
+    "category_comparison": "Give category labels a shared margin. Keep each original value and unit "
+                           "beside its mark, clear of adjacent categories.",
+    "signed_focus": "Reserve label space on both sides of zero. Keep each sign and unit visible "
+                    "and each annotation clear of the adjacent marks.",
+    "trend_focus": "Keep periods in source order. Allow space for endpoint labels and place supplied "
+                   "interval notes beside their periods without implying missing values.",
+    "metric_rows": "Align corresponding attributes across peers. Give longer explanations more width "
+                   "and keep qualifications beside the claims they modify.",
+    "summary_metrics": "Keep each figure, unit and period together. Align figures on a common baseline "
+                       "with their supplied labels directly below.",
+    "decision_steps": "Align step labels along one reading path in source order. Size each explanation "
+                      "to its text and leave a clear gap between stages.",
+    "sparse_narrative": "Use a short focal line with supporting text close beneath it. Leave the "
+                        "remaining area open instead of repeating empty panels.",
+    "dense_narrative": "Group related paragraphs under supplied headings. Align their leading edges "
+                       "and use larger gaps between topics than between lines within a topic.",
+}
+
+
+def _layout_pattern(content, intent, flow):
+    """Choose one local arrangement. Never project source excerpts into the hint."""
+    evidence = intent.get("source_evidence") or {}
+    kinds = set(evidence.get("source_kinds") or ())
+    native = kinds & {"chart", "table"}
+    if native:
+        return "native_" + next(iter(native)) if len(native) == 1 else None
+    if evidence.get("basis") == "unclassified_json":
+        return None
+    if evidence.get("basis") == "original_source_facts":
+        content = "\n".join(b["text"] for b in evidence.get("blocks", ()) if b.get("text"))
+    if not content.strip() or content.lstrip().startswith(("{", "[")):
+        return None
+    if re.search(r"\b(?:do not|don't|avoid|without|no)\s+(?:use\s+)?(?:a\s+)?(?:\w+\s+)?"
+                 r"(?:charts?|graphs?|tables?|layout)\b|(?:차트|그래프|표|레이아웃).{0,12}(?:금지|없이|쓰지|하지\s*마)",
+                 content, re.I):
+        return None
+
+    table = re.search(r"\b(?:tables?|matrix|tabular)\b|테이블|(?:^|\s)표(?:로|를|에서)?(?:\s|$)", content, re.I)
+    chart = re.search(r"\b(?:charts?|graphs?)\b|차트|그래프", content, re.I)
+    grid = [[c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")]
+            for line in content.splitlines() if line.count("|") >= 2]
+    if grid:
+        if (chart or len(grid) < 3 or len(grid[0]) < 2
+                or any(len(row) != len(grid[0]) or not all(row) for row in grid)
+                or not all(re.fullmatch(r":?-{2,}:?", c.strip()) for c in grid[1])):
+            return None
+        if re.search(r"\bnative\s+table\b|네이티브\s*표", content, re.I):
+            return "native_table"
+        return table_pattern(grid[0], grid[2:])
+    if table and chart:
+        return None
+    if table or chart:
+        if re.search(r"\bnative\b|네이티브|편집\s*가능", content, re.I):
+            return "native_table" if table else "native_chart"
+        if chart and _CHART_KIND.search(content):
+            return None
+    if flow == "data_relationships" and not table:
+        return None
+    name = _source_pattern(content, flow)
+    if chart and name not in {"category_comparison", "trend_focus", "signed_focus"}:
+        return None
+    if name in {"category_comparison", "trend_focus", "signed_focus"}:
+        return None if _CHART_KIND.search(content) else _series_pattern(content, name)
+    if name == "paired_columns":
+        return "metric_rows"
+    if name == "summary_metrics" and not re.search(r"\d", content):
+        return None
+    if name:
+        return name
+    if kinds & {"image", "diagram"} or _CHART_KIND.search(content):
+        return None
+    if _series_pattern(content, "trend_focus") == "trend_focus":
+        return "trend_focus"
+    if flow != "message_and_evidence" or any(_OBSERVATION.fullmatch(line.strip()) for line in content.splitlines()):
+        return None
+    density = (intent.get("density") or {}).get("level")
+    return density + "_narrative" if density in {"sparse", "dense"} else None
+
+
 def author_pattern(content, intent, index, role, *, revision=REVISION):
     """Project only a fixed instruction, never excerpts from other slides or raw reference data."""
     if role in {"cover", "section", "contents", "ending"}:
         return None
     intent = intent or {}
     flow = (intent.get("reading_flow") or {}).get("intent")
+    if revision == LAYOUT_REVISION:
+        name = _layout_pattern(content, intent, flow)
+        if not name:
+            return None
+        instruction = _LAYOUT_ADVICE.get(name) or PATTERNS[name].instruction
+        return {"pattern": name, "advice": "Follow explicit user and source constraints first. " + instruction}
     name = _source_pattern(content, flow)
     if revision == STRUCTURE_REVISION:
         if name in {"paired_columns", "signed_focus", "trend_focus", "category_comparison"}:
