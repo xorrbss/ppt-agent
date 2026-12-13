@@ -20,7 +20,7 @@ from services.svg_templates.frame_selection import (
 )
 from services.svg_templates.extraction.design_patterns import (
     REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, LAYOUT_REVISION,
-    SEMANTIC_REVISION, COMPOSITION_REVISION, author_pattern,
+    SEMANTIC_REVISION, COMPOSITION_REVISION, author_plan,
 )
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
@@ -830,8 +830,27 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
     author had allowed (large figures, long labels in a narrow column, labels centred near the
     right edge) and one stacked two lines 1.7 px too close. Prompt only: none of it is a digest
     input."""
+    facts, _ = template_authoring_inputs(
+        context, content, quality_policy=quality_policy, source_preserved=source_preserved,
+        snapshot=snapshot, visual_intent=visual_intent, allow_component=False,
+    )
+    return facts
+
+
+def template_authoring_inputs(
+    context: dict | None,
+    content: str,
+    *,
+    quality_policy: dict | None = None,
+    source_preserved: bool = False,
+    snapshot: dict | None = None,
+    visual_intent: dict | None = None,
+    allow_component: bool = False,
+):
+    """Keep a single decision for the author prompt and SVG expansion."""
     if not context:
-        return {}
+        return {}, None
+    choice = None
     prompt_context = ({key: value for key, value in context.items() if key != "source_body_evidence"}
                       if snapshot is not None and snapshot_has_free_body_style(snapshot) else context)
     facts = {"template_page": prompt_context, "template_body_edges": template_body_edges(context)}
@@ -849,7 +868,7 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
                 # Source receipts, native bindings and exact transforms keep their original contract.
                 revision = SEMANTIC_REVISION
             if revision in _DESIGN_REVISIONS:
-                hint = author_pattern(content, visual_intent, context["page_index"],
+                hint, choice = author_plan(content, visual_intent, context["page_index"],
                                       context.get("role") or frame.role, revision=revision)
                 if hint:
                     facts["template_design_case"]["composition"] = hint
@@ -868,7 +887,14 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
         literals = _required_numeric_claims(content, quality_policy=quality_policy)
         if literals:
             facts["required_literals"] = literals
-    return facts
+    component = None
+    if allow_component and choice is not None and choice.paintable and not source_preserved:
+        from .extraction.composition_slot import prepare_component
+
+        component = prepare_component(content, visual_intent, facts, snapshot, choice=choice)
+        if component is not None:
+            facts["template_design_case"]["component"] = component.brief()
+    return facts, component
 
 
 def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, *,

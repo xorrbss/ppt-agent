@@ -372,16 +372,30 @@ def _layout_pattern(content, intent, flow, *, semantic=False):
 
 def author_pattern(content, intent, index, role, *, revision=REVISION):
     """Project only a fixed instruction, never excerpts from other slides or raw reference data."""
+    return author_plan(content, intent, index, role, revision=revision)[0]
+
+
+def author_plan(content, intent, index, role, *, revision):
+    """Return the model hint and the same request-local, validated component plan.
+
+    Source text must never enter a process-wide cache. Older revisions only
+    produce advice and cannot acquire server-owned marks on replay.
+    """
+    if revision == COMPOSITION_REVISION:
+        from .composition_input import proposal
+
+        choice = proposal(content, intent, role)
+        if choice is not None:
+            return choice.guidance(intent or {}, index), choice
+        revision = SEMANTIC_REVISION
+    return _pattern_hint(content, intent, index, role, revision), None
+
+
+def _pattern_hint(content, intent, index, role, revision):
     if role in {"cover", "section", "contents", "ending"}:
         return None
     intent = intent or {}
     flow = (intent.get("reading_flow") or {}).get("intent")
-    if revision == COMPOSITION_REVISION:
-        from .composition_input import proposal
-        choice = proposal(content, intent, role)
-        if choice:
-            return choice.guidance(intent, index)
-        revision = SEMANTIC_REVISION
     if revision in (LAYOUT_REVISION, SEMANTIC_REVISION):
         semantic = revision == SEMANTIC_REVISION
         name = _layout_pattern(content, intent, flow, semantic=semantic)
