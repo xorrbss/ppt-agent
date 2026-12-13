@@ -171,8 +171,17 @@ _PRESET_POST_ANCHOR = frozenset({
     "vendor/slide_master/pptx_shapes/data/presetShapeDefinitions.xml",
     "vendor/slide_master/pptx_shapes/data/shape_type_values.txt",
 })
+_SOURCE_TEMPLATE_POST_ANCHOR = frozenset({
+    "services/source_content/template_composition.py",
+    "services/source_content/retention.py",
+    "services/svg_templates/selection_material.py",
+    "services/svg_templates/frame_composition.py",
+    "services/svg_templates/frame_fonts.py",
+    "services/svg_templates/glyph_fallback.py",
+})
 _RECOVERY_POST_ANCHOR = (_PICTURE_POST_ANCHOR | _CHART_POST_ANCHOR
-                         | _RENDERER_POST_ANCHOR | _PRESET_POST_ANCHOR)
+                         | _RENDERER_POST_ANCHOR | _PRESET_POST_ANCHOR
+                         | _SOURCE_TEMPLATE_POST_ANCHOR)
 _PAGE_RENDER_AUTHORITY = frozenset({
     "services/generation_core/quality/review_coverage.py",
     "services/svg_partial_recovery.py",
@@ -207,12 +216,12 @@ _EXPECTED_POST_ANCHOR = {
 
 def test_reviewed_post_anchor_dependency_groups_are_exact_and_disjoint():
     groups = [_PICTURE_POST_ANCHOR, _CHART_POST_ANCHOR,
-              _RENDERER_POST_ANCHOR, _PRESET_POST_ANCHOR]
-    assert [len(group) for group in groups] == [8, 21, 18, 12]
-    assert sum(map(len, groups)) == len(_RECOVERY_POST_ANCHOR) == 59
+              _RENDERER_POST_ANCHOR, _PRESET_POST_ANCHOR, _SOURCE_TEMPLATE_POST_ANCHOR]
+    assert [len(group) for group in groups] == [8, 21, 18, 12, 6]
+    assert sum(map(len, groups)) == len(_RECOVERY_POST_ANCHOR) == 65
     assert {name: len(paths) for name, paths in _EXPECTED_POST_ANCHOR.items()} == {
         "converter": 1, "common-header": 19, "whole-page": 34,
-        "partial-recovery-code": 59, "page-render-code": 59,
+        "partial-recovery-code": 65, "page-render-code": 65,
     }
     assert len(recovery._POST_ANCHOR_CODE_FILES) == len(set(recovery._POST_ANCHOR_CODE_FILES))
     assert set(recovery._POST_ANCHOR_CODE_FILES) == _RECOVERY_POST_ANCHOR
@@ -221,6 +230,38 @@ def test_reviewed_post_anchor_dependency_groups_are_exact_and_disjoint():
     assert recovery.PAGE_RENDER_CODE_FILES == (
         tuple(name for name in recovery.CODE_FILES if name not in _PAGE_RENDER_AUTHORITY)
         + ("services/svg_final_selected_continuation.py",))
+
+    # Exercise the startup caller, without stubbing its code fingerprint. Merely
+    # replaying a saved page does not construct the historical anchor state.
+    from types import SimpleNamespace
+    from services.generation_core.drivers.svg.runtime_provenance import runtime_provenance_snapshot
+    from utils.code_file_digest import CodeFileDigest
+
+    provenance = runtime_provenance_snapshot(SimpleNamespace(runtime_profile=SimpleNamespace(
+        author_concurrency=1, render_concurrency=1, illustration_budget=0,
+        illustration_timeout_seconds=30, terminal_policy="fail", vision_advisory=False)))
+    assert provenance is not None
+    assert provenance["codeFingerprint"] == recovery._code_digest()
+    files = recovery._code_file_digests(recovery.CODE_IDENTITY_FILES)
+    for name in ("partial-recovery-code", "page-render-code"):
+        verifier = VERIFIERS[name]
+        assert set(verifier.inventory()) - set(verifier.ledger.anchor_files) == _RECOVERY_POST_ANCHOR
+        names = recovery.CODE_FILES if name == "partial-recovery-code" else recovery.PAGE_RENDER_CODE_FILES
+        assert len(names) == len(set(names))
+        state = verifier.state()
+        assert state.anchor == verifier.stored
+        historical = {key: entry.lf for key, entry in verifier.ledger.anchor_files.items()}
+        assert verifier.formula(historical) == verifier.stored
+        del historical["services/svg_renderer.py"]
+        with pytest.raises(KeyError, match="services/svg_renderer.py"):
+            verifier.formula(historical)
+        for dependency in _SOURCE_TEMPLATE_POST_ANCHOR:
+            altered = {**files, dependency: CodeFileDigest.of(b"unreviewed dependency change")}
+            changed = verifier.ledger.state(altered, verifier.formula,
+                                           reviewed_formula=verifier.reviewed_formula)
+            assert changed.raw != state.raw and changed.reviewed_key != state.reviewed_key
+            assert changed.anchor == state.anchor
+            assert verifier.ledger.resolve(changed) == changed.raw
 
 
 @pytest.mark.parametrize("name", NAMES)
