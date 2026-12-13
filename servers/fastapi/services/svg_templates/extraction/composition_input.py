@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from .composition import ADVICE, propose
-from .transfer_data import _number, _plain
+from .transfer_data import _array, _number, _plain
 
 
 @dataclass(frozen=True)
@@ -32,11 +32,39 @@ def _unique(pairs):
     return result
 
 
+def _exact_number(token):
+    # Transfer readback uses str(value). Never silently change a supplied token.
+    value = _number(float(token) if any(c in token for c in ".eE") else int(token), "value")
+    if str(value) != token:
+        raise ValueError("inexact composition number")
+    return value
+
+
+_ITEM_KEYS = ("title", "metric", "body", "detail")
+
+
+def _diagram(page):
+    items = _array(page["items"], 2, 6, "items")
+    labels = set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) != set(_ITEM_KEYS):
+            return None
+        for key, val in item.items():
+            _plain(val, key)
+        labels.add(" ".join(item["title"].casefold().split()))
+    if len(labels) != len(items):
+        return None
+    if page["type"] == "architecture":
+        from .vector_graphics import _routes
+        _routes(page["links"], len(items))
+    return page
+
+
 def _structured(content):
-    # Only the exact, non-native transfer page contract can opt in. In particular,
-    # never interpret arbitrary JSON (including source manifests) as slide data.
     from .transfer import _FIELDS, _OPTIONS
-    page = json.loads(content, object_pairs_hook=_unique)
+
+    page = json.loads(content, object_pairs_hook=_unique, parse_int=_exact_number,
+                      parse_float=_exact_number, parse_constant=_exact_number)
     if not isinstance(page, dict):
         return None
     kind = page.get("type")
@@ -48,25 +76,7 @@ def _structured(content):
         return None
     for key in ("kicker", "title", "lead", "takeaway"):
         _plain(page[key], key)
-    if kind == "chart":
-        if not isinstance(page["series"], list) or not 3 <= len(page["series"]) <= 16:
-            return None
-        for point in page["series"]:
-            if not isinstance(point, dict) or set(point) != {"label", "value"}:
-                return None
-            _number(point["value"], "value")
-    if kind in ("timeline", "architecture"):
-        items = page["items"]
-        if not isinstance(items, list) or not 2 <= len(items) <= 6:
-            return None
-        for item in items:
-            if not isinstance(item, dict) or set(item) != {"title", "metric", "body", "detail"}:
-                return None
-            for key, val in item.items():
-                _plain(val, key)
-        if kind == "architecture":
-            from .vector_graphics import _routes
-            _routes(page["links"], len(items))
+    # Chart and table renderers validate their own data in propose().
     return page
 
 
@@ -85,44 +95,59 @@ def _table(lines):
 
 
 def _relationships(lines):
-    # A four-field record may describe a sequence or a graph. Require explicit
-    # links for the latter and time evidence for the former. Never infer edges.
     rows = [s.split(" · ") for s in lines if " · " in s]
-    if not 2 <= len(rows) <= 6 or any(len(row) != 4 or not all(row) for row in rows):
+    if not 2 <= len(rows) <= 6 or any(len(row) != 4 for row in rows):
         return None
-    items = [dict(zip(("title", "metric", "body", "detail"), row)) for row in rows]
+    items = [dict(zip(_ITEM_KEYS, row)) for row in rows]
     labels = [row[0] for row in rows]
-    if len(set(labels)) != len(labels):
-        return None
     edges = [s.split(" → ") for s in lines if "→" in s]
     if edges:
         if any(len(edge) != 2 or not set(edge) <= set(labels) for edge in edges):
             return None
         links = [[labels.index(a), labels.index(b)] for a, b in edges]
-        from .vector_graphics import _routes
-        _routes(links, len(labels))
         return {"type": "architecture", "items": items, "links": links}
     if all(re.search(r"\d+\s*(?:주|일|월|년|분기|days?|weeks?|months?)", row[1], re.I) for row in rows):
         return {"type": "timeline", "items": items}
 
 
-def _series(lines):
-    # Retain precision and annotation boundaries. Multiple series are ambiguous.
-    matches = [(i, re.fullmatch(r"(.{1,80}?)\s+(-?\d{1,14}(?:\.\d{1,8})?)", line))
-               for i, line in enumerate(lines)]
-    data = [(i, m) for i, m in matches if m]
+_POINT = re.compile(r"(.{1,80}?)\s+(-?[0-9]{1,14}(?:\.[0-9]{1,8})?)")
+
+
+def _series(lines, data):
     if not 3 <= len(data) <= 16 or data[-1][0] - data[0][0] + 1 != len(data):
         return None
     start = data[0][0]
     if start == 0 or len(lines[start-1]) > 24:
         return None
-    series = []
-    for _, match in data:
-        value = float(match[2]) if "." in match[2] else int(match[2])
-        if str(value) != match[2]:
-            return None  # Never change precision or silently drop leading zeroes.
-        series.append({"label": match[1], "value": value})
+    markers = {m[1][:2] if m[1].startswith(("- ", "* ", "+ ")) else "" for _, m in data}
+    if len(markers) != 1:
+        return None
+    marker = markers.pop()
+    series = [{"label": match[1].removeprefix(marker), "value": _exact_number(match[2])}
+              for _, match in data]
     return {"type": "chart", "series": series, "unit": lines[start-1]}
+
+
+def _markdown(value):
+    lines = [s.strip() for s in value.splitlines() if s.strip()]
+    if any(s.startswith(("{", "[", "~~~", "```")) or "\\|" in s for s in lines):
+        return None
+    table = "|" in value
+    relationships = " · " in value or "→" in value
+    data = [(i, m) for i, s in enumerate(lines)
+            if "|" not in s and " · " not in s and "→" not in s and (m := _POINT.fullmatch(s))]
+    if (table and relationships) or ((table or relationships) and len(data) >= 2):
+        return None
+    if relationships and any("→" in s and " · " in s for s in lines):
+        return None
+    if table:
+        return _table(lines)
+    if relationships:
+        return _relationships(lines)
+    if any(re.search(r"\s[+−-]?[0-9][\d.,eE+%-]*$", s) and not _POINT.fullmatch(s)
+           for s in lines):
+        return None
+    return _series(lines, data)
 
 
 def _is_unit(text):
@@ -131,32 +156,55 @@ def _is_unit(text):
         text, re.IGNORECASE))
 
 
-def proposal(content, intent, role):
-    if role in {"cover", "section", "contents", "ending"} or not content or len(content) > 65536:
-        return None
-    evidence = (intent or {}).get("source_evidence") or {}
-    if (evidence.get("basis") == "original_source_facts" or
-            set(evidence.get("source_kinds") or ()) & {"table", "chart", "image", "diagram"}):
-        return None
+_DIRECTIVE = re.compile(
+    r"\bnative\b|네이티브|편집\s*가능|draw(?:ing)?ml|source_facts|^#\s*원본\s*\d+\s*페이지"
+    r"|\b(?:do not|don't|never|avoid|without|use|draw|render|show|create|editable|no)"
+    r"\s+(?:[\w-]+\s+){0,4}(?:charts?|graphs?|tables?|diagrams?|timelines?|layouts?|visuals?)\b"
+    r"|(?:차트|그래프|테이블|(?:^|\s)표|레이아웃|도식|다이어그램|타임라인|시각화)"
+    r"(?:으?로|[을를]?\s*(?:금지|제외|없이|쓰지|사용|그려|만들|표현|작성|하지\s*마))"
+    r"|\b(?:visual|layout|chart type)\s*[:=]", re.I | re.M)
+
+
+def _restricted(text):
     from .design_patterns import _NO_LAYOUT
-    if _NO_LAYOUT.search(content) or re.search(r"\bnative\b|네이티브|편집 가능한 (?:차트|표)", content, re.I):
+    return _NO_LAYOUT.search(text) or _DIRECTIVE.search(text)
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for child in value.values() if isinstance(value, dict) else value:
+            yield from _strings(child)
+
+
+def proposal(content, intent, role):
+    if not isinstance(content, str) or not content or len(content) > 65536:
+        return None
+    if role in ("cover", "section", "contents", "ending"):
+        return None
+    if intent is not None and not isinstance(intent, dict):
+        return None
+    evidence = (intent or {}).get("source_evidence", {})
+    if not isinstance(evidence, dict) or evidence.get("basis", "source_lines") not in (
+            "source_lines", "unclassified_json"):
+        return None
+    if (evidence.get("source_kinds", []) not in ([], ())
+            or evidence.get("authoring_context") or evidence.get("evidence_context")
+            or evidence.get("visual_semantic_context")):
         return None
     try:
         value = content.strip()
         structured = value.startswith("{")
         if structured:
             page = _structured(value)
-        elif value.startswith("[") or evidence.get("basis") == "unclassified_json":
+        elif value.startswith("[") or evidence.get("basis") == "unclassified_json" or _restricted(value):
             return None
         else:
-            lines = [s.strip() for s in value.splitlines() if s.strip()]
-            if "|" in value:
-                page = _table(lines)
-            elif " · " in value or "→" in value:
-                page = _relationships(lines)
-            else:
-                page = _series(lines)
+            page = _markdown(value)
         if not page:
+            return None
+        if page["type"] in ("architecture", "timeline") and not _diagram(page):
             return None
         if not structured and page["type"] == "chart":
             from .semantic_charts import _classify
@@ -164,6 +212,9 @@ def proposal(content, intent, role):
         else:
             name = propose(page)
         if name in ADVICE:
+            # Inspect decoded strings, including Unicode-escaped instructions.
+            if structured and any(_restricted(t) for t in _strings(page)):
+                return None
             return Proposal(page, name, structured or page["type"] != "chart" or _is_unit(page["unit"]))
     except (ValueError, RecursionError, OverflowError):
         return None
