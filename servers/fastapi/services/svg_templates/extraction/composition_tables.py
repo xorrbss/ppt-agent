@@ -136,18 +136,25 @@ def draw(p, page: dict, name: str) -> int:
     widths[focus] += lane + gap
 
     colors = p.colors
+    v7 = "focus_surface" in colors
     top = y
     for i, row in enumerate(grid):
         header, total = i == 0, i in totals
         height = pitch * (1.25 if header else 1.15 if i == len(rows) else 1)
+        highlighted = not header and not total and i in named
+        if v7:
+            # A continuous band avoids seams between adjacent header cells.
+            surface = "section" if header else "soft" if total else "focus_surface" if highlighted else "paper"
+            p.rect(x, top, w, height, colors[surface])
         left = x
         for j, (value, width) in enumerate(zip(row, widths)):
             key = f"columns.{j}" if header else f"rows.{i - 1}.{j}"
             strong = header or total or j == focus or j == 0
-            fill = colors["ink" if header else "soft" if total else "paper"]
-            if i in named:
-                fill = _mix(colors["paper"], colors["accent"], .10)
-            p.rect(left, top, width, height, fill)
+            if not v7:
+                fill = colors["ink" if header else "soft" if total else "paper"]
+                if i in named:
+                    fill = _mix(colors["paper"], colors["accent"], .10)
+                p.rect(left, top, width, height, fill)
             if not header:
                 rule = (2 if total else 1) * scale
                 p.rect(left, top, width, rule, colors["section" if total else "line"])
@@ -157,12 +164,18 @@ def draw(p, page: dict, name: str) -> int:
                 bar = (left + pad, top + (height - thickness) / 2, lane * ratios[i], thickness)
                 if bar[2] < .001:
                     raise ValueError("v6_layout_ineligible")
-                p.rect(*bar, colors["accent" if not named or i in named else "muted"])
+                mark = "accent" if not named or i in named else "muted"
+                if v7:
+                    mark = "accent" if highlighted else "series"
+                p.rect(*bar, colors[mark])
                 p.layer[-1].set("data-source-field", key)
             box = [left + pad + offset, top + 2 * scale, width - 2 * pad - offset, height - 4 * scale]
+            foreground = "paper" if header else "section" if strong else "text"
+            if v7 and highlighted and j in (0, focus):
+                foreground = "focus_ink"
             p.text(key, value, box, font, weight=700 if strong else 400,
                    align="right" if numeric[j] else "left",
-                   color=colors["paper" if header else "section" if strong else "text"])
+                   color=colors[foreground])
             p.cells[p.layer[-1].get("id")] = [left, top, width, height]
             left += width
         top += height
