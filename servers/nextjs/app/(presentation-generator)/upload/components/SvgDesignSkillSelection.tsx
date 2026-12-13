@@ -2,9 +2,34 @@
 
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
-import type { SvgTemplateCard } from "../../services/api/svg-templates";
+import type { SvgTemplateCard, SvgTemplatePin } from "../../services/api/svg-templates";
+import { parseDocumentCanvas } from "@/lib/document-canvas";
 import type { PresentationConfig } from "../type";
 import { sameSvgTemplatePin, svgDesignSkillConflict } from "../utils/svgDesignSkillSelection";
+
+export function matchesTemplatePin(pin: SvgTemplatePin | null, id: string): pin is SvgTemplatePin {
+  return !!pin && pin.templateId === id && Number.isSafeInteger(pin.revision) && pin.revision > 0 &&
+    typeof pin.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(pin.digest);
+}
+
+// Historical versions can have a newer catalog head. Only list and publication responses must match it.
+export function validTemplateCard(card: SvgTemplateCard, requireHead = false): boolean {
+  if (!card || typeof card.templateId !== "string" || !card.templateId.trim() ||
+      typeof card.name !== "string" || !card.name.trim() ||
+      (card.provider !== "user" && card.provider !== "builtin") ||
+      (card.kind !== "framed" && card.kind !== "style") ||
+      !["analyzing", "review-required", "ready", "failed", "archived"].includes(card.registrationState) ||
+      !Array.isArray(card.supportedModes) || !card.supportedModes.includes(card.defaultMode) ||
+      !card.supportedModes.every(mode => mode === "free-design" || (card.kind === "framed" && mode === "template-redesign")) ||
+      (card.previewUrl != null && typeof card.previewUrl !== "string") ||
+      (card.headRevision !== undefined && (!Number.isSafeInteger(card.headRevision) || card.headRevision < 0))) return false;
+  if (card.sourceCanvas != null) {
+    try { parseDocumentCanvas(card.sourceCanvas); } catch { return false; }
+  }
+  if (card.pin === null) return card.registrationState !== "ready" && (!requireHead || !card.headRevision);
+  return matchesTemplatePin(card.pin, card.templateId) &&
+    (card.headRevision === undefined || (requireHead ? card.pin.revision === card.headRevision : card.pin.revision <= card.headRevision));
+}
 
 interface SelectionProps {
   config: PresentationConfig;
@@ -17,7 +42,8 @@ export function SvgDesignSkillCardAction({ card, config, onConfigChange, disable
 }) {
   const t = useTranslations("svgDesignSkill");
   const pin = card.pin;
-  if (card.registrationState !== "ready" || card.hasDesignSkill !== true || !pin) return null;
+  if (card.registrationState !== "ready" || card.hasDesignSkill !== true || !pin ||
+      !matchesTemplatePin(pin, card.templateId) || (card.headRevision !== undefined && card.headRevision !== pin.revision)) return null;
 
   const selected = sameSvgTemplatePin(config.svgDesignSkillPin, pin);
   return <Button type="button" variant="outline" size="sm" disabled={disabled} aria-pressed={selected}
