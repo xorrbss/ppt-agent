@@ -86,6 +86,8 @@ def replay_case(page: dict, values: dict) -> tuple[str, dict]:
         key, slot, kind = binding["object_id"], binding["slot_id"], binding["kind"]
         if key not in values:
             counts["missing"] += 1
+            if kind in {"chart", "table"}:
+                counts[f"missing_{kind}"] += 1
             continue
         value, node = values[key], nodes[slot]
         if kind == "table":

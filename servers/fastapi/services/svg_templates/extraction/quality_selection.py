@@ -150,16 +150,30 @@ def _review_limits(page, replay):
     counts = replacement.get("counts", {})
     limits = []
     unsupported = page.get("asset", {}).get("unsupported", [])
-    if structure.get("status") != "passed" or unsupported:
-        remaining = set(structure.get("unverified", [])) - {"office_rendering", "glyph_fit", "visual_fidelity"}
-        crop_only = remaining == {"raster_content_and_crop"} and not structure.get("failed") and not unsupported
-        limits.append("image_crop" if crop_only else "structure")
+    missing = replay.get("counts", {})
+    remaining = set(structure.get("unverified", [])) - {"office_rendering", "glyph_fit", "visual_fidelity"}
+    for field, code, kind in (("chart_data", "chart_data", "chart"),
+                              ("table_cells_and_merges", "table_cells", "table")):
+        if field in remaining or missing.get(f"missing_{kind}"):
+            limits.append(code)
+            remaining.discard(field)
+    if "raster_content_and_crop" in remaining:
+        limits.append("image_crop")
+        remaining.discard("raster_content_and_crop")
+    if unsupported or remaining or structure.get("failed") or (structure.get("status") != "passed" and not limits):
+        limits.append("structure")
     if replacement.get("status") != "passed":
         if counts.get("overflow_risk"):
             limits.append("replacement_overflow")
         if replacement.get("failed") or counts.get("fit_unknown") or not counts.get("overflow_risk"):
             limits.append("replacement")
-    if replay.get("status") != "passed":
+    # A chart placeholder has no text layout. Keep incomplete replay visible
+    # without presenting a chart-only failure as a source text overflow.
+    missing_data = missing.get("missing_chart", 0) + missing.get("missing_table", 0)
+    if replay.get("status") != "passed" and (
+        not missing_data or missing.get("missing") != missing_data
+        or missing.get("overflow") or missing.get("unverified")
+    ):
         limits.append("source_fit")
     return limits or ["text_measurement"]
 
