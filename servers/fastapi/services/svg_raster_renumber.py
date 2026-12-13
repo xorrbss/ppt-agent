@@ -133,7 +133,8 @@ async def _rebind_screen_placement(session, presentation, slide, svg, envelope, 
             or previous.canonical_svg_digest != source_digest(slide.svg_content)):
         raise ValueError("svg_asset_revision_binding_invalid")
     revision = expected_revision + 1
-    placement = rebound_placement(svg, source, previous, revision=revision)
+    placement = rebound_placement(svg, source, previous, revision=revision,
+                                  page_index=envelope.get("sourcePageIndex", slide.index))
     placement.validate_source(source, page_index=envelope.get("sourcePageIndex", slide.index))
     payload = json.dumps(placement.model_dump(mode="json", by_alias=True), sort_keys=True,
                          separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()

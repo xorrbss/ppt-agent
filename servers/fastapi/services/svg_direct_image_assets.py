@@ -33,7 +33,8 @@ def image_slot(deck, slide, assets, path):
     from services.svg_document_mutations import rebound_placement
 
     source, screen, _ = assets
-    rebound = rebound_placement(slide.svg_content, source, screen, revision=screen.slide_revision)
+    rebound = rebound_placement(slide.svg_content, source, screen, revision=screen.slide_revision,
+                                page_index=slide.content["svgAssetManifest"].get("sourcePageIndex", slide.index))
     if rebound.digest != screen.digest:
         raise ValueError(_INVALID)
     key = _target(ET.fromstring(slide.svg_content), path, "image").get("href")

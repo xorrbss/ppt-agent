@@ -156,7 +156,8 @@ async def prepare_image(session, op, deck, slides, slide, assets, change, restor
     verify_result(slide.svg_content, candidate, svg, False)
     if isinstance(change, Undo) and svg != candidate:
         raise ValueError("svg_direct_stale")
-    rebound = rebound_placement(svg, inputs[0], inputs[1], revision=deck.revision + 1)
+    rebound = rebound_placement(svg, inputs[0], inputs[1], revision=deck.revision + 1,
+                                page_index=slide.index)
     materialized = await materialize_rebound_svg(session, deck, svg, inputs[0], rebound, slide.index)
     capture = await _render(deck, slide, svg, materialized, canvas)
     require_visible_edit(svg, capture.quality, change, False)

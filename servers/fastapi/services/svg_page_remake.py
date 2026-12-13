@@ -666,7 +666,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
             else:
                 placement = rebound_placement(final, assets[0], assets[1], revision=presentation.revision + 1,
                     system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
-                    **({'page_index': source_index} if source_context is not None else {}))
+                    page_index=source_index)
                 render_source = await materialize_rebound_svg(session, presentation, final, assets[0], placement, source_index,
                     system_furniture=furniture)
         # No chart witness manifest: v5 chart paint is verified after publication.
