@@ -10,12 +10,14 @@ import { ApiError, AUTH_SESSION_EXPIRED_EVENT } from "../../services/api/api-err
 import { SvgTemplatesApi, type SvgTemplateCard, type SvgTemplateDetail, type SvgTemplateDraft } from "../../services/api/svg-templates";
 import SvgTemplateReview from "./SvgTemplateReview";
 import SvgTemplateAiImprove from "./SvgTemplateAiImprove";
+import { matchesTemplatePin, validTemplateCard } from "./SvgDesignSkillSelection";
 import SvgTemplateFontSubstitutions from "./SvgTemplateFontSubstitutions";
 type ManagementChange = { kind: "updated" | "deleted" | "draft"; templateId: string; name?: string };
 
 /** Catalogue actions operate on the observed head; existing document pins stay immutable. */
-export default function SvgTemplateManagement({ card, busy, beginRequest, onChanged, onChoose }: {
+export default function SvgTemplateManagement({ card, busy, beginRequest, onChanged, onChoose, onEditing }: {
   onChoose: (version: SvgTemplateCard) => void;
+  onEditing: (id: string, editing: boolean) => void;
   card: SvgTemplateCard; busy: boolean;
   beginRequest: () => { isCurrent: () => boolean; finish: () => void };
   onChanged: (event: ManagementChange) => void;
@@ -33,6 +35,11 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
   const [copyName, setCopyName] = useState(t("managementCopyName", { name: card.name }).slice(0, 160));
   const [detail, setDetail] = useState<SvgTemplateDetail | null>(null);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    if (!detail) return;
+    onEditing(card.templateId, true);
+    return () => onEditing(card.templateId, false);
+  }, [card.templateId, detail, onEditing]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState("");
   const alive = useRef(true);
@@ -71,7 +78,11 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
             if (versions) { setVersions(null); return; }
             void run(async () => {
               const result = await SvgTemplatesApi.versions(card.templateId);
-              if (alive.current) setVersions(result.versions);
+            if (!alive.current) return;
+            if (!Array.isArray(result.versions) || !result.versions.every(pin => matchesTemplatePin(pin, card.templateId) && pin.revision <= head)) {
+              setError(t("managementConflict")); return;
+            }
+            setVersions(result.versions);
             });
           }}>{catalogCopy.history}</Button>
         {versions && <div className="max-h-72 space-y-2 overflow-auto">
@@ -82,7 +93,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
             <Button type="button" variant="outline" size="sm" disabled={busy || dirty} onClick={() => void run(async () => {
               const { template } = await SvgTemplatesApi.version(pin);
               if (!alive.current) return;
-              if (template.templateId !== card.templateId || template.pin?.templateId !== card.templateId || template.registrationState === "archived" ||
+              if (!validTemplateCard(template) || template.provider !== "user" || template.templateId !== card.templateId || template.pin?.templateId !== card.templateId || template.registrationState === "archived" ||
                 template.pin?.revision !== pin.revision || template.pin.digest !== pin.digest) {
                 setError(t("managementConflict")); return;
               }
@@ -122,7 +133,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
         <Button type="button" size="sm" variant="outline" disabled={busy || !!detail} onClick={() => void run(async () => {
           const result = await SvgTemplatesApi.detail(card.templateId);
           if (!alive.current) return;
-          if (result.template.templateId !== card.templateId || result.template.pin?.templateId !== card.templateId ||
+          if (!validTemplateCard(result.template, true) || result.template.provider !== "user" || result.template.templateId !== card.templateId || result.template.pin?.templateId !== card.templateId ||
               result.template.pin.digest !== card.pin?.digest || result.template.pin?.revision !== head) { setError(t("managementConflict")); return; }
           setDetail(result); setDirty(false);
         })}>{t("managementReview")}</Button>
