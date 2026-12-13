@@ -215,7 +215,7 @@ def select_design(page, values, *, proof=None):
     if values is None:
         return original
     try:
-        source_svg, result = replay_case(page, values)
+        source_svg, result = replay_case(page, values, structure=page["checks"]["structure"])
         replay["source_replay"] = result
         if proof is None:
             proof = ReplacementEvidence()
@@ -260,11 +260,11 @@ def select_design(page, values, *, proof=None):
                 candidates[level] = {"status": "unchanged"}
                 continue
             case["table_assets"] = page["table_assets"]
-            svg, result = replay_case(case, values)
+            structure = verify_asset(case, case["asset"])
+            svg, result = replay_case(case, values, structure=structure)
             if result["counts"] != replay["source_replay"]["counts"]:
                 raise ValueError
             candidate_proof = ReplacementEvidence()
-            structure = verify_asset(case, case["asset"])
             replacement = verify_variants(case, case["asset"], proof=candidate_proof)
             if (_evidence(case, structure, replacement, candidate_proof.risks) != (text, stressed, images)
                     or not proof.preserves(candidate_proof, altered)
@@ -272,7 +272,7 @@ def select_design(page, values, *, proof=None):
                 raise ValueError
             if images:
                 from .raster_evidence import raster_preserved
-                if not raster_preserved(page, case, source_svg, svg):
+                if not raster_preserved(page, case, source_svg, svg, source_values=values):
                     raise ValueError
             metrics = _measure(case, values, svg, result, editable)
             gain = _gain(baseline, metrics)

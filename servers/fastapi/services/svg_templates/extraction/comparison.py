@@ -126,7 +126,7 @@ def _review_case(case, values, svg, checks, metrics, original):
                 editable=editable, fixed=_fixed_text(case, svg, editable)), "verified"
 
 
-def _gain_against_source(source, other):
+def _gain_against_source(source, other, values):
     from .quality_selection import _gain, _same_source
 
     page, case = source["case"], other["case"]
@@ -149,7 +149,7 @@ def _gain_against_source(source, other):
         return None, "protected_or_replacement"
     if source["images"]:
         from .raster_evidence import raster_preserved
-        if not raster_preserved(page, case, source["svg"], other["svg"]):
+        if not raster_preserved(page, case, source["svg"], other["svg"], source_values=values):
             return None, "image_unverified"
     for key, (contrast, width) in source["rules"].items():
         new_contrast, new_width = other["rules"].get(key, (0, 0))
@@ -195,7 +195,7 @@ def _recommend(cases, values, views, checks):
             elif not checks[name]["changed"]:
                 item.update(status="unchanged", reason="same_paint")
             else:
-                gain, reason = _gain_against_source(source, evidence)
+                gain, reason = _gain_against_source(source, evidence, values)
                 if gain is None:
                     item["reason"] = reason
                 elif not any(gain):
@@ -249,7 +249,7 @@ def compare_directions(pages: list[dict], source_values: SourceValues, candidate
                 continue
             if {b["object_id"] for b in case["asset"]["bindings"]} != set(values):
                 raise ValueError("svg_template_direction_source_mismatch")
-            svg, proof = replay_case(case, values)
+            svg, proof = replay_case(case, values, structure=structure)
             views[name] = svg
             bounds[name] = _bounds(case)
             checks[name] = {"replay": proof, "structure": structure}

@@ -106,7 +106,7 @@ def _isolated_changes(source, candidate, boxes):
     return changed_text
 
 
-def _readback(page, svg, changed_text):
+def _readback(page, svg, changed_text, source_values):
     asset = page["asset"]
     if (not isinstance(svg, str) or not svg or len(svg) > 64 * 1024 * 1024
             or asset["unsupported"] or asset != build_assets(page)):
@@ -128,6 +128,11 @@ def _readback(page, svg, changed_text):
             value = node.attrib["href"]
             raw = b64decode(value.split(",", 1)[1], validate=True)
             if sha256(raw).hexdigest() != obj["asset_hash"]:
+                raise ValueError(_UNPROVEN)
+        elif kind == "chart" and source_values is not None:
+            from .chart_preview import verify_chart
+            value = source_values[oid]
+            if not verify_chart(root, node, value, obj):
                 raise ValueError(_UNPROVEN)
         elif kind == "table" and node.tag == _SVG + "svg" and obj["grid"]["valid"]:
             # Use the same merged-cell anchors as source capture. Compare the
@@ -158,14 +163,16 @@ def _readback(page, svg, changed_text):
     return values
 
 
-def raster_preserved(source, candidate, source_svg: str, candidate_svg: str) -> bool:
+def raster_preserved(source, candidate, source_svg: str, candidate_svg: str, *, source_values=None) -> bool:
     """Prove unchanged real raster paints between two source replays only."""
     try:
         boxes = _image_boxes(source)
         if not boxes:
             return False
         changed_text = _isolated_changes(source, candidate, boxes)
-        return _readback(source, source_svg, changed_text) == _readback(candidate, candidate_svg, changed_text)
+        return _readback(source, source_svg, changed_text, source_values) == _readback(
+            candidate, candidate_svg, changed_text, source_values
+        )
     except (ValueError, TypeError, AttributeError, ArithmeticError,
             ParseError, DefusedXmlException, RecursionError, OSError, LookupError):
         return False

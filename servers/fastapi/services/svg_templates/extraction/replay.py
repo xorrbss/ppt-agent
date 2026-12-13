@@ -8,7 +8,6 @@ from hashlib import sha256
 from defusedxml.ElementTree import fromstring
 
 from services.svg_templates.frame_ooxml import MAX_IMAGE_BYTES, SVG_NS
-from utils.hashing import canonical_json_digest
 from .assets import materialize_page
 from .chart_source import chart_value, matches_chart
 from .objects import NS, R_NS, _TABLE, _paragraph_text, _target
@@ -39,8 +38,11 @@ class SourceValues:
         elif kind == "chart":
             value = chart_value(context, relationships, shape, obj)
             if value is not None:
-                obj["chart_digest"] = canonical_json_digest(value)
-                values[key] = value
+                from .chart_preview import supported_digest
+                digest = supported_digest(value, obj)
+                if digest is not None:
+                    obj["chart_digest"] = digest
+                    values[key] = value
         elif kind == "table" and obj.get("grid", {}).get("valid"):
             cells = shape.find(_TABLE, NS).findall("a:tr/a:tc", NS)
             content = {}
@@ -74,7 +76,7 @@ class SourceValues:
             values[key] = self._images[digest]
 
 
-def replay_case(page: dict, values: dict) -> tuple[str, dict]:
+def replay_case(page: dict, values: dict, *, structure=None) -> tuple[str, dict]:
     """Read rendered values by binding, including every populated merged-cell anchor."""
     asset = page["asset"]
     svg = materialize_page(page, values)
@@ -101,7 +103,7 @@ def replay_case(page: dict, values: dict) -> tuple[str, dict]:
             from .chart_preview import verify_chart
 
             obj = next((o for o in page["objects"] if o["id"] == key), None)
-            if obj is None or not matches_chart(value, obj) or verify_chart(node, value, obj) is not True:
+            if obj is None or not matches_chart(value, obj) or verify_chart(root, node, value, obj) is not True:
                 raise ValueError("svg_template_replay_chart_loss")
             counts["points"] += len(value["categories"])
         elif kind == "table":
@@ -115,5 +117,15 @@ def replay_case(page: dict, values: dict) -> tuple[str, dict]:
         elif node.get("href") != value:
             raise ValueError("svg_template_replay_image_loss")
         counts[kind] += 1
+    # Only the bound replay has access to original workbook values. A plain
+    # slot or geometry inspection alone must never clear the chart warning.
+    if (structure is not None and counts["chart"] and not structure["failed"]
+            and counts["chart"] == sum(o["kind"] == "chart" for o in page["objects"])
+            and "chart_data" in structure["unverified"]):
+        structure["unverified"].remove("chart_data")
+        structure["counts"]["verified_charts"] = counts["chart"]
+        structure["counts"]["verified_points"] = counts["points"]
+        if not set(structure["unverified"]) - {"glyph_fit", "office_rendering", "visual_fidelity"}:
+            structure["status"] = "passed"
     needs_review = any(counts[k] for k in ("overflow", "missing", "unverified"))
     return svg, {"counts": dict(counts), "status": "partial" if needs_review else "passed"}

@@ -76,7 +76,7 @@ def _review_replay(page, values):
     from .replay import replay_case
 
     try:
-        _, result = replay_case(page, values)
+        _, result = replay_case(page, values, structure=page.get("checks", {}).get("structure"))
         return result
     except (ValueError, KeyError, OverflowError):
         return {"status": "failed", "reason": "svg_template_source_replay_failed"}

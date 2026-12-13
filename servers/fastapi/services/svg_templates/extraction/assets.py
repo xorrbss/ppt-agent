@@ -453,13 +453,26 @@ def materialize_page(page: dict, values: dict) -> str:
 
     asset = page["asset"]
     tables = {o["id"]: o for o in page["objects"] if o["kind"] == "table" and o.get("grid", {}).get("valid")}
-    svg = materialize_asset(asset, {k: v for k, v in values.items() if k not in tables})
-    if not tables and not page.get("background"):
+    charts = {o["id"]: o for o in page["objects"]
+              if o["kind"] == "chart" and isinstance(values.get(o["id"]), dict)}
+    svg = materialize_asset(asset, {k: v for k, v in values.items() if k not in tables and k not in charts})
+    if not tables and not charts and not page.get("background"):
         return svg
     root = fromstring(svg, forbid_dtd=True)
     nodes = {node.get("id"): node for node in root.iter(f"{{{SVG_NS}}}image")}
     for binding in asset["bindings"]:
         oid = binding["object_id"]
+        if oid in charts:
+            from .chart_preview import chart_group
+            slot_id = binding["slot_id"]
+            if binding["kind"] != "chart":
+                raise ValueError(_INVALID)
+            vector = chart_group(values[oid], charts.pop(oid))
+            node = nodes[slot_id]
+            node.tag = vector.tag
+            node.attrib = {**vector.attrib, "id": slot_id}
+            node.extend(vector)
+            continue
         if oid not in tables:
             continue
         slot_id = binding["slot_id"]
@@ -474,7 +487,7 @@ def materialize_page(page: dict, values: dict) -> str:
         node.tag = vector.tag
         node.attrib = {**vector.attrib, "id": slot_id}
         node.extend(vector)
-    if tables:
+    if tables or charts:
         raise ValueError(_INVALID)
     if page.get("background"):
         from .background import apply_background
