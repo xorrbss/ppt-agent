@@ -1,13 +1,14 @@
-"""Quarter-turn rotation and flips for text-free source shapes.
+"""Rotation and flips baked into text-free source shape geometry.
 
 The SVG slide contract only admits ``translate`` transforms, so a rotated or
 flipped source shape is drawn with its geometry already transformed about the
-centre of its placed box. Only multiples of 90 degrees are supported; any other
-angle stays rejected rather than approximated.
+centre of its placed box. Axis-aligned primitives can separately require quarter
+turns; paths and polygons retain arbitrary finite angles.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Mapping
 
@@ -15,18 +16,29 @@ _SEGMENT = re.compile(r"([MLZ])([^MLZ]*)")
 _NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 
-def shape_quarter_turns(geometry: Mapping) -> tuple[int, bool, bool] | None:
-    """``(clockwise quarter turns, flipH, flipV)``, or ``None`` for other angles."""
+def shape_transform(geometry: Mapping) -> tuple[float, bool, bool] | None:
+    """Clockwise turns in units of 90 degrees, with flips applied first."""
     try:
         turns = float(geometry.get("rotationDegrees") or 0.0) / 90.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+    if not math.isfinite(turns):
+        return None
+    return turns % 4, bool(geometry.get("flipH")), bool(geometry.get("flipV"))
+
+
+def shape_quarter_turns(geometry: Mapping) -> tuple[int, bool, bool] | None:
+    """``(clockwise quarter turns, flipH, flipV)``, or ``None`` for other angles."""
+    spec = shape_transform(geometry)
+    if spec is None:
+        return None
+    turns, flip_h, flip_v = spec
     if abs(turns - round(turns)) > 1e-6:
         return None
-    return int(round(turns)) % 4, bool(geometry.get("flipH")), bool(geometry.get("flipV"))
+    return int(round(turns)) % 4, flip_h, flip_v
 
 
-def is_identity(spec: tuple[int, bool, bool]) -> bool:
+def is_identity(spec: tuple[float, bool, bool]) -> bool:
     turns, flip_h, flip_v = spec
     # Both flips together are a half turn; a single flip is a reflection.
     return flip_h == flip_v and (turns + (2 if flip_h else 0)) % 4 == 0
@@ -39,8 +51,13 @@ def transform_point(point, center, spec) -> tuple[float, float]:
         dx = -dx
     if flip_v:
         dy = -dy
-    for _ in range(turns % 4):
-        dx, dy = -dy, dx
+    if turns == int(turns):
+        for _ in range(int(turns) % 4):
+            dx, dy = -dy, dx
+    else:
+        angle = math.radians(turns * 90)
+        cosine, sine = math.cos(angle), math.sin(angle)
+        dx, dy = cosine * dx - sine * dy, sine * dx + cosine * dy
     return center[0] + dx, center[1] + dy
 
 

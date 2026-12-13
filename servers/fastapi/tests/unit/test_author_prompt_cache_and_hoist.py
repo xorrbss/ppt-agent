@@ -84,3 +84,45 @@ def test_a_prompt_that_does_not_open_with_the_block_is_left_alone():
     assert split_deck_invariant("anything", None) == ("", "anything")
 
 
+
+
+def test_preview_amendment_retains_full_utf8_instruction_and_image_order():
+    from services.svg_templates.supplied_authoring import append_preview_amendment
+    from utils.llm_calls.author_prompt_split import author_messages
+    from llmai.shared import ImageContentPart
+
+    full_md = "한" * 30543
+    assert len(full_md.encode("utf-8")) == 91629
+    source_payload = '\n{"source_page_id":"source-slide:6","exact_fact":"원문 보존"}'
+    frozen_prompt = full_md + source_payload
+    amendment = "Improve row hierarchy while preserving every original fact. " * 19
+    images = [ImageContentPart(data=b"first", mime_type="image/png"),
+              ImageContentPart(data=b"second", mime_type="image/png")]
+    messages = author_messages("Frozen fidelity and frame contract", 
+        append_preview_amendment(frozen_prompt, amendment), None,
+        image_parts=images, enabled=False)
+    text = messages[1].content[0].text
+    assert text.startswith(frozen_prompt)
+    assert text.count(full_md) == 1
+    assert text.count(amendment) == 1
+    assert text.count(source_payload) == 1
+    assert messages[0].content == "Frozen fidelity and frame contract"
+    assert [part.data for part in messages[1].content[1:]] == [b"first", b"second"]
+    assert append_preview_amendment(frozen_prompt, None) is frozen_prompt
+    assert append_preview_amendment(frozen_prompt, "  ") is frozen_prompt
+
+
+def test_preview_amendment_accepts_bounded_long_edit_and_rejects_overflow():
+    import pytest
+    from pydantic import ValidationError
+    from models.presentation_from_template import AuthoredPageRemakePreviewRequest
+    from services.svg_templates.supplied_authoring import append_preview_amendment
+
+    edit = "x" * 1084
+    assert AuthoredPageRemakePreviewRequest(instruction=edit).instruction == edit
+    assert AuthoredPageRemakePreviewRequest().instruction is None
+    assert append_preview_amendment("full design", edit).endswith(edit)
+    with pytest.raises(ValidationError):
+        AuthoredPageRemakePreviewRequest(instruction="x" * 4097)
+    with pytest.raises(ValueError, match="svg_preview_amendment_invalid"):
+        append_preview_amendment("full design", "x" * 4097)

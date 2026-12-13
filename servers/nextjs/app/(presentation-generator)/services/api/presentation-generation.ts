@@ -4,7 +4,7 @@ import {
   ImageGenerate,
   PreviousGeneratedImagesResponse,
 } from "./params";
-import type { SourceContentPolicy } from "./source-content/contract";
+import type { SourceContentManifestPin, SourceContentPolicy } from "./source-content/contract";
 import { ApiError, apiErrorFromPayload, ApiResponseHandler } from "./api-error-handler";
 import { getApiUrl, resolveBackendAssetUrl } from "@/utils/api";
 import { fetchWithNetworkRetry } from "@/utils/fetchWithNetworkRetry";
@@ -379,6 +379,9 @@ export class PresentationGenerationApi {
     svgTemplatePin,
     svgTemplateMode,
     svgTemplateFrameMap,
+    sourceMode,
+    sourceContentManifestPin,
+    contentPolicy,
     svg_design_reference_snapshot_id,
     theme,
     strategy = "svg",
@@ -406,6 +409,9 @@ export class PresentationGenerationApi {
     svgTemplatePin?: import("./svg-templates").SvgTemplatePin;
     svgTemplateMode?: import("./svg-templates").SvgTemplateMode;
     svgTemplateFrameMap?: Record<string, string>;
+    sourceMode?: "source_content_restyle";
+    sourceContentManifestPin?: SourceContentManifestPin;
+    contentPolicy?: SourceContentPolicy;
     page_size?: "A4";
     orientation?: "landscape" | "portrait";
     theme?: PresentationThemePayload | null;
@@ -446,6 +452,7 @@ export class PresentationGenerationApi {
               svg_template_mode: svgTemplateMode,
               svg_template_frame_map: svgTemplateFrameMap,
             } : {}),
+            ...(sourceMode ? { sourceMode, sourceContentManifestPin, contentPolicy } : {}),
             theme,
             strategy,
           }),

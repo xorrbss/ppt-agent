@@ -228,7 +228,8 @@ class WorkspacePageRemakePreviewOperationHandler:
         try:
             request = AuthoredPageRemakePreviewRequest(instruction=instruction,
                 mode=command_context.get("mode", "author"), source_digest=command_context.get("source_digest"),
-                svg_content=command_context.get("svg_content"))
+                svg_content=command_context.get("svg_content"), contextual_image=command_context.get("contextual_image"))
+            object.__setattr__(request, "_contextual_image_binding", claim.request_payload.get("contextual_image_binding"))
         except ValueError as error:
             raise NonRetryableWorkspaceOperationError(
                 "page_remake_preview_request_invalid"

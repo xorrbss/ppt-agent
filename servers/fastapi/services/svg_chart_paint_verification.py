@@ -75,8 +75,9 @@ async def _render_inputs(session, presentation, slide) -> dict | None:
     if template_page is not None:
         from services.svg_templates.generation import context_frame
         from services.svg_templates.selection_material import ensure_selection_material, template_package
+        from services.svg_templates.glyph_fallback import effective_template_font_manifest
         await ensure_selection_material(session, snapshot.get("svg_template"))
-        kwargs["font_manifest"] = template_package(snapshot["svg_template"])["font_manifest"]
+        kwargs["font_manifest"] = effective_template_font_manifest(snapshot)
         frame = context_frame(snapshot, template_page)
         if frame.schema_version == "svg-template-frame/v3":
             if frame.fixed_glyph_preview is None:

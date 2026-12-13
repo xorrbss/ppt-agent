@@ -93,6 +93,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       dispatch(invalidateSvgTemplateSession());
       onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
       onConfigChange("svgTemplateFrameMap", undefined); onConfigChange("svgTemplateCapabilityState", undefined);
+      onConfigChange("svgTemplateCapabilityReason", undefined);
     };
     window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, invalidate);
     window.addEventListener("presenton:auth-logout", invalidate);
@@ -152,6 +153,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     if (!live(owner)) return;
     const epoch = ++capabilityEpoch.current;
     setCapability(null);
+    onConfigChange("svgTemplateCapabilityReason", undefined);
     if (!selection) { onConfigChange("svgTemplateCapabilityState", undefined); return; }
     onConfigChange("svgTemplateCapabilityState", "checking");
     if (available === null) return;
@@ -162,10 +164,12 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       if (epoch !== capabilityEpoch.current || !live(owner)) return;
       const resolved = available === false ? { ...result, state: "blocked" as const, reasonCode: "svg_template_registration_disabled", nextAction: null } : result;
       setCapability(resolved); onConfigChange("svgTemplateCapabilityState", resolved.state);
+      onConfigChange("svgTemplateCapabilityReason", resolved.reasonCode);
     }).catch(() => {
       if (epoch !== capabilityEpoch.current || !live(owner)) return;
       setCapability({ state: "blocked", reasonCode: "capability_check_failed", nextAction: null, contractDigest: "" });
       onConfigChange("svgTemplateCapabilityState", "blocked");
+      onConfigChange("svgTemplateCapabilityReason", "capability_check_failed");
     });
     return () => { capabilityEpoch.current += 1; };
   // Configuration updates are passed by the upload form; only capability inputs invalidate a result.
@@ -335,6 +339,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
               onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
               onConfigChange("svgTemplateName", undefined); onConfigChange("svgTemplateKind", undefined);
               onConfigChange("svgTemplateFrameMap", undefined); onConfigChange("svgTemplateCapabilityState", undefined);
+              onConfigChange("svgTemplateCapabilityReason", undefined);
             }
             if (draft?.template.templateId === event.templateId) { draftEpoch.current += 1; setDraft(null); setReviewDirty(false); setConfirmed(false); }
           }

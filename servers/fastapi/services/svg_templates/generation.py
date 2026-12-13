@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from models.svg_template_frame import SvgTemplateFrame, SvgTemplateFrameAdaptation
 from models.svg_template_codec import unpack_adaptation_fonts
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.svg_templates.generation_guidance import (
     CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
 )
@@ -151,6 +152,11 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
             from services.generation_core.drivers.svg.icon_use_policy import (
                 PICTURE_USE_KEY, PICTURE_USE_REVISION)
             snapshot[PICTURE_USE_KEY] = PICTURE_USE_REVISION
+        if getattr(request, "_svg_source_binding", None) is not None:
+            from services.source_content.outline import build_source_template_page_evidence
+
+            snapshot["source_template_page_evidence"] = build_source_template_page_evidence(
+                manifest=request._source_content_manifest, outline=request._source_document_outline)
     snapshot["digest"] = canonical_json_digest({key: value for key, value in snapshot.items() if key != "digest"}, allow_nan=True)
 
 
@@ -338,6 +344,12 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
     package, adaptations = template_package(selection), template_adaptations(selection)
     frames = package["frames"]
     selected_id = selection["frame_map"].get(str(index + 1))
+    from services.svg_templates.supplied_authoring import read_policy
+    supplied_policy = read_policy(snapshot)
+    if supplied_policy is not None:
+        if selected_id is not None and selected_id != supplied_policy["frame_id"]:
+            raise ValueError("svg_supplied_template_shared_frame_conflict")
+        selected_id = supplied_policy["frame_id"]
     if selected_id is None:
         selected_id = automatic_frame_id(frames, index, chapter,
                                          shared_body_frame_id=package.get("shared_body_frame_id"),
@@ -357,9 +369,58 @@ def _resolved_template_page_role(snapshot: dict, selection: dict, index: int, co
         role = (saved_context or {}).get("role")
     if role is None and str(index + 1) in selection["frame_map"]:
         role = page_frame(snapshot, index, count).role
+    if role is None and (source_page := _source_template_page(snapshot, index, count, content)) is not None:
+        # include_title_slide controls insertion, not an existing source cover.
+        role = source_page["role"] or "content"
+        content = "# " + source_page["title"] if source_page["title"] else ""
     if role is None and include_title_slide is not None:
         role = "cover" if index == 0 and include_title_slide else "content"
     return template_page_role(role, index, count, content)
+
+
+def _source_template_page(snapshot: dict, index: int, count: int, content: str) -> dict | None:
+    evidence = snapshot.get("source_template_page_evidence")
+    if evidence is None:
+        return None  # Saved snapshots retain their original page-context bytes.
+    binding = snapshot.get("source_template_binding") or {}
+    if (not isinstance(evidence, dict) or evidence.get("schema_version") != "source-template-page-evidence/v1"
+            or evidence.get("digest") != canonical_json_digest({key: value for key, value in evidence.items() if key != "digest"})
+            or evidence.get("manifest_digest") != binding.get("manifestDigest")
+            or len(evidence.get("pages", ())) != count or not 0 <= index < count
+            or len(binding.get("pageIds", ())) != count):
+        raise ValueError("svg_source_template_page_evidence_mismatch")
+    page = evidence["pages"][index]
+    if (page.get("source_unit_id") != binding["pageIds"][index]
+            or page.get("content_digest") != canonical_json_digest({"content": content})):
+        raise ValueError("svg_source_template_page_evidence_mismatch")
+    return page
+
+
+def _source_header_bindings(frame, values, page, rendered_svg) -> list[dict]:
+    """Only complete, visible dynamic fields can convey an exact source block.
+
+    These receipts let authoring avoid duplicates without deleting uncertain
+    source content. Missing composite inputs never count as rendered evidence.
+    """
+    from services.svg_templates.header_fields import field_dependencies
+
+    rendered = ET.fromstring(rendered_svg)
+    result = []
+    for source_key, source in page["source_fields"].items():
+        for element in frame.elements:
+            dependencies = (field_dependencies(element.header_field) if element.header_field is not None
+                            else {element.dynamic_key} if element.dynamic_key else set())
+            if not dependencies or any(not str(values.get(key, "")).strip() for key in dependencies):
+                continue
+            keys = dependencies & ({"chapter_title", "breadcrumb"} if source_key == "section_label" else {source_key})
+            node_id = ET.fromstring(element.svg).get("id")
+            nodes = [node for node in rendered.iter() if node_id and node.get("id") == node_id]
+            if (any(values.get(key) == source["text"] for key in keys) and len(nodes) == 1
+                    and source["text"] in "".join(nodes[0].itertext())):
+                result.append({**deepcopy(source), "field_key": element.dynamic_key,
+                               "element_id": element.element_id})
+                break
+    return result
 
 
 def same_frame_after_move(snapshot: dict, old_index: int, old_count: int, new_index: int, new_count: int,
@@ -425,6 +486,9 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     schema = f"svg-template-page/v{revision}"
     if saved_context is not None and saved_context.get("schema_version") != schema:
         raise ValueError("svg_template_page_context_invalid")
+    source_page = _source_template_page(snapshot, index, count, content)
+    if source_page is not None:
+        chapter = source_page["chapter"]
     if revision >= 3:
         role = _resolved_template_page_role(snapshot, selection, index, count, content,
                                             role=role, saved_context=saved_context)
@@ -449,8 +513,16 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                 and len([line for line in content.splitlines() if line.strip()]) == 1)
             if not (absent and all(field.hide_when_missing for field in governing_fields)):
                 raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
-    title = explicit_outline_title(content)
-    if "title" in frame.dynamic_fields and not title:
+    title = source_page["title"] if source_page is not None else explicit_outline_title(content)
+    from services.svg_templates.header_fields import field_dependencies
+    source_restyle = isinstance(snapshot.get("source_template_binding"), dict)
+    title_elements = [element for element in frame.elements
+                      if ("title" in field_dependencies(element.header_field) if element.header_field is not None
+                          else element.dynamic_key == "title")]
+    optional_source_title = source_restyle and title_elements and all(
+        element.header_field is not None and element.header_field.hide_when_missing for element in title_elements)
+    requires_title = bool(title_elements) if source_restyle else "title" in frame.dynamic_fields
+    if requires_title and not title and not optional_source_title:
         raise ValueError("svg_template_title_required")
     section = re.match(r"^\s*(\d+(?:\.\d+)*)[.)\s]", title or "")
     values = {"title": title or "", "page_number": str(index + 1),
@@ -464,9 +536,26 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         frame, content=content, title=title or "", chapter=chapter,
         explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION,
         governing=governing))
+    if source_page is not None:
+        values["section_number"] = source_page["section_number"]
+        # Source hierarchy does not authorize repeating the page title in the
+        # path or inventing an intermediate section to complete a composite.
+        section_label = source_page["source_fields"].get("section_label")
+        values["breadcrumb"] = section_label["text"] if section_label else ""
+        values["breadcrumb_number"] = ""
+    if source_restyle:
+        # Source restyles cannot fabricate missing chapter/requirement/header
+        # facts. Respect reviewed optional slots, but reject every unresolved
+        # mandatory dependency before dispatching any body authoring.
+        for element in frame.elements:
+            field = element.header_field
+            if field is not None and not field.hide_when_missing:
+                missing = sorted(key for key in field_dependencies(field) if not str(values.get(key, "")).strip())
+                if missing:
+                    raise ValueError("svg_template_dynamic_value_missing:" + missing[0])
     # Validate the frozen fitting policy before body authoring. Reviewed text
     # keeps every character and fails closed if its reserved region cannot fit.
-    render_frame_svg(frame, dynamic_values=values)
+    rendered_frame = render_frame_svg(frame, dynamic_values=values)
     adaptation = template_adaptations(selection)[frame.frame_id]
     result = {
         "schema_version": schema, "page_index": index, "page_count": count,
@@ -486,6 +575,9 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if source_page is not None:
+        result["source_header_bindings"] = _source_header_bindings(frame, values, source_page, rendered_frame)
+        result["source_page_evidence_digest"] = canonical_json_digest(source_page)
     if governing_proof is not None:
         result["governing_source"] = governing_proof
     if revision >= 3:
@@ -568,6 +660,12 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             picture_guidance = template_picture_guidance(snapshot)
             if picture_guidance:
                 component_rules += "\n" + picture_guidance
+    source_body = snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
+    if source_body:
+        rules = rules.replace(
+            "When template_page.dynamic_fields contains title, do not repeat that page title in the body. Otherwise compose a title inside the body.",
+            "Retain every canonical source title and footer fact in the body; the template header is separate server furniture.",
+        )
     return rules + "\n" + "\n".join(snapshot["composition_guidance"]) + (
         "\nThe template_page input is authoritative. Return one full-canvas SVG coordinate system,"
         " with all body paint strictly inside body_region and outside forbidden_regions."
@@ -578,7 +676,8 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         " divider): text drawn directly on it uses body_background.text_color or another colour with at"
         " least 4.5:1 contrast to body_background.mean_color; a card behind text may set its own contrast."
         " Use transparent space outside the body; do not add a full-canvas background."
-        " All authored element IDs must start with body-. Never use svg-system- IDs."
+        + (" Preserve exact source element_id values. Never use svg-system- IDs."
+           if source_body else " All authored element IDs must start with body-. Never use svg-system- IDs.") +
         " Preserve every required fact and number. Treat every explicit local heading, subtitle and label"
         " in current source_content as required content; preserve each and its association with its content."
         " The rule against duplicating the system page title does not authorize omitting these local"
@@ -672,7 +771,10 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
     when an older template package has no body-composition evidence."""
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
     free_body_style = snapshot_has_free_body_style(snapshot)
-    if not context or source_preserved or (not free_body_style and get_svg_template_body_exemplars_env() != "on"):
+    source_body = (free_body_style and
+                   snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"})
+    if (not context or (source_preserved and not source_body)
+            or (not free_body_style and get_svg_template_body_exemplars_env() != "on")):
         return {}
     selection = template_selection(snapshot) or {}
     frame = (context_frame(snapshot, context) if selection.get("page_context_revision", 1) >= 3
@@ -687,7 +789,7 @@ def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, 
                        floor=float(body_floor or 0), **typography_options)
     key = "template_style_examples" if free_body_style else "template_exemplars"
     facts = {key: exemplars} if exemplars else {}
-    if free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
+    if not source_preserved and free_body_style and CONTENT_COMPOSITION_GUIDANCE in (snapshot.get("composition_guidance") or ()):
         facts["template_content_composition"] = content_expression_facts(content)
     return facts
 
@@ -711,7 +813,7 @@ def template_body_edges(context: dict) -> dict:
 
 
 def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_existing=False,
-                          source_manifest: dict | None = None) -> str:
+                          source_manifest: dict | None = None, source_body_proof=None) -> str:
     from services.svg_templates.frame_composition import compose_frame_svg
 
     frame = context_frame(snapshot, context)
@@ -725,10 +827,22 @@ def compose_template_page(snapshot: dict, svg: str, context: dict, *, allow_exis
             clean = ET.Element(root.tag, dict(root.attrib))
             clean.extend(deepcopy(list(groups[0])))
             body = ET.tostring(clean, encoding="unicode")
-    result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest)
+            if source_body_proof is not None:
+                from services.svg_source_layout import verify_source_receipt
+                manifest, page_index, receipt = source_body_proof
+                verify_source_receipt(svg, receipt, manifest, page_index)
+                envelope = receipt["template_composition"]
+                # Use the canonical body bytes, rather than a namespace-altered
+                # serialization of the already composed body's children.
+                body = envelope["body_svg"]
+                source_body_proof = (manifest, page_index, envelope["body_receipt"])
+    result = compose_frame_svg(frame, body, dynamic_values=context["dynamic_values"], source_manifest=source_manifest,
+        body_font_manifest=(effective_template_font_manifest(snapshot) if snapshot.get("template_glyph_fallback") else None),
+        preserve_source_body=snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"},
+        **({"source_body_proof": source_body_proof} if source_body_proof is not None else {}))
     if allow_existing and body != svg:
         def structure(node):
-            return node.tag, sorted(node.attrib.items()), node.text or "", tuple(structure(child) for child in node)
+            return node.tag, sorted(node.attrib.items()), node.text or "", node.tail or "", tuple(structure(child) for child in node)
         if structure(ET.fromstring(svg)) != structure(ET.fromstring(result)):
             raise ValueError("svg_template_frame_changed")
     return result
@@ -850,6 +964,8 @@ def preflight_template_outline(snapshot: dict, outline, *, include_title_slide: 
     if any(int(key) > count for key in selection["frame_map"]):
         raise ValueError("svg_template_frame_map_invalid")
     for index, slide in enumerate(outline.slides):
+        if (source_page := _source_template_page(snapshot, index, count, slide.content)) is not None:
+            slide.chapter = deepcopy(source_page["chapter"])
         if selection.get("page_context_revision", 1) >= 3 and getattr(slide, "page_role", None) is None:
             slide.page_role = _resolved_template_page_role(
                 snapshot, selection, index, count, slide.content, include_title_slide=include_title_slide)
@@ -931,8 +1047,8 @@ def validate_template_publication_page(snapshot: dict, payload: dict, *, index: 
                 or marker["templatePin"] != pin
                 or marker["frameId"] != frame.frame_id or marker["frameDigest"] != frame.digest
                 or marker["adaptationDigest"] != expected["adaptation_digest"]
-                or marker["fontManifestDigest"] != frame.font_manifest.digest
-                or (quality.get("trusted_font_materialization") or {}).get("manifest_digest") != frame.font_manifest.digest
+                or marker["fontManifestDigest"] != effective_template_font_manifest(snapshot)["digest"]
+                or (quality.get("trusted_font_materialization") or {}).get("manifest_digest") != effective_template_font_manifest(snapshot)["digest"]
                 or not isinstance(marker["screenDisplaySvgDigest"], str)
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", marker["screenDisplaySvgDigest"])
                 or any(not isinstance(marker[k], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", marker[k])

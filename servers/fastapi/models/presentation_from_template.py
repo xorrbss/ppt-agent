@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from typing import Annotated, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -34,18 +36,29 @@ class AuthoredQualityReviewRequest(BaseModel):
         return self
 
 
+class SvgPreviewContextImage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    asset_id: UUID
+    version: int = Field(ge=1)
+    sha256: str = Field(pattern="^[a-f0-9]{64}$")
+    purpose: Literal["content_relationship_reference"] = "content_relationship_reference"
+
+
 class AuthoredPageRemakePreviewRequest(BaseModel):
     """Create one detached full-page candidate without mutating the live deck."""
 
     # Reserved for a future user-authored note. Keeping the request explicit
     # prevents clients from smuggling an all/subset scope into this one-page API.
-    instruction: str | None = Field(default=None, max_length=500)
+    instruction: str | None = Field(default=None, max_length=4096)
     mode: Literal["author", "remeasure_source", "local_svg"] = "author"
     source_digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     svg_content: str | None = Field(default=None, min_length=1, max_length=2 * 1024 * 1024)
+    contextual_image: SvgPreviewContextImage | None = None
 
     @model_validator(mode="after")
     def validate_remeasurement_binding(self):
+        if self.contextual_image is not None and self.mode != "author":
+            raise ValueError("Only author previews accept a contextual image")
         if self.mode in {"remeasure_source", "local_svg"} and (not self.source_digest or self.instruction is not None):
             raise ValueError("Local SVG measurement requires its exact source digest and no author instruction")
         if self.mode == "author" and self.source_digest is not None:

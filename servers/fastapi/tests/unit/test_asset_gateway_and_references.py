@@ -872,3 +872,97 @@ def test_snapshot_service_rejects_provider_payload_with_storage_location(tmp_pat
             await engine.dispose()
 
     _run(scenario())
+
+
+@pytest.mark.parametrize("case", ["accepted", "owner", "conversation", "digest", "version", "type", "not_attached", "changed_bytes"])
+def test_svg_contextual_image_uses_owner_conversation_gateway_and_frozen_bytes(tmp_path, case):
+    from models.presentation_from_template import SvgPreviewContextImage
+    from services.svg_preview_context_image import freeze_context_image, resolve_context_image
+    import base64
+
+    async def scenario():
+        engine, maker = await _database(tmp_path / "context-image.db")
+        owner_id, other_owner = uuid.uuid4(), uuid.uuid4()
+        root = tmp_path / "context-assets"
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5WQAAAAASUVORK5CYII=")
+        try:
+            await _seed_owner(maker, owner_id)
+            await _seed_owner(maker, other_owner)
+            conversation = await _seed_conversation(maker, owner_id)
+            other_conversation = await _seed_conversation(maker, owner_id)
+            asset = await _seed_asset(
+                maker, root=root, owner_id=owner_id, conversation_id=conversation.id,
+                content=b"%PDF-1.4\n%%EOF\n" if case == "type" else png,
+                media_type="application/pdf" if case == "type" else "image/png",
+                extension=".pdf" if case == "type" else ".png",
+            )
+            reference = SvgPreviewContextImage(
+                asset_id=asset.id, version=asset.version + (case == "version"),
+                sha256="0" * 64 if case == "digest" else asset.sha256,
+            )
+            gateway = AssetGateway(storage_root=root)
+            with _owner(other_owner if case == "owner" else owner_id):
+                async with maker() as session:
+                    kwargs = dict(
+                        conversation_id=other_conversation.id if case == "conversation" else conversation.id,
+                        asset_ids=[] if case == "not_attached" else [asset.id], gateway=gateway,
+                    )
+                    if case not in {"accepted", "changed_bytes"}:
+                        with pytest.raises((AssetGatewayError, ValueError)):
+                            await freeze_context_image(session, reference, **kwargs)
+                        return
+                    frozen = await freeze_context_image(session, reference, **kwargs)
+                    assert frozen["assetId"] == str(asset.id)
+                    assert frozen["conversationId"] == str(conversation.id)
+                    assert frozen["purpose"] == "content_relationship_reference"
+                    if case == "changed_bytes":
+                        _, path = await gateway.resolve_for_processing(
+                            session, asset_id=asset.id, kind=AssetKind.IMAGE, conversation_id=conversation.id,
+                        )
+                        path.write_bytes(png + b"changed")
+                        with pytest.raises((AssetGatewayError, ValueError)):
+                            await resolve_context_image(session, reference, frozen, gateway=gateway)
+                        return
+                    resolved = await resolve_context_image(session, reference, frozen, gateway=gateway)
+                    assert resolved.data == png
+                    assert resolved.binding == frozen
+                    with pytest.raises(ValueError):
+                        await resolve_context_image(session, reference, {**frozen, "purpose": "other"}, gateway=gateway)
+        finally:
+            await engine.dispose()
+
+    _run(scenario())
+
+
+def test_svg_contextual_image_append_keeps_original_parts_and_indices():
+    from llmai.shared import ImageContentPart, SystemMessage, TextContentPart, UserMessage
+    from services.svg_preview_context_image import ResolvedContextImage, append_context_image
+
+    original_text = TextContentPart(text="unchanged supplied instruction and required facts")
+    original_image = ImageContentPart(data=b"existing", mime_type="image/png")
+    original_parts = [original_text, original_image]
+    messages = [SystemMessage(content="unchanged output contract"), UserMessage(content=original_parts)]
+    reference = ResolvedContextImage(
+        {"assetId": str(uuid.uuid4()), "mediaType": "image/png", "sha256": sha256(b"extra").hexdigest(),
+         "purpose": "content_relationship_reference", "version": 1}, b"extra",
+    )
+    receipt = append_context_image(messages, reference)
+    assert receipt["image_index"] == 1
+    assert original_parts == [original_text, original_image]
+    assert messages[0].content == "unchanged output contract"
+    assert messages[1].content[:2] == original_parts
+    assert len(messages[1].content) == 4
+    assert messages[1].content[-1].data == b"extra"
+    descriptor = json.loads(messages[1].content[-2].text)
+    assert descriptor["contextual_image_reference"] == receipt
+    assert "not source-retention proof" in descriptor["use"]
+
+
+@pytest.mark.parametrize("extra", [{"path": "local.png"}, {"data_url": "data:image/png;base64,AA=="}, {"purpose": "brand_style"}])
+def test_svg_contextual_image_rejects_paths_data_urls_and_other_roles(extra):
+    from models.presentation_from_template import SvgPreviewContextImage
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        SvgPreviewContextImage.model_validate({
+            "asset_id": str(uuid.uuid4()), "version": 1, "sha256": "a" * 64, **extra,
+        })

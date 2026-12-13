@@ -1,6 +1,6 @@
 {
   "name": "slide-master-svg-converter",
-  "version": "vendored-20260916+document-canvas.2+text-advance.1+chart-furniture.16+native-fixed-text.1+xfrm-bounds.1+svg-donut-hole.1+declared-font-coverage.1+declared-chart-font-coverage.1",
+  "version": "vendored-20260916+document-canvas.2+text-advance.1+chart-furniture.16+native-fixed-text.1+xfrm-bounds.1+svg-donut-hole.1+declared-font-coverage.1+declared-chart-font-coverage.1+mixed-text-tail.1",
   "license": "MIT",
   "source": "https://github.com/byungjunjang/slide-master",
   "files": {
@@ -52,7 +52,7 @@
     "svg_finalize/embed_icons.py": "e6786bf6496cafad1b89967c75bcc094d64af50b243f95353514da3f38c2a8ba",
     "svg_finalize/embed_images.py": "87b8be5633ba167252f605cb6d223937aa9d4a3888a1664c338eb7741f6733de",
     "svg_finalize/fix_image_aspect.py": "5e0519809ffa278a0de91f9ad6e0abde60053a3fc5204701e4452de9f2ce110f",
-    "svg_finalize/flatten_tspan.py": "dee21b868c443905608d23898e2f68e96820bc3ca729a439ba67a40aa78e6566",
+    "svg_finalize/flatten_tspan.py": "3d46d0dd8baa7a7eeea50b5afc1ffdd5ae74c371cf0f6335dc3c6946f7ccad6b",
     "svg_finalize/svg_rect_to_path.py": "56fbe63d9e67c5835ac3ebdf25ce6f70e2356e71e1f1c6afd9411a0bb38780c5",
     "svg_to_pptx/__init__.py": "6ca92e75bb02274044f61700e141481f48c4e970b156b21c31aef9fd362c9df7",
     "svg_to_pptx/animation_config.py": "a738e1b8e95fa7fcda0156369fd5278d0dbb5d13a6c817f4cd7d39a4614b0afa",
@@ -68,7 +68,7 @@
     "svg_to_pptx/drawingml/utils.py": "d6d285d6692fa4db5beb95596811ec0e71b0280f39e8aaf90ebcc32a2187a41e",
     "svg_to_pptx/geometry_properties.py": "4408dbc0cc6b9b392ef1d97c613595a5f61b3b6107c79ea892b28365b874de0e",
     "svg_to_pptx/native_objects/__init__.py": "41ec5af48a25a9c96e91afb6b4350d587372eaade44c2275e6041805c9769890",
-    "svg_to_pptx/native_objects/chart_data.py": "aaf1c706c76c508066fadf690bbba8651c2b96da5550660cb58bbe050014a72a",
+    "svg_to_pptx/native_objects/chart_data.py": "3fe84dfa9cb04c729b5fa749b10524859af5d71d537e592f48713aaf67a4945b",
     "svg_to_pptx/native_objects/chart_style.py": "7ab2453cbcbf80b781be0217c89809ef14ff8c44c7635f0696646360be3daf26",
     "svg_to_pptx/native_objects/chart_xml.py": "e7a40a65f3a77c1a2474ad3a7479e7ba4d721d25b998656b6010c9d6005e58f1",
     "svg_to_pptx/native_objects/chartex.py": "58301af31c7ac33795b3a95577f1b90402a446bf87579d149bf7b97d79970b61",

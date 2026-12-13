@@ -49,6 +49,12 @@ def _data_labels_config(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 def _data_label_position(value: Any, chart_type: str, grouping: str | None) -> str | None:
     """Normalize and validate a label position for its chart plot."""
+    if chart_type == "doughnut":
+        # MS-OI29500 2.1.1456 forbids dLblPos beneath a doughnut series;
+        # omission preserves Office's Center default for series and point labels.
+        if value is not None and _compact_key(value) != "center":
+            raise RuntimeError("Native PPTX doughnut data labels only support center position")
+        return None
     if chart_type == "area":
         if value is not None:
             raise RuntimeError("Native PPTX area data labels do not support label position")

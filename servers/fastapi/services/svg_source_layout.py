@@ -21,7 +21,7 @@ from services.source_content.digests import digest_json
 from services.source_content.pptx_custom_geometry import validate_custom_geometry, flatten_custom_geometry
 from services.svg_source_preset_shapes import supports_source_preset, source_preset_paths
 from services.svg_source_shape_transform import (
-    is_identity, shape_quarter_turns, transform_path, transform_points)
+    is_identity, shape_quarter_turns, shape_transform, transform_path, transform_points)
 from services.svg_contract import SVG_NS, source_digest, validate_svg
 from services.authored_canvas import DEFAULT_CANVAS_HEIGHT_PX, DEFAULT_CANVAS_WIDTH_PX
 
@@ -259,18 +259,15 @@ def _validate_source_pages(manifest: SourceContentManifest, *, chart_contract=No
                 else:
                     raise ValueError(f"svg_source_shape_unsupported:page={index + 1}:block={block.source_block_id}")
             geometry = block.payload.get("geometry") or {}
-            transform_keys = (
-    "rotationDegrees",
-    ) if block.kind == "shape" and block.semantic_role == "connector" else (
-        "rotationDegrees",
-        "flipH",
-         "flipV")
+            transform_keys = ("rotationDegrees", "flipH", "flipV")
             if block.kind in {"image", "shape"} and any(geometry.get(key) for key in transform_keys):
-                # A text-free shape drawn from polygon, path, rect or ellipse geometry can carry quarter turns
-                # and flips in its coordinates; every other transformed object stays rejected.
-                if not (block.kind == "shape" and block.semantic_role != "connector"
-                        and block.payload.get("preset") not in {"line", "straightConnector1"}
-                        and shape_quarter_turns(geometry) is not None):
+                # Bake line endpoints, polygons and paths into coordinates. Ellipses
+                # and rounded rectangles still need axis-aligned quarter turns.
+                preset = block.payload.get("preset")
+                if not (block.kind == "shape" and shape_transform(geometry) is not None
+                        and (preset != "straightConnector1" or block.semantic_role == "connector")
+                        and (preset not in {"ellipse", "roundRect"}
+                             or shape_quarter_turns(geometry) is not None)):
                     raise ValueError(f"svg_source_transform_unsupported:page={index + 1}:block={block.source_block_id}")
             if block.kind == "image" and (any((block.payload.get("crop") or {}).values())
                                           or block.payload.get("colorTransforms")):
@@ -322,8 +319,8 @@ class ValidatedSourcePages:
         if not isinstance(receipt, dict):
             return None
         leaf = receipt
-        if receipt.get("common_header_composition"):
-            envelope = receipt["common_header_composition"]
+        if receipt.get("common_header_composition") or receipt.get("template_composition"):
+            envelope = receipt.get("common_header_composition") or receipt["template_composition"]
             leaf = envelope.get("body_receipt") if isinstance(envelope, dict) else None
             if not isinstance(leaf, dict):
                 return None
@@ -531,7 +528,9 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
             element_id = f"source-element-{len(bindings)}"
             preset = block.payload.get("preset")
             custom = block.payload.get("customGeometry")
-            spec = shape_quarter_turns(block.payload.get("geometry") or {}) if block.semantic_role != "connector" else None
+            geometry = block.payload.get("geometry") or {}
+            spec = (shape_quarter_turns(geometry) if preset in {"ellipse", "roundRect"}
+                    else shape_transform(geometry))
             if spec is not None and is_identity(spec):
                 spec = None
             center = (p.x + p.width / 2, p.y + p.height / 2)
@@ -569,10 +568,16 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
                 points = " ".join(f"{_number(x)},{_number(y)}" for x, y in corners)
                 _node(root, "polygon", id=element_id, points=points, fill=p.background, stroke=p.stroke)
             elif preset == "line" or block.semantic_role == "connector":
-                geometry = block.payload.get("geometry") or {}
-                x1, x2 = (p.x + p.width, p.x) if geometry.get("flipH") else (p.x, p.x + p.width)
-                y1, y2 = (p.y + p.height, p.y) if geometry.get("flipV") else (p.y, p.y + p.height)
+                endpoints = ((p.x, p.y), (p.x + p.width, p.y + p.height))
+                if spec is not None:
+                    endpoints = transform_points(endpoints, center, spec)
+                (x1, y1), (x2, y2) = endpoints
                 _node(root, "line", id=element_id, x1=x1, y1=y1, x2=x2, y2=y2, stroke=p.stroke, stroke_width=1)
+            elif preset == "rect" and spec is not None and shape_quarter_turns(geometry) is None:
+                corners = transform_points(((p.x, p.y), (p.x + p.width, p.y),
+                    (p.x + p.width, p.y + p.height), (p.x, p.y + p.height)), center, spec)
+                points = " ".join(f"{_number(x)},{_number(y)}" for x, y in corners)
+                _node(root, "polygon", id=element_id, points=points, fill=p.background, stroke=p.stroke)
             elif preset not in {"rect", "roundRect", "straightConnector1"}:
                 group = _node(root, "g", id=element_id)
                 for path in source_preset_paths(preset, x=p.x, y=p.y, width=p.width, height=p.height,
@@ -582,7 +587,8 @@ def assemble_source_svg(manifest, page_index, plan, *, source_images, image_slot
                     _node(group, "path", **path)
             else:
                 radius = (template_snapshot or {}).get("shape", {}).get("radius", 8) if preset == "roundRect" else 0
-                quarter = spec is not None and spec[0] % 2
+                quarter_spec = shape_quarter_turns(geometry)
+                quarter = spec is not None and quarter_spec is not None and quarter_spec[0] % 2
                 rect_w, rect_h = (p.height, p.width) if quarter else (p.width, p.height)
                 _node(
     root,
@@ -857,29 +863,52 @@ def restore_source_empty_table_texts(svg, *, page, facts, manifest_digest,
 
 def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, height,
                                style_snapshot, minimum_font_px, _validated_pages=None,
-                               native_declarations=None, restore_source_lf=False, raw_output_digest=None):
+                               native_declarations=None, restore_source_lf=False, raw_output_digest=None,
+                               source_content_retention=None, source_frame_content=None, source_governing=None):
     """Bind a freely authored page to the existing exact source verifier."""
     chart_contract = style_snapshot.get("source_chart_contract")
     pages = source_pages(manifest, chart_contract=chart_contract) if _validated_pages is None else _validated_pages
     page = pages[page_index]
+    from services.source_content.retention import retention_policy, project_retained_page
+    policy = retention_policy(style_snapshot)
+    if (policy is None) != (source_content_retention is None) or (policy is not None
+            and source_content_retention.get("policy") != policy):
+        raise ValueError("svg_source_retention_pin_mismatch")
+    page = project_retained_page(manifest, page_index, source_content_retention, page=page)
+    from services.source_content.template_composition import verify_source_frame_content, FRAME_CONTENT
+    frame_sources = verify_source_frame_content(source_frame_content, manifest, page_index,
+                                                style_digest=style_snapshot["digest"])
+    if source_content_retention is not None:
+        required = set(source_content_retention["required_block_ids"])
+        facts = [fact for fact in facts if fact["source_id"] in required]
+    body_facts = [fact for fact in facts if fact["source_id"] not in frame_sources]
     restoration = empty_restoration = None
     if restore_source_lf:
         svg, empty_restoration = restore_source_empty_table_texts(
-            svg, page=page, facts=facts, manifest_digest=manifest.manifest_digest,
+            svg, page=page, facts=body_facts, manifest_digest=manifest.manifest_digest,
             source_page_digest=page_digest(manifest, page_index), raw_output_digest=raw_output_digest)
-        svg, restoration = restore_source_linefeeds(svg, facts=facts, manifest_digest=manifest.manifest_digest,
+        svg, restoration = restore_source_linefeeds(svg, facts=body_facts, manifest_digest=manifest.manifest_digest,
             source_page_id=page.source_unit_id, raw_output_digest=raw_output_digest)
     root = ET.fromstring(svg)
     elements = {node.get("id"): node for node in root.iter() if node.get("id")}
-    bindings, native_tables, source_native_charts, required_ids = [], [], [], set()
+    from services.source_content.governing_copy import verify_governing
+    from services.svg_templates.supplied_authoring import read_policy
+    governing_policy = read_policy(style_snapshot)
+    if source_governing is not None and governing_policy is None:
+        raise ValueError("svg_source_governing_not_authorized")
+    governing_ids = verify_governing(svg, source_governing, manifest, page_index,
+        style_digest=style_snapshot["digest"], policy=governing_policy)
+    bindings, native_tables, source_native_charts, required_ids = [], [], [], set(governing_ids)
     source_chart_ids = {fact["element_id"] for fact in facts if fact["kind"] == "chart"}
     native_groups = [{"element_id": item["id"], "kind": "chart"}
                      for item in (native_declarations or {}).get("objects", [])
                      if item.get("kind") == "chart" and item["id"] not in source_chart_ids]
+    if policy is not None and native_groups:
+        raise ValueError("svg_source_retention_synthetic_native_forbidden")
     required_ids.update(item["element_id"] for item in native_groups)
     by_source = {fact["source_id"]: fact for fact in facts}
     for block in page.blocks:
-        if block.kind == "source_note":
+        if block.kind == "source_note" or block.source_block_id in frame_sources:
             continue
         fact = by_source[block.source_block_id]
         if block.kind == "chart":
@@ -957,6 +986,9 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         page_count=len(pages), page_digest=page_digest(manifest, page_index), svg_digest=source_digest(svg),
         style_digest=style_snapshot["digest"], canvas=dict(width=width, height=height), bindings=bindings,
         native_tables=native_tables, source_authoring_contract=style_snapshot["source_authoring_contract"],
+        **({"source_content_retention": source_content_retention} if source_content_retention is not None else {}),
+        **({FRAME_CONTENT: source_frame_content} if source_frame_content is not None else {}),
+        **({"source_governing_copy": source_governing} if source_governing is not None else {}),
         whole_page_native_groups=native_groups,
         **({"source_chart_contract": chart_contract, "source_native_charts": source_native_charts}
            if chart_contract is not None else {}),
@@ -1039,6 +1071,9 @@ def _verify_source_header_composition(svg, receipt, manifest, page_index, *, _va
 
 
 def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_pages=None):
+    if isinstance(receipt, dict) and receipt.get("template_composition"):
+        from services.source_content.template_composition import verify_source_template
+        return verify_source_template(svg, receipt, manifest, page_index, _validated_pages=_validated_pages)
     if isinstance(receipt, dict) and receipt.get("common_header_composition"):
         return _verify_source_header_composition(svg, receipt, manifest, page_index,
             _validated_pages=_validated_pages)
@@ -1052,6 +1087,19 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
         page_count=len(pages), page_digest=page_digest(manifest, page_index), svg_digest=source_digest(svg))
     if not isinstance(receipt, dict) or any(receipt.get(k) != v for k, v in expected.items()):
         raise ValueError("svg_source_receipt_input_mismatch")
+    from services.source_content.retention import project_retained_page
+    page = project_retained_page(manifest, page_index, receipt.get("source_content_retention"), page=page)
+    from services.source_content.template_composition import verify_source_frame_content, FRAME_CONTENT
+    frame_sources = verify_source_frame_content(receipt.get(FRAME_CONTENT), manifest, page_index,
+                                                style_digest=receipt.get("style_digest"))
+    # A textless body is valid only when the reconstructed frame accounts for
+    # every visible source text obligation. Native tables/charts still require
+    # their own body witnesses, as do all meaningful images and shapes below.
+    frame_only_text = bool(frame_sources) and all(
+        block.kind not in {"table", "chart"} and (
+            block.kind != "text" or not block.payload.get("text", "").strip()
+            or block.source_block_id in frame_sources)
+        for block in page.blocks)
     bindings = receipt.get("bindings", [])
     slots = {b["slot_id"]: {"required": True} for b in bindings if b.get("kind") == "image"}
     canvas = receipt["canvas"]
@@ -1061,10 +1109,16 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
     width=canvas["width"],
     height=canvas["height"],
     source_manifest=slots,
-     allow_system_page_number=False, trusted_furniture_images=furniture.get("images"))
+     allow_system_page_number=False, trusted_furniture_images=furniture.get("images"),
+     _allow_textless_frame_review=frame_only_text)
     root = ET.fromstring(svg)
     elements = {e.get("id"): e for e in root.iter() if e.get("id")}
     bound_ids = [b["element_id"] for b in bindings]
+    from services.source_content.governing_copy import verify_governing
+    governing_ids = verify_governing(svg, receipt.get("source_governing_copy"), manifest, page_index,
+                                    style_digest=receipt.get("style_digest"))
+    if governing_ids.intersection(bound_ids):
+        raise ValueError("svg_source_governing_original_binding_conflict")
     from services.svg_source_native_tables import verify_source_table_groups
     table_group_ids = verify_source_table_groups(root, receipt, page)
     from services.svg_source_charts import verify_source_charts
@@ -1096,7 +1150,7 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
                 or set(furniture_ids).intersection(bound_ids)):
             raise ValueError("svg_source_furniture_receipt_mismatch")
     if (len(set(bound_ids)) != len(bound_ids)
-            or set(elements) != set(bound_ids) | set(furniture_ids) | table_group_ids | extra_ids | chart_owned_ids):
+            or set(elements) != set(bound_ids) | set(furniture_ids) | table_group_ids | extra_ids | chart_owned_ids | governing_ids):
         raise ValueError("svg_source_receipt_binding_mismatch")
     expected_sources = {}
     for block in page.blocks:
@@ -1119,9 +1173,12 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
             if block.kind == "shape" and block.payload.get("customGeometry"):
                 metadata = {"geometry_digest": digest_json(block.payload["customGeometry"])}
             expected_sources[block.source_block_id] = (block.kind, block.payload.get("text"), metadata)
-    if {b["source_id"] for b in bindings} != set(expected_sources):
+    body_sources = {b["source_id"] for b in bindings}
+    if body_sources & frame_sources or body_sources | frame_sources != set(expected_sources):
         raise ValueError("svg_source_receipt_coverage_mismatch")
     for sid, (kind, text, metadata) in expected_sources.items():
+        if sid in frame_sources:
+            continue  # Exact canonical text is independently witnessed in the frozen frame.
         entries = [b for b in bindings if b["source_id"] == sid]
         cursor = 0
         for b in entries:
@@ -1144,6 +1201,6 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
             raise ValueError("svg_source_receipt_range_mismatch")
     visible_ids = {node.get("id") for node in root.iter() if node.tag in {f"{{{SVG_NS}}}text", f"{{{SVG_NS}}}image"}}
     expected_visible = {b["element_id"] for b in bindings if b["kind"] in {"text", "table_cell", "image"}}
-    if visible_ids - set(furniture_ids) - chart_visible_ids != expected_visible - chart_visible_ids:
+    if visible_ids - set(furniture_ids) - chart_visible_ids - governing_ids != expected_visible - chart_visible_ids:
         raise ValueError("svg_source_receipt_unbound_content")
     return True

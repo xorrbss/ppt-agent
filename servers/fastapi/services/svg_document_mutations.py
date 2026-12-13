@@ -465,15 +465,22 @@ async def refresh_svg_page_numbers(session, presentation, *, operation_id=None, 
 
 
 def rebound_placement(svg, source, placement, *, revision, system_furniture=None,
-                      width=None, height=None):
+                      width=None, height=None, page_index=None):
     """Rebind geometry while retaining the authorized immutable image bytes."""
     import xml.etree.ElementTree as ET
     from services.svg_asset_manifest import PlacementManifest
     from services.svg_contract import source_digest, _numbers
     from services.svg_asset_resolver import _contract_manifest
     from services.svg_master_furniture import attested_svg_furniture
+    contract = _contract_manifest(source)
+    if page_index is not None:
+        offered = next((set(page.slot_ids) for page in source.offered_pages
+                        if page.page_index == page_index), None)
+        if offered is None:
+            raise ValueError("svg_asset_revision_page_invalid")
+        contract = {slot: policy for slot, policy in contract.items() if slot in offered}
     furniture = (attested_svg_furniture(svg, system_furniture,
-        source_manifest=_contract_manifest(source), width=width, height=height)
+        source_manifest=contract, width=width, height=height)
         if system_furniture is not None else {})
     previous = {item.slot_id: item for item in placement.placements}
     result = []
@@ -485,7 +492,7 @@ def rebound_placement(svg, source, placement, *, revision, system_furniture=None
             ty += values[1] if len(values) > 1 else 0
         if node.tag.rsplit("}", 1)[-1] == "image" and node.get("id") not in furniture:
             slot = node.get("href")
-            if slot in used or slot not in previous:
+            if slot in used or slot not in previous or slot not in contract:
                 raise ValueError("svg_asset_revision_slot_invalid")
             used.add(slot)
             item = previous[slot].model_dump(mode="json", by_alias=True)

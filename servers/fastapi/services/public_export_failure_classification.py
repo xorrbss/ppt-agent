@@ -184,6 +184,14 @@ def classified_public_export_error(
                 merged.update(projection_failure_detail(merged.pop("svgProjectionFailure")))
             except ValueError:
                 merged["reason_code"] = "svg_export_projection_failure_detail_invalid"
+        from workers.public_svg_projection_error import SvgExportReadbackError, readback_failure_detail
+        if isinstance(error, SvgExportReadbackError):
+            merged.update(readback_failure_detail(error.detail))
+        if code == 'svg_source_export_readback_invalid' and 'svgReadbackFailure' in merged:
+            try:
+                merged.update(readback_failure_detail(merged.pop('svgReadbackFailure')))
+            except ValueError:
+                merged['reason_code'] = 'svg_export_readback_failure_detail_invalid'
         if not _svg_export_failure_is_transient(error):
             return NonRetryableWorkspaceOperationError(code, detail=merged)
         return RetryableWorkspaceOperationError(

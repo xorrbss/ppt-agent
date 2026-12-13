@@ -202,6 +202,12 @@ _POST_ANCHOR_CODE_FILES = (
     "utils/authored_qid_namespace.py",
     "utils/authored_dom_tags.py",
     "utils/slide_capture_chart_timing.py",
+    "services/source_content/template_composition.py",
+    "services/source_content/retention.py",
+    "services/svg_templates/selection_material.py",
+    "services/svg_templates/frame_composition.py",
+    "services/svg_templates/frame_fonts.py",
+    "services/svg_templates/glyph_fallback.py",
 )
 
 CODE_FILES = (
@@ -2260,6 +2266,11 @@ def _frozen_vector_offer(seed_row, job, operation, owner, tenant):
         "plan_digest": digest(seed), "files": files}
 
 
+def _replay_source_chart_labels(job, source, index):
+    from services.svg_source_charts import source_chart_render_labels
+    return source_chart_render_labels(source, index, job.svg_style_snapshot)
+
+
 def _replay_chart_literals(job, index):
     """The chart literals the page's author was given (server charts by reference only).
 
@@ -2366,10 +2377,81 @@ def _replay_output_view(job, source, index, validation=None, *,
     return view, facts
 
 
-def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
+def _source_template_author_svg(payload, receipt, *, job, index, source, validation=None):
+    """Resolve the author body only after binding its composition to frozen inputs."""
+    from services.source_content.template_composition import KEY, verify_source_template
+
+    try:
+        from services.source_content.retention import KEY as RETENTION_KEY, retention_policy
+
+        preservation = payload.get("source_preservation") or {}
+        envelope = preservation.get(KEY)
+        policy = retention_policy(job.svg_style_snapshot)
+        retention = receipt.get(RETENTION_KEY)
+        if ((policy is None) != (retention is None)
+                or retention is not None and (not isinstance(retention, dict)
+                    or retention.get("policy") != policy)
+                or preservation.get(RETENTION_KEY) != retention
+                or (receipt.get("source_preservation") or {}).get(RETENTION_KEY) != retention):
+            reject("svg_partial_recovery_source_transform_unproven")
+        if envelope is None:
+            return payload.get("svg_content")
+        from services.svg_templates.generation import context_frame, template_page_context, template_selection
+        from services.svg_templates.glyph_fallback import effective_template_font_manifest
+
+        snapshot = job.svg_style_snapshot
+        selection = template_selection(snapshot)
+        if (source is None or not isinstance(envelope, dict) or selection is None
+                or selection.get("mode") != "template-redesign"):
+            reject("svg_partial_recovery_source_transform_unproven")
+        slide = job.authored_outline["slides"][index]
+        context = template_page_context(snapshot, index, job.total_slides, slide["content"],
+            role=slide.get("page_role"), chapter=slide.get("chapter"),
+            saved_context=payload.get("svg_template_page"))
+        fonts = (effective_template_font_manifest(snapshot)
+                 if snapshot.get("template_glyph_fallback") else None)
+        if (context is None or context != payload.get("svg_template_page")
+                or envelope.get("page_context_digest") != context["digest"]
+                or envelope.get("frame") != context_frame(snapshot, context).model_dump(mode="json")
+                or envelope.get("dynamic_values") != context["dynamic_values"]
+                or envelope.get("body_font_manifest") != fonts
+                or receipt.get("source_preservation") != envelope.get("body_receipt")):
+            reject("svg_partial_recovery_source_transform_unproven")
+        verify_source_template(payload["svg_content"], preservation, source, index,
+            _validated_pages=_recovery_source_pages(source, job, validation))
+        return envelope["body_svg"]
+    except PartialRecoveryRejected:
+        raise
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
+
+
+def _replay_source_retention(root, *, job, source, index):
+    """Recompute author-reviewed obligations from raw output and the frozen policy."""
+    from services.source_content.retention import retention_from_author_root, retention_policy
+
+    try:
+        return retention_from_author_root(root, source, index, retention_policy(job.svg_style_snapshot))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
+
+
+def _replay_retained_native_declarations(declarations, *, source, index):
+    """Retained source authoring cannot replace diagram identities with native data."""
+    from services.generation_core.authoring.author_source_svg_layout import whole_page_view_facts
+
+    native_ids = {fact["element_id"] for fact in whole_page_view_facts(source.units[index])
+                  if fact["kind"] in {"chart", "table"}}
+    if any(item["id"] not in native_ids for item in (declarations or {}).get("objects", [])):
+        reject("svg_partial_recovery_source_transform_unproven")
+
+
+def _source_author_render_witness(svg, payload, raw, *, job, row, completed, author_svg=None):
     """Keep source-only replay unrendered until the existing real render path."""
-    value = {'author_svg_sha256': sha256_hex(svg.encode()),
-             'render_svg_sha256': sha256_hex(svg.encode()), 'transform': 'source-preserved'}
+    value = {'author_svg_sha256': sha256_hex((author_svg if author_svg is not None else svg).encode()),
+             'render_svg_sha256': sha256_hex(svg.encode()),
+             'transform': 'source-template-composed' if author_svg is not None and author_svg != svg
+                          else 'source-preserved'}
     if row is None or row.render_status != 'pending':
         return value
     from utils.owner_context import get_current_owner_id, get_current_tenant_id
@@ -2379,7 +2461,7 @@ def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
             or row.render_path is not None or row.render_sha256 is not None
             or payload.get('quality') not in (None, {}) or payload.get('initial_quality') not in (None, {})
             or payload.get('png_sha256') is not None or payload.get('png_path') is not None
-            or payload.get('source_digest') not in (None, value['author_svg_sha256'], 'sha256:' + value['author_svg_sha256'])
+            or payload.get('source_digest') not in (None, value['render_svg_sha256'], 'sha256:' + value['render_svg_sha256'])
             or payload.get('last_valid_svg') not in (None, svg)
             or payload.get('local_readability_repair') not in (None, {})
             or terminal.get('schema') != 'svg-provider-terminal/v1'
@@ -2390,7 +2472,7 @@ def _source_author_render_witness(svg, payload, raw, *, job, row, completed):
             or terminal.get('owner_id') != str(get_current_owner_id()) or terminal.get('tenant_id') != get_current_tenant_id()
             or not terminal.get('input_digest') or terminal.get('input_digest') != payload.get('input_digest')):
         reject('svg_partial_recovery_completed_author_unproven')
-    return {**value, 'phase': 'author-only', 'source_svg_sha256': value['author_svg_sha256'],
+    return {**value, 'phase': 'author-only', 'source_svg_sha256': value['render_svg_sha256'],
             'first_render_svg_sha256': value['render_svg_sha256'], 'completed_receipt_digest': terminal['receipt_digest']}
 
 
@@ -2418,16 +2500,28 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
     # Canonical asset hrefs stay opaque; unproved vector substitutions cannot
     # be reconstructed merely from a checkpoint's self-reported used list.
     if request.source_mode == "source_content_restyle":
-        author_svg = payload.get("svg_content")
-        if str(receipt.get("source_digest", "")).removeprefix("sha256:") != sha256_hex(author_svg.encode()):
+        source_author_svg = _source_template_author_svg(payload, receipt, job=job, index=index,
+            source=source, validation=_source_validation)
+        if (not isinstance(source_author_svg, str)
+                or str(receipt.get("source_digest", "")).removeprefix("sha256:") != sha256_hex(source_author_svg.encode())):
             reject("svg_partial_recovery_source_transform_unproven")
         restoration = (receipt.get("source_preservation") or {}).get("source_lf_restoration")
         stored_restoration = (payload.get("source_preservation") or {}).get("source_lf_restoration")
-        if restoration is None and stored_restoration is None:
-            return _source_author_render_witness(author_svg, payload, raw, job=job, row=row, completed=completed)
-        if (source is None or not isinstance(restoration, dict)
-                or restoration != stored_restoration
-                or str(receipt.get("raw_digest", "")).removeprefix("sha256:") != sha256_hex(raw.encode())):
+        if str(receipt.get("raw_digest", "")).removeprefix("sha256:") != sha256_hex(raw.encode()):
+            reject("svg_partial_recovery_source_transform_unproven")
+        if (restoration is None and stored_restoration is None
+                and receipt.get("source_content_retention") is None):
+            from services.svg_author_output_view import parse_author_response
+            view, facts = _replay_output_view(job, source, index, _source_validation)
+            try:
+                root, _ = parse_author_response(raw, view=view, source_facts=facts)
+            except ET.ParseError as error:
+                raise PartialRecoveryRejected("svg_partial_recovery_author_transform_unproven") from error
+            _replay_source_retention(root, job=job, source=source, index=index)
+            return _source_author_render_witness(payload["svg_content"], payload, raw,
+                job=job, row=row, completed=completed, author_svg=source_author_svg)
+        if (source is None or restoration is not None and not isinstance(restoration, dict)
+                or restoration != stored_restoration):
             reject("svg_partial_recovery_source_transform_unproven")
     vectors = vectors or {}
     vector_offer = (payload.get("assetOffer") or {}).get("vectorIcons") or {}
@@ -2440,7 +2534,20 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
         root, _ = parse_author_response(raw, view=view, source_facts=view_facts)
     except ET.ParseError as error:
         raise PartialRecoveryRejected("svg_partial_recovery_author_transform_unproven") from error
-    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
+    retention = None
+    if request.source_mode == "source_content_restyle":
+        retention = _replay_source_retention(root, job=job, source=source, index=index)
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+                                      index=index, outline=job.authored_outline)
+        if governing != receipt.get("source_governing_copy"):
+            reject("svg_partial_recovery_source_transform_unproven")
+        if retention != receipt.get("source_content_retention"):
+            reject("svg_partial_recovery_source_transform_unproven")
+    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index),
+        source_chart_labels=_replay_source_chart_labels(job, source, index))
+    if retention is not None:
+        _replay_retained_native_declarations(declarations, source=source, index=index)
     if declaration_receipt(declarations).get("native_declarations") != receipt.get("native_declarations"):
         reject("svg_partial_recovery_author_declarations_changed")
     from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
@@ -2462,6 +2569,7 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
     author_svg = ET.tostring(root, encoding="unicode")
     if request.source_mode == "source_content_restyle":
         from services.svg_source_layout import bind_whole_page_source_svg
+        from services.source_content.template_composition import replay_source_frame_content
         from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
         try:
@@ -2485,14 +2593,19 @@ def _author_render_chain(payload, raw, receipt, *, request, job, asset, index,
                 facts=_whole_page_facts(pages[index], image_slots), width=canvas.width_px,
                 height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
                 _validated_pages=pages, native_declarations=declarations,
-                restore_source_lf=True, raw_output_digest="sha256:" + sha256_hex(raw.encode()))
+                restore_source_lf=True, raw_output_digest="sha256:" + sha256_hex(raw.encode()),
+                source_content_retention=retention,
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline),
+                source_governing=governing)
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
-        if rebound != payload["svg_content"] or preservation.get("source_lf_restoration") != restoration:
+        if (rebound != source_author_svg or preservation.get("source_lf_restoration") != restoration
+                or retention is not None and preservation != receipt.get("source_preservation")):
             reject("svg_partial_recovery_source_transform_unproven")
-        return _source_author_render_witness(rebound, payload, raw, job=job, row=row, completed=completed)
+        return _source_author_render_witness(payload["svg_content"], payload, raw,
+            job=job, row=row, completed=completed, author_svg=rebound)
     author_digest = sha256_hex(author_svg.encode())
     if str(receipt.get("source_digest", "")).removeprefix("sha256:") != author_digest:
         reject("svg_partial_recovery_author_transform_unproven")
@@ -2782,7 +2895,17 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
         root, view_receipt = parse_author_response(raw, view=view, source_facts=view_facts)
     except ET.ParseError as error:
         raise PartialRecoveryRejected('svg_partial_recovery_author_transform_unproven') from error
-    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index))
+    retention = (_replay_source_retention(root, job=job, source=source, index=index)
+                 if request.source_mode == 'source_content_restyle' else None)
+    governing = None
+    if request.source_mode == 'source_content_restyle':
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+                                      index=index, outline=job.authored_outline)
+    declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, index),
+        source_chart_labels=_replay_source_chart_labels(job, source, index))
+    if retention is not None:
+        _replay_retained_native_declarations(declarations, source=source, index=index)
     from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
     used = replace_vector_icon_images(root, vectors, id_prefix=vector_icon_id_prefix(job.svg_style_snapshot)) if vectors else set()
     for node in root.iter():
@@ -2791,6 +2914,7 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
     author_svg = ET.tostring(root, encoding='unicode')
     if request.source_mode == 'source_content_restyle':
         from services.svg_source_layout import bind_whole_page_source_svg
+        from services.source_content.template_composition import replay_source_frame_content
         from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
         from services.document_canvas_generation import source_restyle_font_floor, svg_quality_font_floor
         try:
@@ -2814,12 +2938,19 @@ def _replay_sealed_author_transform(payload, raw, *, request, job, asset, index,
                 facts=_whole_page_facts(pages[index], image_slots), width=canvas.width_px,
                 height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
                 _validated_pages=pages, native_declarations=declarations,
-                restore_source_lf=True, raw_output_digest='sha256:' + sha256_hex(raw.encode()))
+                restore_source_lf=True, raw_output_digest='sha256:' + sha256_hex(raw.encode()),
+                source_content_retention=retention,
+                source_frame_content=replay_source_frame_content(source, index, job.svg_style_snapshot, job.authored_outline),
+                source_governing=governing)
         except PartialRecoveryRejected:
             raise
         except (ValueError, TypeError, KeyError, IndexError) as error:
             raise PartialRecoveryRejected('svg_partial_recovery_source_transform_unproven') from error
         source_projection['source_preservation'] = deepcopy(preservation)
+        if governing is not None:
+            source_projection['source_governing_copy'] = deepcopy(governing)
+        if retention is not None:
+            source_projection['source_content_retention'] = deepcopy(retention)
         if view_receipt is not None:
             # The producer's receipt entry, recomputed from the same raw and pinned view.
             source_projection['output_view'] = view_receipt
@@ -2909,7 +3040,8 @@ async def _completed_repair_author_projection(payload, row, *, job, operation, s
     view, view_facts = _replay_output_view(job, source, row.slide_index, _source_validation)
     native = extract_native_declarations(parse_author_response(
         completed['raw_response'], view=view, source_facts=view_facts)[0],
-        chart_literals=_replay_chart_literals(job, row.slide_index))
+        chart_literals=_replay_chart_literals(job, row.slide_index),
+        source_chart_labels=_replay_source_chart_labels(job, source, row.slide_index))
     bound, binding_valid = bound_declarations(payload, payload['svg_content'])
     if (native is None) != (bound is None) or (native is not None and (not binding_valid or not isinstance(bound, dict) or native.get('objects') != bound.get('objects') or (native.get('dropped') != bound.get('dropped')))):
         reject('svg_partial_recovery_completed_native_unproven')
@@ -3038,6 +3170,8 @@ async def _terminal_repair_author_projection(payload, row, *, job, operation, se
         projected['source_preservation'] = deepcopy(source_projection['source_preservation'])
         receipt.update(source_preservation=deepcopy(source_projection['source_preservation']),
             source_authoring_contract=deepcopy(job.svg_style_snapshot.get('source_authoring_contract')))
+        if source_projection.get('source_content_retention') is not None:
+            receipt['source_content_retention'] = deepcopy(source_projection['source_content_retention'])
         if source_projection.get('output_view') is not None:
             receipt['output_view'] = deepcopy(source_projection['output_view'])
     projected.setdefault('attempts', []).append({'kind': 'sealed_terminal_replay', 'raw_response': completed['raw_response'], 'receipt': receipt})
@@ -3178,6 +3312,7 @@ async def _completed_source_author_projection(payload, row, *, job, operation, e
     projected.update(svg_content=normalized, last_valid_svg=normalized, source_digest=None, fontAdvisories=advisories)
     if source_projection:
         if (receipt.get('source_preservation') != source_projection['source_preservation']
+                or receipt.get('source_content_retention') != source_projection.get('source_content_retention')
                 or receipt.get('output_view') != source_projection.get('output_view')):
             reject('svg_partial_recovery_source_transform_unproven')
         projected['source_preservation'] = deepcopy(source_projection['source_preservation'])
@@ -3780,6 +3915,7 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
     if asset.digest != payload.get("source_manifest_digest") or binding not in (None, current_binding):
         reject("svg_partial_recovery_asset_binding_changed")
     from services.svg_source_layout import bind_whole_page_source_svg
+    from services.source_content.template_composition import replay_source_frame_content
     from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
     from services.generation_core.drivers.svg.native_declarations import extract_native_declarations, declaration_receipt
     from services.svg_contract import normalize_svg_response
@@ -3817,7 +3953,13 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
     historical_grid = None
     try:
         root, _ = parse_author_response(raw, view=view, source_facts=view_facts)
-        declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index))
+        from services.source_content.governing_copy import replay_governing
+        governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
+            index=row.slide_index, outline=job.authored_outline)
+        if governing != receipt.get("source_governing_copy"):
+            reject(code)
+        declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index),
+            source_chart_labels=_replay_source_chart_labels(job, source, row.slide_index))
         from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
         used = replace_vector_icon_images(root, vectors, id_prefix=vector_icon_id_prefix(job.svg_style_snapshot)) if vectors else set()
         if sorted(used) != sorted(receipt.get("vector_icons_used") or []):
@@ -3842,7 +3984,9 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
         bound_svg, preservation = bind_whole_page_source_svg(svg, source, row.slide_index,
             facts=_whole_page_facts(pages[row.slide_index], image_slots), width=canvas.width_px,
             height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
-            _validated_pages=pages, native_declarations=declarations)
+            _validated_pages=pages, native_declarations=declarations,
+            source_frame_content=replay_source_frame_content(source, row.slide_index, job.svg_style_snapshot, job.authored_outline),
+            source_governing=governing)
     except PartialRecoveryRejected:
         raise
     except (ValueError, TypeError, KeyError, ET.ParseError) as failure:
@@ -4088,6 +4232,12 @@ async def build_manifest(session, operation, *, presentation_revision):
             or request.source_mode == "source_content_restyle" and pin is None
             or request.web_search or request.n_slides != job.total_slides):
         reject("svg_partial_recovery_source_plan_invalid")
+    if request.source_mode == "source_content_restyle" and job.svg_style_snapshot.get("svg_template"):
+        from services.svg_templates.selection_material import ensure_selection_material
+        try:
+            await ensure_selection_material(session, job.svg_style_snapshot["svg_template"])
+        except (ValueError, TypeError, KeyError) as error:
+            raise PartialRecoveryRejected("svg_partial_recovery_source_transform_unproven") from error
     record = source = None
     source_validation = None
     if pin is not None:

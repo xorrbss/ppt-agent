@@ -15,6 +15,29 @@ from services.authored_canvas import merge_presentation_canvas, presentation_can
 from templates.native_ui.constants import LEGACY_PRESENTATION_VERSION
 
 
+def _project_receipt_font_bytes(value: Any) -> Any:
+    """Keep canonical receipt metadata while omitting embedded font bytes on the wire."""
+    if isinstance(value, list):
+        return [_project_receipt_font_bytes(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    projected = {}
+    for key, item in value.items():
+        if key in {"font_manifest", "body_font_manifest"} and isinstance(item, dict):
+            manifest = dict(item)
+            assets = manifest.get("assets")
+            if isinstance(assets, list):
+                manifest["assets"] = [
+                    {name: field for name, field in asset.items() if name != "data_base64"}
+                    if isinstance(asset, dict) else asset
+                    for asset in assets
+                ]
+            projected[key] = manifest
+        else:
+            projected[key] = _project_receipt_font_bytes(item)
+    return projected
+
+
 class PresentationWithSlides(BaseModel):
     id: uuid.UUID
     content: str
@@ -38,13 +61,15 @@ class PresentationWithSlides(BaseModel):
     capabilities: PresentationCapabilities
 
     @field_serializer("slides", mode="wrap")
-    def serialize_public_slides(self, slides, handler):
+    def serialize_public_slides(self, slides: List[SlideModel], handler):
         serialized = handler(slides)
         for slide in serialized:
             content = slide.get("content")
-            if isinstance(content, dict) and "svgAssetManifest" in content:
-                slide["content"] = {key: value for key, value in content.items()
-                                    if key != "svgAssetManifest"}
+            if isinstance(content, dict):
+                projected = {key: value for key, value in content.items() if key != "svgAssetManifest"}
+                if "svgReceipt" in projected:
+                    projected["svgReceipt"] = _project_receipt_font_bytes(projected["svgReceipt"])
+                slide["content"] = projected
         return serialized
 
     @model_validator(mode="before")

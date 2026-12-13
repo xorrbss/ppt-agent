@@ -15,6 +15,7 @@ from workers.public_svg_converter_aliases import converter_digest_accepted
 from workers.public_svg_pptx_convert import CONVERTER_VERSION, VENDOR_ROOT, convert_pptx, converter_digest
 from workers.public_svg_pptx_readback import source_preservation_readback as _source_preservation_readback
 from workers.public_worker_runtime import PublicWorkerExecutionError, WorkerOutput
+from workers.public_svg_projection_error import SvgExportReadbackError
 
 SVG_EXPORT_SCHEMA = "public-svg-export-bundle/v1"
 SVG_EXPORT_SCHEMA_V2 = "public-svg-export-bundle/v2"
@@ -52,7 +53,7 @@ def _first_receipt(slides):
 
 
 def _validate_source_preservation_entry(source, receipt, *, index, page_count, canvas,
-                                        source_manifest=None, pages_resolver=None):
+                                        source_manifest=None, pages_resolver=None, system_furniture=None):
     """The receipt that binds this page's bytes to the source, or ``None``.
 
     ``None`` is a failure placeholder: admission
@@ -104,6 +105,13 @@ def _validate_source_preservation_entry(source, receipt, *, index, page_count, c
     from services.svg_master_furniture import attested_source_furniture
     try:
         furniture = attested_source_furniture(source, receipt)
+        if receipt.get("template_composition"):
+            from services.svg_export_assets import _attest_furniture
+            furniture, _images = _attest_furniture(source, source_preservation=receipt,
+                system_furniture=system_furniture,
+                source_manifest={item["slot_id"]: {"required": True} for item in bindings
+                                 if item.get("kind") == "image"},
+                width=canvas.width_px, height=canvas.height_px)
     except ValueError as error:
         raise PublicWorkerExecutionError(str(error)) from error
     elements = {element.get("id"): element for element in root.iter() if element.get("id")}
@@ -113,7 +121,10 @@ def _validate_source_preservation_entry(source, receipt, *, index, page_count, c
     for binding in bindings:
         kind = binding.get("kind")
         element = elements.get(binding.get("element_id"))
-        if element is None or kind not in {"text", "table_cell", "image", "shape"}:
+        allowed = {"text", "table_cell", "image", "shape"} | ({"chart"} if whole_page else set())
+        if element is None or kind not in allowed:
+            raise PublicWorkerExecutionError("svg_source_export_binding_mismatch")
+        if kind == "chart" and element.tag != f"{{{SVG_NS}}}g":
             raise PublicWorkerExecutionError("svg_source_export_binding_mismatch")
         if kind in {"text", "table_cell"}:
             text = binding.get("text")
@@ -147,7 +158,8 @@ def _validate_source_preservation_entry(source, receipt, *, index, page_count, c
                   if node.tag == f"{{{SVG_NS}}}text"],
         "image_digests": [sha256_hex(base64.b64decode(node.get("href").split(",", 1)[1], validate=True))
                           for node in furniture.values() if node.tag == f"{{{SVG_NS}}}image"],
-        "digest": receipt["system_furniture"]["digest"],
+        "digest": (system_furniture if receipt.get("template_composition")
+                   else receipt["system_furniture"])["digest"],
     }
     return {**receipt, "_export_furniture": export_furniture}
 
@@ -191,6 +203,11 @@ async def execute_svg_export(job, store, *, bundle=None):
     from services.svg_contract import SVG_CONTRACT_VERSION, validate_svg
     # ``bundle`` is this job's input already parsed by the caller (same process, same bytes).
     value = bundle if bundle is not None else json.loads(store.read(job.input_artifact))
+    from services.svg_export_source_proof_transport import restore_source_proofs
+    try:
+        value = restore_source_proofs(value, job, store)
+    except (ValueError, KeyError, TypeError) as error:
+        raise PublicWorkerExecutionError("svg_source_export_proof_transport_invalid") from error
     v2 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V2
     v3 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V3
     v4 = value.get("schemaVersion") == SVG_EXPORT_SCHEMA_V4
@@ -222,7 +239,7 @@ async def execute_svg_export(job, store, *, bundle=None):
     except ValueError as error:
         raise PublicWorkerExecutionError("svg_export_font_manifest_invalid") from error
     if font_manifest is not None:
-        if (fmt == "pptx" and not font_embedding) or v3 or v4:
+        if (fmt == "pptx" and not font_embedding) or v3:
             raise PublicWorkerExecutionError("svg_template_font_export_unsupported")
         from services.svg_templates.frame_fonts import resolve_font_manifest
         resolve_font_manifest(font_manifest)
@@ -284,6 +301,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                 source, entry["sourcePreservation"], index=index,
                 page_count=len(slides), canvas=canvas, source_manifest=source_manifest,
                 pages_resolver=pages_resolver,
+                system_furniture=entry.get("systemFurniture"),
             ))
         # A placeholder (no receipt) admits its assets as an ordinary page does.
         page_receipt = entry["sourcePreservation"] if v3 or v4 else None
@@ -301,8 +319,8 @@ async def execute_svg_export(job, store, *, bundle=None):
                 canonical_source, source, source_manifest=source_contract, width_px=canvas.width_px,
                 height_px=canvas.height_px, allow_image_only=verified_full_page_preserve_export(
                     assets, canonical_svg=canonical_source, source_contract=source_contract),
-                **({"source_preservation": page_receipt} if page_receipt is not None else
-                   {"system_furniture": assets["systemFurniture"]} if assets.get("systemFurniture") else {})))
+                **({"source_preservation": page_receipt} if page_receipt is not None else {}),
+                **({"system_furniture": assets["systemFurniture"]} if assets.get("systemFurniture") else {})))
         else:
             validate_svg(source, width=canvas.width_px, height=canvas.height_px)
             source_contract = None
@@ -313,6 +331,9 @@ async def execute_svg_export(job, store, *, bundle=None):
                 raise PublicWorkerExecutionError("svg_template_font_manifest_missing")
             attested_svg_furniture(canonical_sources[-1], entry["systemFurniture"],
                 source_manifest=source_contract, width=canvas.width_px, height=canvas.height_px)
+            if v4:
+                from services.svg_export_source_fonts import verify_source_template_fonts
+                verify_source_template_fonts(page_receipt, entry["systemFurniture"], font_manifest)
         elif font_manifest is not None:
             raise PublicWorkerExecutionError("svg_template_furniture_binding_missing")
         if v3 or v4:
@@ -339,6 +360,13 @@ async def execute_svg_export(job, store, *, bundle=None):
             "revision": value["sourceRevision"], "sources": digests, "notes": notes,
             "canvas": value["canvas"], "format": fmt, "converter": value["converterDigest"],
             "contract": SVG_CONTRACT_VERSION, "fontEmbedding": font_embedding})
+        if font_manifest is not None:
+            from models.svg_template_frame import SvgTemplateFontManifest
+            identity = bundle_digest({"legacyIdentity": identity,
+                "fontManifestDigest": SvgTemplateFontManifest.model_validate(font_manifest).digest})
+        if any("systemFurniture" in entry for entry in slides):
+            identity = bundle_digest({"legacyIdentity": identity,
+                "systemFurniture": [entry.get("systemFurniture") for entry in slides]})
         identity = bundle_digest({"legacyIdentity": identity,
             "sourcePreservation": [bundle_digest(entry["sourcePreservation"]) for entry in slides],
             "manifestDigests": [(entry["assets"]["sourceManifestDigest"],
@@ -388,7 +416,10 @@ async def execute_svg_export(job, store, *, bundle=None):
                     readback, ownership_claims, fragment_claims = convert_whole_page_pptx(
                         paths, target, notes, canvas, receipts=source_preservation,
                         native_objects=native_objects or [PageNativeObjects() for _ in sources],
-                        source_originals=canonical_sources, font_embedding=font_embedding)
+                        source_originals=canonical_sources, font_embedding=font_embedding,
+                        **({"font_manifest": font_manifest, "font_usage": template_font_usage,
+                            "system_furniture": [entry["systemFurniture"] for entry in slides]}
+                           if font_manifest is not None else {}))
                 except (ValueError, TypeError, KeyError, IndexError) as error:
                     from workers.public_svg_projection_error import SvgExportProjectionError
 
@@ -402,9 +433,9 @@ async def execute_svg_export(job, store, *, bundle=None):
                         Presentation(str(target)), source_preservation, expected_image_digests,
                         native_objects=native_objects or [PageNativeObjects() for _ in sources],
                         source_svgs=canonical_sources, ownership_claims=ownership_claims,
-                        fragment_claims=fragment_claims)
+                        fragment_claims=fragment_claims, font_manifest=font_manifest, source_manifest=source_manifest)
                 except (ValueError, TypeError, KeyError, IndexError) as error:
-                    raise PublicWorkerExecutionError("svg_source_export_readback_invalid") from error
+                    raise SvgExportReadbackError(error) from error
             else:
                 readback = convert_pptx(
                     paths, target, notes, canvas,

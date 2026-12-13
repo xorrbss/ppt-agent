@@ -25,14 +25,26 @@ export class RenderPolicyError extends Error {
 
 type JsonRecord = Record<string, unknown>;
 
-function visit(value: unknown, visitor: (record: JsonRecord) => void): void {
+export function visitRenderContent(value: unknown, visitor: (record: JsonRecord) => void): void {
   if (Array.isArray(value)) {
-    value.forEach((item) => visit(item, visitor));
+    value.forEach((item) => visitRenderContent(item, visitor));
     return;
   }
   if (!isRecord(value)) return;
   visitor(value);
-  Object.values(value).forEach((item) => visit(item, visitor));
+  for (const [key, item] of Object.entries(value)) {
+    if (value.source_format === "svg" && key === "content" && isRecord(item)) {
+      // The server's SVG receipt records provenance, including frozen font
+      // assets and historical quality evidence. It is retained in the source
+      // snapshot but does not paint objects or declare render dependencies.
+      visitor(item);
+      for (const [contentKey, contentValue] of Object.entries(item)) {
+        if (contentKey !== "svgReceipt") visitRenderContent(contentValue, visitor);
+      }
+    } else {
+      visitRenderContent(item, visitor);
+    }
+  }
 }
 
 function recordId(record: JsonRecord): string | null {
@@ -65,7 +77,7 @@ export function buildSelectionMap(
 ): readonly RenderSelectionMapEntry[] {
   return discoverSlides(snapshot).slide_ids.map((slideId, index) => {
     const objectIds = new Set<string>();
-    visit(snapshot.slides[index], (record) => {
+    visitRenderContent(snapshot.slides[index], (record) => {
       const id = recordId(record);
       if (id && id !== slideId) objectIds.add(id);
     });
@@ -80,7 +92,7 @@ export function validateOverflow(
   snapshot: RenderPresentationSnapshot,
 ): RenderOverflowValidation {
   const overflowIds = new Set<string>();
-  visit(snapshot.slides, (record) => {
+  visitRenderContent(snapshot.slides, (record) => {
     const overflow =
       record.overflow === true ||
       record.overflow_status === "failed" ||
@@ -98,7 +110,7 @@ export function chartIds(
 ): readonly string[] {
   const ids = new Set<string>();
   snapshot.slides.forEach((slide, slideIndex) => {
-    visit(slide, (record) => {
+    visitRenderContent(slide, (record) => {
       if (record.type === "chart" || record.kind === "chart") {
         ids.add(recordId(record) ?? `slide-${slideIndex + 1}-chart-${ids.size + 1}`);
       }
@@ -190,7 +202,7 @@ export function chartSnapshotManifest(
 
 function containsUnsafeMarkup(snapshot: RenderPresentationSnapshot, pattern: RegExp): boolean {
   let found = false;
-  visit(snapshot.slides, (record) => {
+  visitRenderContent(snapshot.slides, (record) => {
     if (found) return;
     found = Object.values(record).some(
       (value) => typeof value === "string" && pattern.test(value),
@@ -256,7 +268,7 @@ export function validateDependencies(
   }
   if (!snapshot) return;
   const requiredAssetIds = new Set<string>();
-  visit(snapshot.slides, (record) => {
+  visitRenderContent(snapshot.slides, (record) => {
     const assetId = record.asset_id ?? record.assetId;
     if (typeof assetId === "string" && assetId.trim()) {
       requiredAssetIds.add(assetId);

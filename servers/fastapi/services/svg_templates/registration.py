@@ -68,7 +68,7 @@ async def new_operation(session, *, kind: str, payload: dict, name: str, convers
 async def register_template(session, *, name, snapshot_id, registration_mode,
                             template_id=None, expected_head_revision=0, conversation_id=None,
                             native_fixed_text_layout=False, fixed_glyph_preview=False,
-                            source_pages=None, font_substitutions=None):
+                            source_pages=None, font_substitutions=None, authoring_profile=None):
     if type(native_fixed_text_layout) is not bool or (native_fixed_text_layout and registration_mode != "framed"):
         raise ValueError("svg_template_native_layout_selector_invalid")
     if type(fixed_glyph_preview) is not bool or (fixed_glyph_preview and
@@ -128,6 +128,9 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
         asset.expires_at = None
         payload = {"template_id": str(template.id), "source_snapshot_id": str(snapshot.id),
                    "registration_mode": registration_mode, "expected_head_revision": expected_head_revision}
+        if authoring_profile is not None:
+            from models.svg_template_authoring import SvgTemplateAuthoringProfile
+            payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
         if native_fixed_text_layout:
             payload["native_fixed_text_layout"] = True
         if fixed_glyph_preview:
@@ -186,7 +189,7 @@ async def draft_detail(session, template_id):
 
 
 def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_head_revision,
-                                 representative_frame_id=None, font_substitutions=None) -> dict:
+                                 representative_frame_id=None, font_substitutions=None, authoring_profile=None) -> dict:
     """The analysis payload of a revision: reviews merge per frame; a given
     substitution map replaces the previous one (``[]`` clears it)."""
     reviews = deepcopy(old_payload.get("frame_reviews", {}))
@@ -200,15 +203,20 @@ def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_h
     payload = {**old_payload, "frame_reviews": reviews,
                "expected_head_revision": expected_head_revision,
                "representative_frame_id": representative_frame_id or old_payload.get("representative_frame_id")}
+    if frame_reviews or font_substitutions is not None or representative_frame_id is not None:
+        payload.pop("reuse_reviewed_version", None)
     if font_substitutions is not None:
         payload.pop("font_substitutions", None)
         if font_substitutions:
             payload["font_substitutions"] = [dict(item) for item in font_substitutions]
+    if authoring_profile is not None:
+        from models.svg_template_authoring import SvgTemplateAuthoringProfile
+        payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
     return payload
 
 
 async def revise_draft(session, *, template_id, operation_id, expected_head_revision,
-                       frame_reviews, representative_frame_id=None, font_substitutions=None):
+                       frame_reviews, representative_frame_id=None, font_substitutions=None, authoring_profile=None):
     """Re-analyse a draft with corrected frame reviews and/or a new explicit
     font substitution map (``None`` keeps the previous map, ``[]`` clears it)."""
     require_new_template_admission()
@@ -223,13 +231,13 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
     prior = previous.result or {}
     package = prior.get("package") or {}
     known = {frame["frame_id"] for frame in package.get("frames", [])}
-    if (not frame_reviews and font_substitutions is None or not set(frame_reviews).issubset(known)
+    if (not frame_reviews and font_substitutions is None and authoring_profile is None or not set(frame_reviews).issubset(known)
             or representative_frame_id is not None and representative_frame_id not in known):
         raise HTTPException(422, "svg_template_frame_selection_invalid")
     old_payload = previous.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
     payload = revised_registration_payload(old_payload, frame_reviews=frame_reviews,
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
-        font_substitutions=font_substitutions)
+        font_substitutions=font_substitutions, authoring_profile=authoring_profile)
     conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
         name=template.name, conversation_id=previous.conversation_id)
     changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,
@@ -370,6 +378,9 @@ class SvgTemplateOperationHandler:
         settings = claim.request_payload.get("generation_settings", {})
         payload = settings.get("svg_template_registration", {})
         await context.raise_if_cancelled()
+        if payload.get("reuse_reviewed_version"):
+            from services.svg_templates.reviewed_reuse import reuse_reviewed_draft
+            return await reuse_reviewed_draft(context, payload)
         await context.progress(stage="template-analysis", percent=10, message=user_message(UserMessageKey.SVG_TEMPLATE_ANALYSIS_CHECKING))
         async with async_session_maker() as session:
             if claim.kind == "svg.template.prepare":
@@ -450,6 +461,8 @@ class SvgTemplateOperationHandler:
                 expected_sha256=binding.sha256, media_type=binding.media_type,
                 snapshot_id=snapshot_id, snapshot_content_sha256=admitted.content_sha256,
                 width=canvas_or_default(canvas)[0], height=canvas_or_default(canvas)[1])
+            from services.svg_templates.supplied_authoring import project_registered_profile
+            profile = project_registered_profile(profile, payload.get("authoring_profile"))
             evidence, previews = {}, {}
             if package:
                 from services.svg_templates.source_review import prepare_source_review

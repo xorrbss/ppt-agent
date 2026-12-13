@@ -968,9 +968,9 @@ def test_rotated_triangle_is_drawn_with_transformed_path_points():
 def test_other_angles_and_non_shape_transforms_stay_rejected():
     for geometry in ({"rotationDegrees": 45.0},):
         with pytest.raises(ValueError, match="svg_source_transform_unsupported"):
-            _shape_svg("rect", geometry)
+            _shape_svg("ellipse", geometry)
     with pytest.raises(ValueError, match="svg_source_transform_unsupported"):
-        _shape_svg("line", {"rotationDegrees": 90.0})
+        _shape_svg("straightConnector1", {"rotationDegrees": 90.0})
 
 
 def test_custom_geometry_ignores_unused_guides_but_refuses_a_path_that_uses_one():

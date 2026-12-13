@@ -50,6 +50,8 @@ from services.workspace_quality_operation_handler import (
     validate_export_release_review_receipt,
 )
 from utils.owner_context import reset_current_owner_id, set_current_owner_id
+from services.isolated_worker_process import IsolatedWorkerProcessError
+from services.workspace_api_contract import _project_event
 
 TABLES = [
     User.__table__,
@@ -724,6 +726,7 @@ def test_export_publication_is_immutable_fenced_and_revision_neutral(
             "failed",
         ),
         ("public_export_worker_failed", True, "presentation_export_failed", "queued"),
+        ('svg_source_export_readback_invalid', False, 'svg_source_export_readback_invalid', 'failed'),
     ],
 )
 def test_svg_export_failures_use_the_shared_public_export_classification(
@@ -734,6 +737,12 @@ def test_svg_export_failures_use_the_shared_public_export_classification(
     recorded_code: str,
     recorded_state: str,
 ) -> None:
+    readback_diagnostic = {
+        'page_index': 12,
+        'exception_type': 'ValueError',
+        'source_reason_code': 'svg_source_pptx_text_readback_mismatch',
+        'code_frames': [{'module': 'workers.public_svg_pptx_readback', 'function': 'source_preservation_readback', 'line': 882}],
+    }
     from services.workspace_operation_handler_registry import WorkspaceOperationExecutionError
     from services.workspace_operation_runner import _transition_claim_failure
 
@@ -745,6 +754,8 @@ def test_svg_export_failures_use_the_shared_public_export_classification(
                 operation = await session.get(WorkspaceOperation, operation_id)
 
             async def fail_svg_export(*_args, **_kwargs):
+                if error_code == 'svg_source_export_readback_invalid':
+                    raise IsolatedWorkerProcessError(error_code, resource_metrics={'svgReadbackFailure': readback_diagnostic, 'raw_source': 'private document text'})
                 raise PublicExportOperationError(error_code)
 
             monkeypatch.setattr(
@@ -776,7 +787,7 @@ def test_svg_export_failures_use_the_shared_public_export_classification(
             error = raised.value
             assert error.retryable is retryable
             assert error.code == recorded_code
-            assert isinstance(error.__cause__, PublicExportOperationError)
+            assert isinstance(error.__cause__, IsolatedWorkerProcessError if error_code == 'svg_source_export_readback_invalid' else PublicExportOperationError)
             if retryable:
                 assert error.detail["reason_code"] == error_code
 
@@ -793,6 +804,19 @@ def test_svg_export_failures_use_the_shared_public_export_classification(
             assert recorded.state == recorded_state
             assert recorded.error_code == recorded_code
             assert recorded.error_detail["retryable"] is retryable
+            if error_code == 'svg_source_export_readback_invalid':
+                assert recorded.error_detail['private_projection_diagnostic'] == readback_diagnostic
+                assert 'raw_source' not in recorded.error_detail
+                public_detail = sanitize_workspace_event_payload(recorded.error_detail)
+                assert 'private_projection_diagnostic' not in public_detail
+                events = (await session.execute(select(WorkspaceOperationEvent).where(WorkspaceOperationEvent.operation_id == operation_id, WorkspaceOperationEvent.event_type == 'operation.error'))).scalars().all()
+                assert events
+                for public_event in events:
+                    assert 'private_projection_diagnostic' not in public_event.payload
+                    assert 'private document text' not in json.dumps(public_event.payload)
+                    assert 'private_projection_diagnostic' not in json.dumps(_project_event(public_event.model_dump(mode='json')))
+            else:
+                assert 'private_projection_diagnostic' not in recorded.error_detail
             if retryable:
                 assert recorded.error_detail["reason_code"] == error_code
             else:

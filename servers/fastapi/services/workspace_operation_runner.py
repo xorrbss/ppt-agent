@@ -2180,6 +2180,17 @@ async def _transition_claim_failure(
             failure_result,
             operation_kind=operation.kind,
         )
+        private_error_detail = error_detail
+        if code == 'svg_source_export_readback_invalid' and operation.kind in {'export.pptx', 'export.pdf'} and isinstance(detail, Mapping):
+            from workers.public_svg_projection_error import readback_failure_detail
+            try:
+                diagnostic = readback_failure_detail({
+                    key: detail[key] for key in ('page_index', 'exception_type', 'source_reason_code', 'code_frames') if key in detail
+                })
+            except ValueError:
+                pass
+            else:
+                private_error_detail = {**error_detail, 'private_projection_diagnostic': diagnostic}
         projection_values: dict[str, Any] = {
             "state": decision.state,
             "retry_count": decision.retry_count,
@@ -2189,7 +2200,7 @@ async def _transition_claim_failure(
             "lease_expires_at": None,
             "heartbeat_at": now,
             "error_code": code,
-            "error_detail": error_detail,
+            "error_detail": private_error_detail,
             "completed_at": (
                 now
                 if decision.state in {"failed", "dead_letter", "deadline_exceeded"}

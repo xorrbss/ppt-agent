@@ -107,6 +107,11 @@ def _input_bundle_references(job: IsolatedWorkerJob, path: Path) -> tuple[Artifa
         raise TrustedWorkerWireError("trusted_worker_pdf_glyph_previews_invalid") from error
     if glyph_ref is not None:
         result = (*result, glyph_ref)
+    from services.svg_export_source_proof_transport import source_proof_references
+    try:
+        result = (*result, *source_proof_references(value, job))
+    except (ValueError, KeyError, TypeError) as error:
+        raise TrustedWorkerWireError("trusted_worker_source_proof_transport_invalid") from error
     if value.get("schemaVersion") in {
         "public-svg-export-bundle/v2",
         "public-svg-export-bundle/v3",

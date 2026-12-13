@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-import re
+from collections.abc import Callable
 from typing import Any
 
 from lxml import etree
 
 from services.source_content.errors import SourceContentError, UNSUPPORTED_OBJECT
 from services.source_content.pptx_extraction_constants import AffineTransform, IDENTITY_TRANSFORM, NS
+from services.source_content.pptx_image_colors import percentage, resolve_image_color
 
 
 def _compose_affine(
@@ -199,7 +200,10 @@ def _image_crop(element: etree._Element) -> dict[str, float]:
     }
 
 
-def _image_color_transforms(element: etree._Element) -> list[dict[str, Any]]:
+def _image_color_transforms(
+    element: etree._Element, *,
+    color_resolver: Callable[[etree._Element], tuple[str, float]] = resolve_image_color,
+) -> list[dict[str, Any]]:
     """Supported occurrence-local ``a:blip`` effects in source order."""
 
     def unsupported(reason: str) -> SourceContentError:
@@ -211,24 +215,7 @@ def _image_color_transforms(element: etree._Element) -> list[dict[str, Any]]:
     def literal_color(container: etree._Element | None) -> tuple[str, float]:
         if container is None or len(container) != 1:
             raise unsupported("color_container_invalid")
-        color = container[0]
-        if etree.QName(color).localname != "srgbClr":
-            raise unsupported("color_model_not_srgb")
-        value = (color.get("val") or "").strip()
-        if not re.fullmatch(r"[0-9A-Fa-f]{6}", value):
-            raise unsupported("srgb_value_invalid")
-        alpha = 1.0
-        for transform in color:
-            if etree.QName(transform).localname != "alpha":
-                raise unsupported("nested_color_transform_unsupported")
-            try:
-                raw_alpha = int(transform.get("val", ""))
-            except ValueError as exc:
-                raise unsupported("alpha_value_invalid") from exc
-            if not 0 <= raw_alpha <= 100_000:
-                raise unsupported("alpha_value_out_of_range")
-            alpha = raw_alpha / 100_000.0
-        return f"#{value.upper()}", alpha
+        return color_resolver(container[0])
 
     def fixed_percentage(effect: etree._Element, attribute: str) -> float:
         raw = effect.get(attribute, "0").strip()
@@ -246,7 +233,30 @@ def _image_color_transforms(element: etree._Element) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for effect in blip:
         effect_name = etree.QName(effect).localname
+        if etree.QName(effect).namespace != NS["a"]:
+            raise unsupported("effect_namespace_unsupported")
         if effect_name == "extLst":
+            continue
+        if effect_name == "alphaModFix":
+            if len(effect):
+                raise unsupported("alpha_mod_fix_children_unsupported")
+            # CT_AlphaModulateFixedEffect defaults to 100%. Values above
+            # 100% are valid; saturation occurs when applying each effect.
+            amount = percentage(effect, "amt", maximum=None) if effect.get("amt") is not None else 1.0
+            result.append({"kind": "alphaModFix", "amount": amount})
+            continue
+        if effect_name == "duotone":
+            if len(effect) != 2:
+                raise unsupported("duotone_color_count_invalid")
+            first_color, first_alpha = color_resolver(effect[0])
+            second_color, second_alpha = color_resolver(effect[1])
+            result.append({"kind": "duotone", "colors": [first_color, second_color],
+                           "alphas": [first_alpha, second_alpha]})
+            continue
+        if effect_name == "biLevel":
+            if len(effect):
+                raise unsupported("bilevel_children_unsupported")
+            result.append({"kind": "biLevel", "threshold": percentage(effect, "thresh")})
             continue
         if effect_name == "clrChange":
             raw_use_alpha = effect.get("useA")

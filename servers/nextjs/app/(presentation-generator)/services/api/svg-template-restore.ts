@@ -1,5 +1,7 @@
 import type { SvgTemplateMode, SvgTemplatePin } from "./svg-templates";
 import { LanguageType, ToneType, VerbosityType, type PresentationConfig } from "../../upload/type";
+import { parseDocumentCanvas } from "@/lib/document-canvas";
+import type { SourceContentAdmissionSelection } from "@/store/slices/presentationGenUpload";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const own = (value: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(value, key);
@@ -24,6 +26,31 @@ export function templateRestoreConfig(selection: ReturnType<typeof savedSvgTempl
     verbosityTouched,
     commonHeaderMode: selection.svgTemplateMode === "template-redesign" ? "free" : "uniform", commonHeaderCoverException: false, aspectRatio: "16:9", codexGenerationPreset: null,
     svgTemplatePin: selection.svgTemplatePin, svgTemplateMode: selection.svgTemplateMode, svgTemplateFrameMap: selection.svgTemplateFrameMap };
+}
+
+/** Restore the owner-admitted source binding together with its selected template. */
+export function savedSourceContentSelection(settingsValue: unknown, themeValue: unknown): {
+  sourceContentMode: boolean; sourceContentAdmission: SourceContentAdmissionSelection | null;
+} {
+  const settings = object(settingsValue), theme = object(themeValue);
+  const mode = settings.source_mode ?? settings.sourceMode ?? theme.sourceMode;
+  if (mode !== "source_content_restyle") return { sourceContentMode: false, sourceContentAdmission: null };
+  const pin = object(settings.source_content_manifest_pin ?? settings.sourceContentManifestPin ?? theme.sourceContentManifestPin);
+  const policy = object(settings.content_policy ?? settings.contentPolicy ?? theme.contentPolicy);
+  if (typeof pin.manifestId !== "string" || !pin.manifestId.trim() || typeof pin.digest !== "string"
+    || !/^sha256:[a-f0-9]{64}$/.test(pin.digest) || typeof theme.sourceContentReferenceSnapshotId !== "string"
+    || !theme.sourceContentReferenceSnapshotId.trim()) throw new Error("source_content_manifest_invalid");
+  if (policy.text !== "verbatim" || policy.preserveAllTableCells !== true || policy.preserveAllChartValues !== true
+    || policy.preserveAllImageOccurrences !== true || policy.preserveSourceOrder !== true
+    || policy.preserveSourceSlideCount !== true || policy.allowSlideExpansion !== false
+    || policy.allowSummarization !== false || policy.overflowPolicy !== "same_page_recompose_or_fail") {
+    throw new Error("source_content_preservation_policy_required");
+  }
+  return { sourceContentMode: true, sourceContentAdmission: {
+    manifestPin: { manifestId: pin.manifestId, digest: pin.digest as `sha256:${string}` },
+    referenceSnapshotId: theme.sourceContentReferenceSnapshotId,
+    ...(theme.sourceContentDocumentCanvas ? { documentCanvas: parseDocumentCanvas(theme.sourceContentDocumentCanvas) } : {}),
+  } };
 }
 
 export { savedSvgTemplateCanvas, templateSourceCanvasSelector } from "./svg-template-canvas";

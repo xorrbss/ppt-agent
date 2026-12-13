@@ -1,5 +1,6 @@
 import { pickBackendMessage } from "@/lib/backend-messages";
 import { translateBackendMessage } from "@/lib/backend-messages-intl";
+import { templateReason } from "./svg-template-status";
 
 // API Error Response Interface
 interface StructuredApiError {
@@ -106,7 +107,13 @@ const SOURCE_SVG_ERROR_MESSAGES: Record<string, string> = {
   svg_common_header_source_preservation_conflict:
     "원본 페이지 보존과 상단 통일을 함께 사용할 수 없습니다. 원본 보존을 유지하려면 페이지별 자유 구성을 선택하고, 상단을 통일하려면 내용 재배치 모드를 선택하세요.",
   svg_source_chart_unsupported:
-    "차트가 포함된 페이지는 현재 원본 보존 SVG로 재배치할 수 없습니다. 차트를 이미지로 바꾼 PPTX를 사용해 주세요.",
+    "원본 차트의 유형이나 데이터 근거를 보존할 수 없어 생성을 중단했습니다. 차트 값을 생략하거나 이미지로 자동 대체하지 않습니다.",
+  svg_template_source_mode_unsupported: templateReason("svg_template_source_mode_unsupported"),
+  svg_template_canvas_locked: templateReason("svg_template_canvas_locked"),
+  source_content_preservation_policy_required:
+    "원본 텍스트·이미지·표·차트 값과 페이지 순서·수를 모두 보존하는 설정이 필요합니다. 보존 설정을 확인할 수 없어 생성을 중단했습니다.",
+  svg_source_template_binding_mismatch:
+    "저장된 원본과 선택한 템플릿의 버전 연결이 일치하지 않아 생성을 중단했습니다. 원본이나 템플릿을 자동으로 바꾸지 않습니다.",
   svg_source_image_appearance_unsupported:
     "일부 이미지의 자르기·회전 또는 표시 효과를 그대로 보존할 수 없습니다. 해당 이미지를 일반 그림으로 바꾼 뒤 다시 시도해 주세요.",
   svg_source_picture_bullet_unsupported:

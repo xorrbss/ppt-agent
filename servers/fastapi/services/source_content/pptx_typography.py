@@ -28,6 +28,7 @@ from services.source_content.pptx_layout import (
     theme_font_map,
 )
 from services.source_content.security import secure_xml
+from services.source_content.pptx_image_colors import resolve_image_color
 
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -56,7 +57,7 @@ MAX_LIST_LEVEL = 8
 MANIFEST_ID_EXTRACTOR_REVISION = (
     "typography-run-styles-v7+document-identity-v1+group-shapes-v1"
     "+placeholder-geometry-v1+source-layout-v2+table-grid-v1+manifest-capability-v1"
-    "+source-bullets-v1+image-effects-v2+numeric-custom-path-v1"
+    "+source-bullets-v1+image-effects-v3+numeric-custom-path-v1+native-chart-labels-v2"
 )
 
 _HEX_RE = re.compile(r"^[0-9A-Fa-f]{6}$")
@@ -358,6 +359,44 @@ class PptxTypographyResolver:
             return None
         cx, cy = _int_attr(size, "cx", 0), _int_attr(size, "cy", 0)
         return {"cx": cx, "cy": cy} if cx > 0 and cy > 0 else None
+
+    def image_color(self, node: etree._Element, *, part_name: str) -> tuple[str, float]:
+        """Resolve an image effect's color against its own slide's theme and map."""
+        layout = self._related_part(part_name, "/slideLayout")
+        master = (self._related_part(layout, "/slideMaster")
+                  or self._related_part(part_name, "/slideMaster")
+                  or self._related_part(part_name, "/notesMaster"))
+        ancestry = tuple(dict.fromkeys(p for p in (master, layout, part_name) if p))
+        default_map = dict(bg1="lt1", tx1="dk1", bg2="lt2", tx2="dk2")
+        master_root = self._root(master)
+        master_map = master_root.find("p:clrMap", NS) if master_root is not None else None
+        if master_map is not None:
+            default_map.update(master_map.attrib)
+        mapping = dict(default_map)
+        scheme: dict[str, etree._Element] = {}
+        theme = self._root(self._related_part(master, "/theme"))
+        if theme is not None:
+            colors = theme.find("a:themeElements/a:clrScheme", NS)
+            if colors is not None:
+                scheme = {etree.QName(c).localname: c[0] for c in colors if len(c) == 1}
+        for part in ancestry:
+            root = self._root(part)
+            if root is None:
+                continue
+            override = root.find("p:clrMapOvr", NS)
+            if override is not None:
+                if override.find("a:masterClrMapping", NS) is not None:
+                    mapping = dict(default_map)
+                else:
+                    color_map = override.find("a:overrideClrMapping", NS)
+                    if color_map is not None:
+                        mapping.update(color_map.attrib)
+            override_theme = self._root(self._related_part(part, "/themeOverride"))
+            if override_theme is not None:
+                colors = override_theme.find("a:clrScheme", NS)
+                if colors is not None:
+                    scheme = {etree.QName(c).localname: c[0] for c in colors if len(c) == 1}
+        return resolve_image_color(node, scheme=scheme, color_map=mapping)
 
     def placeholder_shape_chain(
         self, shape: etree._Element, *, part_name: str

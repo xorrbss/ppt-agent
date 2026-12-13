@@ -103,7 +103,7 @@ async def _analysis_payload(session, source, version):
     await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
     original = origin.request_payload["generation_settings"]["svg_template_registration"]
     keys = {"registration_mode", "native_fixed_text_layout", "fixed_glyph_preview", "source_pages",
-            "font_substitutions", "frame_reviews", "representative_frame_id"}
+            "font_substitutions", "frame_reviews", "representative_frame_id", "authoring_profile"}
     payload = {key: deepcopy(value) for key, value in original.items() if key in keys}
     if payload.get("registration_mode") not in {"framed", "style-only"}:
         raise HTTPException(409, "svg_template_registration_provenance_unavailable")
@@ -203,13 +203,18 @@ async def update_template(session, *, template_id, expected_head_revision, name=
         raise
 
 
-async def clone_template(session, *, template_id, name, expected_head_revision):
+async def clone_template(session, *, template_id, name, expected_head_revision, authoring_profile=None):
     """Reanalyse retained source under a new identity; publication needs review."""
     require_new_template_admission()
     source = await get_template(session, template_id)
     _require_head(source, expected_head_revision)
     version = await _head(session, source)
     payload = await _analysis_payload(session, source, version)
+    if authoring_profile is not None:
+        from models.svg_template_authoring import SvgTemplateAuthoringProfile
+        payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
+        payload["reuse_reviewed_version"] = {"template_id": str(source.id), "revision": version.revision,
+                                             "digest": version.digest}
     owner, tenant = principal()
     target = SvgTemplate(owner_id=owner, tenant_id=tenant, name=_name(name), kind=version.kind)
     try:

@@ -88,7 +88,7 @@ const UploadPage = ({
     onFilesChange: (nextFiles) => {
       const isSinglePptx =
         nextFiles.length === 1 && /\.pptx$/i.test(nextFiles[0].name);
-      dispatch(setSourceContentMode(isSinglePptx));
+      if (isSinglePptx) dispatch(setSourceContentMode(true));
     },
   });
   const analysisSourceFile = useMemo(
@@ -169,12 +169,6 @@ const UploadPage = ({
     masterFeatureEnabled,
     onMasterRequired: () => openMasterCatalog(),
   });
-  useEffect(() => {
-    if (!generationAttemptActive && files.length === 0 && sourceContentMode) {
-      dispatch(setSourceContentMode(false));
-    }
-  }, [dispatch, files.length, sourceContentMode, generationAttemptActive]);
-
   // A master is optional.  Only a previously selected master that failed
   // published-head resolution blocks retrying the authored request.
   const masterBlocksGeneration = Boolean(masterAdmissionError);
@@ -321,7 +315,7 @@ const UploadPage = ({
                 onFilesChange={replaceFiles}
                 compact
               />
-              {files.length > 0 ? (
+              {files.length > 0 || sourceContentMode ? (
                 <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2.5 text-sm font-medium text-[#242629]">
                 <input
                   type="checkbox"
@@ -346,6 +340,7 @@ const UploadPage = ({
             {sourceContentMode ? (
               <SourceContentSummaryPanel
                 authoredStyle={authoredStyle}
+                templateName={config.svgTemplateName}
                 isSourceContentAnalyzing={isSourceContentAnalyzing}
                 sourceContentSummary={sourceContentSummary}
               />

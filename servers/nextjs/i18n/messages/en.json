@@ -2214,6 +2214,7 @@
     "sourceContentPreserved": "Content · preserve source",
     "sourceContentPreservingSvgGenerationIsNot": "Source-content-preserving SVG generation is not yet available on this server.",
     "svgSelectedTemplate": "Generation mode · SVG · selected template {style}",
+    "sourceTemplatePreservationDescription": "Keep the source text, images, tables and supported chart values while rearranging the body within the selected template's headers, decoration and page size. Generation stops if content cannot be preserved.",
     "svgSourcePreservationGenerationLimitation": "SVG source-preservation generation limitation",
     "theMaximumSizePerFileIsValue": "The maximum size per file is {value0} MB.",
     "uncertainItemsNotice": "The server is uncertain about {count} items. Generation continues; check those areas in the result.",

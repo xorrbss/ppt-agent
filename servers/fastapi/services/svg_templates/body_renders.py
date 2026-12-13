@@ -307,9 +307,12 @@ def page_body_renders(snapshot: dict, context: dict | None, content: str, *,
     from services.svg_templates.selection_material import template_package
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env
 
-    if not context or source_preserved or not snapshot_body_renders(snapshot):
+    if not context or not snapshot_body_renders(snapshot):
         return []
     free_body_style = snapshot_has_free_body_style(snapshot)
+    if source_preserved and (not free_body_style or
+            snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}):
+        return []
     if not free_body_style and get_svg_template_body_exemplars_env() != "on":
         return []
     selection = template_selection(snapshot) or {}

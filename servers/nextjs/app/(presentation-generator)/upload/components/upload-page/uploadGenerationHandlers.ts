@@ -303,6 +303,11 @@ export function createUploadGenerationHandlers({
       ...(config.svgDesignReferenceSnapshotId ? { svg_design_reference_snapshot_id: config.svgDesignReferenceSnapshotId } : {}),
       ...(config.svgTemplatePin ? { svgTemplatePin: config.svgTemplatePin, svgTemplateMode: config.svgTemplateMode, svgTemplateFrameMap: config.svgTemplateFrameMap } : {}),
       ...documentCanvasRequestForConfig(config),
+      ...(sourceContentAnalysis ? {
+        sourceMode: "source_content_restyle" as const,
+        sourceContentManifestPin: sourceContentAnalysis.manifestPin,
+        contentPolicy: SOURCE_CONTENT_POLICY,
+      } : {}),
       theme: selectedTheme,
       strategy: "svg" as const,
     } satisfies Parameters<typeof PresentationGenerationApi.createPresentation>[0];

@@ -21,6 +21,8 @@ import {
 } from "@/store/slices/presentationGenUpload";
 import { RootState } from "@/store/store";
 import AuthoredStylesApi from "../../../services/api/authored";
+import { SvgTemplatesApi, svgTemplateCanvas } from "../../../services/api/svg-templates";
+import { templateReason } from "../../../services/api/svg-template-status";
 import { abortDocumentProcessing } from "./abortDocumentProcessing";
 import {
   fileIdentityOf,
@@ -155,6 +157,7 @@ export const useUploadPageState = ({
       svgTemplateName: svgTemplateSelection?.name,
       svgTemplateKind: svgTemplateSelection?.kind,
       svgTemplateCapabilityState: svgTemplateSelection ? "checking" : undefined,
+      svgTemplateCapabilityReason: undefined,
     }));
   }, [svgTemplateSelection]);
   const previousGenerationAttempt = usePreviousGenerationAttempt(setConfig, Boolean(workspace?.pendingAdmission));
@@ -338,7 +341,9 @@ export const useUploadPageState = ({
       return false;
     }
     if (config.svgTemplatePin && config.svgTemplateCapabilityState !== "available") {
-      notify.warning(tTemplate("capabilityRequiredTitle"), tTemplate("capabilityRequiredBody")); return false;
+      notify.warning(tTemplate("capabilityRequiredTitle"), config.svgTemplateCapabilityReason
+        ? config.svgTemplateCapabilityReason === "capability_check_failed" ? tTemplate("capabilityCheckFailed") : templateReason(config.svgTemplateCapabilityReason)
+        : tTemplate("capabilityRequiredBody")); return false;
     }
     if (config.svgDesignReferencePending) {
       notify.warning(tA2b("svgReferenceRegistrationRequired"), tA2b("svgReferenceRegistrationRequiredBody")); return false;
@@ -396,7 +401,33 @@ export const useUploadPageState = ({
       startInFlightRef.current = false;
       return;
     }
-    if (sourceContentMode && config.pageSize !== "A4") {
+    if (runConfig.svgTemplatePin) {
+      try {
+        if (!runConfig.svgTemplateMode) {
+          notify.warning(tTemplate("capabilityRequiredTitle"), tTemplate("capabilityRequiredBody"));
+          startInFlightRef.current = false;
+          return;
+        }
+        const capability = await SvgTemplatesApi.capability({
+          templatePin: runConfig.svgTemplatePin,
+          mode: runConfig.svgTemplateMode,
+          canvas: svgTemplateCanvas(runConfig),
+          ...(sourceContentMode ? { sourceMode: "source_content_restyle" } : {}),
+          hasCompanyMaster: Boolean(companyStandard),
+          hasCommonTitleDesign: hasCommonHeader(runConfig.commonHeaderMode),
+        });
+        if (capability.state !== "available") {
+          notify.warning(tTemplate("capabilityRequiredTitle"), templateReason(capability.reasonCode));
+          startInFlightRef.current = false;
+          return;
+        }
+      } catch {
+        notify.warning(tTemplate("capabilityRequiredTitle"), tTemplate("capabilityCheckFailed"));
+        startInFlightRef.current = false;
+        return;
+      }
+    }
+    if (sourceContentMode && !runConfig.svgTemplatePin && config.pageSize !== "A4") {
       setLoadingState({
         isLoading: true,
         message: "SVG 원본 보존 지원을 확인하고 있습니다.",
@@ -472,7 +503,7 @@ export const useUploadPageState = ({
       admitted.analysis.summary.tables === 0 &&
       admitted.analysis.summary.charts === 0 &&
       admitted.analysis.summary.imageOccurrences >= admitted.analysis.summary.sourceUnits);
-    if (sourceContentMode && !config.sourceCanvas && imageOnlySource && admitted) {
+    if (sourceContentMode && !runConfig.svgTemplatePin && !config.sourceCanvas && imageOnlySource && admitted) {
       await createRasterRedesignStarter({
         config,
         authoredStyle,
@@ -495,7 +526,7 @@ export const useUploadPageState = ({
       startInFlightRef.current = false;
       return;
     }
-    if (sourceContentMode && config.pageSize === "A4") {
+    if (sourceContentMode && !runConfig.svgTemplatePin && config.pageSize === "A4") {
       const capability = await AuthoredStylesApi.getDocumentCanvasCapabilities({
         generationStrategy: "svg",
         authoredStyle,
@@ -508,7 +539,7 @@ export const useUploadPageState = ({
         return;
       }
     }
-    if (admitted && admitted.analysis.summary.charts > 0) {
+    if (admitted && !runConfig.svgTemplatePin && admitted.analysis.summary.charts > 0) {
       const reason = "원본에 차트가 있어 SVG 재구성을 시작하지 않았습니다. 차트를 이미지로 바꾼 PPTX를 사용해 주세요.";
       notify.warning(
         tA2b("pagesContainingChartsCannotBeRearranged"),

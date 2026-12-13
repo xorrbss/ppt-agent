@@ -86,6 +86,98 @@ def _tree(svg):
     return ET.tostring(ET.fromstring(normalize_svg_response(svg)), encoding="unicode")
 
 
+def test_css_normalization_cascade_and_replay_preserve_source_metadata():
+    raw = (SVG_OPEN + ' data-source-retention="retained">'
+           '<style>text {fill:#111111;font-family:Arial;font-size:24px}'
+           '.blue {fill:#0000FF} #source-one {fill:#00FF00}'
+           '.strong {fill:#FF0000 !important}</style>'
+           '<g id="source-native" data-native-table="retained">'
+           '<text id="source-one" class="blue strong" x="20" y="50"'
+           ' fill="#FFFFFF" style="fill:#222222;font-weight:700">Original</text>'
+           '</g></svg>')
+    canonical = normalize_svg_response(raw)
+    root, receipt = parse_author_response(raw, view=None, source_facts=None)
+    assert receipt is None
+    assert ET.tostring(root, encoding="unicode") == canonical
+    assert normalize_svg_response(canonical) == canonical
+    assert root.get("data-source-retention") == "retained"
+    group = root.find("{http://www.w3.org/2000/svg}g")
+    assert group.attrib == {"id": "source-native", "data-native-table": "retained"}
+    node = group[0]
+    assert node.get("id") == "source-one" and node.text == "Original"
+    assert node.get("fill") == "#FF0000"
+    assert node.get("font-size") == "24" and node.get("font-family") == "Arial"
+    assert node.get("font-weight") == "700"
+    assert "class" not in node.attrib and "style" not in node.attrib
+    assert root.find("{http://www.w3.org/2000/svg}style") is None
+
+
+@pytest.mark.parametrize("rules,inline,expected", [
+    ("text{fill:#111111}.a{fill:#222222}#t{fill:#333333}", "", "#333333"),
+    (".a{fill:#111111}.b{fill:#222222}", "", "#222222"),
+    ("#t{fill:#333333}", "fill:#444444", "#444444"),
+    ("#t{fill:#333333!important}", "fill:#444444!important", "#444444"),
+    (".a,.b{fill:#111111!important}#t{fill:#222222}", "", "#111111"),
+    ("text{fill:#111111;fill:#222222}", "", "#222222"),
+])
+def test_css_normalization_specificity_order_and_importance(rules, inline, expected):
+    from services.svg_contract import validate_svg
+
+    raw = (SVG_OPEN + '><style>' + rules + '</style>'
+           '<text id="t" class="a b" style="' + inline + '" x="20" y="50"'
+           ' font-family="Arial" font-size="24" fill="#FFFFFF">Title</text></svg>')
+    canonical = normalize_svg_response(raw)
+    assert ET.fromstring(canonical)[0].get("fill") == expected
+    validate_svg(canonical)
+
+
+@pytest.mark.parametrize("css", [
+    "text{filter:blur(2px)}", "text{fill:url(https://example.com/paint)}",
+    "text{fill:url(#paint)}", "@import url(https://example.com/font);",
+    "@font-face{font-family:External;src:url(https://example.com/font)}",
+    "text{font-size:2em}", "text{font-size:24}", "text{font-size:inherit}",
+    "text{letter-spacing:2}",
+    "g text{fill:#111111}", "text:hover{fill:#111111}",
+    "text{font-variant-numeric:tabular-nums}", "text{fill:#111111;broken}",
+])
+def test_css_normalization_unsupported_css_remains_rejected(css):
+    from services.svg_contract import validate_svg
+
+    raw = (SVG_OPEN + '><style>' + css + '</style>'
+           '<text x="20" y="50" font-family="Arial" font-size="24">Title</text></svg>')
+    assert normalize_svg_response(raw) == raw
+    with pytest.raises(ValueError, match="svg_contract_unsupported_element"):
+        validate_svg(normalize_svg_response(raw))
+
+
+@pytest.mark.parametrize("extra,error", [
+    ('<script>1</script>', "svg_contract_unsupported_"),
+    ('<path d="M 10 20 Q 30 40 50 60"/>', "svg_contract_linear_path_only"),
+    ('<image x="1" y="1" width="10" height="10" href="https://example.com/a.png"/>',
+     "svg_image_raster_data_required"),
+    ('<rect x="1" y="1" width="10" height="10" onclick="run()"/>',
+     "svg_contract_unsupported_attribute:onclick"),
+])
+def test_css_normalization_preserves_existing_security_and_geometry_guards(extra, error):
+    from services.svg_contract import validate_svg
+
+    raw = (SVG_OPEN + '><text x="20" y="50" font-family="Arial"'
+           ' style="font-size:24px;fill:#111111">Title</text>' + extra + '</svg>')
+    with pytest.raises(ValueError, match=error):
+        validate_svg(normalize_svg_response(raw))
+
+
+def test_css_normalization_preserves_no_css_bytes_and_xml_declaration_guard():
+    from services.svg_contract import validate_svg
+
+    raw = SVG_OPEN + '><text x="1" y="2">Unchanged</text></svg>'
+    assert normalize_svg_response(raw) == raw
+    declared = '<!DOCTYPE svg>' + raw.replace('x="1"', 'style="fill:#111111" x="1"')
+    assert normalize_svg_response(declared) == declared
+    with pytest.raises(ValueError, match="svg_contract_declaration_forbidden"):
+        validate_svg(normalize_svg_response(declared))
+
+
 # --- knob and pin ---------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", [None, "", "  ", "off", "OFF", "0", "false", "no", "none"])
