@@ -107,12 +107,27 @@ def _summary(p, items, u):
         )
 
 
-def _metric_rows(p, items, u):
+def _metric_rows(p, items, u, *, adaptive=False):
     """Keep the original headline scale while aligning peer metrics by row."""
     x, y, w, h = p.box
     c = p.colors
     row = h / len(items)
-    p.rect(x + 0.31 * w, y, 0.26 * w, h, c["soft"])
+    label_space = metric_space = 0
+    body_size = 22 * u
+    if adaptive:
+        from .transfer_data import _width
+
+        # Retain a common grid across all rows. Reassign unused label and
+        # number space to the explanation, never to a single highlighted row.
+        def reserve(field, size):
+            return max(_width(item[field]) for item in items) * size * u * 1.12 + 8 * u
+
+        label_need = max(reserve("title", 26), reserve("detail", 20))
+        label_space = min(0.06 * w, max(0, 0.23 * w - label_need))
+        metric_space = min(0.06 * w, max(0, 0.24 * w - reserve("metric", 44)))
+        body_size *= min(1.15, 1 + (label_space + metric_space) / (0.39 * w))
+    spare = label_space + metric_space
+    p.rect(x + 0.31 * w - label_space, y, 0.26 * w - metric_space, h, c["soft"])
     p.line(x, y, x + w, y, c["section"], sw=3 * u)
     for i, item in enumerate(items):
         t = y + i * row
@@ -130,7 +145,7 @@ def _metric_rows(p, items, u):
         p.text(
             key + "title",
             item["title"],
-            [x + 0.065 * w, t + 0.18 * row, 0.23 * w, 0.30 * row],
+            [x + 0.065 * w, t + 0.18 * row, 0.23 * w - label_space, 0.30 * row],
             26 * u,
             color=c["ink"],
             weight=700,
@@ -138,14 +153,14 @@ def _metric_rows(p, items, u):
         p.text(
             key + "detail",
             item["detail"],
-            [x + 0.065 * w, t + 0.49 * row, 0.23 * w, 0.4 * row],
+            [x + 0.065 * w, t + 0.49 * row, 0.23 * w - label_space, 0.4 * row],
             20 * u,
             color=c["text"],
         )
         p.text(
             key + "metric",
             item["metric"],
-            [x + 0.32 * w, t + 0.07 * row, 0.24 * w, 0.86 * row],
+            [x + 0.32 * w - label_space, t + 0.07 * row, 0.24 * w - metric_space, 0.86 * row],
             44 * u,
             color=c["section"],
             weight=800,
@@ -154,8 +169,8 @@ def _metric_rows(p, items, u):
         p.text(
             key + "body",
             item["body"],
-            [x + 0.60 * w, t + 0.05 * row, 0.39 * w, 0.9 * row],
-            22 * u,
+            [x + 0.60 * w - spare, t + 0.05 * row, 0.39 * w + spare, 0.9 * row],
+            body_size,
             color=c["text"],
         )
 
@@ -275,7 +290,7 @@ def _map(p, page, image, u):
         )
 
 
-def draw_body_pattern(p: Painter, page, pattern, image=None):
+def draw_body_pattern(p: Painter, page, pattern, image=None, *, adaptive=False):
     """Paint one eligible body. The caller discards a rejected candidate."""
     kind = page["type"]
     items = page.get("items", ())
@@ -287,7 +302,7 @@ def draw_body_pattern(p: Painter, page, pattern, image=None):
         if pattern == "summary_metrics" and kind == "cards" and len(items) == 3:
             _summary(p, items, u)
         elif pattern == "metric_rows" and kind == "cards" and len(items) == 3:
-            _metric_rows(p, items, u)
+            _metric_rows(p, items, u, adaptive=adaptive)
         elif pattern == "decision_steps" and kind == "flow" and 2 <= len(items) <= 4:
             _sequence(p, items, u)
         elif (

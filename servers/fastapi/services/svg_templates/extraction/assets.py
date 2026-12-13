@@ -77,6 +77,10 @@ def _polygon(geometry, w, h, adj):
     return None
 
 
+def round_rect_radius(w, h, adjustments):
+    return min(w, h) * min(50000, max(0, adjustments.get("adj", 16667))) / 100000
+
+
 def _paint(parent, geometry, box, style, adjustments, *, text):
     """Return False when the shape can't be represented, even if it has a text slot."""
     x, y, w, h = box
@@ -95,7 +99,7 @@ def _paint(parent, geometry, box, style, adjustments, *, text):
                       x2=_fmt(x + w), y2=_fmt(y + h))
     elif geometry in {"rect", "roundRect"} or (text and geometry in {"", "text", "textBox"}):
         if geometry == "roundRect":
-            attrs["rx"] = _fmt(min(w, h) * min(50000, max(0, adjustments.get("adj", 16667))) / 100000)
+            attrs["rx"] = _fmt(round_rect_radius(w, h, adjustments))
         ET.SubElement(parent, "rect", attrs, x=_fmt(x), y=_fmt(y), width=_fmt(w), height=_fmt(h))
     elif geometry == "ellipse":
         ET.SubElement(parent, "ellipse", attrs, cx=_fmt(x + w / 2), cy=_fmt(y + h / 2),
@@ -449,13 +453,26 @@ def materialize_page(page: dict, values: dict) -> str:
 
     asset = page["asset"]
     tables = {o["id"]: o for o in page["objects"] if o["kind"] == "table" and o.get("grid", {}).get("valid")}
-    svg = materialize_asset(asset, {k: v for k, v in values.items() if k not in tables})
-    if not tables and not page.get("background"):
+    charts = {o["id"]: o for o in page["objects"]
+              if o["kind"] == "chart" and isinstance(values.get(o["id"]), dict)}
+    svg = materialize_asset(asset, {k: v for k, v in values.items() if k not in tables and k not in charts})
+    if not tables and not charts and not page.get("background"):
         return svg
     root = fromstring(svg, forbid_dtd=True)
     nodes = {node.get("id"): node for node in root.iter(f"{{{SVG_NS}}}image")}
     for binding in asset["bindings"]:
         oid = binding["object_id"]
+        if oid in charts:
+            from .chart_preview import chart_group
+            slot_id = binding["slot_id"]
+            if binding["kind"] != "chart":
+                raise ValueError(_INVALID)
+            vector = chart_group(values[oid], charts.pop(oid))
+            node = nodes[slot_id]
+            node.tag = vector.tag
+            node.attrib = {**vector.attrib, "id": slot_id}
+            node.extend(vector)
+            continue
         if oid not in tables:
             continue
         slot_id = binding["slot_id"]
@@ -470,7 +487,7 @@ def materialize_page(page: dict, values: dict) -> str:
         node.tag = vector.tag
         node.attrib = {**vector.attrib, "id": slot_id}
         node.extend(vector)
-    if tables:
+    if tables or charts:
         raise ValueError(_INVALID)
     if page.get("background"):
         from .background import apply_background

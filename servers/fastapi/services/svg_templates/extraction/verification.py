@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from xml.etree.ElementTree import Element, ParseError
+from dataclasses import dataclass, field
+from xml.etree.ElementTree import Element, ParseError, tostring
 
 from defusedxml.ElementTree import fromstring
 
@@ -265,7 +266,10 @@ def _check_geometry(objects, layers, bindings, checks, counts, unverified):
             images += 1
             node = layer.find(_SVG + "image")
             fit += int(matched and node is not None and node.get("preserveAspectRatio") == "xMidYMid meet")
-            unverified.add("raster_content_and_crop")
+            # Table previews are placeholders. Their anchors and merged cells
+            # have a separate vector round trip below.
+            if kind == "image":
+                unverified.add("raster_content_and_crop")
         if kind == "table":
             tables += 1
             grids += int(all(type(obj.get(k)) is int and obj[k] > 0 for k in ("rows", "cols")))
@@ -473,7 +477,26 @@ def _expected_reflow(asset: dict, layers: dict, structure: list) -> list:
     return structure if expected is None else _structure(original, reflow=True)
 
 
-def _probe(asset: dict, targets: dict, probe: str | float, structure: list) -> dict:
+@dataclass
+class ReplacementEvidence:
+    """Ephemeral, per-probe paint witnesses. Never serialize into the registration."""
+    risks: dict[str, set[str]] = field(default_factory=dict)
+    layers: dict[str, dict[str, bytes]] = field(default_factory=dict)
+
+    def preserves(self, other: ReplacementEvidence, changed: set[str]) -> bool:
+        if self.risks != other.risks or self.layers.keys() != other.layers.keys():
+            return False
+        for probe, before in self.layers.items():
+            after = other.layers[probe]
+            if before.keys() != after.keys() or any(
+                before[key] != after[key] for key in before.keys() - changed
+            ):
+                return False
+        return True
+
+
+def _probe(asset: dict, targets: dict, probe: str | float, structure: list, *,
+           witnesses: tuple[set[str], dict[str, bytes]] | None = None) -> dict:
     from .assets import materialize_asset
 
     values = {}
@@ -486,6 +509,12 @@ def _probe(asset: dict, targets: dict, probe: str | float, structure: list) -> d
         values[obj["id"]] = value
     root = _parse(materialize_asset(asset, values))
     layers = _layers(root)
+    if witnesses is not None:
+        # Compare every unchanged text layer and every backplate after line
+        # breaking and reflow, not just the set of overflowing bindings.
+        for layer_id, layer in layers.items():
+            key = targets[layer_id]["id"] if layer_id in targets else "panel:" + layer_id
+            witnesses[1][key] = hashlib.sha256(tostring(layer)).digest()
     replaced = risk = unknown = longer = 0
     for key, obj in targets.items():
         value = values[obj["id"]]
@@ -498,6 +527,8 @@ def _probe(asset: dict, targets: dict, probe: str | float, structure: list) -> d
         chars = obj.get("chars", 0)
         longer += int(isinstance(chars, int) and 0 < chars < len(value))
         estimate = _text_risk(texts[0], value, _local_box(obj))
+        if witnesses is not None and estimate is True:
+            witnesses[0].add(obj["id"])
         risk += int(estimate is True)
         unknown += int(estimate is None)
     return {
@@ -511,7 +542,7 @@ def _probe(asset: dict, targets: dict, probe: str | float, structure: list) -> d
     }
 
 
-def verify_variants(page: dict, asset: dict) -> dict:
+def verify_variants(page: dict, asset: dict, *, proof: ReplacementEvidence | None = None) -> dict:
     """Read back independently marked replacements without retaining any probe text."""
     checks, counts, cases = {}, {}, {}
     unverified = set()
@@ -542,7 +573,12 @@ def verify_variants(page: dict, asset: dict) -> dict:
 
     for name, probe in _PROBES.items():
         try:
-            case = _probe(asset, mapped, probe, structure)
+            witnesses = None
+            if proof is not None:
+                proof.risks[name] = set()
+                proof.layers[name] = {}
+                witnesses = proof.risks[name], proof.layers[name]
+            case = _probe(asset, mapped, probe, structure, witnesses=witnesses)
         except _INVALID + (ImportError,):
             case = {"parsed": False, "replaced": 0}
         cases[name] = case

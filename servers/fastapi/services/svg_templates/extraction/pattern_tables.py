@@ -9,7 +9,7 @@ from .table_rules import table_measures as _measures
 from .transfer_data import _table_geometry, _width
 
 
-def _layout(cells, xs, ys, pad, font, s, measures, totals, signed, *, boost_numbers=True):
+def _layout(cells, xs, ys, pad, font, s, measures, totals, signed, *, boost_numbers=True, adaptive=False):
     """Reserve aligned numeric gutters before assigning spare width to the plot."""
     gap = min(pad, 13 * s)
     count = len(xs) - 1
@@ -41,13 +41,29 @@ def _layout(cells, xs, ys, pad, font, s, measures, totals, signed, *, boost_numb
         # Keep adjacent percentage measures on exactly the same physical scale.
         spare = min(extra * 0.65, len(measures) * max(0, 250 * s - plot))
         plot += spare / len(measures)
+        if adaptive:
+            # Keep the incumbent plot scale. Spend only unused padding on a
+            # common type increase, charging each column for its widest entry.
+            demand = [max(_width(v) for _, j, _, _, v in cells if j == col) * 1.12
+                      for col in range(count)]
+            numeric = max(demand[j] for j in measures)
+            for j in measures:
+                demand[j] = numeric
+            headroom = min((ys[i + 1] - ys[i] - 2 * gap / 3) / 1.55 - size
+                           for (i, _), size in sizes.items())
+            gain = min(3 * s, headroom, (extra - spare) / sum(demand))
+            _require(gain >= 0.5)
+            sizes = {key: size + gain for key, size in sizes.items()}
+            gutter += gain * numeric
+            extra -= gain * sum(demand)
+            widths = [width + gain * need for width, need in zip(widths, demand)]
         for j in range(count):
             widths[j] += (extra - spare) / count + (spare / len(measures) if j in measures else 0)
         return list(accumulate(widths, initial=xs[0])), gap, sizes, plot, gutter
     raise ValueError(_INELIGIBLE)
 
 
-def draw_table_pattern(p, page, pattern, *, boost_numbers=True):
+def draw_table_pattern(p, page, pattern, *, boost_numbers=True, adaptive=False):
     """Draw one validated, unmerged table. The caller owns candidate selection."""
     _require(pattern in ("metric_table", "balance_table") and page.get("type") == "table")
     _require(not page.get("merges") and not p.cells)
@@ -61,7 +77,7 @@ def draw_table_pattern(p, page, pattern, *, boost_numbers=True):
     _require(all("\n" not in v for *_, v in cells))
     totals, measures = _measures(page, signed)
     xs, gap, sizes, plot, gutter = _layout(
-        cells, xs, ys, pad, font, s, measures, totals, signed, boost_numbers=boost_numbers,
+        cells, xs, ys, pad, font, s, measures, totals, signed, boost_numbers=boost_numbers, adaptive=adaptive,
     )
     c = p.colors
     extent = plot / 2 if signed else plot

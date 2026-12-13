@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
+from math import dist
 from xml.etree.ElementTree import Element
 
 from .design_variants import _color, _contrast, _intersects, _text_styles
@@ -63,12 +64,19 @@ def fit_emphasis(obj, value, role, composition, objects, canvas):
     """Use private source text in memory only. Keep existing lines and mixed run hierarchy."""
     if (obj["kind"] != "text" or not isinstance(value, str) or not value
             or len(value) > 1024 or sha256(value.encode("utf-8")).hexdigest() != obj.get("text_hash")
-            or not obj.get("typography") or obj.get("corners")):
+            or not obj.get("typography")):
         return False
+    # A captured identity transform is common for PPTX text. Only a translation
+    # preserves the local advances and page-space collision checks used below.
+    x, y, w, h = obj["box"]
+    corners = obj.get("corners")
+    if corners is not None:
+        expected = ((x, y), (x+w, y), (x+w, y+h), (x, y+h))
+        if len(corners) != 4 or any(dist(a, b) > .001 for a, b in zip(corners, expected)):
+            return False
     original = _measure(obj, value)
     if original is None:
         return False
-    x, y, w, h = obj["box"]
     others = [o for o in objects if o is not obj and o["kind"] in ("image", "text", "table", "chart", "line")
               and _intersects(o["box"], obj["box"], 2)]
     focus = role == "focus"

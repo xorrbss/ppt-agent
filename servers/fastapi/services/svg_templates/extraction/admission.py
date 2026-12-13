@@ -50,7 +50,7 @@ def _approved_page(page: dict) -> tuple[str, dict]:
     return level, {**page, "objects": objects, "tokens": _tokens(objects)}
 
 
-def _brand(pages: list[dict]) -> dict:
+def _brand(pages: list[dict], *, include_accent=False) -> dict:
     # Rank by page support first, so one intricate page cannot dominate the deck.
     result = {}
     for key in (*_COLORS, "font_size", "font_weight", "stroke_width"):
@@ -72,6 +72,18 @@ def _brand(pages: list[dict]) -> dict:
             frequency.update(values)
         if support:
             result[key] = sorted(support, key=lambda v: (-support[v], -frequency[v], v))[:4]
+    if include_accent:
+        from .composition_palette import accent_sample
+        observations = Counter()
+        for page in pages:
+            for key in _COLORS:
+                for token in page["tokens"].get(key, ()):
+                    value = token["value"]
+                    if isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value):
+                        observations[value.upper()] += token["count"]
+        accent = accent_sample(result, observations)
+        if accent and not any(accent in result.get(key, ()) for key in _COLORS):
+            result["accent"] = [accent]
     return result
 
 
@@ -117,7 +129,81 @@ def _body_box(box, region: FrameRect) -> list[float] | None:
     return None
 
 
-def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand: dict | None) -> dict:
+def _layout_profile(page: dict, region: FrameRect, body_ids: set) -> dict:
+    """Observe approved body elements only. Never project identifiers, text or font names."""
+    from .design_variants import _headings, _inside, _is_text, _permissions
+    from .library import _style_tokens
+
+    slots = {slot["object_id"]: slot for slot in page["slots"]}
+    allowed = _permissions(page, slots, [0, 0, page["width"], page["height"]])
+    bounds = [region.x, region.y, region.width, region.height]
+    objects = {obj["id"]: obj for obj in page["objects"]
+               if obj["id"] in body_ids and slots[obj["id"]]["constraints"]["content"] == "replaceable"
+               and _inside(obj["box"], bounds)}
+    fonts = {}
+    for key, obj in objects.items():
+        if key not in allowed["style"] or not _is_text(obj):
+            continue
+        tokens = dict(_style_tokens(obj["style"]))
+        if tokens.get("font_size"):
+            fonts[key] = (tokens["font_size"], tokens.get("font_weight") or 0)
+    # Infer roles with the original frame still visible. Filtering the title
+    # first could promote the uppermost body paragraph to a heading.
+    texts = [o for o in page["objects"] if _is_text(o) and o.get("style", {}).get("font_size", 0) > 0]
+    titles, heads = _headings(texts, slots, page)
+    headings = (titles | heads) & fonts.keys()
+    body = fonts.keys() - headings
+    profile = {}
+    for name, keys in (("body", body), ("heading", headings)):
+        if keys:
+            # Keep size and weight together from an actual observation, even on ties.
+            pairs = Counter(fonts[key] for key in keys)
+            size, weight = min(pairs, key=lambda pair: (-pairs[pair], pair))
+            profile[name] = {"font_size": size}
+            if weight:
+                profile[name]["font_weight"] = weight
+    if headings and body:
+        scale = round(profile["heading"]["font_size"] / profile["body"]["font_size"], 3)
+        if scale > 0:
+            profile["heading_body_scale"] = scale
+
+    movable = objects.keys() & allowed["position"]
+    gaps = {}
+    axes = {"row": Counter(), "column": Counter()}
+    for relation in page["relations"]:
+        direction = relation.get("direction")
+        edge = relation.get("edge")
+        if relation["kind"] != "alignment" or direction not in axes or edge not in ("start", "center", "end"):
+            continue
+        ids = relation["object_ids"]
+        if not movable.issuperset(ids):
+            continue
+        if len(set(ids)) >= 3:
+            axes[direction][edge] += 1
+        if direction == "column":
+            for first, second in zip(ids, ids[1:]):
+                if first in headings and second in body:
+                    top, below = objects[first]["box"], objects[second]["box"]
+                    gap = round((below[1] - top[1] - top[3]) / region.height, 3)
+                    if 0 < gap < 1:
+                        gaps[first, second] = gap  # One pair may share several edges.
+    if gaps:
+        values = sorted(gaps.values())
+        profile["heading_body_gap_y"] = values[len(values) // 2]
+    for direction, counts in axes.items():
+        if counts:
+            profile[direction + "_align"] = min(counts, key=lambda edge: (-counts[edge], edge))
+    sizes = Counter((round(objects[key]["box"][2] / region.width, 3),
+                     round(objects[key]["box"][3] / region.height, 3))
+                    for key in movable & allowed["size"])
+    repeated = [size for size, count in sizes.items() if count >= 2 and min(size) > 0]
+    if repeated:
+        profile["repeated_wh"] = list(min(repeated, key=lambda size: (-sizes[size], size)))
+    return profile
+
+
+def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand: dict | None,
+          layout_profile: bool = False) -> dict:
     if (type(page["source_page"]) is not int or page["source_page"] != frame.source_page
             or type(case["source_page"]) is not int
             or page["role"] != frame.role or case["role"] != frame.role
@@ -190,6 +276,10 @@ def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand:
         "density": {"objects": len(body_ids), "text_objects": text_objects, "text_chars": chars},
         "areas": [{"family": family, "box": box} for family, box in chosen],
     }
+    if layout_profile:
+        profile = _layout_profile(page, region, body_ids)
+        if profile:
+            result["layout_profile"] = profile
     if brand is not None:
         check = "source_replay" if level == "source" else "design_replay"
         replay = page["checks"].get(check, {}).get("status", "unverified")
@@ -202,7 +292,8 @@ def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand:
     return result
 
 
-def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_style: bool = True) -> dict:
+def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_style: bool = True,
+             layout_profile: bool = False, include_accent: bool = False) -> dict:
     from services.svg_templates.frame import MAX_TEMPLATE_PAGES
 
     cases = bundle["library"]["cases"]
@@ -212,15 +303,27 @@ def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_st
             or len(cases) != len(approved) or by_page.keys() != approved):
         raise ValueError("case mismatch")
     pages = [_approved_page(page) for page in bundle["pages"]]
-    brand = _brand([page for _, page in pages])
+    brand = _brand([page for _, page in pages], include_accent=include_accent)
     design = {
         "schema_version": SCHEMA, "artifact_sha256": digest, "brand": brand,
         "cases": [_case(frame, page, by_page[frame.source_page], level=level,
-                        brand=brand if local_style else None)
+                        brand=brand if local_style else None, layout_profile=layout_profile)
                   for frame, (level, page) in zip(package.frames, pages, strict=True)],
     }
     if local_style:
         design["case_style_revision"] = 1
+    if layout_profile:
+        design["layout_profile_revision"] = 1
+        if len(canonical_json_bytes(design)) > _MAX_BYTES:
+            # Preserve existing slots and style evidence before optional profile fields.
+            profiles = [(case, case.pop("layout_profile")) for case in design["cases"] if "layout_profile" in case]
+            if profiles:
+                budget = (_MAX_BYTES - len(canonical_json_bytes(design))) // len(profiles)
+                for case, profile in profiles:
+                    while profile and len(canonical_json_bytes({"layout_profile": profile})) - 1 > budget:
+                        profile.popitem()
+                    if profile:
+                        case["layout_profile"] = profile
     if len(canonical_json_bytes(design)) <= _MAX_BYTES:
         return design
     # Large decks share the remaining bytes equally. Preserve geometry first,
@@ -250,7 +353,7 @@ def _approved_package(selection: dict, evidence: dict) -> SvgTemplatePackage:
 
 
 async def admit_design(session, selection: dict, *, allow_archived: bool = False,
-                       local_style: bool = True) -> dict | None:
+                       local_style: bool = True, layout_profile: bool = False, include_accent: bool = False) -> dict | None:
     """Resolve only a pinned framed redesign. Legacy versions have no extraction key."""
     if selection.get("mode") != "template-redesign":
         return None
@@ -274,7 +377,9 @@ async def admit_design(session, selection: dict, *, allow_archived: bool = False
         material = ArtifactRef.model_validate(version.package["artifact_ref"])
         bundle = await load_analysis(session, record, package, operation_id=material.created_by_operation_id)
         ref = ArtifactRef.model_validate(record["artifact"])
-        return await asyncio.to_thread(_project, package, bundle, ref.sha256, local_style=local_style)
+        return await asyncio.to_thread(_project, package, bundle, ref.sha256,
+                                       local_style=local_style, layout_profile=layout_profile,
+                                       include_accent=include_accent)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError) as exc:
         raise HTTPException(409, "svg_template_extraction_material_mismatch") from exc
 
@@ -350,7 +455,7 @@ def design_guidance(design: dict, *, role: str, content: str, index: int, count:
         layouts.setdefault(key, case)
     choices = list(layouts.values())
     chosen = choices[index % len(choices)]
-    return {
+    result = {
         **deepcopy(chosen), "brand": deepcopy(design["brand"]),
         "constraints": {
             "box_units": "body_relative_xywh_0_to_1",
@@ -360,3 +465,9 @@ def design_guidance(design: dict, *, role: str, content: str, index: int, count:
             "respect_active_frame_and_exclusions": True, "adapt_to_fit": True,
         },
     }
+    if "layout_profile" in chosen:
+        result["constraints"]["layout_profile_use"] = (
+            "Use observed hierarchy and body-relative spacing as guides only. "
+            "Keep all supplied content and fixed elements intact."
+        )
+    return result

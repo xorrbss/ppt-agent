@@ -551,7 +551,124 @@ def _layout(objects, movable, titles, links, canvas, changes):
         return
 
 
-def design_variant(page: dict, level: str) -> dict:
+def _visible_stroke(obj):
+    style = obj.get("style", {})
+    if style.get("stroke") in (None, "none") or style.get("stroke_opacity") == 0:
+        return 0
+    width = style.get("stroke_width", 1)
+    return width / 2 if isinstance(width, (int, float)) and math.isfinite(width) and width >= 0 else math.inf
+
+
+def _safe_panel(obj, support, margin):
+    """A backdrop must cover the whole padded text box, excluding painted edges."""
+    if support is None:
+        return False
+    if not support:
+        return True
+    if (support.get("geometry", "") not in _RECT | {"roundRect"}
+            or support.get("effects") or support.get("clipped") or support.get("parent_id")
+            or (support is not obj and _is_text(support))):
+        return False
+    if support is obj:
+        return support.get("geometry", "") in _RECT
+    x, y, w, h = obj["box"]
+    bx, by, bw, bh = support["box"]
+    edge = margin + _visible_stroke(support)
+    if not _inside([x - edge, y - edge, w + 2*edge, h + 2*edge], support["box"]):
+        return False
+    if support.get("geometry") == "roundRect":
+        from .assets import round_rect_radius
+        radius = round_rect_radius(bw, bh, support.get("adjustments", {}))
+        # Only use the two unconditionally filled strips inside the curved edge.
+        return (min(x-bx, bx+bw-x-w) >= radius + edge
+                or min(y-by, by+bh-y-h) >= radius + edge)
+    return True
+
+
+def _local_text(variant, level, editable_ids, slots, permissions):
+    """Limit automatic proposals to individually authorized source object IDs."""
+    if level == "redesign" or isinstance(editable_ids, (str, bytes)):
+        return
+    objects = variant["objects"]
+    allowed = permissions["style"].intersection(editable_ids)
+    counts = Counter(s["object_id"] for s in variant.get("slots", ()))
+    for record in (*variant.get("groups", ()), *variant.get("relations", ())):
+        if record["kind"] not in {"row", "column", "alignment", "equal_gap", "layer",
+                                  "container", "containment"}:
+            allowed.difference_update(record["object_ids"])
+    if not allowed:
+        return
+
+    # Include immutable titles in the hierarchy. A partial selection must not
+    # promote the first editable body paragraph to the page title.
+    texts = [o for o in objects if _is_text(o) and o.get("style", {}).get("font_size", 0) > 0]
+    titles, heads = _headings(texts, slots, variant)
+    title_floor = min((o["style"]["font_size"] for o in texts if o["id"] in titles), default=math.inf)
+    backdrops = dict(text_backdrops(variant))
+    changes = set()
+    for index, obj in enumerate(objects):
+        key = obj["id"]
+        if key not in allowed or counts[key] != 1 or obj["kind"] != "text":
+            continue
+        slot = slots[key]
+        if (slot.get("kind", "text") != "text" or obj.get("parent_id")
+                or slot.get("constraints", {}).get("content") != "replaceable"
+                or obj.get("constraints", {}).get("content") in _FIXED
+                or obj.get("layer") == "decoration" or obj["style"].get("opacity", 1) != 1
+                or any("runs" not in p for p in obj.get("typography", {}).get("paragraphs", ()))
+                or not backdrops.get(key)):
+            continue
+        # Rounded corners and borders must stay outside the padded text box.
+        support = _backing(obj, objects[:index])
+        if not _safe_panel(obj, support, 1):
+            continue
+        # Opaque backplates shield lower decoration. Never recolor text
+        # under a later overlay, or resize near neighbouring marks.
+        if any(_intersects(obj["box"], other["box"], 1 + _visible_stroke(other))
+               for other in objects[index+1:]):
+            continue
+        # A thick line can reach into the text box even if its path lies
+        # outside it. Earlier strokes below an opaque support are occluded.
+        blocked = False
+        for other in reversed(objects[:index]):
+            if other is support:
+                break
+            stroke = _visible_stroke(other)
+            if stroke and _intersects(obj["box"], other["box"], 1 + stroke):
+                blocked = True
+                break
+        if blocked:
+            continue
+        if not all(_color(s.get("text_color")) for s in _text_styles(obj)):
+            continue
+
+        # Separate each candidate even when the source shares style dictionaries.
+        candidate = deepcopy(obj)
+        _style_text(candidate, 0, 0, backdrops[key], (), changes, can_resize=False)
+        rank = 2 if key in titles else int(key in heads)
+        margin = max(1, obj["style"]["font_size"] * 0.12)
+        if (level == "enhance" and rank and key in permissions["size"]
+                and _safe_panel(obj, support, margin)
+                and not any(other is not obj and other is not support
+                            and _intersects(obj["box"], other["box"], margin + _visible_stroke(other))
+                            for other in objects)):
+            styles = _text_styles(candidate)
+            size = obj["style"]["font_size"]
+            larger = [o["style"]["font_size"] for o in texts if o["style"]["font_size"] > size]
+            factor = 1 + 0.03 * rank
+            target = round(size * factor, 4)
+            if (all(s.get("font_size") == size for s in styles)
+                    and (not larger or target < min(larger))
+                    and (rank == 2 or target < title_floor)
+                    and _fits(obj, factor, True)):
+                for style in styles:
+                    style["font_size"] = target
+                changes.add("Increased heading size within existing bounds")
+        objects[index] = candidate
+    variant["design_changes"] = sorted(changes)
+
+
+def design_variant(page: dict, level: str, *, editable_ids=None) -> dict:
     """Return an independent page. The caller rebuilds derived slots, assets and checks."""
     if level not in _LEVELS:
         raise ValueError("invalid_design_level")
@@ -568,6 +685,9 @@ def design_variant(page: dict, level: str) -> dict:
     slots = {s["object_id"]: s for s in page.get("slots", ())}
     by_id = {o["id"]: o for o in objects}
     permissions = _permissions(variant, slots, canvas)
+    if editable_ids is not None:
+        _local_text(variant, level, editable_ids, slots, permissions)
+        return variant
     texts = [o for o in objects if o["id"] in permissions["style"] and _is_text(o)]
     titles, heads = _headings(texts, slots, page)
     changes = set()

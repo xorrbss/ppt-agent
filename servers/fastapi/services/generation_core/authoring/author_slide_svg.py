@@ -1166,6 +1166,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     else:
         author_pin = approved_design_author_pin(style_snapshot)
     skill_prompt = None
+    template_component = None
+    component_receipt = {}
     supplied_policy = read_policy(style_snapshot)
     if supplied_policy is not None:
         if not source_preserved or output_view is not None or header_page is not None or required_icon_use is not None:
@@ -1214,13 +1216,21 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         template_page = None
         template_facts: dict = {}
         if style_snapshot.get("svg_template") is not None:
-            from services.svg_templates.generation import template_page_context, template_prompt_facts
+            from services.svg_templates.generation import template_page_context, template_authoring_inputs
             if source_preserved and template_content is None:
                 raise ValueError("svg_source_template_content_required")
             template_outline = template_content if source_preserved else content
             template_page = template_page_context(style_snapshot, index, n, template_outline, role, chapter=template_chapter)
-            template_facts = template_prompt_facts(template_page, template_outline, quality_policy=quality_policy,
-                                                   source_preserved=source_preserved, snapshot=style_snapshot, visual_intent=visual_intent)
+            allow_component = (
+                not source_preserved and not manifest and not previous_svg and not correction_hint
+                and not correction_mode and not previous_native_declarations and not required_icon_use
+                and not figure_advice and skill_policy is None and preview_amendment is None
+            )
+            template_facts, template_component = template_authoring_inputs(
+                template_page, template_outline, quality_policy=quality_policy,
+                source_preserved=source_preserved, snapshot=style_snapshot, visual_intent=visual_intent,
+                allow_component=allow_component,
+            )
         if source_frame_content is not None:
             if (not source_preserved or template_page is None
                     or source_frame_content.get("style_digest") != style_snapshot["digest"]
@@ -1709,6 +1719,12 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if not re.search(r"<!|<\?", svg):
         try:
             root = ET.fromstring(svg)
+            if template_component is not None:
+                expanded = template_component.materialize(root)
+                component_receipt = {"template_component": {
+                    "pattern": template_component.pattern,
+                    "outcome": "expanded" if expanded else "author_fallback",
+                }}
             if skill_policy is not None:
                 from .skill_render import validate_design_skill_font_families
                 validate_design_skill_font_families(root)
@@ -1820,7 +1836,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             **({"author_attempt_identity": author_attempt_identity} if author_attempt_identity is not None else {}),
             **({"source_governing_copy": source_governing} if source_governing is not None else {}),
             **declaration_receipt(declarations),
-            **input_receipt,
+            **input_receipt, **component_receipt,
             **({"source_output_budget": source_output_budget} if source_output_budget is not None else {}),
             **dedup_receipt,
             **reference_receipt,

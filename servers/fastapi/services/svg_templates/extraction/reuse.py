@@ -23,7 +23,7 @@ from .font_metrics import measurement_fonts, pinned_measurements
 from .persistence import load_analysis
 
 # Bump when a calculation, measurement or selection rule changes without a wire change.
-CALCULATION_REVISION = "svg-template-computation/v2"
+CALCULATION_REVISION = "svg-template-computation/v4"
 _RECENT_LIMIT = 64
 _MISMATCH = "svg_template_extraction_material_mismatch"
 

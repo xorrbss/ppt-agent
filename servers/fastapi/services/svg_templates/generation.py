@@ -19,7 +19,8 @@ from services.svg_templates.frame_selection import (
     AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, line_widths,
 )
 from services.svg_templates.extraction.design_patterns import (
-    REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, author_pattern,
+    REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, LAYOUT_REVISION,
+    SEMANTIC_REVISION, COMPONENT_REVISIONS, INTEGRATED_REVISION, author_plan,
 )
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
@@ -28,6 +29,7 @@ from utils.hashing import canonical_json_digest
 
 SELECTION_SCHEMA = SELECTION_SCHEMA_V1
 _PREVIOUS_GUIDANCE = "svg-comparison-guidance/v1"
+_DESIGN_REVISIONS = (COMPARISON_GUIDANCE, STRUCTURE_REVISION, LAYOUT_REVISION, SEMANTIC_REVISION, *COMPONENT_REVISIONS)
 
 
 def template_selection(snapshot: dict | None) -> dict | None:
@@ -57,14 +59,16 @@ async def bind_approved_design(session, selection: dict, *, frozen: dict | None 
     if frozen is not None and not isinstance(pinned, dict):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     design = await admit_design(session, selection, allow_archived=frozen is not None,
-                                local_style=pinned is None or "case_style_revision" in pinned)
+                                local_style=pinned is None or "case_style_revision" in pinned,
+                                layout_profile=pinned is None or "layout_profile_revision" in pinned,
+                                include_accent=frozen is None or frozen.get("comparison_guidance") == INTEGRATED_REVISION)
     if frozen is not None and (design is None or design != frozen["approved_design"]):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     if design is not None:
         selection["approved_design"] = design
         if frozen is None or "comparison_guidance" in frozen:
-            revision = STRUCTURE_REVISION if frozen is None else frozen["comparison_guidance"]
-            if revision not in (_PREVIOUS_GUIDANCE, COMPARISON_GUIDANCE, STRUCTURE_REVISION):
+            revision = INTEGRATED_REVISION if frozen is None else frozen["comparison_guidance"]
+            if revision not in (_PREVIOUS_GUIDANCE, *_DESIGN_REVISIONS):
                 raise HTTPException(409, "svg_template_design_pin_conflict")
             selection["comparison_guidance"] = revision
 
@@ -582,6 +586,14 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
             if not (absent and all(field.hide_when_missing for field in governing_fields)):
                 raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = source_page["title"] if source_page is not None else explicit_outline_title(content)
+    narrative = None
+    if (source_page is None and not snapshot.get("source_template_binding")
+            and selection.get("comparison_guidance") == INTEGRATED_REVISION
+            and selection.get("mode") == "template-redesign"):
+        from .extraction.composition_narrative import structured_fields
+        narrative = structured_fields(content)
+        if narrative:
+            title = narrative["title"]
     from services.svg_templates.header_fields import field_dependencies
     source_restyle = isinstance(snapshot.get("source_template_binding"), dict)
     title_elements = [element for element in frame.elements
@@ -643,6 +655,9 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if narrative:
+        from .extraction.composition_narrative import visible_fields
+        result["rendered_narrative"] = visible_fields(frame, values, rendered_frame, narrative)
     if source_page is not None:
         result["source_header_bindings"] = _source_header_bindings(frame, values, source_page, rendered_frame)
         result["source_page_evidence_digest"] = canonical_json_digest(source_page)
@@ -672,6 +687,7 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         return rules
     from utils.get_env_concurrency import get_svg_template_body_exemplars_env, get_svg_template_component_style_env
     free_body_style = snapshot_has_free_body_style(snapshot)
+    source_body = snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
     component_rules = ""
     if free_body_style or get_svg_template_component_style_env():
         from services.svg_templates.component_style import component_style_rules
@@ -704,6 +720,12 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             " Its proportions are suggestions. Keep the template font faces and readable sizes."
             " Recompose when needed for legibility. Never add donor facts or invent values.\n"
         )
+        if selection.get("comparison_guidance") == INTEGRATED_REVISION and not source_body:
+            component_rules += (
+                " Keep the frame, brand and visible section fields. Retain unbound headings and"
+                " the conclusion once. Use a single uniform header fill across table columns;"
+                " emphasize evidenced data rows or marks only, never an entire column.\n"
+            )
         if selection["approved_design"].get("case_style_revision") == 1:
             component_rules += (
                 "Use template_design_case.local_style when present for body type hierarchy and"
@@ -740,7 +762,6 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             picture_guidance = template_picture_guidance(snapshot)
             if picture_guidance:
                 component_rules += "\n" + picture_guidance
-    source_body = snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
     if source_body:
         rules = rules.replace(
             "When template_page.dynamic_fields contains title, do not repeat that page title in the body. Otherwise compose a title inside the body.",
@@ -827,8 +848,27 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
     author had allowed (large figures, long labels in a narrow column, labels centred near the
     right edge) and one stacked two lines 1.7 px too close. Prompt only: none of it is a digest
     input."""
+    facts, _ = template_authoring_inputs(
+        context, content, quality_policy=quality_policy, source_preserved=source_preserved,
+        snapshot=snapshot, visual_intent=visual_intent, allow_component=False,
+    )
+    return facts
+
+
+def template_authoring_inputs(
+    context: dict | None,
+    content: str,
+    *,
+    quality_policy: dict | None = None,
+    source_preserved: bool = False,
+    snapshot: dict | None = None,
+    visual_intent: dict | None = None,
+    allow_component: bool = False,
+):
+    """Keep a single decision for the author prompt and SVG expansion."""
     if not context:
-        return {}
+        return {}, None
+    choice = None
     prompt_context = ({key: value for key, value in context.items() if key != "source_body_evidence"}
                       if snapshot is not None and snapshot_has_free_body_style(snapshot) else context)
     facts = {"template_page": prompt_context, "template_body_edges": template_body_edges(context)}
@@ -842,8 +882,11 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
                 content=content, index=context["page_index"], count=context["page_count"],
                 source_page=frame.source_page)
             revision = selection.get("comparison_guidance")
-            if revision in (COMPARISON_GUIDANCE, STRUCTURE_REVISION):
-                hint = author_pattern(content, visual_intent, context["page_index"],
+            if source_preserved and revision in COMPONENT_REVISIONS:
+                # Source receipts, native bindings and exact transforms keep their original contract.
+                revision = SEMANTIC_REVISION
+            if revision in _DESIGN_REVISIONS:
+                hint, choice = author_plan(content, visual_intent, context["page_index"],
                                       context.get("role") or frame.role, revision=revision)
                 if hint:
                     facts["template_design_case"]["composition"] = hint
@@ -862,7 +905,14 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
         literals = _required_numeric_claims(content, quality_policy=quality_policy)
         if literals:
             facts["required_literals"] = literals
-    return facts
+    component = None
+    if allow_component and choice is not None and choice.paintable and not source_preserved:
+        from .extraction.composition_slot import prepare_component
+
+        component = prepare_component(content, visual_intent, facts, snapshot, choice=choice)
+        if component is not None:
+            facts["template_design_case"]["component"] = component.brief()
+    return facts, component
 
 
 def template_exemplar_facts(snapshot: dict, context: dict | None, content: str, *,

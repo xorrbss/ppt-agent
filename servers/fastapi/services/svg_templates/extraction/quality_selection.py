@@ -5,7 +5,7 @@ from copy import deepcopy
 from hashlib import sha256
 from math import isfinite
 from statistics import median
-from xml.etree.ElementTree import ParseError
+from xml.etree.ElementTree import ParseError, tostring
 
 from defusedxml.ElementTree import fromstring
 
@@ -14,7 +14,7 @@ from .design_variants import (
     _color, _contrast, _headings, _is_text, _permissions, _text_styles, text_backdrops,
 )
 from .replay import replay_case
-from .verification import verify_asset, verify_variants
+from .verification import ReplacementEvidence, verify_asset, verify_variants
 
 _INVALID = (ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError, ParseError)
 _LEVELS = ("tidy", "enhance")
@@ -61,10 +61,53 @@ def _same_source(page, case):
     return case["asset"] == build_assets(case)
 
 
-def _measure(case, values, svg, replay, structure, replacement):
-    if (structure["status"] != "passed" or case["asset"]["unsupported"]
-            or replacement["status"] != "passed"):
+def _evidence(case, structure, replacement, risks):
+    """A stress failure may restrict an edit. It never passes as a successful probe."""
+    if case["asset"]["unsupported"] or structure["failed"] or replacement["failed"]:
         raise ValueError
+    remaining = set(structure["unverified"]) - {"office_rendering", "glyph_fit", "visual_fidelity"}
+    if remaining - {"raster_content_and_crop"} or structure["status"] != ("partial" if remaining else "passed"):
+        raise ValueError
+    bindings = case["asset"]["bindings"]
+    images = sum(b["kind"] == "image" for b in bindings)
+    if bool(remaining) != bool(images):
+        raise ValueError
+    text = {b["object_id"] for b in bindings if b["kind"] == "text"}
+    counts = replacement["counts"]
+    if (not text or counts["text_slots"] != len(text) or counts["fit_unknown"]
+            or counts["unsupported"] or counts["unmapped"]
+            or set(replacement["unverified"]) - {"glyph_fit", "visual_fidelity", "office_rendering"}
+            or set(risks) != set(replacement["cases"]) or not risks):
+        raise ValueError
+    for name, affected in risks.items():
+        probe = replacement["cases"][name]
+        if (not affected <= text or len(affected) != probe["overflow_risk"]
+                or not probe["structure_preserved"] or probe["replaced"] != len(text)):
+            raise ValueError
+    stressed = set().union(*risks.values())
+    if (counts["overflow_risk"] != sum(map(len, risks.values()))
+            or replacement["status"] != ("partial" if stressed else "passed")):
+        raise ValueError
+    return text, stressed, images
+
+
+def _editable(page, text, stressed):
+    slots = {s["object_id"]: s for s in page["slots"]}
+    allowed = _permissions(page, slots, [0, 0, page["width"], page["height"]])["style"]
+    backdrops = dict(text_backdrops(page))
+    return {k for k in (text & allowed) - stressed
+            if slots[k].get("constraints", {}).get("content") == "replaceable" and backdrops.get(k)}
+
+
+def _fixed_text(case, svg, editable):
+    # Compare final layout as well as slot objects. A neighbour's reflow reservation
+    # can change while the source object itself remains byte-for-byte identical.
+    nodes = {n.get("id"): n for n in fromstring(svg, forbid_dtd=True).iter() if n.get("id")}
+    return {b["object_id"]: tostring(nodes[b["slot_id"]])
+            for b in case["asset"]["bindings"] if b["kind"] == "text" and b["object_id"] not in editable}
+
+
+def _measure(case, values, svg, replay, editable):
     counts = replay["counts"]
     bindings = case["asset"]["bindings"]
     if (replay["status"] != "passed" or any(counts.get(k) for k in ("overflow", "missing", "unverified"))
@@ -80,7 +123,7 @@ def _measure(case, values, svg, replay, structure, replacement):
         key = binding["object_id"]
         value = values[key]
         node = nodes[binding["slot_id"]]
-        if (node.get("data-fit") != "ok" or not backdrops.get(key) or not len(node)
+        if (node.get("data-fit") != "ok" or not len(node)
                 or sha256(value.encode()).hexdigest() != binding.get("text_hash")):
             raise ValueError
         # Measure painted spans after local fitting. Never credit a requested
@@ -90,9 +133,11 @@ def _measure(case, values, svg, replay, structure, replacement):
                 continue
             size = float(span.attrib["font-size"])
             color = _color(span.get("fill"))
-            if not color or not isfinite(size) or size <= 0:
+            if not isfinite(size) or size <= 0 or (key in editable and (not color or not backdrops.get(key))):
                 raise ValueError
-            metrics.append((key, len(span.text), _contrast(color, backdrops[key]), size))
+            # Frozen runs with unresolved backdrops contribute no contrast gain.
+            contrast = _contrast(color, backdrops[key]) if color and backdrops.get(key) else 0
+            metrics.append((key, len(span.text), contrast, size))
     if not metrics:
         raise ValueError
     return metrics
@@ -105,16 +150,30 @@ def _review_limits(page, replay):
     counts = replacement.get("counts", {})
     limits = []
     unsupported = page.get("asset", {}).get("unsupported", [])
-    if structure.get("status") != "passed" or unsupported:
-        remaining = set(structure.get("unverified", [])) - {"office_rendering", "glyph_fit", "visual_fidelity"}
-        crop_only = remaining == {"raster_content_and_crop"} and not structure.get("failed") and not unsupported
-        limits.append("image_crop" if crop_only else "structure")
+    missing = replay.get("counts", {})
+    remaining = set(structure.get("unverified", [])) - {"office_rendering", "glyph_fit", "visual_fidelity"}
+    for field, code, kind in (("chart_data", "chart_data", "chart"),
+                              ("table_cells_and_merges", "table_cells", "table")):
+        if field in remaining or missing.get(f"missing_{kind}"):
+            limits.append(code)
+            remaining.discard(field)
+    if "raster_content_and_crop" in remaining:
+        limits.append("image_crop")
+        remaining.discard("raster_content_and_crop")
+    if unsupported or remaining or structure.get("failed") or (structure.get("status") != "passed" and not limits):
+        limits.append("structure")
     if replacement.get("status") != "passed":
         if counts.get("overflow_risk"):
             limits.append("replacement_overflow")
         if replacement.get("failed") or counts.get("fit_unknown") or not counts.get("overflow_risk"):
             limits.append("replacement")
-    if replay.get("status") != "passed":
+    # A chart placeholder has no text layout. Keep incomplete replay visible
+    # without presenting a chart-only failure as a source text overflow.
+    missing_data = missing.get("missing_chart", 0) + missing.get("missing_table", 0)
+    if replay.get("status") != "passed" and (
+        not missing_data or missing.get("missing") != missing_data
+        or missing.get("overflow") or missing.get("unverified")
+    ):
         limits.append("source_fit")
     return limits or ["text_measurement"]
 
@@ -145,7 +204,7 @@ def _gain(baseline, measured):
     return legibility, size, contrast
 
 
-def select_design(page, values):
+def select_design(page, values, *, proof=None):
     """Rank strictly safe improvements and retain the original when evidence is incomplete."""
     from .bundle import design_case
 
@@ -156,11 +215,28 @@ def select_design(page, values):
     if values is None:
         return original
     try:
-        svg, result = replay_case(page, values)
+        source_svg, result = replay_case(page, values, structure=page["checks"]["structure"])
         replay["source_replay"] = result
-        baseline = _measure(page, values, svg, result, page["checks"]["structure"],
-                            page["checks"]["replacement"])
+        if proof is None:
+            proof = ReplacementEvidence()
+            if verify_variants(page, page["asset"], proof=proof) != page["checks"]["replacement"]:
+                raise ValueError
+        text, stressed, images = _evidence(
+            page, page["checks"]["structure"], page["checks"]["replacement"], proof.risks,
+        )
+        editable = _editable(page, text, stressed)
+        baseline = _measure(page, values, source_svg, result, editable)
+        fixed = _fixed_text(page, source_svg, editable)
         initial_ratio = _hierarchy(page, baseline)
+        review["scope"] = {
+            "totalText": len(text), "protectedText": len(text - editable),
+            "stressRisk": len(stressed), "improvedText": 0, "preservedImages": 0,
+        }
+        if stressed or images:
+            review["limits"] = _review_limits(page, result)
+        if not editable:
+            review["reason"] = "no_safe_gain"
+            return original
     except _INVALID:
         replay.setdefault("source_replay", {"status": "failed", "reason": "svg_template_source_replay_failed"})
         review["reason"] = "source_unverified"
@@ -171,18 +247,34 @@ def select_design(page, values):
     for level in _LEVELS:
         try:
             # design_case already isolates editable objects and excludes the original SVG.
-            case = design_case(page, level)
+            case = design_case(page, level, editable_ids=editable)
+            altered = {o["id"] for o, new in zip(page["objects"], case["objects"], strict=True) if o != new}
+            if altered - editable:
+                raise ValueError
+            if any(a.get("reflow_box") != b.get("reflow_box") and a["object_id"] not in altered
+                   for a, b in zip(page["asset"]["bindings"], case["asset"]["bindings"], strict=True)):
+                raise ValueError
             if not _same_source(page, case):
                 raise ValueError
             if case["objects"] == page["objects"]:
                 candidates[level] = {"status": "unchanged"}
                 continue
             case["table_assets"] = page["table_assets"]
-            svg, result = replay_case(case, values)
+            structure = verify_asset(case, case["asset"])
+            svg, result = replay_case(case, values, structure=structure)
             if result["counts"] != replay["source_replay"]["counts"]:
                 raise ValueError
-            metrics = _measure(case, values, svg, result, verify_asset(case, case["asset"]),
-                               verify_variants(case, case["asset"]))
+            candidate_proof = ReplacementEvidence()
+            replacement = verify_variants(case, case["asset"], proof=candidate_proof)
+            if (_evidence(case, structure, replacement, candidate_proof.risks) != (text, stressed, images)
+                    or not proof.preserves(candidate_proof, altered)
+                    or _fixed_text(case, svg, editable) != fixed):
+                raise ValueError
+            if images:
+                from .raster_evidence import raster_preserved
+                if not raster_preserved(page, case, source_svg, svg, source_values=values):
+                    raise ValueError
+            metrics = _measure(case, values, svg, result, editable)
             gain = _gain(baseline, metrics)
             if initial_ratio is not None:
                 ratio = _hierarchy(page, metrics)
@@ -199,10 +291,19 @@ def select_design(page, values):
         }
         if any(gain):
             winners.append((gain, level, case, result))
+    # Two levels can produce exactly the same improvement. Keep the simpler
+    # level for identical paints, while distinct equal-scoring edits stay manual.
+    if (len(winners) == 2 and winners[0][0] == winners[1][0]
+            and winners[0][2]["objects"] == winners[1][2]["objects"]):
+        winners.pop()
     if not winners or (len(winners) == 2 and winners[0][0] == winners[1][0]):
         review["reason"] = "tie" if winners else "no_safe_gain"
         return original
     _, level, case, result = max(winners, key=lambda entry: entry[0])
+    review["scope"]["preservedImages"] = images
+    review["scope"]["improvedText"] = sum(
+        a != b for a, b in zip(page["objects"], case["objects"], strict=True)
+    )
     review.update(selected=level, reason="strict_gain")
     replay["design_replay"] = result
     return level, case, review, replay
