@@ -110,7 +110,12 @@ def _ranked_bars(p, series, top, bottom, s):
     high, second = sorted(values, reverse=True)[:2]
     label_w = semantic._span([row["label"] for row in series], 24) * s
     value_w = semantic._span(values, 27) * s
-    left, right = x + label_w + 36 * s, x + w - value_w - 36 * s
+    shares = getattr(p, "derived", {})
+    share_width = 134 * s if shares else 0
+    if shares:
+        _field(p, "derived.share.heading", shares["derived.share.heading"],
+               [x + w - share_width, top - 42*s, share_width, 38*s], 21*s, c["section"], 600, center=True)
+    left, right = x + label_w + 36 * s, x + w - value_w - 36 * s - share_width
     _require(pitch >= 52 * s and right - left >= 320 * s)
     height = min(38 * s, 0.46 * pitch)
     marks = []
@@ -132,6 +137,10 @@ def _ranked_bars(p, series, top, bottom, s):
         semantic._verify(p, "rect", x=left, y=bar_y, width=length, height=height)
         marks.append(float(p.layer[-1].get("x")) + float(p.layer[-1].get("width")))
         ink = c["focus_ink"] if first else c["section"] if featured else c["text"]
+        if shares:
+            key = f"derived.share.{i}"
+            _field(p, key, shares[key], [x + w - share_width, cy - 22*s, share_width, 44*s],
+                   24*s, ink, 700 if featured else 400, center=True)
         _field(p, f"series.{i}.label", row["label"],
                [x + 16 * s, cy - 22 * s, label_w, 44 * s], 24 * s, ink, 700 if featured else 500)
         _field(p, f"series.{i}.value", str(value),
@@ -139,18 +148,14 @@ def _ranked_bars(p, series, top, bottom, s):
     return semantic._verified_count(marks, values, left, right, 0, high, s)
 
 
-def _axis_observations(values, ys, featured, s):
-    """Use actual integral readings once, only with an unobstructed guide to the axis."""
-    # The component contract permits neither synthesized ticks nor repeated
-    # values. A new high/low has no intervening crossing to its left.
-    ticks = []
-    for i, value in enumerate(values):
-        if i in featured or type(value) is not int:
-            continue
-        if i and not (ys[i] + 12 * s < min(ys[:i]) or ys[i] - 12 * s > max(ys[:i])):
-            continue
-        if all(abs(ys[i] - ys[j]) >= 48 * s for j in ticks):
-            ticks.append(i)
+def _axis_ticks(low, high, space):
+    """Round guides are scale metadata, not replacements for observations."""
+    if not isinstance(low, int) or not isinstance(high, int) or high <= low:
+        return []
+    stride = (high - low) / max(2, min(6, int(space / 46)))
+    power = 10 ** max(0, len(str(int(stride))) - 1)
+    step = next(n * power for n in (1, 2, 5, 10) if n * power >= stride)
+    ticks = list(range(-(-low // step)*step, high + 1, step))
     return ticks if len(ticks) >= 2 else []
 
 
@@ -164,8 +169,8 @@ def _period_line(p, page, top, bottom, s):
     upper, lower = top + 64 * s, bottom - 108 * s
     _require(lower - upper >= 112 * s)
     ys = [upper + (high - v) / (high - low) * (lower - upper) for v in values]
-    ticks = _axis_observations(values, ys, featured, s)
-    gutter = (semantic._span([values[i] for i in ticks], 21) + 10) * s if ticks else 0
+    ticks = _axis_ticks(low, high, (lower - upper) / s)
+    gutter = (semantic._span(ticks, 21) + 10) * s if ticks else 0
     pitch = (w - gutter) / len(values)
     span = semantic._span(values, 27) * s
     if pitch < max(span + 10 * s, 96 * s):
@@ -177,8 +182,6 @@ def _period_line(p, page, top, bottom, s):
     xs = [left + (i + 0.5) * pitch for i in range(len(values))]
     labels = {}
     for i, cy in enumerate(ys):
-        if i in ticks:
-            continue
         # Clear both adjacent segments over the entire padded label width.
         dy = [(ys[j] - cy) * (span / 2 + 4 * s) / pitch
               for j in (i - 1, i + 1) if 0 <= j < len(ys)]
@@ -191,22 +194,25 @@ def _period_line(p, page, top, bottom, s):
         _require(safe)
         labels[i] = safe[0]
 
-    for j in range(5):
-        gy = upper + j * (lower - upper) / 4
-        if all(abs(gy - ys[i]) >= 22 * s for i in ticks):
+    if not ticks:
+        for j in range(5):
+            gy = upper + j * (lower - upper) / 4
             p.line(left, gy, x + w, gy, c["line"], sw=s)
-    for i in ticks:
-        p.line(left - 6 * s, ys[i], xs[i], ys[i], c["muted"], sw=s)
-        _field(p, f"series.{i}.value", str(values[i]),
-               [x, ys[i] - 19 * s, gutter - 10 * s, 38 * s], 21 * s, c["muted"], 500, center=True)
+    for i, tick in enumerate(ticks):
+        gy = upper + (high - tick) / (high - low) * (lower - upper)
+        p.line(left, gy, x + w, gy, c["line"], sw=s)
+        key = f"derived.axis.{i}"
+        p.derived[key] = str(tick)
+        _field(p, key, str(tick), [x, gy - 19 * s, gutter - 10 * s, 38 * s],
+               21 * s, c["muted"], 500, center=True)
     for i in sorted(featured):
         p.line(xs[i], ys[i], xs[i], bottom - 46 * s, c["line"], sw=1.5 * s)
     target = ys[-1]
     if (semantic._target(page)
             and all(y == target or abs(y - target) >= 16 * s for y in ys[:-1])
             and all(target < t - 5 * s or target > t + 47 * s for t in labels.values())):
+        # The authoring contract accepts solid line segments, not dash attributes.
         semantic._segment(p, left, target, x + w, target, c["accent"], 2 * s)
-        p.layer[-1].set("stroke-dasharray", f"{8*s:.3f} {6*s:.3f}")
     for i in range(1, len(values)):
         semantic._segment(p, xs[i - 1], ys[i - 1], xs[i], ys[i], c["section"], 4 * s)
     marks = []
@@ -250,7 +256,8 @@ def draw(p: Painter, page: dict, name: str) -> int:
             body_h = (32 * rows + 8) * s
             note_y = y + h - body_h - 60 * s
         top, bottom = y + 42 * s, note_y - 12 * s
-        _field(p, "unit", page["unit"], [x, y, w, 38 * s], 21 * s, p.colors["section"], 600)
+        unit_w = w - 134*s if getattr(p, "derived", {}) else w
+        _field(p, "unit", page["unit"], [x, y, unit_w, 38 * s], 21 * s, p.colors["section"], 600)
         if "focus_surface" in p.colors and name == "period_line":
             count = _period_line(p, {**page, "notes": notes}, top, bottom, s)
         elif "focus_surface" in p.colors and name == "ranked_bars":

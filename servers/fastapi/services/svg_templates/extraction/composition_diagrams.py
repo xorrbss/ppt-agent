@@ -116,7 +116,19 @@ def _graph(p, items, links, u):
         p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u, color=body)
 
 
-def _strip(p, items, u):
+def _milestone_index(items, title):
+    """Highlight only an unambiguous named milestone, otherwise the endpoint."""
+    import re
+
+    words = set(re.findall(r"\w{2,}", title.casefold()))
+    # Shared date anchors describe the schedule, not a named action.
+    words = {word for word in words if sum(word in i["metric"].casefold() for i in items) < 2}
+    matches = [i for i, item in enumerate(items)
+               if words.intersection(re.findall(r"\w{2,}", item["title"].casefold()))]
+    return matches[0] if len(matches) == 1 else len(items)-1
+
+
+def _strip(p, items, u, title=""):
     x, y, w, h = p.box
     c = p.colors
     pitch = w / len(items)
@@ -124,15 +136,14 @@ def _strip(p, items, u):
     end = x + w - 12*u
     v7 = "focus_surface" in c
     if v7:
-        # The endpoint is determined by source order, independent of metric units.
-        last = len(items) - 1
-        start = x + 31*u
-        finish = start + last*pitch
-        p.rect(x + last*pitch, rail - 166*u, pitch, 506*u, c["focus_surface"])
-        p.line(start, rail, finish, rail, c["series"], sw=5*u)
-        p.line(finish, rail, end, rail, c["accent"], sw=5*u)
+        focus = _milestone_index(items, title)
+        start = x + pitch/2
+        finish = start + focus*pitch
+        p.rect(x + focus*pitch, rail - 166*u, pitch, 506*u, c["focus_surface"])
+        p.line(x+12*u, rail, finish, rail, c["series"], sw=4*u)
+        p.line(finish, rail, end, rail, c["line"], sw=4*u)
         for sign in (-1, 1):
-            p.line(end - 13*u, rail + sign*9*u, end, rail, c["accent"], sw=5*u)
+            p.line(end - 13*u, rail + sign*9*u, end, rail, c["series"], sw=4*u)
     else:
         p.line(x + 22*u, rail, end, rail, c["section"], sw=3*u)
         for sign in (-1, 1):
@@ -141,11 +152,12 @@ def _strip(p, items, u):
         left, width = x + pitch*i + 7*u, pitch - 24*u
         metric, detail, rule = c["ink"], c["section"], c["line"]
         if v7:
+            left, width = x + pitch*i + 10*u, pitch - 20*u
             center = start + i*pitch
-            if i == last:
+            if i == focus:
                 metric = detail = c["focus_ink"]
                 rule = c["accent"]
-            p.circle(center, rail, 27*u, c["accent" if i == last else "soft"])
+            p.circle(center, rail, 27*u, c["accent" if i == focus else "soft"])
             p.circle(center, rail, 23*u, c["section"])
             p.text(f"ordinal.{i}", f"{i + 1:02d}", [center - 19*u, rail - 18*u, 38*u, 36*u],
                    21*u, color=c["paper"], weight=700, align="center")
@@ -155,6 +167,17 @@ def _strip(p, items, u):
             p.text(f"ordinal.{i}", f"{i + 1:02d}", [left, rail - 169*u, width, 42*u],
                    23*u, color=c["section"], weight=700)
         key = f"items.{i}."
+        if v7:
+            p.text(key + "title", item["title"], [left, rail - 161*u, width, 55*u],
+                   24*u, color=detail, weight=700, align="center")
+            p.text(key + "metric", item["metric"], [left, rail - 106*u, width, 68*u],
+                   32*u, color=c["ink"], weight=800, align="center")
+            p.text(key + "body", item["body"], [left, rail + 52*u, width, 128*u],
+                   23*u, align="center")
+            p.line(left + 12*u, rail + 205*u, left + width - 12*u, rail + 205*u, rule, sw=1.5*u)
+            p.text(key + "detail", item["detail"], [left, rail + 226*u, width, 85*u],
+                   23*u, color=detail, weight=700, align="center")
+            continue
         p.text(key + "metric", item["metric"], [left, rail - 120*u, width, 92*u],
                32*u, color=metric, weight=800)
         p.text(key + "title", item["title"], [left, rail + 35*u, width, 68*u],
@@ -183,5 +206,5 @@ def draw(p: Painter, page: dict, name: str) -> int:
     else:
         if "links" in page:
             raise ValueError("svg_transfer_diagram_type")
-        _strip(p, items, u)
+        _strip(p, items, u, page.get("title", ""))
     return len(items)

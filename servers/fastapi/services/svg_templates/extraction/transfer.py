@@ -18,7 +18,8 @@ from .transfer_data import draw_data
 from .transfer_frame import compile_frames, render_frame, select_frame
 from .transfer_layout import Painter, draw_cards, draw_flow, draw_image
 from .pattern_review import ADAPTIVE_POLICY, LEGACY_POLICY, POLICY as SEMANTIC_POLICY, STRUCTURED_POLICY, select_body
-from .composition import POLICY, try_body
+from .composition import INTEGRATED_POLICY, POLICY, try_body
+from .composition_palette import role_colors
 from .transfer_review import POLICY as PREVIOUS_POLICY, review_body
 
 _SCHEMA = "svg-content-transfer/v2"
@@ -106,7 +107,7 @@ def compile_transfer(pages, rules):
     frame = compile_frames(pages, {**rules, "bodies": bodies})
     style = _extract_style(by_page[rules["body"]["page"]], rules["styles"])
     return {"schema": _SCHEMA, "source": canonical_json_digest(rules), "frame": frame, "style": style,
-            "design_review": POLICY,
+            "design_review": INTEGRATED_POLICY,
             "palettes": {str(n): p for n, p in palettes.items() if p is not None},
             "layouts": {str(n): kind for n, kind in roles.items()}}
 
@@ -213,7 +214,7 @@ def render_transfer(compiled, document, *, images=None):
     legacy = compiled["schema"] == _LEGACY
     # Existing compilations keep the precise chart and body behavior they were admitted with.
     review = "design_review" in compiled
-    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, ADAPTIVE_POLICY, SEMANTIC_POLICY, POLICY)
+    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, ADAPTIVE_POLICY, SEMANTIC_POLICY, POLICY, INTEGRATED_POLICY)
     _require(not review or (not legacy and compiled["design_review"] in policies), "design_review")
     _check_document(document)
     images = images or {}
@@ -248,6 +249,8 @@ def render_transfer(compiled, document, *, images=None):
             node.tag = node.tag.removeprefix("{http://www.w3.org/2000/svg}")
         root.set("xmlns", "http://www.w3.org/2000/svg")
         style = compiled.get("palettes", {}).get(str(donor), compiled["style"])
+        if compiled.get("design_review") == INTEGRATED_POLICY:
+            style = {**style, "colors": role_colors(style["colors"])}
         painter = Painter(frame, root, style)
         painter.cells = {}
         visual = kind
@@ -255,10 +258,13 @@ def render_transfer(compiled, document, *, images=None):
         image = None
         # A dedicated layout can fit when the existing side-note layout
         # cannot. Both must still pass the final SVG and cell readback.
-        v6 = compiled.get("design_review") == POLICY
-        candidate, trial = try_body(painter, frame, style, page) if v6 else (None, None)
+        composed = compiled.get("design_review") in (POLICY, INTEGRATED_POLICY)
+        candidate, trial = try_body(painter, frame, style, page) if composed else (None, None)
         if candidate is not None:
             painter, decision = candidate, trial
+            if candidate.derived:
+                expected.update(candidate.derived)
+                decision["derived_fields"] = list(candidate.derived)
             if kind in ("architecture", "timeline"):
                 expected.update({f"ordinal.{i}": f"{i + 1:02d}" for i in range(len(page["items"]))})
         elif kind == "cover":
@@ -295,7 +301,7 @@ def render_transfer(compiled, document, *, images=None):
             else:
                 painter, decision = select_body(painter, frame, style, page, detected,
                                                 repeated_cards=seen_cards, image=image,
-                                                policy=SEMANTIC_POLICY if v6 else compiled["design_review"], previous_cards=previous_cards)
+                                                policy=SEMANTIC_POLICY if composed else compiled["design_review"], previous_cards=previous_cards)
                 if trial:
                     decision["attempts"].insert(0, trial)
                 if kind == "cards":
@@ -304,7 +310,7 @@ def render_transfer(compiled, document, *, images=None):
             seen_cards |= kind == "cards"
             if decision["selected"] == "paired_columns":
                 visual = "grouped_bar"
-            if compiled["design_review"] in (SEMANTIC_POLICY, POLICY) and kind == "chart":
+            if compiled["design_review"] in (SEMANTIC_POLICY, POLICY, INTEGRATED_POLICY) and kind == "chart":
                 visual = {
                     "period_line": "line", "ranked_bars": "horizontal_bar",
                     "paired_dumbbell": "dumbbell", "signed_focus": "diverging",

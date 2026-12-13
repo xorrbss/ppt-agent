@@ -125,7 +125,9 @@ def draw(p, page: dict, name: str) -> int:
     # Reserve a common lane to the left of all values, including the total.
     gap = 10 * scale
     minimum = 76 * scale
-    available = w - 2 * pad * len(columns) - gap - minimum
+    shares = getattr(p, "derived", {})
+    share_width = 128 * scale if shares else 0
+    available = w - share_width - 2 * pad * len(columns) - gap - minimum
     font = min(24 * scale, pitch * .56, available / (1.12 * sum(lengths)))
     if font < 20 * scale:
         raise ValueError("v6_layout_ineligible")
@@ -137,6 +139,10 @@ def draw(p, page: dict, name: str) -> int:
 
     colors = p.colors
     v7 = "focus_surface" in colors
+    if shares and len(ratios) > 1:
+        threshold = sorted(ratios.values(), reverse=True)[1]
+        if threshold > 0:
+            named = {i for i, value in ratios.items() if value >= threshold}
     top = y
     for i, row in enumerate(grid):
         header, total = i == 0, i in totals
@@ -178,5 +184,10 @@ def draw(p, page: dict, name: str) -> int:
                    color=colors[foreground])
             p.cells[p.layer[-1].get("id")] = [left, top, width, height]
             left += width
+        if shares:
+            key = "derived.share.heading" if header else f"derived.share.{i - 1}"
+            foreground = "paper" if header else "focus_ink" if highlighted else "section"
+            p.text(key, shares[key], [left + pad, top + 2*scale, share_width - 2*pad, height - 4*scale],
+                   font, weight=700, align="right", color=colors[foreground])
         top += height
     return len(rows)

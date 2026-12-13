@@ -18,7 +18,8 @@ from utils.hashing import canonical_json_digest
 from utils.svg_validation import SVG_NS, validate_svg
 from .composition import draw_component
 from .composition_input import Proposal, proposal
-from .design_patterns import COMPOSITION_REVISION
+from .design_patterns import COMPONENT_REVISIONS, INTEGRATED_REVISION
+from .composition_palette import role_colors
 from .design_variants import _contrast, _mix
 
 _NS = "{" + SVG_NS + "}"
@@ -72,6 +73,13 @@ class Component:
     canvas: tuple[int, int]
 
     def brief(self):
+        if "takeaway" in self.fields:
+            return {
+                "xywh": self.box.copy(), "automatic_fields": self.fields,
+                "use": "The frame and this component already render all fields. Return the canvas "
+                       'with just one empty <g id="' + self.marker + '"/> directly under svg. '
+                       "If incompatible, omit the marker and draw the complete body.",
+            }
         return {
             "xywh": self.box.copy(), "automatic_fields": self.fields,
             "use": "Reserve xywh. Put one empty <g id=\""+self.marker+"\"/> directly under svg. "
@@ -231,7 +239,8 @@ def _component_box(context, edges, canvas):
 def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | None = None):
     """Only offer a slot if the entire component can be drawn before authoring."""
     selection = snapshot.get("svg_template") or {}
-    if selection.get("comparison_guidance") != COMPOSITION_REVISION or selection.get("mode") != "template-redesign":
+    revision = selection.get("comparison_guidance")
+    if revision not in COMPONENT_REVISIONS or selection.get("mode") != "template-redesign":
         return None
     case = facts.get("template_design_case") or {}
     hint = (case.get("composition") or {}).get("pattern")
@@ -260,6 +269,8 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
         style = _style(context, case)
         if not box or not style:
             return None
+        if revision == INTEGRATED_REVISION:
+            style["colors"] = role_colors(style["colors"], case)
         floor = generation_font_floor(None)
         policy = snapshot.get("readability_policy")
         if policy is not None:
@@ -275,13 +286,24 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
         if candidate is None:
             return None
         expected = _values(choice.page)
-        if choice.page["type"] == "table" and set(candidate.cells) != set(candidate.bindings):
+        expected.update(candidate.derived)
+        source_slots = {slot for slot, key in candidate.bindings.items() if key not in candidate.derived}
+        if choice.page["type"] == "table" and set(candidate.cells) != source_slots:
             return None
         if choice.page["type"] == "architecture":
             edges = [(int(g.get("data-from")), int(g.get("data-to"))) for g in candidate.layer.iter("g")
                      if "data-from" in g.attrib or "data-to" in g.attrib]
             if sorted(edges) != sorted(map(tuple, choice.page["links"])):
                 return None
+        if revision == INTEGRATED_REVISION and "rendered_narrative" in context:
+            from .composition_narrative import add_narrative
+            edges = facts["template_body_edges"]
+            full = [box[0], edges["top"], box[2], edges["bottom"] - edges["top"]]
+            if not any(_overlaps(full, r) for r in context.get("forbidden_regions", ())):
+                narrative = add_narrative(candidate, context, edges, choice.page, floor)
+                if narrative:
+                    expected.update(narrative)
+                    box = candidate.box
         _project(candidate, expected, style, floor)
         probe = ET.Element(_NS + "svg", width=str(canvas[0]), height=str(canvas[1]), viewBox=view_box)
         probe.extend(candidate.layer)
@@ -292,6 +314,9 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
         return None
     digest = canonical_json_digest({"frame": context["frame_digest"], "box": box,
                                     "data": expected, "pattern": hint, "page": context["page_index"]})
-    fields = tuple(dict.fromkeys(k.partition(".")[0] for k in expected if not k.startswith("ordinal.")))
+    if revision == INTEGRATED_REVISION:
+        digest = canonical_json_digest({"component": digest, "policy": revision,
+                                        "style": style, "content": context.get("content_digest")})
+    fields = tuple(dict.fromkeys(k.partition(".")[0] for k in expected if not k.startswith(("ordinal.", "derived."))))
     return Component(_PREFIX + digest.removeprefix("sha256:")[:16], box, candidate.layer, hint, fields, canvas)
 

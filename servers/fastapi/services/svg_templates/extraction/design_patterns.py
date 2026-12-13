@@ -17,6 +17,8 @@ STRUCTURE_REVISION = "svg-comparison-guidance/v3"
 LAYOUT_REVISION = "svg-comparison-guidance/v4"
 SEMANTIC_REVISION = "svg-comparison-guidance/v5"
 COMPOSITION_REVISION = "svg-comparison-guidance/v6"
+INTEGRATED_REVISION = "svg-comparison-guidance/v7"
+COMPONENT_REVISIONS = (COMPOSITION_REVISION, INTEGRATED_REVISION)
 
 
 @dataclass(frozen=True)
@@ -381,7 +383,7 @@ def author_plan(content, intent, index, role, *, revision):
     Source text must never enter a process-wide cache. Older revisions only
     produce advice and cannot acquire server-owned marks on replay.
     """
-    if revision == COMPOSITION_REVISION:
+    if revision in COMPONENT_REVISIONS:
         from .composition_input import proposal
 
         choice = proposal(content, intent, role)

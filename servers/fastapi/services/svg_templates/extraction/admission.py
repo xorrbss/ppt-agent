@@ -50,7 +50,7 @@ def _approved_page(page: dict) -> tuple[str, dict]:
     return level, {**page, "objects": objects, "tokens": _tokens(objects)}
 
 
-def _brand(pages: list[dict]) -> dict:
+def _brand(pages: list[dict], *, include_accent=False) -> dict:
     # Rank by page support first, so one intricate page cannot dominate the deck.
     result = {}
     for key in (*_COLORS, "font_size", "font_weight", "stroke_width"):
@@ -72,6 +72,18 @@ def _brand(pages: list[dict]) -> dict:
             frequency.update(values)
         if support:
             result[key] = sorted(support, key=lambda v: (-support[v], -frequency[v], v))[:4]
+    if include_accent:
+        from .composition_palette import accent_sample
+        observations = Counter()
+        for page in pages:
+            for key in _COLORS:
+                for token in page["tokens"].get(key, ()):
+                    value = token["value"]
+                    if isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value):
+                        observations[value.upper()] += token["count"]
+        accent = accent_sample(result, observations)
+        if accent and not any(accent in result.get(key, ()) for key in _COLORS):
+            result["accent"] = [accent]
     return result
 
 
@@ -281,7 +293,7 @@ def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand:
 
 
 def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_style: bool = True,
-             layout_profile: bool = False) -> dict:
+             layout_profile: bool = False, include_accent: bool = False) -> dict:
     from services.svg_templates.frame import MAX_TEMPLATE_PAGES
 
     cases = bundle["library"]["cases"]
@@ -291,7 +303,7 @@ def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_st
             or len(cases) != len(approved) or by_page.keys() != approved):
         raise ValueError("case mismatch")
     pages = [_approved_page(page) for page in bundle["pages"]]
-    brand = _brand([page for _, page in pages])
+    brand = _brand([page for _, page in pages], include_accent=include_accent)
     design = {
         "schema_version": SCHEMA, "artifact_sha256": digest, "brand": brand,
         "cases": [_case(frame, page, by_page[frame.source_page], level=level,
@@ -341,7 +353,7 @@ def _approved_package(selection: dict, evidence: dict) -> SvgTemplatePackage:
 
 
 async def admit_design(session, selection: dict, *, allow_archived: bool = False,
-                       local_style: bool = True, layout_profile: bool = False) -> dict | None:
+                       local_style: bool = True, layout_profile: bool = False, include_accent: bool = False) -> dict | None:
     """Resolve only a pinned framed redesign. Legacy versions have no extraction key."""
     if selection.get("mode") != "template-redesign":
         return None
@@ -366,7 +378,8 @@ async def admit_design(session, selection: dict, *, allow_archived: bool = False
         bundle = await load_analysis(session, record, package, operation_id=material.created_by_operation_id)
         ref = ArtifactRef.model_validate(record["artifact"])
         return await asyncio.to_thread(_project, package, bundle, ref.sha256,
-                                       local_style=local_style, layout_profile=layout_profile)
+                                       local_style=local_style, layout_profile=layout_profile,
+                                       include_accent=include_accent)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError) as exc:
         raise HTTPException(409, "svg_template_extraction_material_mismatch") from exc
 
