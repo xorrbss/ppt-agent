@@ -291,6 +291,7 @@ export interface WorkspaceCommandRequest {
 
 export interface WorkspaceCommandOptions {
   commandType?: WorkspaceCommandType;
+  reviewedExportRevision?: number;
   context?: Record<string, unknown>;
   assetIds?: string[];
 }

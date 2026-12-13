@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from workers.public_svg_projection_error import SvgExportReadbackError, readback_failure_detail
+
 import asyncio
 import hashlib
 import json
@@ -315,9 +317,9 @@ async def run_worker(role: WorkerRole, executor: WorkerExecutor) -> int:
                     "ok": False,
                     "errorCode": code,
                     "outputArtifact": None,
-                    "executionEvidence": {
+                    "executionEvidence": ({"svgReadbackFailure": readback_failure_detail(error.detail)} if isinstance(error, SvgExportReadbackError) else {
                         "svgProjectionFailure": projection_failure_detail(error.detail),
-                    } if isinstance(error, SvgExportProjectionError) else {},
+                    } if isinstance(error, SvgExportProjectionError) else {}),
                 }
             )
         return 1

@@ -342,6 +342,7 @@ async def get_presentation_generation_info(
         prompt=prompt,
         attachment_file_names=attachment_file_names,
         settings=PresentationGenerationSettings(
+            svg_design_skill_pin=(presentation.theme or {}).get("svgDesignSkillPin"),
             n_slides=presentation.n_slides,
             language=presentation.language,
             tone=presentation.tone,
@@ -393,6 +394,7 @@ async def create_presentation(
     svg_canvas: Annotated[Optional[SvgCanvasInput], Body()] = None,
     svg_design_reference_snapshot_id: Annotated[Optional[uuid.UUID], Body()] = None,
     svg_template_pin: Annotated[Optional[SvgTemplatePinInput], Body()] = None,
+    svg_design_skill_pin: Annotated[Optional[SvgTemplatePinInput], Body()] = None,
     svg_template_mode: Annotated[Optional[Literal["free-design", "template-redesign"]], Body()] = None,
     svg_template_frame_map: Annotated[Optional[dict[str, str]], Body()] = None,
     http_request: Request = None,
@@ -417,6 +419,15 @@ async def create_presentation(
         raise HTTPException(status_code=422, detail="svg_template_pin_mode_required")
     if svg_template_frame_map is not None and svg_template_mode != "template-redesign":
         raise HTTPException(status_code=422, detail="svg_template_frame_map_requires_redesign")
+    if svg_design_skill_pin is not None:
+        if strategy != "svg" or (await http_request.json()).get("strategy") != "svg":
+            raise HTTPException(422, "svg_design_skill_strategy_required")
+        if svg_design_reference_snapshot_id is not None or (
+            svg_template_pin is not None and svg_template_pin != svg_design_skill_pin
+        ):
+            raise HTTPException(422, "svg_design_skill_selection_conflict")
+        from services.svg_design_skill_policy import load_skill_instructions
+        await load_skill_instructions(sql_session, svg_design_skill_pin)
     if svg_template_pin is not None:
         body = await http_request.json()
         if strategy != "svg" or body.get("strategy") != "svg":
@@ -567,6 +578,9 @@ async def create_presentation(
         presentation.theme,
         create_canvas,
     )
+    if svg_design_skill_pin is not None:
+        presentation.theme = {**(presentation.theme or {}),
+                              "svgDesignSkillPin": svg_design_skill_pin.model_dump(mode="json", by_alias=True)}
     if svg_template_pin is not None:
         presentation.theme = {**(presentation.theme or {}),
                               "svgTemplatePin": svg_template_pin.model_dump(mode="json", by_alias=True),
@@ -606,6 +620,8 @@ async def create_presentation(
         if svg_canvas is not None:
             settings.pop("aspect_ratio", None)
             settings["svg_canvas"] = svg_canvas.model_dump(mode="json", by_alias=True)
+        if svg_design_skill_pin is not None:
+            settings["svg_design_skill_pin"] = svg_design_skill_pin.model_dump(mode="json", by_alias=True)
         if svg_template_pin is not None:
             settings["svg_template_pin"] = svg_template_pin.model_dump(mode="json", by_alias=True)
             settings["svg_template_mode"] = svg_template_mode

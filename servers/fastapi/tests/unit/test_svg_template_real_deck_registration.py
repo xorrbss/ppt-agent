@@ -15,6 +15,81 @@ from pptx.util import Emu, Pt
 from services.svg_templates.frame import extract_template_package
 
 
+@pytest.mark.parametrize("source", ["user", "extracted"])
+def test_explicit_design_instructions_registration_to_free_body_author(monkeypatch, source):
+    """Both producers use the real API/projection/author seam, never source prose."""
+    import asyncio
+    from copy import deepcopy
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import uuid
+
+    from api.v1.ppt.endpoints import svg_templates as endpoint
+    from services.svg_templates.design_instructions import (
+        author_design_instructions, freeze_design_instructions,
+    )
+    from services.svg_templates.registration import revised_registration_payload
+    from services.svg_templates.lifecycle import _analysis_payload
+    from services.svg_templates import lifecycle
+    from services.generation_core.style.context import StyleContext, Palette, FontChoice
+    from services.generation_core.drivers.svg.project_style import project_style
+    from services.generation_core.authoring.author_slide_svg import svg_design_text
+    from utils.hashing import canonical_json_digest
+
+    # Beyond a previously proposed arbitrary cap; retain CRLF, Markdown and code
+    # literally. Output/security precedence is conveyed separately, not by editing it.
+    prose = "# Design identity\r\n강조·관계·여백을 사용합니다.\r\n```svg\n<path/>\n```\n" + "시각 규칙 " * 25_000
+    wire = {"text": prose, "source": source}
+    request = endpoint.RegistrationRequest.model_validate({
+        "name": "Generic reference", "referenceSnapshotId": str(uuid.uuid4()),
+        "designInstructions": wire,
+    })
+    capture = AsyncMock(return_value={"operationId": "captured"})
+    monkeypatch.setattr(endpoint, "register_template", capture)
+    asyncio.run(endpoint.register(request, session=object()))
+    admitted = capture.call_args.kwargs["design_instructions"]
+    payload = revised_registration_payload({"registration_mode": "style-only"}, frame_reviews={},
+        expected_head_revision=2, design_instructions=admitted)
+    assert payload["design_instructions"] == wire
+    assert revised_registration_payload(payload, frame_reviews={}, expected_head_revision=3)["design_instructions"] == wire
+    profile = {"version": "svg-uploaded-design-reference/v1", "tokens": {"palette": []},
+               "source_private_body": {"text": "SOURCE IS DATA", "x": 932}, "digest": "old"}
+    frozen = freeze_design_instructions(profile, payload["design_instructions"])
+    assert profile["digest"] == "old" and "design_instructions" not in profile
+    assert frozen["digest"] == canonical_json_digest({key: value for key, value in frozen.items() if key != "digest"})
+    # Lifecycle cloning/editing a style-only template must not discard the prose.
+    snapshot_id = uuid.uuid4()
+    origin = SimpleNamespace(request_payload={"generation_settings": {"svg_template_registration": payload}})
+    monkeypatch.setattr(lifecycle, "_origin", AsyncMock(return_value=origin))
+    monkeypatch.setattr(lifecycle, "admit_reference_snapshot", AsyncMock())
+    copied = asyncio.run(_analysis_payload(object(), object(), SimpleNamespace(kind="style", source_snapshot_id=snapshot_id)))
+    assert copied["design_instructions"] == wire
+
+    context = StyleContext(preset_id="generic", palette=Palette("#123456", "#ffffff"),
+                           fonts=FontChoice("Inter", "Inter", "Inter"), wordmark="",
+                           design_reference_rules=frozen)
+    snapshot = project_style(context, width=1280, height=720, overrides={}, diagnostics=[], references={})
+    snapshot.update(template_body_style_revision="svg-template-body-style/v1",
+                    svg_template={"private": "not sent to the author"})
+    original_snapshot = deepcopy(snapshot)
+    design = json.loads(svg_design_text(snapshot))
+    assert snapshot == original_snapshot
+    assert "design_pack_template" not in design and "svg_template" not in design
+    actual = design["template_design_instructions"]
+    assert actual == author_design_instructions(wire)
+    assert actual["text"] == prose and actual["source"] == source
+    assert "source facts" in actual["precedence"] and "server-owned" in actual["precedence"]
+    assert "SOURCE IS DATA" not in json.dumps(design)
+    assert freeze_design_instructions(profile, None) == profile  # historical snapshots unchanged
+    assert "design_instructions" not in freeze_design_instructions(frozen, {"text": "", "source": source})
+    for model in (endpoint.DraftRevisionRequest, endpoint.TemplateUpdateRequest):
+        fields = {"expectedHeadRevision": 1, "designInstructions": wire}
+        if model is endpoint.DraftRevisionRequest:
+            fields["operationId"] = str(uuid.uuid4())
+        assert model.model_validate(fields).design_instructions.text == prose
+
+
 def _deck(path, *, pages=14, font="Pretendard"):
     deck = Presentation()
     deck.slide_width, deck.slide_height = Emu(12192000), Emu(6858000)

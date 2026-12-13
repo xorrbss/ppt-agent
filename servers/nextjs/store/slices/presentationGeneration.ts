@@ -25,6 +25,8 @@ export interface PresentationData {
   theme: Theme | null;
   profile?: PresentationProfile;
   capabilities?: PresentationCapabilities;
+  export_unavailable?: Partial<Record<"pptx" | "pdf", string>>;
+  direct_edit_unavailable?: Record<string, string>;
   version?: string;
   revision?: number;
   lifecycle_status?: string;

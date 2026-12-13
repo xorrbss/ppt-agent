@@ -1,12 +1,16 @@
 "use client";
 import { useTranslations as useA2bTranslations } from "next-intl";
 
-import React, { memo, useCallback } from "react";
+import { memo, useCallback } from "react";
 
 import AuthoredStylePicker from "./AuthoredStylePicker";
 
 /** New decks expose authored style presets only; layout engines are compatibility UI. */
-const TemplateSelection: React.FC = memo(function TemplateSelection() {
+const TemplateSelection = memo(function TemplateSelection({
+  comparisonText,
+}: {
+  comparisonText?: string;
+}) {
   const tA2b = useA2bTranslations("outlineExtras");
   const keepAuthoredActive = useCallback(() => undefined, []);
 
@@ -27,7 +31,11 @@ const TemplateSelection: React.FC = memo(function TemplateSelection() {
           {tA2b("appliedIndependentlyOfCompanyStandardsAndFixed")}
         </p>
       </div>
-      <AuthoredStylePicker isActive onActivate={keepAuthoredActive} />
+      <AuthoredStylePicker
+        isActive
+        onActivate={keepAuthoredActive}
+        comparisonText={comparisonText}
+      />
     </section>
   );
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslations } from "next-intl";
 import { Search, Sparkles, X } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 
@@ -18,6 +19,7 @@ import type { RootState } from "@/store/store";
 import { cn } from "@/lib/utils";
 
 import AuthoredStyleCard from "./AuthoredStyleCard";
+import AuthoredStyleComparison from "./AuthoredStyleComparison";
 import StyleSampleDialog from "./style-sample/StyleSampleDialog";
 
 const CATEGORY_LABELS: Record<AuthoredStyleCategory, string> = {
@@ -30,7 +32,7 @@ const CATEGORY_LABELS: Record<AuthoredStyleCategory, string> = {
 };
 
 type CategoryFilter = "all" | AuthoredStyleCategory;
-type LoadStatus = "loading" | "ready" | "fallback";
+type LoadStatus = "loading" | "ready" | "error";
 
 function normalizeSearchText(value: string): string {
   return value.normalize("NFKC").trim().toLocaleLowerCase("ko-KR");
@@ -52,12 +54,15 @@ function matchesSearch(style: AuthoredStyleSummary, query: string): boolean {
 interface AuthoredStylePickerProps {
   isActive: boolean;
   onActivate: () => void;
+  comparisonText?: string;
 }
 
 const AuthoredStylePicker = memo(function AuthoredStylePicker({
   isActive,
   onActivate,
+  comparisonText,
 }: AuthoredStylePickerProps) {
+  const t = useTranslations("svgTemplatePicker");
   const dispatch = useDispatch();
   const authoredStyle = useSelector(
     (state: RootState) => state.pptGenUpload.authoredStyle
@@ -65,9 +70,7 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
   const preserveSourceTemplateSelection = useSelector(
     (state: RootState) => state.pptGenUpload.sourceContentMode,
   );
-  const [styles, setStyles] = useState<AuthoredStyleSummary[]>([
-    DEFAULT_AUTHORED_STYLE,
-  ]);
+  const [styles, setStyles] = useState<AuthoredStyleSummary[]>([]);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>("loading");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -84,23 +87,16 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
       })
       .catch(() => {
         if (cancelled) return;
-        if (!preserveSourceTemplateSelection) {
-          dispatch(
-            setPptGenUploadState({ authoredStyle: DEFAULT_AUTHORED_STYLE.id })
-          );
-        }
-        setStyles([DEFAULT_AUTHORED_STYLE]);
-        setLoadStatus("fallback");
+        setLoadStatus("error");
       });
 
     return () => {
       cancelled = true;
     };
-  }, [dispatch, preserveSourceTemplateSelection]);
+  }, []);
 
   useEffect(() => {
-    if (loadStatus === "loading") return;
-    if (loadStatus === "fallback" && preserveSourceTemplateSelection) return;
+    if (loadStatus !== "ready") return;
     const canonicalId = canonicalAuthoredStyleId(styles, authoredStyle);
     const nextId = styles.some((style) => style.id === canonicalId)
       ? canonicalId
@@ -108,7 +104,7 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
     if (nextId !== authoredStyle) {
       dispatch(setPptGenUploadState({ authoredStyle: nextId }));
     }
-  }, [authoredStyle, dispatch, loadStatus, preserveSourceTemplateSelection, styles]);
+  }, [authoredStyle, dispatch, loadStatus, styles]);
 
   const categoryCounts = useMemo(() => {
     const counts = Object.fromEntries(
@@ -146,8 +142,11 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
     : visibleStyles[0]?.id;
 
   const handleStyleSelect = useCallback(
-    (styleId: string) => {
-      dispatch(setPptGenUploadState({ authoredStyle: styleId, svgTemplateSelection: null }));
+    (styleId: string, { clearTemplate = true } = {}) => {
+      dispatch(setPptGenUploadState({
+        authoredStyle: styleId,
+        ...(clearTemplate ? { svgTemplateSelection: null } : {}),
+      }));
       onActivate();
     },
     [dispatch, onActivate]
@@ -174,8 +173,30 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
   const activeCategoryLabel =
     category === "all" ? "전체" : CATEGORY_LABELS[category];
 
+  if (loadStatus === "loading") {
+    return <p role="status" className="devax-status">스타일 목록을 불러오는 중입니다.</p>;
+  }
+  if (loadStatus === "error") {
+    return <p role="alert" className="devax-status">{t("catalogUnavailable")}</p>;
+  }
+  if (styles.length === 0) {
+    return (
+      <p role="status" className="devax-status">
+        {preserveSourceTemplateSelection ? t("sourceRequiresDesign") : t("noBuiltInStyles")}
+      </p>
+    );
+  }
+
   return (
     <div>
+      {isActive && comparisonText?.trim() && (
+        <AuthoredStyleComparison
+          styles={styles}
+          comparisonText={comparisonText}
+          selectedStyleId={resolvedSelectedStyleId}
+          onApply={(styleId) => handleStyleSelect(styleId, { clearTemplate: false })}
+        />
+      )}
       <div className="rounded-xl border border-[#EBEBEC] bg-[#F9FAFB] p-4">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
           <div className="min-w-0">
@@ -267,7 +288,6 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
           {activeCategoryLabel} · {visibleStyles.length}개 스타일
           {normalizedQuery && ` · “${searchQuery.trim()}” 검색`}
           {isActive &&
-            loadStatus !== "loading" &&
             !selectedStyleIsVisible &&
             visibleStyles.length > 0 &&
             " · 선택한 스타일은 현재 결과에서 숨겨져 있습니다."}
@@ -278,7 +298,6 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
         <div
           role={samplePreviewEnabled ? "list" : "radiogroup"}
           aria-label="AI 저작 스타일"
-          aria-busy={loadStatus === "loading"}
           data-testid="authored-style-grid"
           className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,250px),1fr))] gap-5"
         >
@@ -346,26 +365,13 @@ const AuthoredStylePicker = memo(function AuthoredStylePicker({
             <div className="min-w-0">
               <p className="text-xs font-semibold text-[#302A61]">
                 선택 스타일 ·{" "}
-                {selectedStyle?.name ??
-                  (loadStatus === "loading"
-                    ? "불러오는 중"
-                    : DEFAULT_AUTHORED_STYLE.name)}
+                {selectedStyle?.name ?? t("automaticDesign")}
               </p>
             </div>
           </div>
         </div>
       )}
 
-      <p
-        role="status"
-        aria-live="polite"
-        className="mt-2 min-h-5 text-xs text-gray-500"
-      >
-        {loadStatus === "loading" &&
-          "스타일 목록을 불러오는 중입니다. 기본 스타일은 바로 선택할 수 있습니다."}
-        {loadStatus === "fallback" &&
-          "스타일 목록을 불러오지 못해 기본 스타일을 표시합니다."}
-      </p>
     </div>
   );
 });

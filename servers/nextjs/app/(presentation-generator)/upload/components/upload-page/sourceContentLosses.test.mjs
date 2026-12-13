@@ -35,11 +35,10 @@ test("a deck that loses nothing needs no confirmation", async () => {
   assert.deepEqual(sourceContentLosses(summary()), []);
 });
 
-test("preserved tables are not reported while dropped charts are", async () => {
+test("table and chart counts alone do not imply content loss", async () => {
   const { sourceContentLosses } = await loadModule();
   const losses = sourceContentLosses(summary({ tables: 3, charts: 1 }));
-  assert.equal(losses.length, 1);
-  assert.ok(losses[0].includes("1"), losses[0]);
+  assert.deepEqual(losses, []);
 });
 
 test("blocks kept as flat images are reported as a loss of editability", async () => {
@@ -49,12 +48,12 @@ test("blocks kept as flat images are reported as a loss of editability", async (
   assert.ok(losses[0].includes("5"), losses[0]);
 });
 
-test("every kind of loss is listed together", async () => {
+test("only confirmed raster fallbacks require consent in mixed content", async () => {
   const { sourceContentLosses } = await loadModule();
   assert.equal(
     sourceContentLosses(
       summary({ tables: 2, charts: 4, rasterFallbackBlocks: 1 }),
     ).length,
-    2,
+    1,
   );
 });

@@ -66,6 +66,14 @@ export const PRESENTATION_PAGE_DRIVER_ADAPTER_REGISTRY = Object.freeze({
   >
 >);
 
+/** The deck adapter stays read-only. Only a selected, published SVG may request a page grant. */
+export function canRequestSvgElementEditor(runtime: ServerIssuedPresentationProfile | null) {
+  const adapter = PRESENTATION_PAGE_DRIVER_ADAPTER_REGISTRY["svg-v1"];
+  return runtime?.profile.driver_id === adapter.driverId &&
+    runtime.capabilities.schema_version === 2 &&
+    runtime.capabilities.editor_adapter_id === adapter.editorAdapterId;
+}
+
 export function buildPresentationFeatureViewModel({
   runtime,
   workspaceReady,

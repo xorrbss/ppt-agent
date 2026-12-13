@@ -19,7 +19,9 @@ import {
   mergeTimelinePage,
 } from "./timelineProjection";
 import { workspacePresentationChangeFor } from "./workspaceCompletion";
+import { editTargetMatches, type EditDeck } from "./workspaceEditTarget";
 import { WorkspaceReconnectBackoff } from "./workspaceStream";
+import { useWorkspaceExportDownloadView, useWorkspaceExportObservation } from "./WorkspaceExportDownloads";
 import { observeWorkspaceOperations, type WorkspaceOperationObservation } from "./workspaceOperationObservation";
 import type {
   WorkspaceCapability,
@@ -127,6 +129,7 @@ function isAmbiguousWriteFailure(error: unknown): boolean {
 
 interface UseWorkspaceTimelineOptions {
   presentationId: string;
+  presentation?: EditDeck | null;
   enabled: boolean;
   commandsEnabled?: boolean;
   onPresentationChanged?: WorkspacePresentationChangedHandler;
@@ -135,6 +138,7 @@ interface UseWorkspaceTimelineOptions {
 
 export function useWorkspaceTimeline({
   presentationId,
+  presentation,
   enabled,
   commandsEnabled = true,
   onPresentationChanged,
@@ -153,6 +157,11 @@ export function useWorkspaceTimeline({
   );
   const [connection, setConnection] =
     useState<WorkspaceConnectionState>("connecting");
+  const acceptExport = useWorkspaceExportObservation(
+    presentationId,
+    projection.items,
+    enabled && !loading && projection.writesSafe === true && (connection === "live" || connection === "polling"),
+  );
   const [presentationRefreshStates, setPresentationRefreshStates] = useState<
     Record<string, WorkspacePresentationRefreshState>
   >({});
@@ -472,8 +481,19 @@ export function useWorkspaceTimeline({
     async (intent: WorkspacePendingIntent, requestError: unknown) => {
       if (isRevisionConflict(requestError)) {
         const needsRecoveryPlan = intent.kind === "action" && !!intent.request.recoveryRevision;
-        pendingIntentRef.current = needsRecoveryPlan ? null : intent;
-        setRetryIntent(needsRecoveryPlan ? null : {
+        const operation = intent.kind === "action" ? projectionRef.current.items.find(
+          (item) => item.anchorType === "operation" && item.operationId === intent.operationId,
+        ) : undefined;
+        const kind = intent.kind === "command" ? intent.request.commandType
+          : operation?.anchorType === "operation" ? operation.operationType : undefined;
+        // An edit or restore is bound to the reviewed deck. Replacing only its
+        // revision would silently apply it to a different state (or previous version).
+      const needsNewTarget = kind === "export.pptx" || kind === "export.pdf" ||
+        kind === "slide.edit" || kind === "presentation.edit" ||
+          kind === "version.restore" || (intent.kind === "action" && intent.request.action === "undo");
+        const discardIntent = needsRecoveryPlan || needsNewTarget;
+        pendingIntentRef.current = discardIntent ? null : intent;
+        setRetryIntent(discardIntent ? null : {
           reason: "revision_conflict",
           command:
             intent.kind === "command" ? intent.request.command : undefined,
@@ -484,6 +504,8 @@ export function useWorkspaceTimeline({
           setRequestError(
             needsRecoveryPlan
               ? "프레젠테이션이 변경되었습니다. 이어 만들기 계획을 다시 확인하고 승인해 주세요."
+              : needsNewTarget
+              ? "발표자료가 변경되어 요청을 중단했습니다. 최신 자료를 확인한 뒤 다시 요청해 주세요."
               : "다른 탭에서 프레젠테이션이 변경되었습니다. 최신 기록을 확인한 뒤 이 요청을 다시 시도하세요.",
           );
         } catch (rebaseError: unknown) {
@@ -523,6 +545,14 @@ export function useWorkspaceTimeline({
     [rebase],
   );
 
+  const restrictions = useWorkspaceExportDownloadView()?.unavailable;
+  const exportRestriction = useCallback((kind: unknown) => {
+    const message = kind === "export.pptx" ? restrictions?.pptx
+      : kind === "export.pdf" ? restrictions?.pdf : undefined;
+    if (message) setRequestError(message);
+    return message;
+  }, [restrictions]);
+
   const sendCommand = useCallback(
     async (command: string, options: WorkspaceCommandOptions = {}) => {
       if (!commandsEnabled || projectionRef.current.writesSafe !== true)
@@ -532,18 +562,36 @@ export function useWorkspaceTimeline({
         command,
         commandType:
           options.commandType ??
-          (context?.current_slide === undefined
-            ? "presentation.edit"
-            : "slide.edit"),
+          (context?.scope === "all" ? "presentation.edit" : "slide.edit"),
         context,
         assetIds: options.assetIds,
         idempotencyKey: idempotencyKey(),
         expectedRevision: projection.revision,
       };
+      if (request.commandType === "export.pptx" || request.commandType === "export.pdf") {
+        // A confirmation dialog may outlive the revision the user saw.
+        const reviewed = options.reviewedExportRevision ?? presentation?.revision;
+        if (presentation?.id !== presentationId || typeof reviewed !== "number" ||
+            !Number.isSafeInteger(reviewed) || reviewed < 0 || reviewed !== presentation.revision ||
+            reviewed !== projectionRef.current.revision || reviewed !== request.expectedRevision) {
+          const message = "발표자료가 변경되었습니다. 최신 화면을 확인하고 다시 내보내 주세요.";
+          setRequestError(message);
+          throw new Error(message);
+        }
+        const reason = exportRestriction(request.commandType);
+        if (reason) throw new Error(reason);
+      }
+      if ((request.commandType === "slide.edit" || request.commandType === "presentation.edit") &&
+          !editTargetMatches(request, presentation, presentationId, projectionRef.current.revision)) {
+        const message = "현재 버전과 수정 대상이 일치하지 않습니다. 최신 자료에서 대상을 다시 선택해 주세요.";
+        setRequestError(message);
+        throw new Error(message);
+      }
       setSubmitting(true);
       setRequestError(null);
       try {
         const receipt = await postWorkspaceCommand(presentationId, request);
+        acceptExport?.(receipt, request.commandType, request.expectedRevision);
         commitProjection((current) =>
           mergeTimelinePage(current, receipt.timeline, {
             preservePagination: true,
@@ -560,8 +608,11 @@ export function useWorkspaceTimeline({
       }
     },
     [
+      acceptExport,
       commandsEnabled,
       commitProjection,
+      presentation,
+      exportRestriction,
       presentationId,
       projection.revision,
       rememberFailedIntent,
@@ -576,12 +627,16 @@ export function useWorkspaceTimeline({
     ) => {
       if (!commandsEnabled || projectionRef.current.writesSafe !== true)
         throw new Error("이 작업공간은 현재 읽기 전용입니다.");
-      setSubmitting(true);
-      setRequestError(null);
       const operation = projection.items.find(
         (item) =>
           item.anchorType === "operation" && item.operationId === operationId,
       );
+      if (action === "retry" && operation?.anchorType === "operation") {
+        const reason = exportRestriction(operation.operationType);
+        if (reason) throw new Error(reason);
+      }
+      setSubmitting(true);
+      setRequestError(null);
       const request: WorkspaceOperationActionRequest = {
         action,
         idempotencyKey: options.idempotencyKey ?? idempotencyKey(),
@@ -620,6 +675,7 @@ export function useWorkspaceTimeline({
       projection.items,
       projection.revision,
       rememberFailedIntent,
+      exportRestriction,
     ],
   );
 
@@ -635,6 +691,10 @@ export function useWorkspaceTimeline({
     let next: WorkspacePendingIntent = pending;
     if (retryIntent?.reason === "revision_conflict") {
       if (pending.kind === "command") {
+        if (pending.request.commandType === "export.pptx" || pending.request.commandType === "export.pdf" ||
+            pending.request.commandType === "slide.edit" ||
+            pending.request.commandType === "presentation.edit" ||
+            pending.request.commandType === "version.restore") return;
         next = {
           ...pending,
           request: {
@@ -662,6 +722,15 @@ export function useWorkspaceTimeline({
       }
     }
 
+    if (next.kind === "command") {
+      if (exportRestriction(next.request.commandType)) return;
+    } else if (next.request.action === "retry") {
+      const { operationId } = next;
+      const operation = projectionRef.current.items.find(
+        (item) => item.anchorType === "operation" && item.operationId === operationId,
+      );
+      if (operation?.anchorType === "operation" && exportRestriction(operation.operationType)) return;
+    }
     pendingIntentRef.current = next;
     setSubmitting(true);
     setRequestError(null);
@@ -670,6 +739,9 @@ export function useWorkspaceTimeline({
         next.kind === "command"
           ? await postWorkspaceCommand(presentationId, next.request)
           : await postWorkspaceOperationAction(next.operationId, next.request);
+      if (next.kind === "command") {
+        acceptExport?.(receipt, next.request.commandType, next.request.expectedRevision);
+      }
       commitProjection((current) =>
         mergeTimelinePage(current, receipt.timeline, {
           preservePagination: true,
@@ -684,11 +756,13 @@ export function useWorkspaceTimeline({
       setSubmitting(false);
     }
   }, [
+    acceptExport,
     commandsEnabled,
     commitProjection,
     presentationId,
     rememberFailedIntent,
     retryIntent?.reason,
+    exportRestriction,
   ]);
 
   const retryLoad = useCallback(async () => {

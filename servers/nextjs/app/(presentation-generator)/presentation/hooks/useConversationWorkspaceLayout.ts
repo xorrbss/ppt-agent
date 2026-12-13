@@ -19,13 +19,14 @@ import {
 } from "./conversationWorkspaceState";
 
 const SPLIT_MIN_WIDTH = 968;
-const THUMBNAIL_AUTO_COLLAPSE_WIDTH = 1080;
+const PRESENTATION_WIDTH_WITH_RAIL = 660;
 const PRESENTATION_MIN_WIDTH = 600;
 const SEPARATOR_WIDTH = 8;
 const CHAT_WIDTH_PREFERRED_RATIO = 0.35;
 const CHAT_WIDTH_MIN = 360;
 const CHAT_WIDTH_MAX = 600;
 const KEYBOARD_RESIZE_STEP = 16;
+export const SLIDE_ZOOM = { min: 50, fit: 100, max: 200, step: 10 } as const;
 
 export interface UseConversationWorkspaceLayoutOptions {
   presentationId: string;
@@ -49,6 +50,7 @@ export interface ConversationWorkspaceSeparatorProps {
   role: "separator";
   tabIndex: number;
   onKeyDown: KeyboardEventHandler<HTMLDivElement>;
+  onLostPointerCapture: PointerEventHandler<HTMLDivElement>;
   onPointerCancel: PointerEventHandler<HTMLDivElement>;
   onPointerDown: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
@@ -63,6 +65,8 @@ export interface ConversationWorkspaceLayout {
   thumbnailPanelOpen: boolean;
   setThumbnailPanelOpen: (open: boolean) => void;
   chatWidth: number;
+  slideZoom: number;
+  setSlideZoom: (zoom: number) => void;
   activePane: ConversationWorkspacePane;
   setActivePane: (pane: ConversationWorkspacePane) => void;
   chatCollapsed: boolean;
@@ -119,6 +123,7 @@ export function useConversationWorkspaceLayout({
     useState<ConversationWorkspacePane>("chat");
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [thumbnailPanelOpen, setThumbnailPanelOpen] = useState(false);
+  const [slideZoom, setSlideZoomState] = useState<number>(SLIDE_ZOOM.fit);
   const [lastHandledCompletionKey, setLastHandledCompletionKey] = useState<
     string | undefined
   >(undefined);
@@ -192,6 +197,7 @@ export function useConversationWorkspaceLayout({
     handledCompletionKeyRef.current =
       preferences?.lastHandledCompletionKey ?? null;
     setThumbnailPanelOpen(false);
+    setSlideZoomState(SLIDE_ZOOM.fit);
     setLoadedPresentationId(presentationId);
   }, [presentationId, storageKeyPrefix]);
 
@@ -254,14 +260,19 @@ export function useConversationWorkspaceLayout({
     preferredChatWidth,
     containerWidth,
   );
-  const showThumbnails =
-    containerWidth >= THUMBNAIL_AUTO_COLLAPSE_WIDTH || thumbnailPanelOpen;
+  const widthForPresentation = containerWidth - (chatCollapsed ? 0 : chatWidth + SEPARATOR_WIDTH);
+  const railFits = isSplit && widthForPresentation >= PRESENTATION_WIDTH_WITH_RAIL;
+  const showThumbnails = railFits || thumbnailPanelOpen;
 
   useEffect(() => {
-    if (containerWidth >= THUMBNAIL_AUTO_COLLAPSE_WIDTH) {
-      setThumbnailPanelOpen(false);
+    if (railFits) setThumbnailPanelOpen(false);
+  }, [railFits]);
+
+  const setSlideZoom = useCallback((zoom: number) => {
+    if (Number.isFinite(zoom)) {
+      setSlideZoomState(Math.max(SLIDE_ZOOM.min, Math.min(SLIDE_ZOOM.max, Math.round(zoom))));
     }
-  }, [containerWidth]);
+  }, []);
 
   useLayoutEffect(() => {
     if (isSplit || !restoreTabFocusRef.current || !resultReady) return;
@@ -292,6 +303,7 @@ export function useConversationWorkspaceLayout({
     (event) => {
       if (!isSplit || event.button !== 0) return;
       event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
       dragStartRef.current = {
         pointerId: event.pointerId,
         x: event.clientX,
@@ -355,6 +367,7 @@ export function useConversationWorkspaceLayout({
       onPointerMove,
       onPointerUp: finishDrag,
       onPointerCancel: finishDrag,
+      onLostPointerCapture: finishDrag,
       onKeyDown,
     }),
     [
@@ -377,6 +390,8 @@ export function useConversationWorkspaceLayout({
     thumbnailPanelOpen,
     setThumbnailPanelOpen,
     chatWidth,
+    slideZoom,
+    setSlideZoom,
     activePane,
     setActivePane,
     chatCollapsed,

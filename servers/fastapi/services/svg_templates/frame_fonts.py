@@ -158,7 +158,7 @@ def matched_font_asset(manifest: SvgTemplateFontManifest, family: str,
     return faces[chosen]
 
 
-def verify_font_text(asset: SvgTemplateFontAsset, text: str) -> None:
+def font_codepoints(asset: SvgTemplateFontAsset) -> frozenset[int]:
     content = verify_font_asset(asset)
     cache = _FONT_VALIDATION_CACHE.get()
     key = ("cmap", asset.digest, asset.collection_index)
@@ -168,6 +168,11 @@ def verify_font_text(asset: SvgTemplateFontAsset, text: str) -> None:
             cmap = frozenset((font.getBestCmap() or {}).keys())
         if cache is not None:
             cache[key] = cmap
+    return cmap
+
+
+def verify_font_text(asset: SvgTemplateFontAsset, text: str) -> None:
+    cmap = font_codepoints(asset)
     if any(ord(char) not in cmap for char in text if not char.isspace()):
         raise ValueError("svg_template_font_glyph_missing")
 

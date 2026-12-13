@@ -1,19 +1,23 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Loader2, Plus } from "lucide-react";
 
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { notify } from "@/components/ui/sonner";
-import { buttonVariants } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { DashboardApi, type PresentationResponse } from "../../services/api/dashboard";
 import { PresentationGenerationApi } from "../../services/api/presentation-generation";
 import { PresentationGrid } from "../../(dashboard)/dashboard/components/PresentationGrid";
-import SelectedStyleSummary from "./SelectedStyleSummary";
+
+export const UploadGalleryContext = createContext<{
+  recent: React.ReactNode;
+  blankLabel: string;
+  blankAriaLabel: string;
+  creatingLabel: string;
+  extraActions: React.ReactNode;
+} | null>(null);
 
 function RecentPresentations() {
   const t = useTranslations("slideWorkspace");
@@ -40,7 +44,7 @@ function RecentPresentations() {
     return (
       <div className="rounded-xl border border-[#EBEBEC] p-8 text-center" role="alert">
         <p className="text-sm text-[#6B6B73]">{t("recentError")}</p>
-        <button className="mt-3 rounded-md border px-4 py-2 text-sm" onClick={() => setRequestVersion((value) => value + 1)} type="button">
+        <button className="devax-btn devax-btn--sm mt-3" onClick={() => setRequestVersion((value) => value + 1)} type="button">
           {t("retry")}
         </button>
       </div>
@@ -63,11 +67,21 @@ function RecentPresentations() {
   );
 }
 
-export default function UploadDesignGallery({ children }: { children: React.ReactNode }) {
+interface UploadDesignGalleryProps {
+  children: React.ReactNode;
+  expanded?: boolean;
+  onDone?: () => void;
+}
+
+export default function UploadDesignGallery({
+  children,
+  expanded = true,
+  onDone,
+}: UploadDesignGalleryProps) {
   const t = useTranslations("slideWorkspace");
+  const tUpload = useTranslations("upload");
   const router = useRouter();
-  const [tab, setTab] = useState("styles");
-  const [styleCatalogOpen, setStyleCatalogOpen] = useState(true);
+  const gallery = useContext(UploadGalleryContext);
   const [creating, setCreating] = useState(false);
   const createInFlight = useRef(false);
 
@@ -87,41 +101,45 @@ export default function UploadDesignGallery({ children }: { children: React.Reac
   };
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="mx-auto mt-12 max-w-[1080px]">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200">
-        <TabsList className="devax-gallery-tabs max-w-full flex-wrap" aria-label={t("galleryLabel")}>
-          <TabsTrigger value="styles">{t("styles")}</TabsTrigger>
-          <TabsTrigger value="recent">{t("recent")}</TabsTrigger>
-        </TabsList>
+    <div className="mx-auto mt-6 max-w-[1080px]">
+      <div
+        id="authored-style-catalog"
+        role="region"
+        aria-label={tUpload("simplifyStyleLabel")}
+        tabIndex={-1}
+        hidden={!expanded}
+        className="mb-6 min-w-0 scroll-mt-20 space-y-4"
+        data-testid="upload-design-gallery-content"
+      >
+        {children}
+        {onDone && (
+          <div className="devax-actions sticky bottom-2 z-10 justify-end">
+            <button type="button" className="devax-btn devax-btn--primary" onClick={onDone}>
+              {tUpload("simplifyStyleDone")}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="devax-actions mb-3 justify-end">
         <button
           type="button"
           disabled={creating}
+          aria-busy={creating}
+          aria-label={gallery?.blankAriaLabel}
           onClick={() => void createBlank()}
-          className={buttonVariants({ variant: "toolbar", size: "toolbar", className: "mb-2" })}
+          className="devax-btn devax-btn--sm"
         >
           {creating ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-          {t("newSlide")}
+          {gallery ? (creating ? gallery.creatingLabel : gallery.blankLabel) : t("newSlide")}
         </button>
+        {gallery?.extraActions}
       </div>
-      <TabsContent value="styles" forceMount className="mt-6 data-[state=inactive]:hidden">
-        <SelectedStyleSummary
-          expanded={styleCatalogOpen}
-          onChange={() => setStyleCatalogOpen((open) => !open)}
-        />
-        <div
-          id="authored-style-catalog"
-          className={cn(
-            "min-w-0",
-            !styleCatalogOpen && "[&_[data-testid='authored-style-section']]:hidden",
-          )}
-          data-testid="upload-design-gallery-content"
-        >
-          {children}
-        </div>
-      </TabsContent>
-      <TabsContent value="recent" className="mt-6">
-        {tab === "recent" ? <RecentPresentations /> : null}
-      </TabsContent>
-    </Tabs>
+      {gallery ? gallery.recent : (
+        <section>
+          <h2 className="mb-3 text-base font-semibold">{t("recent")}</h2>
+          <RecentPresentations />
+        </section>
+      )}
+    </div>
   );
 }

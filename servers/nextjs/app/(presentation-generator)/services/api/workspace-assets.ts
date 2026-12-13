@@ -29,6 +29,7 @@ function contentDispositionFileName(value: string | null): string | undefined {
 export async function downloadWorkspaceArtifact(
   artifactId: string,
   signal?: AbortSignal,
+  expectedSha256?: string,
 ): Promise<WorkspaceArtifactDownload> {
   const response = await fetch(
     getApiUrl(`${ROOT}/artifacts/${encodeURIComponent(artifactId)}/download`),
@@ -40,8 +41,24 @@ export async function downloadWorkspaceArtifact(
     },
   );
   if (!response.ok) await parseResponse(response);
+  const blob = await response.blob();
+  if (expectedSha256 !== undefined) {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    const actualSha256 = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    if (actualSha256 !== expectedSha256.toLowerCase()) {
+      throw new WorkspaceApiError(
+        "The downloaded file did not match the published SHA-256 digest.",
+        502,
+        "workspace_export_digest_mismatch",
+        false,
+      );
+    }
+  }
+  signal?.throwIfAborted();
   return {
-    blob: await response.blob(),
+    blob,
     fileName: contentDispositionFileName(
       response.headers.get("content-disposition"),
     ),

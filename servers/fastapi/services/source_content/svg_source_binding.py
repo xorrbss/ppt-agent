@@ -46,7 +46,7 @@ def bind_svg_source_input(request: Any, *, manifest: Any, pin: Any, owner_id: An
     request._document_canvas = document_canvas
     request._authored_canvas = document_canvas.canvas_contract()
     from services.svg_source_charts import admitted_source_chart_contract
-    chart_contract = admitted_source_chart_contract(request)
+    chart_contract = admitted_source_chart_contract(request, manifest)
     try:
         source_pages(manifest, chart_contract=chart_contract)
     except ValueError as error:

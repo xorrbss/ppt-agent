@@ -16,13 +16,13 @@ const SUGGESTIONS: WorkspaceSuggestion[] = [
     id: "generate",
     Icon: Wand2,
     iconClassName: "text-violet-600",
-    prompt: "주제로 발표자료 전체 생성하기",
+    prompt: "핵심 메시지가 드러나도록 본문 정리하기",
   },
   {
     id: "improve",
     Icon: Sparkles,
     iconClassName: "text-blue-600",
-    prompt: "이 슬라이드 내용 개선하기",
+    prompt: "본문의 흐름을 자연스럽게 다듬기",
   },
   {
     id: "rewrite",
@@ -34,25 +34,29 @@ const SUGGESTIONS: WorkspaceSuggestion[] = [
     id: "notes",
     Icon: NotebookPen,
     iconClassName: "text-amber-600",
-    prompt: "이 슬라이드에 발표자 노트 추가하기",
+    prompt: "본문을 읽기 쉽게 짧은 문장으로 나누기",
   },
 ];
 
 interface WorkspaceSuggestionsProps {
   disabled?: boolean;
+  wholeDeck?: boolean;
+  collapsed?: boolean;
   onSelect: (prompt: string) => void;
 }
 
 export function WorkspaceSuggestions({
   disabled = false,
+  wholeDeck = false,
+  collapsed = false,
   onSelect,
 }: WorkspaceSuggestionsProps) {
   return (
-    <div className="mt-6" data-testid="workspace-suggestions">
-      <h3 className="mb-2 text-[10px] font-medium uppercase tracking-[0.08em] text-slate-400">
-        추천
-      </h3>
-      <div className="flex flex-col gap-1.5">
+    <details open={!collapsed} className="mb-2 mt-3" data-testid="workspace-suggestions">
+      <summary className="mb-2 cursor-pointer text-xs font-medium text-slate-600">
+        {wholeDeck ? "전체 수정 추천" : "페이지 수정 추천"}
+      </summary>
+      <div className="flex flex-wrap gap-1.5">
         {SUGGESTIONS.map(({ id, Icon, iconClassName, prompt }) => (
           <button
             key={id}
@@ -67,6 +71,6 @@ export function WorkspaceSuggestions({
           </button>
         ))}
       </div>
-    </div>
+    </details>
   );
 }

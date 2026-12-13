@@ -17,6 +17,7 @@ class PresentationGenerationSettings(BaseModel):
     web_search: bool = False
     mode: Optional[str] = None
     version: str = LEGACY_PRESENTATION_VERSION
+    svg_design_skill_pin: Optional[dict] = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class PresentationGenerationInfo(BaseModel):

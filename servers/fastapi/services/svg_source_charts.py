@@ -1,23 +1,29 @@
 """Immutable source-chart admission and exact source-to-native projection proof."""
 from copy import deepcopy
+from collections import Counter
+from decimal import Decimal
+import re
 from xml.etree import ElementTree as ET
 
 from services.source_content.digests import digest_json
 from services.generation_core.native_objects.payload import parse_chart_payload
 
-SOURCE_CHART_CONTRACT = {"version": "svg-source-native-chart/v1",
+LEGACY_SOURCE_CHART_CONTRACT = {"version": "svg-source-native-chart/v1",
     "sourceFacts": "pptx-native-chart-facts/v1", "projection": "authored-native-chart/v1",
     "axisPolicy": "automatic-linear-general/v1",
     "supportedChartTypes": ["bar", "column", "pie", "donut"]}
+SOURCE_CHART_CONTRACT = {**LEGACY_SOURCE_CHART_CONTRACT,
+    "version": "svg-source-native-chart/v2", "sourceFacts": "pptx-native-chart-facts/v2",
+    "dataLabels": "source-chart-labels/v1"}
 
 
 def validate_source_chart_contract(value):
-    if value is not None and value != SOURCE_CHART_CONTRACT:
+    if value is not None and value not in (LEGACY_SOURCE_CHART_CONTRACT, SOURCE_CHART_CONTRACT):
         raise ValueError("svg_source_chart_contract_invalid")
     return value
 
 
-def admitted_source_chart_contract(request):
+def admitted_source_chart_contract(request, manifest=None):
     """Select once at source admission; saved identities always own replay."""
     snapshot = getattr(request, "_svg_style_snapshot", None)
     if snapshot is not None:
@@ -29,6 +35,14 @@ def admitted_source_chart_contract(request):
         return validate_source_chart_contract(binding.get("sourceChartContract"))
     if getattr(request, "_svg_authoring_profile_selected", False):
         return None  # Explicit historical 0-8 selection keeps its old route.
+    manifest = manifest if manifest is not None else getattr(request, "_source_content_manifest", None)
+    if manifest is not None:
+        versions = {block.payload.get("nativeSource", {}).get("version")
+                    for unit in manifest.units for block in unit.blocks if block.kind == "chart"}
+        if versions == {LEGACY_SOURCE_CHART_CONTRACT["sourceFacts"]}:
+            return deepcopy(LEGACY_SOURCE_CHART_CONTRACT)
+        if versions - {SOURCE_CHART_CONTRACT["sourceFacts"]}:
+            raise ValueError("svg_source_chart_unsupported_provenance")
     return deepcopy(SOURCE_CHART_CONTRACT)
 
 
@@ -40,7 +54,7 @@ def source_chart_payload(block, contract):
         raise ValueError("svg_source_chart_type_unsupported")
     facts = raw.get("nativeSource") or {}
     book = facts.get("workbook") or {}
-    if (facts.get("version") != SOURCE_CHART_CONTRACT["sourceFacts"] or facts.get("unsupported") != []
+    if (facts.get("version") != contract["sourceFacts"] or facts.get("unsupported") != []
             or not facts.get("chartDigest") or not book.get("digest") or book.get("cacheVerified") is not True):
         raise ValueError("svg_source_chart_unsupported_provenance")
     try:
@@ -60,6 +74,7 @@ def source_chart_payload(block, contract):
     for axis in facts.get("axes", []):
         if axis.get("title"):
             payload["categoryAxis" if axis["kind"] == "catAx" else "valueAxis"] = {"title": axis["title"]}
+    source_chart_label_policy(block, contract, payload)
     try:
         return parse_chart_payload(payload)
     except (ValueError, TypeError, OverflowError) as error:
@@ -71,46 +86,205 @@ def chart_semantics(payload):
         "series": [{"name": item["name"], "values": item["values"]} for item in payload["series"]]}
 
 
+def _formatted_source_value(value, number_format):
+    """Exact-value SVG text for bounded Office formats with quoted units.
+
+    Unquoted percent, scaling, sections, dates, conditions and linked formats
+    are not interpreted. SVG may show more precision to keep the native value
+    proof exact; the original Office format remains sealed for editable export.
+    """
+    if number_format == "General":
+        return f"{value:g}"
+    if not isinstance(number_format, str):
+        raise ValueError("svg_source_chart_label_format_unsupported")
+    match = re.fullmatch(r'(?P<prefix>"[^"\\;\n\r\t\[\]*_@]{1,8}")?'
+                         r'(?P<body>0|#,##0)(?:\.(?P<decimals>0{1,12}))?'
+                         r'(?P<suffix>"[^"\\;\n\r\t\[\]*_@]{1,8}")?', number_format)
+    if match is None:
+        raise ValueError("svg_source_chart_label_format_unsupported")
+    digits = max(len(match["decimals"] or ""), max(0, -Decimal(str(value)).as_tuple().exponent))
+    numeric = format(value, ("," if match["body"].startswith("#") else "") + f".{digits}f")
+    result = (match["prefix"] or "").strip('"') + numeric + (match["suffix"] or "").strip('"')
+    from services.generation_core.drivers.svg.native_geometry import parse_label_number
+    if parse_label_number(result) != value:
+        raise ValueError("svg_source_chart_label_format_unsupported")
+    return result
+
+
+def _validate_label_policy(policy, payload):
+    if (not isinstance(policy, dict) or set(policy) != {"version", "series"}
+            or policy["version"] != "source-chart-labels/v1"
+            or not isinstance(policy["series"], list) or len(policy["series"]) != len(payload["series"])):
+        raise ValueError("svg_source_chart_label_policy_invalid")
+    shown, formats_by_value = set(), {}
+    for series, values in zip(policy["series"], payload["series"], strict=True):
+        if (not isinstance(series, dict) or set(series) != {"points"}
+                or not isinstance(series["points"], list) or len(series["points"]) != len(values["values"])):
+            raise ValueError("svg_source_chart_label_policy_invalid")
+        for index, (point, value) in enumerate(zip(series["points"], values["values"], strict=True)):
+            if (not isinstance(point, dict) or set(point) != {"index", "numberFormat", "showValue",
+                    "showPercent", "showCategory", "showSeries"} or type(point["index"]) is not int
+                    or point["index"] != index or type(point["showValue"]) is not bool
+                    or any(point[key] is not False for key in ("showPercent", "showCategory", "showSeries"))):
+                raise ValueError("svg_source_chart_label_policy_invalid")
+            _formatted_source_value(value, point["numberFormat"])
+            previous = formats_by_value.setdefault(value, point["numberFormat"])
+            if previous != point["numberFormat"]:
+                raise ValueError("svg_source_chart_label_identity_ambiguous")
+            shown.add(point["showValue"])
+    if len(shown) != 1:
+        raise ValueError("svg_source_chart_partial_labels_unsupported")
+    return policy
+
+
+def source_chart_label_policy(block, contract, payload):
+    if contract != SOURCE_CHART_CONTRACT:
+        return None
+    raw = block.payload["nativeSource"].get("dataLabels")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or len(raw.get("series", [])) != len(payload["series"]):
+        raise ValueError("svg_source_chart_label_policy_invalid")
+    properties = [raw.get("chart", {}), *(p["properties"] for p in raw.get("points", []))]
+    for series in raw["series"]:
+        properties.extend([series.get("properties", {}), *(p["properties"] for p in series.get("points", []))])
+    # The new proof is required for explicit non-General display formats.
+    # Sources without such a format retain the established General-label route.
+    if not any(p.get("numberFormat", "General") != "General" for p in properties):
+        return None
+    def point_map(points, count):
+        result = {}
+        for point in points:
+            index = point.get("index")
+            if (not isinstance(index, str) or not index.isdecimal() or int(index) >= count
+                    or int(index) in result):
+                raise ValueError("svg_source_chart_label_index_invalid")
+            result[int(index)] = point["properties"]
+        return result
+    policy = {"version": "source-chart-labels/v1", "series": []}
+    for series, values in zip(raw["series"], payload["series"], strict=True):
+        count = len(values["values"])
+        chart_points = point_map(raw.get("points", []), count)
+        series_points = point_map(series.get("points", []), count)
+        points = []
+        for index in range(count):
+            effective = {**raw.get("chart", {}), **chart_points.get(index, {}),
+                         **series.get("properties", {}), **series_points.get(index, {})}
+            if (effective.get("sourceLinked", "0") not in {"0", "false"}
+                    or any(effective.get(key, False) for key in ("showPercent", "showCatName",
+                        "showSerName", "showLegendKey", "showBubbleSize"))):
+                raise ValueError("svg_source_chart_label_semantics_unsupported")
+            points.append({"index": index, "numberFormat": effective.get("numberFormat", "General"),
+                           "showValue": effective.get("showVal", False) and not effective.get("delete", False),
+                           "showPercent": False, "showCategory": False, "showSeries": False})
+        policy["series"].append({"points": points})
+    return _validate_label_policy(policy, payload)
+
+
+def _verify_source_labels(group, payload, policy):
+    from services.generation_core.drivers.svg.native_geometry import normalize_text
+    expected = Counter(_formatted_source_value(value, point["numberFormat"])
+        for series, labels in zip(payload["series"], policy["series"], strict=True)
+        for value, point in zip(series["values"], labels["points"], strict=True) if point["showValue"])
+    actual = Counter(normalize_text("".join(node.itertext())) for node in group.iter()
+                     if node.tag.endswith("}text"))
+    if expected - actual:
+        raise ValueError("svg_source_chart_label_mismatch")
+    return set(expected)
+
+
+def source_chart_render_labels(source, index, snapshot):
+    """Server-owned label policies keyed by canonical chart id, never author JSON."""
+    from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
+    if source is None or snapshot.get("server_chart_render") != SERVER_CHART_REVISION_V8:
+        return None
+    from services.generation_core.authoring.author_source_svg_layout import whole_page_view_facts
+    page = source.units[index]
+    blocks = {block.source_block_id: block for block in page.blocks if block.kind == "chart"}
+    contract = snapshot.get("source_chart_contract")
+    return {fact["element_id"]: source_chart_label_policy(blocks[fact["source_id"]], contract,
+                source_chart_payload(blocks[fact["source_id"]], contract))
+            for fact in whole_page_view_facts(page) if fact["kind"] == "chart"}
+
+
 def source_chart_record(svg, block, element_id, declaration, contract):
     expected = source_chart_payload(block, contract)
     if (not isinstance(declaration, dict) or declaration.get("id") != element_id
             or declaration.get("kind") != "chart" or not isinstance(declaration.get("raw"), dict)):
         raise ValueError("svg_source_chart_declaration_missing")
     from services.generation_core.drivers.svg.native_publish import _entry, _canvas_size
+    from services.generation_core.drivers.svg.native_declarations import native_binding_digest
     root = ET.fromstring(svg)
     group = next((node for node in root.iter() if node.get("id") == element_id), None)
     if group is None:
         raise ValueError("svg_source_chart_group_missing")
+    label_policy = source_chart_label_policy(block, contract, expected)
+    from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
+    if declaration.get("render") == SERVER_CHART_REVISION_V8:
+        style = declaration.get("style") or {}
+        if ("sourceLabels" not in style or style["sourceLabels"] != label_policy
+                or style.get("sourceLabelDigest") != (digest_json(label_policy) if label_policy is not None else None)):
+            raise ValueError("svg_source_chart_label_policy_mismatch")
     from services.generation_core.drivers.svg.native_geometry import normalize_text
     labels = set(expected["categories"]) | {item["name"] for item in expected["series"]}
     labels.update(expected[key]["title"] for key in ("categoryAxis", "valueAxis") if key in expected)
     if expected.get("title"):
         labels.add(expected["title"])
+    if label_policy is not None:
+        labels.update(_verify_source_labels(group, expected, label_policy))
     # Arbitrary unit/furniture wording must not bypass original source facts.
     for node in group.iter():
         if node.tag.endswith("}text"):
             text = normalize_text("".join(node.itertext()))
             if text not in {normalize_text(label) for label in labels}:
                 # Original supported axes use General numeric formatting.
-                import re
                 if not re.fullmatch(r"[+\-]?[\d,.]+", text):
                     raise ValueError("svg_source_chart_label_mismatch")
     width, height = _canvas_size(root)
+    record = {"source_id": block.source_block_id, "element_id": element_id,
+              "content_digest": block.content_digest, "numeric_digest": digest_json(chart_semantics(expected)),
+              "native_source_digest": digest_json(block.payload["nativeSource"]),
+              "axis_policy": SOURCE_CHART_CONTRACT["axisPolicy"],
+              "declaration": deepcopy(declaration)}
+    if contract == SOURCE_CHART_CONTRACT:
+        record.update(source_chart_contract=deepcopy(contract), data_labels=label_policy,
+                      label_digest=digest_json(label_policy) if label_policy is not None else None)
+    binding_digest = native_binding_digest(svg)
+    if binding_digest is None:
+        raise ValueError("svg_source_native_chart_unprojectable")
+    from services.generation_core.drivers.svg.server_chart import trusted_server_chart_ids
+    # As at publication, trust a server declaration only after replaying it
+    # against this exact drawing. A render marker alone never establishes trust.
+    trusted = element_id in trusted_server_chart_ids(
+        {"svgDigest": binding_digest, "objects": [declaration]}, svg)
     try:
         # Same native projector used at publication/export; exact drawing proof.
-        entry = _entry(root, declaration, width=width, height=height, pt_per_px=1.)
+        # This proof owns this source chart, not all sibling native groups. Carry
+        # its real source identity and drawing digest without claiming complete
+        # sibling ownership or permitting generated fixed-axis source overrides.
+        entry = _entry(root, declaration, width=width, height=height, pt_per_px=1.,
+                       svg=svg, source_preservation={"source_chart_contract": contract,
+                           "source_native_charts": [record]},
+                       native_group_ids=frozenset({element_id}),
+                       native_group_ids_complete=False, binding_digest=binding_digest,
+                       trusted=trusted)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         raise ValueError("svg_source_native_chart_unprojectable") from error
-    if chart_semantics(entry.payload) != chart_semantics(expected):
+    projected_semantics, expected_semantics = chart_semantics(entry.payload), chart_semantics(expected)
+    if (trusted and "title" not in expected_semantics and len(expected["series"]) == 1
+            and projected_semantics.get("title") == expected["series"][0]["name"]):
+        # Server renderers can use the original sole series name as their title.
+        # Seal that exact, replay-proven duplicate into the export numeric proof.
+        expected_semantics["title"] = expected["series"][0]["name"]
+    if projected_semantics != expected_semantics:
         raise ValueError("svg_source_chart_numeric_mismatch")
+    record["numeric_digest"] = digest_json(projected_semantics)
     appearance = declaration["raw"]
     if not {"categoryOrder", "valueLabels", "markers"} <= set(appearance):
         raise ValueError("svg_source_chart_appearance_proof_required")
-    return {"source_id": block.source_block_id, "element_id": element_id,
-            "content_digest": block.content_digest, "numeric_digest": digest_json(chart_semantics(expected)),
-            "native_source_digest": digest_json(block.payload["nativeSource"]),
-            "axis_policy": SOURCE_CHART_CONTRACT["axisPolicy"],
-            "declaration": deepcopy(declaration), "projection_digest": digest_json(entry.to_wire())}
+    if label_policy is not None and appearance["valueLabels"].get("shown") != label_policy["series"][0]["points"][0]["showValue"]:
+        raise ValueError("svg_source_chart_label_mismatch")
+    return {**record, "projection_digest": digest_json(entry.to_wire())}
 
 
 def verify_source_charts(svg, receipt, page):
@@ -147,6 +321,11 @@ def source_chart_export_policy(content, sidecar):
     policy = {"contract": deepcopy(receipt["source_chart_contract"]), "svgDigest": receipt["svg_digest"],
               "charts": [{"id": record["element_id"], "numericDigest": record["numeric_digest"]}
                          for record in records]}
+    if policy["contract"] == SOURCE_CHART_CONTRACT:
+        for sealed, exported in zip(records, policy["charts"], strict=True):
+            if sealed.get("source_chart_contract") != policy["contract"]:
+                raise ValueError("svg_source_chart_label_policy_invalid")
+            exported.update(dataLabels=deepcopy(sealed["data_labels"]), labelDigest=sealed["label_digest"])
     validate_source_chart_export_policy(policy, sidecar)
     return policy
 
@@ -165,15 +344,45 @@ def validate_source_chart_export_policy(policy, sidecar, svg=None):
     objects = sidecar.by_id() if sidecar is not None else {}
     ids = set()
     for record in policy["charts"]:
-        if (not isinstance(record, dict) or set(record) != {"id", "numericDigest"}
+        keys = {"id", "numericDigest"}
+        if policy["contract"] == SOURCE_CHART_CONTRACT:
+            keys |= {"dataLabels", "labelDigest"}
+        if (not isinstance(record, dict) or set(record) != keys
                 or not isinstance(record["id"], str) or record["id"] in ids):
             raise ValueError("svg_source_chart_export_policy_invalid")
         item = objects.get(record["id"])
         if (item is None or item.kind != "chart"
                 or digest_json(chart_semantics(item.payload)) != record["numericDigest"]):
             raise ValueError("svg_source_chart_export_numeric_mismatch")
+        if policy["contract"] == SOURCE_CHART_CONTRACT:
+            labels = record["dataLabels"]
+            if record["labelDigest"] != (digest_json(labels) if labels is not None else None):
+                raise ValueError("svg_source_chart_export_label_mismatch")
+            if labels is not None:
+                _validate_label_policy(labels, item.payload)
         ids.add(record["id"])
     return ids
+
+
+def apply_original_chart_labels(projected, label_policy):
+    """Apply sealed source display semantics after SVG style inference."""
+    if label_policy is None:
+        return
+    def settings(point):
+        return {"number_format": point["numberFormat"], "show_value": point["showValue"],
+                "show_percent": point["showPercent"], "show_category": point["showCategory"],
+                "show_series": point["showSeries"]}
+    def apply(existing, series):
+        result = deepcopy(existing) if isinstance(existing, dict) else {}
+        result.update(settings(series["points"][0]))
+        old_points = {point["idx"]: point for point in result.get("points", [])}
+        result["points"] = [{**old_points.get(point["index"], {}), "idx": point["index"],
+                             **settings(point)} for point in series["points"]]
+        return result
+    projected["data_labels"] = apply(projected.get("data_labels"), label_policy["series"][0])
+    if projected["type"] in {"bar", "column"}:
+        for series, labels in zip(projected["series"], label_policy["series"], strict=True):
+            series["data_labels"] = apply(series.get("data_labels", projected["data_labels"]), labels)
 
 
 def apply_original_chart_axes(projected):

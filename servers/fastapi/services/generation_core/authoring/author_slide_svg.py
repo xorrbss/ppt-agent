@@ -856,6 +856,9 @@ def svg_design_text(style_snapshot: dict) -> str:
     also leaves out the operational plans in ``_OPERATIONAL_DESIGN_FIELDS``;
     the frozen snapshot and its digest keep them.
     """
+    if "design_skill_policy" in style_snapshot:
+        from services.generation_core.authoring.design_skill.prompt import design_skill_style_view
+        return json.dumps(design_skill_style_view(style_snapshot), ensure_ascii=False, allow_nan=False)
     design = svg_prompt_design(style_snapshot)
     if uses_cacheable_author_layout(read_authoring_profile(style_snapshot)):
         design = {key: value for key, value in design.items() if key not in _OPERATIONAL_DESIGN_FIELDS}
@@ -874,6 +877,9 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
             # Apply before every return, including the revision-seven recipe.
             # Durable snapshots keep the full material; only its model view changes.
             private_template_fields = {"svg_template", "design_pack_template", "template_body_renders"}
+    if "approved_design" in (style_snapshot.get("svg_template") or {}):
+        # The full library is server-only, including on older authoring profiles.
+        private_template_fields.update({"svg_template", "design_pack_template", "approved_design"})
     # This is the same projection used by the whole-page author and both
     # source wrappers. Recovery pools and live permission witnesses stay
     # server-side at every nesting depth; a selected candidate is supplied
@@ -908,6 +914,7 @@ def svg_prompt_design(style_snapshot: dict) -> dict:
     # design identity: the model learns the compact form from its rules, never from this key.
     # The figure advice pin, likewise: the advice itself travels in the per-page request.
     excluded = {"references", "diagnostics", "source_output_view", "svg_template", "template_body_renders",
+                "design_skill_policy",
                 INPUT_DEDUP_SNAPSHOT_KEY, FIGURE_ADVICE_SNAPSHOT_KEY}
     if style_snapshot.get("svg_template") is not None:
         excluded.add("design_pack_template")
@@ -1099,7 +1106,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         from services.svg_templates.generation import template_page_context, template_prompt_facts
         template_page = template_page_context(style_snapshot, index, n, content, role, chapter=template_chapter)
         template_facts = template_prompt_facts(template_page, content, quality_policy=quality_policy,
-                                               source_preserved=source_preserved, snapshot=style_snapshot)
+                                               source_preserved=source_preserved, snapshot=style_snapshot,
+                                               visual_intent=visual_intent)
     if source_grounded:
         visual_intent = enrich_visual_intent(content, role, index, visual_intent)
     previous_render_part = None
@@ -1122,21 +1130,28 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                       has_source_images=bool(manifest))
     reference_role = selection["selected_role"] if selection is not None else role
     reference_roles = (selection["reference_roles"] if quality_policy is not None else [reference_role])
-    preflight_svg_style_images(style_snapshot, reference_roles if not reference_images else [])
+    from services.svg_design_skill_policy import approved_design_author_pin, read_skill_policy
+    skill_policy = read_skill_policy(style_snapshot)
+    if skill_policy is not None:
+        author_pin = (skill_policy["model"], skill_policy["effort"])
+    else:
+        author_pin = approved_design_author_pin(style_snapshot)
+    if skill_policy is None:
+        preflight_svg_style_images(style_snapshot, reference_roles if not reference_images else [])
     design = svg_design_text(style_snapshot)
     from services.document_canvas_generation import generation_font_floor, svg_quality_font_floor
     body_floor = generation_font_floor(instructions, physical_canvas)
     readability_policy = style_snapshot.get("readability_policy")
     if readability_policy is not None:
         body_floor = max(body_floor, svg_quality_font_floor(readability_policy))
-    if template_page is not None:
+    if template_page is not None and skill_policy is None:
         from services.svg_templates.generation import template_exemplar_facts
         template_facts.update(template_exemplar_facts(style_snapshot, template_page, content, body_floor=body_floor,
                                                       source_preserved=source_preserved))
     # Masked renders of the template's body pages: only for a deck admitted with
     # SVG_TEMPLATE_BODY_RENDERS on (empty otherwise, so every other prompt keeps its bytes).
     body_renders: list = []
-    if template_page is not None:
+    if template_page is not None and skill_policy is None:
         from services.svg_templates.body_renders import page_body_renders
         body_renders = page_body_renders(style_snapshot, template_page, content, source_preserved=source_preserved)
     # ``kind`` is present only for planned AssetOffer slots, so a deck of
@@ -1159,7 +1174,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if input_dedup is not None and visual_intent is not None:
         prompt_visual_intent, input_dedup_counts["evidence_text_bytes"] = dedup_visual_intent(
             visual_intent, prompt_source)
-    prompt = design + "\n\n" + json.dumps({"role": role, "index": index, "slide_count": n,
+    page_request = {"role": role, "index": index, "slide_count": n,
                                            "instructions": instructions or "", "source_content": prompt_source,
                                            "correction": outbound_correction_hint(correction_hint, view_plan) or "",
                                            "source_images": offered,
@@ -1171,8 +1186,14 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                                "shared_style": style_snapshot["common_header"].get("shared_style", {})}}
                                               if header_page is not None and header_page.get("applied") else {}),
                                            **({"visual_intent": prompt_visual_intent}
-                                              if visual_intent is not None else {})},
-                                          ensure_ascii=False)
+                                              if visual_intent is not None else {})}
+    skill_prompt = None
+    if skill_policy is not None:
+        from services.generation_core.authoring.design_skill.prompt import build_design_skill_prompt
+        skill_prompt = build_design_skill_prompt(style_snapshot=style_snapshot, page=page_request,
+                                                 body_floor=body_floor)
+    prompt = design + "\n\n" + (skill_prompt.request_text if skill_prompt is not None
+                                else json.dumps(page_request, ensure_ascii=False))
     requested_data = format_requested_native_data(content, requirements_revision(style_snapshot))
     if requested_data:
         prompt += "\n\n" + requested_data
@@ -1220,7 +1241,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             prompt += json.dumps(evidence, ensure_ascii=False)
     images = reference_parts(reference_images)
     example_inputs = []
-    if not images:
+    if not images and skill_policy is None:
         if quality_policy is not None:
             # Only relevant roles are routed above. Preserve their examples,
             # deduplicating identical visual bytes rather than imposing a new
@@ -1253,7 +1274,7 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             for item in samples:
                 header, data = item["data_url"].split(",", 1)
                 images.append(ImageContentPart(data=base64.b64decode(data), mime_type=header[5:].split(";")[0]))
-    if quality_policy is not None:
+    if quality_policy is not None and skill_policy is None:
         prompt_example_inputs = example_inputs
         if input_dedup is not None:
             prompt_example_inputs, input_dedup_counts["advice_copy_bytes"] = dedup_design_examples(
@@ -1402,6 +1423,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     rules = "".join(stable_rules)
     if header_applied:
         rules = _common_header_author_rules(rules, style_snapshot, header_page)
+    if skill_prompt is not None:
+        rules += BLOCK_SEPARATOR + skill_prompt.rules
     if cacheable_layout:
         request_rules = "".join(call_rules).strip("\n")
         if header_applied:
@@ -1415,22 +1438,42 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                    image_parts=images, enabled=True)
     else:
         messages = author_messages(rules, prompt, design, image_parts=images)
-    client = get_client(config=get_llm_config())
-    model = authoring_model(get_model())
     provider = str(get_llm_provider().value)
+    if author_pin is not None:
+        from services.svg_design_skill_policy import require_skill_provider
+        pinned_model, reasoning_effort = author_pin
+        model = authoring_model(pinned_model)
+        if model != pinned_model:
+            raise ValueError("svg_design_skill_model_pin_conflict")
+        skill_pricing = require_skill_provider(provider, model=pinned_model)
+    else:
+        model = authoring_model(get_model())
+    client = get_client(config=get_llm_config())
     budget, effort = _authoring_output_profile(role=role, reference_mode="style_reference", structured_context=None,
                                                correction_hint=correction_hint)
     kwargs = get_generate_kwargs(model=model, messages=messages, max_tokens=budget)
     log_author_request_sizes(messages, role=role, index=index)
     extra = _authoring_extra_body(reasoning_effort or effort, model=model)
+    if author_pin is not None:
+        expected = ({"reasoning": {"effort": reasoning_effort}}
+                    if provider == LLMProvider.CODEX.value else {"reasoning_effort": reasoning_effort})
+        if extra != expected or kwargs.get("model") != model:
+            raise ValueError("svg_design_skill_dispatch_conflict")
     if extra:
         kwargs["extra_body"] = extra
     _apply_anthropic_authoring_reasoning(kwargs, reasoning_effort or effort, model=model)
     # The deck's prompt-cache lane, when the SVG page loop bound one; the
     # receipt below hashes the request as actually sent, key included.
     apply_prompt_cache_key(kwargs)
+    if author_pin is not None:
+        from utils.stage_model_tiers import tiered_generate_kwargs
+        effective = tiered_generate_kwargs(provider, kwargs)
+        if effective.get("model") != pinned_model or effective.get("extra_body") != expected:
+            raise ValueError("svg_design_skill_dispatch_conflict")
     input_receipt = svg_author_input_receipt(style_snapshot, messages, provider=provider,
                                              model=str(model), budget=budget, kwargs=kwargs)
+    if skill_prompt is not None:
+        input_receipt["design_skill"] = skill_prompt.receipt
     if header_page is not None:
         from services.svg_common_header import common_header_input_digest
         input_receipt["common_header_input_digest"] = common_header_input_digest(
@@ -1455,12 +1498,27 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 await before_dispatch()
             dispatched = True
             response = await asyncio.get_running_loop().run_in_executor(_AUTHOR_EXECUTOR, call)
+            if author_pin is not None and getattr(response, "model", None) not in (None, "", pinned_model):
+                raise ValueError("svg_design_skill_model_pin_conflict")
             call_outcome = "succeeded" if response is not None else "failed"
     except asyncio.CancelledError:
         call_outcome = "cancelled"
         raise
     finally:
         if dispatched:
+            if skill_policy is not None:
+                from .skill_usage import SkillUsageRequest
+                from .skill_usage.integration import record_design_skill_author_usage
+                record_design_skill_author_usage(
+                    page_index=index, pricing=skill_pricing,
+                    request=SkillUsageRequest(
+                        provider, str(model), reasoning_effort,
+                        pricing_revision=skill_pricing.revision if skill_pricing else None,
+                    ),
+                    call=call, response=response, elapsed_ms=timer.elapsed_ms,
+                    retry_class="initial" if receipt_attempt_ordinal == 1 else "recovery",
+                    settled=call_outcome != "cancelled",
+                )
             await record_provider_call(provider=provider, model=str(model), response=response,
                                        latency_ms=timer.elapsed_ms,
                                        outcome=call_outcome,
@@ -1484,6 +1542,9 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if not re.search(r"<!|<\?", svg):
         try:
             root = ET.fromstring(svg)
+            if skill_policy is not None:
+                from .skill_render import validate_design_skill_font_families
+                validate_design_skill_font_families(root)
             # Shapes SVG does not render (zero size), invisible placeholder marks and header
             # labels a native table draws itself; replayed by parse_author_response.
             from services.svg_text_defaults import (

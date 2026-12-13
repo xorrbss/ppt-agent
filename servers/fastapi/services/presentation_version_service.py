@@ -29,6 +29,12 @@ from constants.user_messages import (
 from models.sql.presentation_version import PresentationVersionModel
 from models.sql.presentation import PresentationModel
 from models.sql.slide import SlideModel
+from services.svg_version_snapshot import (
+    TEMPLATE_BINDING,
+    TEMPLATE_SNAPSHOT,
+    freeze_template_snapshot,
+    restored_template_metadata,
+)
 from templates.native_ui.persistence import canonicalize_slide_dump
 from utils.datetime_utils import get_current_utc_datetime
 
@@ -36,6 +42,7 @@ from utils.datetime_utils import get_current_utc_datetime
 MIN_SNAPSHOT_INTERVAL_SECONDS = 60
 # Keep only the most recent N versions per presentation.
 MAX_VERSIONS_PER_PRESENTATION = 20
+_SNAPSHOT_METADATA = {"_documentCanvas", "_canvasDigest", "_outlines", TEMPLATE_SNAPSHOT, TEMPLATE_BINDING}
 
 
 async def _scalar_result(session: AsyncSession, statement: Any):
@@ -112,7 +119,7 @@ async def snapshot_slides(
         return None
 
     canonical_slides = [canonicalize_slide_dump({key: value for key, value in dump.items()
-                                                 if key not in {"_documentCanvas", "_canvasDigest"}})
+                                                 if key not in _SNAPSHOT_METADATA})
                         for dump in slides_dumps]
     presentation = await session.get(PresentationModel, presentation_id)
     if presentation is not None and isinstance(presentation.theme, dict) and "documentCanvas" in presentation.theme:
@@ -131,6 +138,10 @@ async def snapshot_slides(
             MIN_SNAPSHOT_INTERVAL_SECONDS
         ):
             return None
+
+    if presentation is not None and presentation.is_svg():
+        canonical_slides[0]["_outlines"] = deepcopy(presentation.outlines)
+        await freeze_template_snapshot(session, presentation, canonical_slides)
 
     version = PresentationVersionModel(
         presentation_id=presentation_id,
@@ -159,11 +170,14 @@ async def list_versions(
     return list(result)
 
 
-def _slide_from_dump(presentation_id: uuid.UUID, dump: dict) -> SlideModel:
+def _slide_from_dump(presentation_id: uuid.UUID, dump: dict, *, svg_deck: bool = False) -> SlideModel:
     canonical = canonicalize_slide_dump({key: value for key, value in dump.items()
-                                         if key not in {"_documentCanvas", "_canvasDigest"}})
+                                         if key not in _SNAPSHOT_METADATA})
+    # SVG receipts, direct edits and pinned chat targets refer to this exact row.
+    if svg_deck and (str(canonical.get("presentation")) != str(presentation_id) or not canonical.get("id")):
+        raise ValueError("svg_version_slide_identity_missing")
     return SlideModel(
-        id=uuid.uuid4(),
+        id=uuid.UUID(str(canonical["id"])) if svg_deck else uuid.uuid4(),
         presentation=presentation_id,
         layout_group=canonical.get("layout_group"),
         layout=canonical.get("layout"),
@@ -176,6 +190,37 @@ def _slide_from_dump(presentation_id: uuid.UUID, dump: dict) -> SlideModel:
         speaker_note=canonical.get("speaker_note"),
         properties=deepcopy(canonical.get("properties")),
     )
+
+
+def _restored_svg_outlines(first_slide, presentation, current, restored):
+    if not restored or len({slide.id for slide in restored}) != len(restored):
+        raise ValueError("svg_version_slide_identity_invalid")
+    if any(not slide.is_svg() or type(slide.index) is not int or slide.index != index
+           for index, slide in enumerate(restored)):
+        raise ValueError("svg_version_slide_order_invalid")
+    legacy = "_outlines" not in first_slide
+    if legacy and [slide.id for slide in current] != [slide.id for slide in restored]:
+        raise ValueError("svg_version_outlines_missing")
+    # Older checkpoints only hold the source on each slide. In that case reuse
+    # outline metadata only when the same pages are still in the same order.
+    outlines = deepcopy(presentation.outlines if legacy else first_slide["_outlines"])
+    if outlines is None and not any("source" in slide.content for slide in restored):
+        return None
+    pages = outlines.get("slides") if isinstance(outlines, dict) else None
+    if not isinstance(pages, list) or len(pages) != len(restored):
+        raise ValueError("svg_version_outlines_invalid")
+    for page, slide in zip(pages, restored):
+        if not isinstance(page, dict):
+            raise ValueError("svg_version_outlines_invalid")
+        if "source" in slide.content:
+            source = slide.content["source"]
+            if legacy:
+                if page.get("content") != current[slide.index].content.get("source"):
+                    raise ValueError("svg_version_outline_source_mismatch")
+                page["content"] = deepcopy(source)
+            elif page.get("content") != source:
+                raise ValueError("svg_version_outline_source_mismatch")
+    return outlines
 
 
 async def restore_version(
@@ -209,8 +254,11 @@ async def restore_version(
         raise ValueError("document_canvas_version_contract_missing")
 
     # Validate the complete target before checkpointing or deleting live state.
+    svg_deck = presentation is not None and presentation.is_svg()
+    if not svg_deck and (TEMPLATE_SNAPSHOT in first_slide or TEMPLATE_BINDING in first_slide):
+        raise ValueError("svg_version_template_presentation_missing")
     restored = [
-        _slide_from_dump(presentation_id, dump) for dump in (version.slides or [])
+        _slide_from_dump(presentation_id, dump, svg_deck=svg_deck) for dump in (version.slides or [])
     ]
 
     # Checkpoint the current slides first, so the restore is itself undoable.
@@ -222,6 +270,18 @@ async def restore_version(
             .order_by(SlideModel.index)
         )
     )
+    if svg_deck:
+        outlines = _restored_svg_outlines(first_slide, presentation, current, restored)
+        template_metadata = await restored_template_metadata(
+            session, presentation, version.slides, current, restored, outlines
+        )
+        missing = {slide.id for slide in restored} - {slide.id for slide in current}
+        if missing and (await _scalar_result(
+            session, select(SlideModel.id).where(SlideModel.id.in_(missing)).limit(1)
+        )).first() is not None:
+            raise ValueError("svg_version_slide_identity_conflict")
+        for slide in restored:
+            slide.owner_id = presentation.owner_id
     if current:
         await snapshot_slides(
             session,
@@ -236,6 +296,12 @@ async def restore_version(
         delete(SlideModel).where(SlideModel.presentation == presentation_id)
     )
     session.add_all(restored)
+    if svg_deck:
+        presentation.outlines = outlines
+        presentation.n_slides = len(restored)
+        if template_metadata is not None:
+            presentation.theme = {**presentation.theme, "svg": template_metadata}
+        session.add(presentation)
     if frozen_canvas is not None:
         restored_theme = dict(presentation.theme or {})
         projection = dict(restored_theme.get("authored_vnext") or {})

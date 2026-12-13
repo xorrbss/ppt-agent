@@ -21,6 +21,8 @@ from services.svg_templates.registration import register_template, draft_detail,
 from services.svg_templates.availability import user_templates_enabled, require_new_template_admission
 from models.svg_template_frame import FrameRect, SvgTemplateHeaderField
 from services.workspace_service import WorkspaceServiceError
+from services.svg_templates.design_instructions import DesignInstructions
+from services.svg_templates.skill_extraction.improvement import AiImprove
 
 SVG_TEMPLATES_ROUTER = APIRouter(prefix="/svg-templates/v1", tags=["SVG Templates"])
 
@@ -42,6 +44,11 @@ class FontSubstitution(Wire):
     target_weight: int = Field(alias="targetWeight", ge=100, le=900)
 
 
+class SubmittedDesignInstructions(DesignInstructions):
+    # Improvement provenance belongs to the server-side clone operation.
+    source: Literal["user", "extracted"] = "user"
+
+
 class RegistrationRequest(Wire):
     name: str = Field(min_length=1, max_length=160)
     reference_snapshot_id: uuid.UUID = Field(alias="referenceSnapshotId")
@@ -55,9 +62,16 @@ class RegistrationRequest(Wire):
     source_pages: list[int] | None = Field(default=None, alias="sourcePages", min_length=1, max_length=100)
     font_substitutions: list[FontSubstitution] | None = Field(default=None, alias="fontSubstitutions",
                                                               max_length=32)
+    design_instructions: SubmittedDesignInstructions | None = Field(default=None, alias="designInstructions")
+    extract_design_skill: bool = Field(default=False, alias="extractDesignSkill", strict=True)
 
     @model_validator(mode="after")
     def validate_fixed_glyph_selector(self):
+        if self.extract_design_skill and (
+            self.design_instructions is not None or self.registration_mode != "framed"
+            or self.template_id is not None
+        ):
+            raise ValueError("svg_design_skill_registration_conflict")
         if self.fixed_glyph_preview and (self.registration_mode != "framed" or not self.native_fixed_text_layout):
             raise ValueError("svg_template_fixed_glyph_selector_invalid")
         return self
@@ -68,6 +82,20 @@ class RegistrationRequest(Wire):
         value = value.strip()
         if not value:
             raise ValueError("template name must not be blank")
+        return value
+
+
+class GenerateStyleRequest(Wire):
+    name: str = Field(min_length=1, max_length=60, strict=True)
+    prompt: str = Field(min_length=4, max_length=2000, strict=True)
+    request_id: uuid.UUID = Field(alias="requestId")
+
+    @field_validator("name", "prompt")
+    @classmethod
+    def validate_text(cls, value, info):
+        value = value.strip()
+        if len(value) < (4 if info.field_name == "prompt" else 1) or "\x00" in value:
+            raise ValueError("svg_template_generated_input_invalid")
         return value
 
 
@@ -111,6 +139,7 @@ class DraftRevisionRequest(Wire):
     #: Replaces the draft's explicit font substitutions; omitted keeps them.
     font_substitutions: list[FontSubstitution] | None = Field(default=None, alias="fontSubstitutions",
                                                               max_length=32)
+    design_instructions: SubmittedDesignInstructions | None = Field(default=None, alias="designInstructions")
 
 
 class TemplateUpdateRequest(Wire):
@@ -119,6 +148,7 @@ class TemplateUpdateRequest(Wire):
     frame_reviews: list[FrameReview] | None = Field(default=None, alias="frameReviews", max_length=200)
     representative_frame_id: str | None = Field(default=None, alias="representativeFrameId", min_length=1, max_length=128)
     font_substitutions: list[FontSubstitution] | None = Field(default=None, alias="fontSubstitutions", max_length=32)
+    design_instructions: SubmittedDesignInstructions | None = Field(default=None, alias="designInstructions")
 
     @model_validator(mode="after")
     def validate_review_ids(self):
@@ -131,6 +161,14 @@ class TemplateUpdateRequest(Wire):
 class TemplateCloneRequest(Wire):
     expected_head_revision: int = Field(alias="expectedHeadRevision", ge=1)
     name: str = Field(min_length=1, max_length=160)
+    ai_improve: AiImprove | None = Field(default=None, alias="aiImprove")
+
+    @field_validator("ai_improve")
+    @classmethod
+    def require_options_when_present(cls, value):
+        if value is None:
+            raise ValueError("svg_template_design_improvement_options_required")
+        return value
 
 
 def public_error(error):
@@ -161,9 +199,21 @@ async def register(request: RegistrationRequest, session=Depends(get_async_sessi
             expected_head_revision=request.expected_head_revision, conversation_id=request.conversation_id,
             native_fixed_text_layout=request.native_fixed_text_layout, fixed_glyph_preview=request.fixed_glyph_preview,
             source_pages=request.source_pages,
+            design_instructions=request.design_instructions,
+            **({"extract_design_skill": True} if request.extract_design_skill else {}),
             font_substitutions=[item.model_dump() for item in request.font_substitutions]
                 if request.font_substitutions is not None else None)
     except (ReferenceProviderError, AssetGatewayError, WorkspaceServiceError, ValueError) as error:
+        raise public_error(error) from error
+
+
+@SVG_TEMPLATES_ROUTER.post("/generate-style", status_code=202)
+async def generate_style(request: GenerateStyleRequest, session=Depends(get_async_session)):
+    from services.svg_templates.generated_registration import register_generated_style
+    try:
+        return await register_generated_style(session, name=request.name, prompt=request.prompt,
+                                              request_id=request.request_id)
+    except (WorkspaceServiceError, ValueError) as error:
         raise public_error(error) from error
 
 
@@ -224,8 +274,24 @@ async def correct_draft(template_id: uuid.UUID, request: DraftRevisionRequest, s
         expected_head_revision=request.expected_head_revision,
         frame_reviews={item.frame_id: item.model_dump(exclude={"frame_id"}) for item in request.frame_reviews},
         representative_frame_id=request.representative_frame_id,
+        design_instructions=request.design_instructions,
         font_substitutions=[item.model_dump() for item in request.font_substitutions]
             if request.font_substitutions is not None else None)
+
+
+@SVG_TEMPLATES_ROUTER.get("/{template_id}/versions")
+async def published_versions(template_id: uuid.UUID, session=Depends(get_async_session)):
+    template = await get_template(session, template_id)
+    if template.archived:
+        raise HTTPException(409, "svg_template_archived")
+    rows = await session.execute(
+        select(SvgTemplateVersion.revision, SvgTemplateVersion.digest)
+        .where(SvgTemplateVersion.template_id == template.id, *scoped(SvgTemplateVersion),
+               SvgTemplateVersion.revision <= template.head_revision)
+        .order_by(SvgTemplateVersion.revision.desc())
+    )
+    return {"versions": [{"templateId": str(template.id), "revision": revision, "digest": digest}
+                         for revision, digest in rows]}
 
 
 @SVG_TEMPLATES_ROUTER.get("/{template_id}/versions/{revision}")
@@ -303,6 +369,7 @@ async def save(template_id: uuid.UUID, request: TemplateUpdateRequest, session=D
             frame_reviews={item.frame_id: item.model_dump(exclude={"frame_id"}) for item in request.frame_reviews}
                 if request.frame_reviews is not None else None,
             representative_frame_id=request.representative_frame_id,
+            design_instructions=request.design_instructions,
             font_substitutions=[item.model_dump() for item in request.font_substitutions]
                 if request.font_substitutions is not None else None)
     except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
@@ -314,7 +381,8 @@ async def clone(template_id: uuid.UUID, request: TemplateCloneRequest, session=D
     from services.svg_templates.lifecycle import clone_template
     try:
         return await clone_template(session, template_id=template_id, name=request.name,
-                                    expected_head_revision=request.expected_head_revision)
+                                    expected_head_revision=request.expected_head_revision,
+                                    ai_improve=request.ai_improve)
     except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
         raise public_error(error) from error
 

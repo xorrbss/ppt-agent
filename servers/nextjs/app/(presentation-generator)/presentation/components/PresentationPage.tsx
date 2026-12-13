@@ -21,6 +21,7 @@ import { AlertCircle, Keyboard, Layers, X } from "lucide-react";
 import { ConversationWorkspaceToolbar } from "./ConversationWorkspaceToolbar";
 import { ConversationResultNotice } from "./ConversationResultNotice";
 import { useConversationWorkspaceLayout } from "../hooks/useConversationWorkspaceLayout";
+import { useSlideManagement } from "../hooks/useSlideManagement";
 import {
   usePresentationStreaming,
   usePresentationData,
@@ -51,6 +52,8 @@ import {
 import { findMostVisibleSlideIndex } from "../utils/slideScrollSync";
 import { flaggedSlidePositions } from "../utils/flaggedSlides";
 import { ReviewRequiredBanner } from "./ReviewRequiredBanner";
+import { WorkspaceExportDownloadsProvider } from "../workspace/WorkspaceExportDownloads";
+import { DirectEditSession, PreviousEditNotice } from "../../components/svg-direct-edit/DirectEditSession";
 import {
   getSlideNavigationIntent,
   isEditorEditableTarget,
@@ -257,6 +260,24 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     workspaceLayout.setActivePane("chat");
     if (workspaceLayout.chatCollapsed) workspaceLayout.toggleChatCollapsed();
   }, [workspaceLayout.setActivePane, workspaceLayout.chatCollapsed, workspaceLayout.toggleChatCollapsed]);
+  const dispatchFromHeader = useCallback<WorkspaceCommandDispatcher>(
+    async (command, options) => {
+      if (!workspaceCommandDispatcher) return;
+      if (options?.commandType === "export.pdf" || options?.commandType === "export.pptx") {
+        openWorkspaceOperation();
+      }
+      await workspaceCommandDispatcher(command, options);
+    },
+    [workspaceCommandDispatcher, openWorkspaceOperation],
+  );
+  const requestReview = useCallback<WorkspaceQualityReviewRequester>(
+    (slide, options) => {
+      if (!workspaceQualityReviewRequester) return;
+      openWorkspaceOperation();
+      workspaceQualityReviewRequester(slide, options);
+    },
+    [workspaceQualityReviewRequester, openWorkspaceOperation],
+  );
   const handleWorkspacePageRemakeRequest = useCallback<WorkspacePageRemakeRequester>((requested) => {
     openWorkspaceOperation();
     workspacePageRemakeRequester?.(requested);
@@ -303,23 +324,29 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     setSelectedSlide,
     setIsFullscreen,
   );
-  const handleMobileThumbnailSelect = useCallback(
-    (slideIndex: number) => {
+  const showWorkspaceSlide = useCallback(
+    (slideIndex: number, keepThumbnailsOpen = false) => {
       setCompactWorkspacePane("slides");
-      setMobileThumbnailsOpen(false);
+      if (!keepThumbnailsOpen) setMobileThumbnailsOpen(false);
       window.requestAnimationFrame(() => handleSlideClick(slideIndex));
     },
-    [handleSlideClick],
+    [handleSlideClick, setCompactWorkspacePane],
   );
+  const slideManagement = useSlideManagement({
+    presentationId: presentation_id,
+    selectedSlide,
+    onSlideClick: showWorkspaceSlide,
+    loading,
+    mutationsEnabled: INLINE_MUTATIONS_ENABLED,
+    lifecycleEnabled: slideLifecycleEnabled,
+  });
   const reviewRequiredPages = useMemo(
     () => flaggedSlidePositions(presentationData),
     [presentationData],
   );
   const handleReviewRequiredPages = useCallback(() => {
-    if (!workspaceQualityReviewRequester) return;
-    openWorkspaceOperation();
-    workspaceQualityReviewRequester(selectedSlide, { scope: "review_required" });
-  }, [openWorkspaceOperation, selectedSlide, workspaceQualityReviewRequester]);
+    requestReview(selectedSlide, { scope: "review_required" });
+  }, [requestReview, selectedSlide]);
   const dismissNavigationHint = useCallback(() => {
     setShowNavigationHint(false);
     navigationHintSlideRef.current = null;
@@ -431,15 +458,6 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     return () =>
       window.removeEventListener("keydown", handleEditorArrowNavigation);
   }, [handleSlideClick, isPresentMode, selectedSlide, slidesLength]);
-  useEffect(() => {
-    const desktopRail = window.matchMedia("(min-width: 768px)");
-    const closeMobileDrawer = (event: MediaQueryListEvent | MediaQueryList) => {
-      if (event.matches) setMobileThumbnailsOpen(false);
-    };
-    closeMobileDrawer(desktopRail);
-    desktopRail.addEventListener("change", closeMobileDrawer);
-    return () => desktopRail.removeEventListener("change", closeMobileDrawer);
-  }, []);
   usePresentationStreaming(
     presentation_id,
     stream,
@@ -635,6 +653,12 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     );
   }
   return (
+    <DirectEditSession key={presentation_id}>
+    <WorkspaceExportDownloadsProvider
+      presentationId={presentation_id}
+      currentRevision={presentationData?.id === presentation_id ? presentationData.revision ?? undefined : undefined}
+      presentation={presentationData?.id === presentation_id ? presentationData : undefined}
+    >
     <PresentationShell
       title={presentationData?.title ?? t("presentationEditor")}
       background={presentationFeatureView.background}
@@ -643,6 +667,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
     >
       {showResult && <PresentationFeatureSlot name="headerActions">
         <PresentationHeader
+          slideManagement={slideManagement}
           presentation_id={presentation_id}
           isPresentationSaving={isSaving}
           isPresentationSaveFailed={saveFailed}
@@ -653,9 +678,9 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
             workspaceCapability.commands &&
             workspaceCommandDispatcher !== null
           }
-          onWorkspaceCommand={workspaceCommandDispatcher ?? undefined}
+          onWorkspaceCommand={workspaceCommandDispatcher ? dispatchFromHeader : undefined}
           onWorkspaceQualityReviewRequest={
-            workspaceQualityReviewRequester ?? undefined
+            workspaceQualityReviewRequester ? requestReview : undefined
           }
           onWorkspacePageRemakeRequest={
             workspacePageRemakeRequester
@@ -688,9 +713,10 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
       )}
       {showResult && (
         <ReviewRequiredBanner
+          presentation={presentationData}
           pages={reviewRequiredPages}
           selectedSlide={selectedSlide}
-          onSelectPage={handleSlideClick}
+          onSelectPage={showWorkspaceSlide}
           onReview={workspaceQualityReviewRequester ? handleReviewRequiredPages : undefined}
         />
       )}
@@ -699,13 +725,17 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
           {tPage("rasterPreserveNotice")}
         </div>
       )}
+      {showResult && <PreviousEditNotice revision={presentationData?.revision ?? undefined} />}
       {showResult && <ConversationWorkspaceToolbar
+        slideManagement={slideManagement}
+        slideZoom={workspaceLayout.slideZoom}
+        onSlideZoomChange={workspaceLayout.setSlideZoom}
         split={workspaceLayout.isSplit} activePane={compactWorkspacePane}
         onPaneChange={setCompactWorkspacePane}
         chatCollapsed={workspaceLayout.chatCollapsed} onToggleChat={workspaceLayout.toggleChatCollapsed}
         showThumbnails={workspaceLayout.showThumbnails}
         thumbnailsOpen={mobileThumbnailsOpen} onThumbnailsOpenChange={setMobileThumbnailsOpen}
-        selectedSlide={selectedSlide} onSlideClick={handleMobileThumbnailSelect}
+          selectedSlide={selectedSlide} onSlideClick={showWorkspaceSlide}
         presentationId={presentation_id} loading={loading}
         lifecycleEnabled={slideLifecycleEnabled}
       />}
@@ -721,8 +751,15 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
         onUpload={() => router.push("/upload")} onDashboard={() => router.push("/dashboard")}
         onRefreshStaging={refreshWorkspaceStaging} onOpenChat={openWorkspaceOperation}
       />}
-      <div ref={containerRef} className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
-        {!showResult && !loading && slidesLength === 0 && <DraftCheckpointPreview key={presentation_id} presentationId={presentation_id} />}
+      <div ref={containerRef} className={`relative flex flex-1 min-h-0 min-w-0 overflow-hidden ${showResult ? "" : "flex-col md:flex-row"}`}>
+        {!showResult && !loading && slidesLength === 0 && (
+          <DraftCheckpointPreview
+            key={presentation_id}
+            presentationId={presentation_id}
+            operationId={observedGeneration?.operationId}
+            operationStatus={observedGeneration?.status}
+          />
+        )}
         {showResult && <PresentationFeatureSlot name="editorSurface">
           <div
             id="presentation-slides-pane"
@@ -733,6 +770,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
           >
             <div className={`${workspaceLayout.showThumbnails ? "block" : "hidden"} w-[112px] h-full shrink-0 self-start sticky top-0 pt-[18px]`}>
               <SidePanel
+                slideManagement={slideManagement}
                 selectedSlide={selectedSlide}
                 onSlideClick={handleSlideClick}
                 presentationId={presentation_id}
@@ -753,7 +791,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
                 ref={slidesScrollContainerRef}
                 data-testid="slides-scroll-container"
                 onScroll={handleSlidesScroll}
-                className="font-inter min-h-0 flex-1 overflow-y-auto hide-scrollbar scroll-pt-[18px]"
+              className="font-inter min-h-0 flex-1 overflow-auto scroll-pt-[18px]"
               >
                 {showNavigationHint ? (
                   <div
@@ -794,7 +832,13 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
                     </button>
                   </div>
                 ) : null}
-                <div className="w-full max-w-[1280px] min-h-full mx-auto flex flex-col items-center pb-8">
+              <div
+                className="min-h-full mx-auto flex flex-col items-center pb-8"
+                style={{
+                  width: `${workspaceLayout.slideZoom}%`,
+                  maxWidth: Math.round(1280 * workspaceLayout.slideZoom / 100),
+                }}
+              >
                   {showResult && <HeaderPolicyNotice theme={presentationData?.theme} />}
                   {!presentationData ||
                   loading ||
@@ -927,7 +971,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
                 onGenerationStateChange={handleGenerationStateChange}
                 onEditCurrentSlideReady={handleEditCurrentSlideReady}
                 onPresentationChanged={handlePresentationChanged}
-                onSlideFocus={handleSlideClick}
+              onSlideFocus={showWorkspaceSlide}
                 onAgentActivityChange={handleAgentActivityChange}
                 onAgentSlideFocus={handleAgentSlideFocus}
                 onCommandDispatcherReady={handleWorkspaceCommandDispatcherReady}
@@ -977,6 +1021,8 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
           </div>
       </div>
     </PresentationShell>
+    </WorkspaceExportDownloadsProvider>
+    </DirectEditSession>
   );
 };
 export default PresentationPage;

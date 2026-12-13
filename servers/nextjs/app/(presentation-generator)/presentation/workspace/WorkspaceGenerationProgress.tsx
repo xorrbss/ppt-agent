@@ -9,14 +9,16 @@ import {
   type WorkspaceOperationObservation,
 } from "./WorkspaceOperationPresentation";
 import {
+  activeGenerationStep,
   buildGenerationProgress,
   etaMinutes,
   latestGenerationEventEvidence,
+  normalizeGenerationStage,
   type GenerationStep,
 } from "./generationProgressSteps";
 import { useGenerationActivity } from "../../hooks/useGenerationActivity";
 
-const COUNTED_STEPS = new Set(["author", "render", "persist"]);
+const PAGE_COUNTS = { author: "authored", render: "rendered", persist: "persisted" } as const;
 
 function StepMarker({ state, label }: { state: GenerationStep["state"]; label: string }) {
   if (state === "done") {
@@ -42,7 +44,13 @@ export function WorkspaceGenerationProgress({ operation, observation, locale }: 
   const active = !TERMINAL.has(operation.status);
   const running = active && !APPROVABLE.has(operation.status) &&
     !["queued", "waiting_for_assets", "blocked", "cancelling"].includes(operation.status);
-  const progressAt = observation?.lastProgressAt ?? evidence.lastProgressAt;
+  const snapshot = useGenerationActivity({ fast: running });
+  const activityItem = running
+    ? snapshot?.items.find((item) => item.operationId === operation.operationId) ?? null
+    : null;
+  const progressAt = [observation?.lastProgressAt, evidence.lastProgressAt, activityItem?.lastProgressAt]
+    .filter((date): date is string => Boolean(date && Number.isFinite(Date.parse(date))))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!running) return;
@@ -50,16 +58,17 @@ export function WorkspaceGenerationProgress({ operation, observation, locale }: 
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [running, operation.operationId, progressAt]);
-  const snapshot = useGenerationActivity({ fast: running });
-  const activityItem = running
-    ? snapshot?.items.find((item) => item.operationId === operation.operationId) ?? null
-    : null;
   const eventEvidence = latestGenerationEventEvidence(operation.events);
+  const latest = eventEvidence.stage ? eventEvidence : {
+    stage: operation.stage, current: operation.current, total: operation.total,
+  };
   const model = buildGenerationProgress({
     activity: activityItem,
-    evidence: eventEvidence,
+    evidence: latest,
     now,
   });
+  const activeStep = activeGenerationStep(model);
+  const eventStage = normalizeGenerationStage(latest.stage);
   const progressMs = progressAt ? Date.parse(progressAt) : NaN;
   const confirmedMs = observation?.lastConfirmedAt ? Date.parse(observation.lastConfirmedAt) : NaN;
   const stale = running && Number.isFinite(progressMs) && now - progressMs >= 60_000;
@@ -90,32 +99,40 @@ export function WorkspaceGenerationProgress({ operation, observation, locale }: 
       {running ? (
         <div className="space-y-2" data-testid="generation-progress-checklist">
           <p className="text-sm font-medium text-slate-800">{header.join(" · ")}</p>
-          <ul className="space-y-1.5" aria-label={t("checklistLabel")}>
+          <ul className="space-y-0.5" aria-label={t("checklistLabel")}>
             {model.steps.map((step) => {
-              const counted = COUNTED_STEPS.has(step.id) && step.total !== undefined && step.current !== undefined;
+              // The model can infer a completed step from a later stage. Do not turn
+              // that inference into a page count the server never reported.
+              const countKey = step.id === "prepare" || step.id === "publish" ? null : PAGE_COUNTS[step.id];
+              const count = countKey && activityItem ? activityItem.pages[countKey]
+                : countKey && eventStage === step.id ? latest.current : undefined;
+              const total = activityItem?.pages.total ?? latest.total;
+              const currentStep = step.id === activeStep;
               return (
-                <li key={step.id} data-step={step.id} data-state={step.state} className="flex items-center gap-2 text-sm">
+                <li key={step.id} data-step={step.id} data-state={step.state}
+                  aria-current={currentStep ? "step" : undefined}
+                  className={`flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${currentStep ? "bg-[var(--devax-selected)] text-[var(--devax-primary-strong)]" : ""}`}>
                   <StepMarker state={step.state} label={t(`state_${step.state}`)} />
-                  <span className={`w-28 shrink-0 ${step.state === "pending" ? "text-slate-400" : step.state === "done" ? "text-slate-600" : "font-medium text-slate-900"}`}>
+                  <span className={`min-w-24 ${step.state === "active" ? "font-semibold" : "text-slate-600"}`}>
                     {t(`step_${step.id}`)}
                   </span>
-                  {counted && step.state !== "pending" && (
+                  {count !== undefined && total != null && total > 0 && count >= 0 && count <= total && step.state !== "pending" && (
                     <>
                       <span
                         role="progressbar"
                         aria-label={t(`step_${step.id}`)}
                         aria-valuemin={0}
-                        aria-valuemax={step.total}
-                        aria-valuenow={step.current}
-                        aria-valuetext={t("counterValueText", { current: step.current!, total: step.total! })}
+                        aria-valuemax={total}
+                        aria-valuenow={count}
+                        aria-valuetext={t("counterValueText", { current: count, total })}
                         className="h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-slate-200"
                       >
                         <span
-                          className="block h-full rounded-full bg-blue-500 transition-[width] duration-500 motion-reduce:transition-none"
-                          style={{ width: `${step.total ? Math.min(100, (step.current! / step.total!) * 100) : 0}%` }}
+                          className="block h-full rounded-full bg-[var(--devax-primary-strong)] transition-[width] duration-500 motion-reduce:transition-none"
+                          style={{ width: `${(count / total) * 100}%` }}
                         />
                       </span>
-                      <span className="shrink-0 text-xs tabular-nums text-slate-600">{step.current}/{step.total}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-slate-700">{t("counterValueText", { current: count, total })}</span>
                     </>
                   )}
                 </li>

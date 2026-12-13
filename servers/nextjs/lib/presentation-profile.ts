@@ -348,6 +348,29 @@ export function tryResolveServerIssuedPresentationProfile(
   }
 }
 
+/** Per-slide opt-in. Never change the deck driver or accept a direct editor on the legacy wire. */
+export function resolveSvgElementEditor(
+  runtime: ServerIssuedPresentationProfile,
+  issued: unknown,
+): PresentationEditorCapabilities {
+  const base = runtime.capabilities;
+  const edit = parseCapabilities(issued);
+  const { element_text_edit, element_geometry_edit } = edit.editor;
+  if (
+    runtime.profile.driver_id !== "svg-v1" || base.editor_adapter_id !== "svg-readonly" ||
+    edit.schema_version !== 2 || base.schema_version !== edit.schema_version ||
+    edit.editor_adapter_id !== "svg-direct/v1" || edit.driver_id !== base.driver_id ||
+    edit.renderer_adapter_id !== base.renderer_adapter_id ||
+    edit.agent_tool_capability !== base.agent_tool_capability ||
+    edit.export_adapter_id !== base.export_adapter_id || edit.export_editable_pptx !== base.export_editable_pptx ||
+    !(element_text_edit || element_geometry_edit) ||
+    !sameEditorCapabilities(edit.editor, { ...base.editor, element_text_edit, element_geometry_edit })
+  ) {
+    throw new PresentationProfileResolutionError("presentation_capability_driver_conflict");
+  }
+  return edit.editor;
+}
+
 export const presentationCapabilitySelectors = Object.freeze({
   canEditElements(capabilities: PresentationCapabilities): boolean {
     return (

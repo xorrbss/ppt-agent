@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, type Dispatch, type SetStateAction } from "react";
-import { deriveFlaggedSlideMap, flaggedSlideKey } from "../utils/flaggedSlides";
+import type { deriveFlaggedSlideMap } from "../utils/flaggedSlides";
+import { presentationReviewEvidence } from "./reviewEvidence";
 import { DashboardApi, type PresentationGenerationInfo } from "../../services/api/dashboard";
 import type { WorkspaceAgentSlideFocus } from "./useWorkspaceAgentFocus";
 import type { WorkspaceCommandDispatcher, WorkspacePageRemakeRequester, WorkspacePresentationChangedHandler, WorkspaceQualityReviewRequester } from "./types";
@@ -35,11 +36,7 @@ export interface WorkspaceChatPanelProps {
 }
 
 export function reviewRequiredIndicesFor(presentation: WorkspaceChatPanelProps["presentation"]): number[] {
-  const flags = deriveFlaggedSlideMap(presentation);
-  const slides = Array.isArray(presentation?.slides) ? presentation.slides : [];
-  return slides.flatMap((slide, position) =>
-    flags[flaggedSlideKey(slide, position)] ? [position] : [],
-  );
+  return presentationReviewEvidence(presentation).pages;
 }
 
 export interface GenerationInfoResult {

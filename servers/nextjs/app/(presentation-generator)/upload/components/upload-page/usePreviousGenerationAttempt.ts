@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import { useDispatch } from "react-redux";
 import { setPptGenUploadState, invalidateSvgTemplateSession } from "@/store/slices/presentationGenUpload";
 import { SvgTemplatesApi } from "../../../services/api/svg-templates";
-import { savedSvgTemplateSelection, savedSvgTemplateCanvas } from "../../../services/api/svg-template-restore";
+import { restoreSvgDesignSkillSelection, savedSvgTemplateSelection, savedSvgTemplateCanvas } from "../../../services/api/svg-template-restore";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../../../services/api/api-error-handler";
 import { useSearchParams } from "next/navigation";
 import { DashboardApi, type PresentationGenerationInfo } from "../../../services/api/dashboard";
@@ -102,18 +102,21 @@ export function usePreviousGenerationAttempt(
       }
       const settings = info.settings;
       if (prefilledId.current !== requestedId) {
-        prefilledId.current = requestedId;
-        const editedPrompt = consumePreviousAttemptPromptEdit(requestedId);
         const selection = savedSvgTemplateSelection(settings, presentation?.theme);
         const restoredCanvas = selection.svgTemplatePin ? savedSvgTemplateCanvas(presentation?.theme) : {};
         const version = selection.svgTemplatePin ? await SvgTemplatesApi.version(selection.svgTemplatePin) : null;
         if (disposed || ownerInvalidated.current) return;
         if (version && version.template.pin?.digest !== selection.svgTemplatePin?.digest) throw new Error("svg_template_pin_mismatch");
+        const skill = await restoreSvgDesignSkillSelection(settings, version?.template);
+        if (disposed || ownerInvalidated.current) return;
+        prefilledId.current = requestedId;
+        const editedPrompt = consumePreviousAttemptPromptEdit(requestedId);
         dispatch(setPptGenUploadState({ svgTemplateSelection: selection.svgTemplatePin && selection.svgTemplateMode ? { pin: selection.svgTemplatePin, mode: selection.svgTemplateMode, name: version?.template.name ?? "이전 요청의 내 템플릿", kind: version?.template.kind ?? "framed" } : null,
           ...(selection.authoredStyle ? { authoredStyle: selection.authoredStyle } : {}) }));
         setConfig((current) => ({
         ...current,
         ...restoredCanvas,
+        ...skill,
         svgTemplateName: version?.template.name,
         svgTemplateKind: version?.template.kind,
         svgTemplatePin: selection.svgTemplatePin,

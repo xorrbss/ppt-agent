@@ -28,12 +28,41 @@ async function loadModule() {
 
 async function loadRestoration() {
   const types = await moduleUrl(await readFile(path.join(testDirectory, "../type.ts"), "utf8"));
+  const skillSelection = await moduleUrl(await readFile(path.join(testDirectory, "svgDesignSkillSelection.ts"), "utf8"));
+  const templates = await moduleUrl("export const SvgTemplatesApi = { version: () => { throw new Error('unexpected version lookup'); } };");
   const source = await readFile(path.join(testDirectory, "../../services/api/svg-template-restore.ts"), "utf8");
   // The canvas re-export is unrelated to restoring saved generation settings.
   const isolated = source.replace('from "../../upload/type"', `from "${types}"`)
+    .replace('from "../../upload/utils/svgDesignSkillSelection"', `from "${skillSelection}"`)
+    .replace('from "./svg-templates"', `from "${templates}"`)
     .replace(/^export \{ savedSvgTemplateCanvas, templateSourceCanvasSelector \}.*$/m, "");
   return import(await moduleUrl(isolated));
 }
+
+test("a saved design skill restores its exact pin independently of template selection", async () => {
+  const { restoreSvgDesignSkillSelection, savedSvgTemplateSelection } = await loadRestoration();
+  const pin = { templateId: "design", revision: 4, digest: `sha256:${"a".repeat(64)}` };
+  const settings = { authored_style: "default", svg_design_skill_pin: { ...pin, ignored: "metadata" } };
+  assert.equal(savedSvgTemplateSelection(settings, {}).svgTemplatePin, undefined);
+  assert.deepEqual(await restoreSvgDesignSkillSelection(settings, { pin, hasDesignSkill: true, name: "Design" }),
+    { svgDesignSkillPin: pin, svgDesignSkillName: "Design" });
+  await assert.rejects(restoreSvgDesignSkillSelection(settings, { pin, hasDesignSkill: false }), /pin_mismatch/);
+  await assert.rejects(restoreSvgDesignSkillSelection({ svg_design_skill_pin: { ...pin, revision: 0 } }), /pin_mismatch/);
+  assert.equal((await restoreSvgDesignSkillSelection({})).svgDesignSkillPin, undefined);
+});
+
+test("a standalone skill and the identical template pin are allowed, incompatible inputs block", async () => {
+  const { svgDesignSkillConflict } = await import(await moduleUrl(await readFile(path.join(testDirectory, "svgDesignSkillSelection.ts"), "utf8")));
+  const pin = { templateId: "design", revision: 4, digest: `sha256:${"a".repeat(64)}` };
+  const selected = { svgDesignSkillPin: pin };
+  assert.equal(svgDesignSkillConflict(selected), undefined);
+  assert.equal(svgDesignSkillConflict({ ...selected, svgTemplatePin: { ...pin } }), undefined);
+  assert.equal(svgDesignSkillConflict({ ...selected, svgTemplatePin: { ...pin, revision: 5 } }), "templateConflict");
+  assert.equal(svgDesignSkillConflict({ ...selected, svgDesignReferenceSnapshotId: "reference" }), "referenceConflict");
+  assert.equal(svgDesignSkillConflict({ ...selected, svgDesignReferencePending: true }), "referenceConflict");
+  assert.equal(svgDesignSkillConflict(selected, true), "rasterConflict");
+  assert.equal(svgDesignSkillConflict({}, true), undefined);
+});
 
 const redesign = { svgTemplatePin: { id: "t" }, svgTemplateMode: "template-redesign" };
 
@@ -162,9 +191,13 @@ test("publish responses update only their current draft and leave superseding wo
         assert.equal(requests[0][1].operationId, "op-a");
         assert.equal(Boolean(requests[0][1].styleOnly), styleOnly);
         if (scenario === "closed" || scenario === "reopened") {
-          new Function("draftEpoch", "setDraft", "setBusy", close[1])(epoch, setDraft, setBusy);
+          let reviewDirty = true;
+          new Function("draftEpoch", "setDraft", "setBusy", "setReviewDirty", close[1])(
+            epoch, setDraft, setBusy, value => { reviewDirty = value; },
+          );
           currentDraft.current = null;
           assert.equal(writes.at(-1)[1], false, "closing releases busy state");
+          assert.equal(reviewDirty, false, "closing clears the draft review's dirty state");
           if (scenario === "reopened") { epoch.current += 1; currentDraft.current = draft; setBusy(true); }
         }
         if (scenario === "other-template") currentDraft.current = { ...draft, template: { templateId: "b" } };

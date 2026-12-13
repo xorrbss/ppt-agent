@@ -379,6 +379,7 @@ export class PresentationGenerationApi {
     svgTemplatePin,
     svgTemplateMode,
     svgTemplateFrameMap,
+    svgDesignSkillPin,
     svg_design_reference_snapshot_id,
     theme,
     strategy = "svg",
@@ -406,6 +407,7 @@ export class PresentationGenerationApi {
     svgTemplatePin?: import("./svg-templates").SvgTemplatePin;
     svgTemplateMode?: import("./svg-templates").SvgTemplateMode;
     svgTemplateFrameMap?: Record<string, string>;
+    svgDesignSkillPin?: import("./svg-templates").SvgTemplatePin;
     page_size?: "A4";
     orientation?: "landscape" | "portrait";
     theme?: PresentationThemePayload | null;
@@ -441,6 +443,7 @@ export class PresentationGenerationApi {
               ? { page_size, orientation }
               : { aspect_ratio }),
             ...(svg_design_reference_snapshot_id ? { svg_design_reference_snapshot_id } : {}),
+            ...(svgDesignSkillPin ? { svg_design_skill_pin: svgDesignSkillPin } : {}),
             ...(svgTemplatePin ? {
               svg_template_pin: svgTemplatePin,
               svg_template_mode: svgTemplateMode,
@@ -772,6 +775,7 @@ export class PresentationGenerationApi {
     svgTemplatePin?: import("./svg-templates").SvgTemplatePin;
     svgTemplateMode?: import("./svg-templates").SvgTemplateMode;
     svgTemplateFrameMap?: Record<string, string>;
+    svgDesignSkillPin?: import("./svg-templates").SvgTemplatePin;
     page_size?: "A4";
       orientation?: "landscape" | "portrait";
       masterPin?: {
@@ -819,6 +823,7 @@ export class PresentationGenerationApi {
             qualityProfile: "release",
             ...(body.svgTemplatePin ? {} : { authored_style: body.authored_style ?? "default" }),
             ...(body.svg_design_reference_snapshot_id ? { svg_design_reference_snapshot_id: body.svg_design_reference_snapshot_id } : {}),
+            ...(body.svgDesignSkillPin ? { svgDesignSkillPin: body.svgDesignSkillPin } : {}),
             ...(body.svgTemplatePin ? { svgTemplatePin: body.svgTemplatePin, svgTemplateMode: body.svgTemplateMode, svgTemplateFrameMap: body.svgTemplateFrameMap } : {}),
             ...(body.svg_canvas ? { svg_canvas: body.svg_canvas }
               : body.page_size && body.orientation

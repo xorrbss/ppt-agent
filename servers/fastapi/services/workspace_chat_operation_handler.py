@@ -390,6 +390,11 @@ class PresentationChatOperationHandler:
         self._service_factory = service_factory
 
     async def execute(self, context: WorkspaceOperationExecutionContext) -> WorkspaceOperationResult:
+        scope = context.claim.request_payload.get("context")
+        if isinstance(scope, Mapping) and "svg_direct_edit" in scope:
+            from services.workspace_svg_direct_edit import execute_svg_direct_edit
+
+            return await execute_svg_direct_edit(context, self._session_factory)
         with chat_operation_timing_scope():
             return await self._execute(context)
 

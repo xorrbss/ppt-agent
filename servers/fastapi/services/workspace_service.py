@@ -2068,6 +2068,50 @@ async def _verified_export_retry_v2_authority(session, operation, request, prese
     reject()
 
 
+async def _edit_retry_revision(session, operation, presentation) -> int:
+    # The action revision describes the caller's current view. Only the source
+    # operation can establish which deck revision the original edit targeted.
+    revision = operation.expected_revision
+    payload = operation.request_payload
+    if (type(revision) is not int or revision != presentation.revision
+            or operation.presentation_id != presentation.id or operation.owner_id != presentation.owner_id
+            or not isinstance(payload, dict)
+            or payload.get("presentation_id", str(presentation.id)) != str(presentation.id)
+            or payload.get("command_type", operation.kind) != operation.kind):
+        raise WorkspaceServiceError("revision_conflict", status_code=409)
+    requested = payload.get("expected_revision")
+    if requested is not None and (type(requested) is not int or requested != revision):
+        raise WorkspaceServiceError("revision_conflict", status_code=409)
+
+    # A command may have omitted expected_revision. For those historical
+    # retries the ancestor rows are the only record of the admission revision.
+    if requested is None:
+        seen = {operation.id}
+        source = operation
+        while source.retry_of_operation_id is not None or source.request_payload.get("retry_of_operation_id"):
+            parent_id = source.retry_of_operation_id
+            if (parent_id is None or parent_id in seen
+                    or source.request_payload.get("retry_of_operation_id") != str(parent_id)):
+                raise WorkspaceServiceError("revision_conflict", status_code=409)
+            seen.add(parent_id)
+            source = await session.scalar(select(WorkspaceOperation).where(
+                WorkspaceOperation.id == parent_id,
+                WorkspaceOperation.owner_scope == operation.owner_scope,
+                WorkspaceOperation.presentation_id == presentation.id,
+                WorkspaceOperation.kind == operation.kind,
+                WorkspaceOperation.expected_revision == revision,
+            ))
+            if source is None or not isinstance(source.request_payload, dict):
+                raise WorkspaceServiceError("revision_conflict", status_code=409)
+
+    from services.svg_chat_body_edit import validate_edit_retry_target
+    try:
+        await validate_edit_retry_target(session, operation, presentation)
+    except ValueError as error:
+        raise WorkspaceServiceError("revision_conflict", status_code=409) from error
+    return revision
+
+
 async def _apply_workspace_action(
     session: AsyncSession,
     *,
@@ -2164,6 +2208,10 @@ async def _apply_workspace_action(
                 idempotency_hash=idempotency_hash,
                 request_hash=request_hash,
             )
+    retry_revision = presentation.revision
+    if (request.action == "retry" and (terminal_retry or operation.state == "blocked")
+            and operation.kind in {"presentation.edit", "slide.edit"}):
+        retry_revision = await _edit_retry_revision(session, operation, presentation)
     header_retry = None
     if terminal_retry and operation.kind == "design.apply" and (
             (operation.request_payload.get("context") or {}).get("target") == "common_header"):
@@ -2283,7 +2331,7 @@ async def _apply_workspace_action(
         retry_request_hash = canonical_payload_hash(
             {
                 "retry_of_operation_id": str(source_operation.id),
-                "presentation_revision": presentation.revision,
+                "presentation_revision": retry_revision,
                 "request_payload": retry_payload,
             }
         )
@@ -2330,7 +2378,7 @@ async def _apply_workspace_action(
             idempotency_key_hash=retry_operation_key_hash,
             request_hash=retry_request_hash,
             request_payload=retry_payload,
-            expected_revision=recovery_child_presentation.revision if append_only_recovery else presentation.revision,
+            expected_revision=recovery_child_presentation.revision if append_only_recovery else retry_revision,
             approval_expires_at=retry_approval_expires_at,
             next_attempt_at=None if retry_requires_approval else now,
             max_attempts=(1 if export_v2_authority is not None and request.recovery_revision == EXPORT_V2_AUTHORITY_RECOVERY_REVISION else 1 if append_only_recovery or partial_recovery else 1 if svg_recovery is not None and _bounded_completion_shape(getattr(svg_recovery, 'manifest', {})) else source_operation.max_attempts),
@@ -2353,7 +2401,7 @@ async def _apply_workspace_action(
             operation.request_payload = {**operation.request_payload, "generation_strategy": rebound_strategy}
             operation.request_hash = canonical_payload_hash({
                 "retry_of_operation_id": str(source_operation.id),
-                "presentation_revision": presentation.revision,
+                "presentation_revision": retry_revision,
                 "request_payload": operation.request_payload,
             })
         session.add(operation)

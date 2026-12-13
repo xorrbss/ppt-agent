@@ -796,7 +796,8 @@ class SqlPublicV2Orchestrator:
                     )
                 except SourceContentError as error:
                     raise _public_error(error.status_code, error.code) from error
-            if internal_request.svg_template_pin is not None:
+            if (internal_request.svg_template_pin is not None
+                    or internal_request.svg_design_skill_pin is not None):
                 from services.presentation_generation_pipeline import _admit_svg_template
                 from fastapi import HTTPException
 

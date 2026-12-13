@@ -14,20 +14,25 @@ import {
 import { clearHistory } from "@/store/slices/undoRedoSlice";
 import NewSlideButton from "./header/NewSlideButton";
 import { cn } from "@/lib/utils";
-import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
 import CommonHeaderDesignChanger, { existingHeaderDesignReferences, existingHeaderDocumentValues, fullPageHeaderLocked } from "./header/CommonHeaderDesignChanger";
 import HeaderTemplateChanger from "./header/HeaderTemplateChanger";
 import { resolveAuthoredCanvas } from "@/lib/authored-canvas";
 import { isRecord } from "@/lib/guards";
-import ExportMenu, { sourcePreservingSvgPdfUnavailable } from "./header/ExportMenu";
+import ExportMenu from "./header/ExportMenu";
+import { exportUnavailableReason } from "../workspace/exportAvailability";
+import { useWorkspaceExportDownloadView } from "../workspace/WorkspaceExportDownloads";
 import HeaderToolbar from "./header/HeaderToolbar";
 import HeaderMoreMenu from "./header/HeaderMoreMenu";
 import { isSvgPresentation } from "../utils/presentationSource";
+import type { SlideManagement } from "../hooks/useSlideManagement";
+import { getSlideManagementCopy } from "./slideManagementCopy";
+import { useLocale } from "next-intl";
 import DashboardNavigationButton from "./header/DashboardNavigationButton";
 import PresentationTitleEditor from "./header/PresentationTitleEditor";
 import RegenerateConfirmDialog from "./header/RegenerateConfirmDialog";
 import ExportReviewConfirmDialog from "./header/ExportReviewConfirmDialog";
-import { flaggedSlidePositions, hasUnreviewedDeckFlow } from "../utils/flaggedSlides";
+import { hasUnreviewedDeckFlow } from "../utils/flaggedSlides";
+import { presentationReviewEvidence } from "../workspace/reviewEvidence";
 import type { PresentationHeaderFeatureSlots } from "./presentationHeaderTypes";
 export type { PresentationHeaderFeatureSlots } from "./presentationHeaderTypes";
 import type {
@@ -51,6 +56,7 @@ const PresentationHeader = ({
   activeExportOperation = null,
   onCanonicalSaved,
   headerFeatures,
+  slideManagement,
 }: {
   presentation_id: string;
   isPresentationSaving: boolean;
@@ -64,8 +70,9 @@ const PresentationHeader = ({
   activeExportOperation?: ExportOperationType | null;
   onCanonicalSaved?: () => void | Promise<void>;
   headerFeatures?: PresentationHeaderFeatureSlots;
+  slideManagement?: SlideManagement;
 }) => {
-  const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
+  const slideCopy = getSlideManagementCopy(useLocale());
   const router = useRouter();
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [isRegenerateConfirmOpen, setIsRegenerateConfirmOpen] = useState(false);
@@ -95,8 +102,9 @@ const PresentationHeader = ({
   const resolvedHeaderFeatures: PresentationHeaderFeatureSlots =
     headerFeatures ?? { exportActions: true };
 
+  const slideChangeInFlight = Boolean(slideManagement && slideManagement.session.status !== "idle");
   const workspaceHistoryEnabled =
-    workspaceCommandsEnabled && Boolean(onWorkspaceCommand);
+    workspaceCommandsEnabled && Boolean(onWorkspaceCommand) && !slideChangeInFlight;
   const { onUndo, onRedo, canUndo, canRedo } = usePresentationUndoRedo(
     false,
     workspaceHistoryEnabled ? onWorkspaceCommand : undefined,
@@ -164,60 +172,46 @@ const PresentationHeader = ({
   };
 
   // Exports of a deck with pages still flagged for review ask first.
-  const reviewRequiredCount = flaggedSlidePositions(presentationData).length;
-  const [pendingExport, setPendingExport] = useState<(() => Promise<void>) | null>(null);
-  const requestExport = async (run: () => Promise<void>) => {
-    if (reviewRequiredCount > 0) {
-      setPendingExport(() => run);
+  const reviewRequiredCount = presentationReviewEvidence(presentationData).pages.length;
+  const exportView = useWorkspaceExportDownloadView();
+  const [pendingExport, setPendingExport] = useState<{
+    format: "pdf" | "pptx";
+    presentationId: string;
+    revision: number;
+  } | null>(null);
+  const requestExport = async (format: "pdf" | "pptx", confirmed = false) => {
+    if (exportDisabled || !presentationData || expectedRevision === undefined ||
+        !onWorkspaceCommand || exportView?.active ||
+        exportUnavailableReason(presentationData, format, exportView?.pdfUnavailable)) return;
+    if (!confirmed && reviewRequiredCount > 0) {
+      setPendingExport({ format, presentationId: presentationData.id, revision: expectedRevision });
       return;
     }
-    await run();
-  };
-
-  const runExportPptx = async () => {
-    if (
-      isStreaming ||
-      !workspaceCommandsEnabled ||
-      !onWorkspaceCommand
-    )
-      return;
     try {
-      await onWorkspaceCommand("PPTX로 내보내기", {
-        commandType: "export.pptx",
-        context: { format: "pptx" },
+      await onWorkspaceCommand(format === "pdf" ? "PDF로 내보내기" : "PPTX로 내보내기", {
+        commandType: format === "pdf" ? "export.pdf" : "export.pptx",
+        reviewedExportRevision: expectedRevision,
+        context: { format },
       });
     } catch {
       // The durable timeline owns request errors and explicit retry UI.
     }
   };
 
-  const handleExportPptx = () => requestExport(runExportPptx);
-
-  const handleExportPdf = () => requestExport(runExportPdf);
-
-  const runExportPdf = async () => {
-    if (isStreaming || !workspaceCommandsEnabled || !onWorkspaceCommand || sourcePreservingSvgPdfUnavailable(presentationData)) return;
-    try {
-      await onWorkspaceCommand("PDF로 내보내기", {
-        commandType: "export.pdf",
-        context: { format: "pdf" },
-      });
-    } catch {
-      // The durable timeline owns request errors and explicit retry UI.
-    }
-  };
+  const handleExportPptx = () => requestExport("pptx");
+  const handleExportPdf = () => requestExport("pdf");
 
   const handleQualityReview = () => {
     if (
       !workspaceCommandsEnabled ||
       !onWorkspaceQualityReviewRequest ||
-      isStreaming
+      isStreaming || slideChangeInFlight
     )
       return;
     onWorkspaceQualityReviewRequest(currentSlide);
   };
   const handleReGenerate = () => {
-    if (!mutationsEnabled) return;
+    if (!mutationsEnabled || slideChangeInFlight) return;
     setIsRegenerateConfirmOpen(false);
     dispatch(clearPresentationData());
     dispatch(clearHistory());
@@ -236,10 +230,16 @@ const PresentationHeader = ({
   const exportOperationInFlight = activeExportOperation !== null;
   const exportDisabled =
     !resolvedHeaderFeatures.exportActions ||
+    !Number.isSafeInteger(expectedRevision) ||
+    isPresentationSaving || isPresentationSaveFailed ||
     isStreaming === true ||
     !workspaceCommandsEnabled ||
     !onWorkspaceCommand ||
+    slideChangeInFlight ||
     exportOperationInFlight;
+  const addSlideDisabledReason = isStreaming || isPresentationSaving || exportOperationInFlight || isPresentationSaveFailed
+    ? slideCopy.busy
+    : slideManagement ? slideManagement.actionReason("add") : slideCopy.unavailable;
 
   const titleBlock = (
     <div
@@ -269,7 +269,7 @@ const PresentationHeader = ({
 
   return (
     <>
-      <div className="devax-editor-header sticky top-0 z-50 flex min-h-14 w-full min-w-0 items-center justify-between gap-2 border-b border-[#EBEBEC] bg-white px-3 py-2 font-syne shadow-none sm:gap-4 sm:px-4">
+      <div className="devax-editor-header sticky top-0 z-50 flex min-h-14 w-full min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[#EBEBEC] bg-white px-3 py-2 font-syne shadow-none lg:flex-nowrap lg:gap-4 lg:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <DashboardNavigationButton onNavigate={() => router.push("/dashboard")} />
           {mutationsEnabled &&
@@ -282,15 +282,15 @@ const PresentationHeader = ({
           )}
         </div>
 
-        <div className="flex max-w-[58vw] shrink-0 items-center gap-2.5 overflow-x-auto pb-1 pr-1 sm:max-w-none">
+        <div className="devax-actions w-full !flex-nowrap overflow-x-auto pb-1 pr-1 lg:w-auto lg:max-w-[74vw]">
           {isPresentationSaving && (
-            <div className="flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <div className="devax-status" role="status" aria-label={slideCopy.saving}>
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             </div>
           )}
           {isPresentationSaveFailed && !isPresentationSaving && (
             <div
-              className="flex items-center gap-1.5 text-red-600"
+              className="devax-status devax-status--error"
               role="status"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
@@ -298,29 +298,13 @@ const PresentationHeader = ({
             </div>
           )}
 
-          {presentationData && isSvgPresentation(presentationData) && hasTemplateHeader ? (
-            <HeaderTemplateChanger
-              key={`template-header-${presentation_id}`}
-              presentationId={presentation_id}
-              expectedRevision={expectedRevision}
-              canvas={resolveAuthoredCanvas(presentationData.theme)}
-              disabled={!workspaceCommandsEnabled || isStreaming === true || isPresentationSaving || isPresentationSaveFailed || fullPageHeaderLocked(presentationData)}
-              onSaved={onCanonicalSaved}
+          {presentationData && (
+            <NewSlideButton
+              label={slideCopy.newSlide}
+              disabledReason={addSlideDisabledReason}
+              onAdd={slideManagement ? () => slideManagement.runAction("add") : undefined}
             />
-          ) : null}
-
-          {presentationData && isSvgPresentation(presentationData) ? (
-            <CommonHeaderDesignChanger
-              key={presentation_id}
-              presentationId={presentation_id}
-              expectedRevision={expectedRevision}
-              disabled={!workspaceCommandsEnabled || isStreaming === true || isPresentationSaving || fullPageHeaderLocked(presentationData)}
-              unavailableReason={fullPageHeaderLocked(presentationData) ? "원본 화면 전체를 보존하는 페이지에는 상단을 덧씌울 수 없습니다." : undefined}
-              referenceSnapshotIds={existingHeaderDesignReferences(presentationData)}
-              documentValues={existingHeaderDocumentValues(presentationData)}
-              onSaved={onCanonicalSaved}
-            />
-          ) : null}
+          )}
 
           <HeaderToolbar
             presentationData={presentationData}
@@ -332,10 +316,6 @@ const PresentationHeader = ({
             onRedo={onRedo}
             handleStartPresentation={handleStartPresentation}
           />
-
-          {presentationData && (
-            <NewSlideButton disabled={isStreaming === true} />
-          )}
 
           {resolvedHeaderFeatures.exportActions && (
             <ExportMenu
@@ -355,8 +335,8 @@ const PresentationHeader = ({
               isSvgDeck={isSvgPresentation(presentationData)}
               currentSlide={currentSlide}
               isStreaming={isStreaming}
-              isPresentationSaving={isPresentationSaving}
-              mutationsEnabled={mutationsEnabled}
+              isPresentationSaving={isPresentationSaving || slideChangeInFlight}
+              mutationsEnabled={mutationsEnabled && !slideChangeInFlight}
               historyEnabled={workspaceHistoryEnabled}
               workspaceCommandsEnabled={workspaceCommandsEnabled}
               onWorkspaceCommand={onWorkspaceCommand}
@@ -366,6 +346,30 @@ const PresentationHeader = ({
               onRegenerate={() => setIsRegenerateConfirmOpen(true)}
             />
           )}
+
+          {presentationData && isSvgPresentation(presentationData) && hasTemplateHeader ? (
+            <HeaderTemplateChanger
+              key={`template-header-${presentation_id}`}
+              presentationId={presentation_id}
+              expectedRevision={expectedRevision}
+              canvas={resolveAuthoredCanvas(presentationData.theme)}
+              disabled={!workspaceCommandsEnabled || isStreaming === true || isPresentationSaving || isPresentationSaveFailed || slideChangeInFlight || fullPageHeaderLocked(presentationData)}
+              onSaved={onCanonicalSaved}
+            />
+          ) : null}
+
+          {presentationData && isSvgPresentation(presentationData) ? (
+            <CommonHeaderDesignChanger
+              key={presentation_id}
+              presentationId={presentation_id}
+              expectedRevision={expectedRevision}
+              disabled={!workspaceCommandsEnabled || isStreaming === true || isPresentationSaving || slideChangeInFlight || fullPageHeaderLocked(presentationData)}
+              unavailableReason={fullPageHeaderLocked(presentationData) ? "원본 화면 전체를 보존하는 페이지에는 상단을 덧씌울 수 없습니다." : undefined}
+              referenceSnapshotIds={existingHeaderDesignReferences(presentationData)}
+              documentValues={existingHeaderDocumentValues(presentationData)}
+              onSaved={onCanonicalSaved}
+            />
+          ) : null}
         </div>
       </div>
       <ExportReviewConfirmDialog
@@ -374,19 +378,17 @@ const PresentationHeader = ({
         flowUnreviewed={hasUnreviewedDeckFlow(presentationData?.theme)}
         onCancel={() => setPendingExport(null)}
         onConfirm={() => {
-          const run = pendingExport;
           setPendingExport(null);
-          if (run) void run();
+          if (pendingExport && pendingExport.presentationId === presentationData?.id &&
+              pendingExport.revision === expectedRevision) {
+            void requestExport(pendingExport.format, true);
+          }
         }}
       />
       <RegenerateConfirmDialog
         open={mutationsEnabled && isRegenerateConfirmOpen}
         setIsRegenerateConfirmOpen={setIsRegenerateConfirmOpen}
         handleReGenerate={handleReGenerate}
-      />
-      <KeyboardShortcutsDialog
-        open={shortcutsDialogOpen}
-        onOpenChange={setShortcutsDialogOpen}
       />
     </>
   );

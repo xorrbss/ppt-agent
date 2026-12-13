@@ -218,7 +218,12 @@ def source_table_native_objects(svg, receipt, manifest, page_index, *, pt_per_px
     pages = source_pages(manifest, chart_contract=receipt.get("source_chart_contract"))
     verify_source_receipt(svg, receipt, manifest, page_index, _validated_pages=pages)
     root = ET.fromstring(svg)
-    evidence = _evidence(root, receipt, pages[page_index])
+    # The exact source receipt has already proved this untransformed body
+    # against the registered frame. Keep the full tree for background paint.
+    source_root = root
+    if receipt.get("template_composition"):
+        source_root = next(node for node in root if node.get("id") == "svg-system-template-body")
+    evidence = _evidence(source_root, receipt, pages[page_index])
     objects = []
     for record, group, rows, cells, _rects, owned, xs, ys in evidence:
         primitives = collect_primitives(group, (0., 0.), {}, TABLE_ELEMENTS)

@@ -14,6 +14,7 @@ from services.svg_templates.selection_material import template_package
 from services.authored_canvas import presentation_canvas_contract, presentation_canvas_metadata
 from services.slide_image_sets import _save_slide_pngs
 from services.svg_contract import finalize_svg, source_digest
+from services.svg_document_constraints import require_local_svg_edit
 from services.svg_renderer import render_svg_with_metrics
 from services.generation_core.authoring.author_slide_svg import author_slide_svg
 from utils.hashing import sha256_hex
@@ -63,13 +64,63 @@ def _template_context(presentation, slides, index):
     return snapshot, context
 
 
-def _local_svg_supported(presentation, target):
-    from services.svg_document_mutations import _raster_pin
+def _remake_intent(presentation, slides, index, source, quality_policy):
+    """Rebuild advice only for documents that opted in at generation time."""
+    from services.generation_core.drivers.svg.visual_intent import (
+        VISUAL_INTENT_VERSION, build_deck_visual_intents,
+    )
+    from services.page_remake_core import _canonical_digest
+    from services.svg_visual_intent_checkpoint import svg_page_roles, uses_explicit_page_roles
 
-    receipt = (target.content or {}).get("svgReceipt") or {}
-    if (presentation.theme.get("svg", {}).get("sourcePreservation") is not None
-            or receipt.get("source_preservation") is not None or _raster_pin(target) is not None):
-        raise ValueError("svg_local_edit_source_preservation_unsupported")
+    svg = presentation.theme["svg"]
+    if svg.get("sourcePreservation") is not None:
+        return None, None
+    # An inserted slide may have no marker. Never trust a saved recommendation
+    # after a source edit or reorder, and never upgrade a historical contract.
+    snapshot = svg["styleSnapshot"]
+    explicit_roles = uses_explicit_page_roles(snapshot)
+    uses_intent = False
+    contents, page_roles = [], []
+    for position, slide in enumerate(slides):
+        content = slide.content or {}
+        if not isinstance(content, dict):
+            return None, None
+        receipt = content.get("svgReceipt") or {}
+        if (not isinstance(receipt, dict) or receipt.get("source_preservation") is not None
+                or receipt.get("rasterApprovalPin") is not None):
+            return None, None
+        saved = receipt.get("visual_intent")
+        if saved is not None:
+            if not isinstance(saved, dict) or saved.get("contract_version") != VISUAL_INTENT_VERSION:
+                return None, None
+            uses_intent = True
+        text = source if position == index else content.get("source")
+        role = "content"
+        if explicit_roles:
+            page = receipt.get("svg_template_page")
+            if page is not None and not isinstance(page, dict):
+                return None, None
+            role = (page or {}).get("role") or content.get("role", "content")
+        if not isinstance(text, str) or not isinstance(role, str):
+            return None, None
+        contents.append(text)
+        page_roles.append(role)
+    if not uses_intent:
+        return None, None
+    if any(slide.owner_id != presentation.owner_id or slide.presentation != presentation.id for slide in slides):
+        raise ValueError("svg_page_remake_source_changed")
+
+    roles = svg_page_roles(snapshot, page_roles, include_title_slide=presentation.include_title_slide)
+    intent = build_deck_visual_intents(contents, roles, quality_policy=quality_policy)[index]
+    # Bind the whole ordered input without storing a second copy of the source.
+    binding = _canonical_digest({
+        "style": snapshot.get("digest"),
+        "template": (snapshot.get("svg_template") or {}).get("digest"),
+        "pages": [(str(slide.id), role, source_digest(text))
+                  for slide, role, text in zip(slides, roles, contents, strict=True)],
+        "intent": intent,
+    })
+    return intent, binding
 
 
 def _local_svg_content(svg, baseline):
@@ -144,11 +195,13 @@ def _native_candidate(svg, authored_svg, declarations):
     return payload
 
 
-def _candidate_digest(svg, image, native=None, *, mode="author", source_binding=None):
+def _candidate_digest(svg, image, native=None, *, mode="author", source_binding=None, intent_binding=None):
     from services.page_remake_core import _canonical_digest
     payload = {"svg": svg, "image": image, **({"native": native} if native is not None else {})}
     if mode in {"remeasure_source", "local_svg"}:
         payload.update(mode=mode, source_binding=source_binding)
+    elif intent_binding is not None:
+        payload["intent_binding"] = intent_binding
     return _canonical_digest(payload)
 
 
@@ -212,7 +265,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
     if local and getattr(request, "source_digest", None) != source_digest(target.svg_content):
         raise ValueError("svg_page_remake_source_changed")
     if local_edit:
-        _local_svg_supported(presentation, target)
+        require_local_svg_edit(presentation, target)
     review_operation_id = getattr(request, "review_operation_id", None)
     if review_operation_id:
         from services.svg_review_remake_context import resolve_review_remake_context
@@ -266,6 +319,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
     instruction = "\n".join(value for value in [presentation.instructions,
         None if local else request.instruction] if value)
     result = None
+    intent_binding = None
 
     def reject(error, stage, *, candidate_svg=None, candidate_native=None, candidate_quality=None):
         code = getattr(error, "code", None)
@@ -349,9 +403,12 @@ async def preview_svg(presentation, slides, index, request, task, session):
                 raise AuthoredPageRemakeError(str(error), stage="review_validation") from error
             author_instruction = "\n\n".join(value for value in (instruction, advice[index]) if value)
         try:
+            intent, intent_binding = _remake_intent(presentation, slides, index, source, recovery_policy)
+            role = intent["page_role"] if intent is not None else target.content.get("role", "content")
             with generation_model_context(presentation.theme["svg"].get("codexGenerationPreset")):
-                result = await author_slide_svg(source, snapshot, target.content.get("role", "content"), index, len(slides),
+                result = await author_slide_svg(source, snapshot, role, index, len(slides),
                                                 instructions=author_instruction, source_images=manifest,
+                                                **({"visual_intent": intent} if intent is not None else {}),
                                                 **({"previous_svg": target.svg_content} if recovery_policy or template_page is not None else {}),
                                                 canonical_source_images=assets is not None, **physical_kwargs, **header_kwargs,
                                                 **({"template_chapter": chapter_from_context(template_page)}
@@ -432,7 +489,8 @@ async def preview_svg(presentation, slides, index, request, task, session):
         reject(error, "candidate_capture", candidate_svg=final, candidate_native=native,
                candidate_quality=render.quality)
     source_binding = source_digest(target.svg_content) if local else None
-    digest = _candidate_digest(final, image, native, mode=mode, source_binding=source_binding)
+    digest = _candidate_digest(final, image, native, mode=mode, source_binding=source_binding,
+                               intent_binding=intent_binding)
     if failure:
         evidence = {
             "kind": PREVIEW_KIND, "phase": "preview_rejected", "source_format": "svg",
@@ -457,6 +515,7 @@ async def preview_svg(presentation, slides, index, request, task, session):
         "presentation_id": str(presentation.id), "slide_id": str(target.id), "slide_index": index,
         "source_digest": baseline_digest, "candidate_digest": digest,
         "source_revision": presentation.revision,
+        **({"intent_binding": intent_binding} if intent_binding is not None else {}),
         **({"review_operation_id": review_operation_id} if review_operation_id else {}),
         "mode": mode,
         **({"remeasure_source_digest": source_binding} if local_measurement else {}),
@@ -512,15 +571,25 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
         raise AuthoredPageRemakeError("svg_page_remake_source_changed", stage="publish_validation")
     if local_edit:
         try:
-            _local_svg_supported(presentation, target)
+            require_local_svg_edit(presentation, target)
             _local_svg_content(svg, target.svg_content)
             if not current_candidate and source_binding != source_digest(target.svg_content):
                 raise ValueError("svg_page_remake_source_changed")
         except (ValueError, TypeError, ET.ParseError) as error:
             raise AuthoredPageRemakeError(str(error), stage="publish_validation") from error
+    intent_binding = data.get("intent_binding") if not local else None
     if not isinstance(svg, str) or not isinstance(image, str) or (
-            data.get("candidate_digest") != _candidate_digest(svg, image, native, mode=mode, source_binding=source_binding)):
+            data.get("candidate_digest") != _candidate_digest(
+                svg, image, native, mode=mode, source_binding=source_binding, intent_binding=intent_binding)):
         raise AuthoredPageRemakeError("svg_page_remake_candidate_invalid", stage="publish_validation")
+    from services.svg_authoring_profile import read_quality_recovery_policy
+    recovery_policy = read_quality_recovery_policy(frozen_snapshot)
+    intent = None
+    if intent_binding is not None and not current_candidate:
+        source = (target.content or {}).get("source") or "\n".join(ET.fromstring(target.svg_content).itertext())
+        intent, binding = _remake_intent(presentation, slides, index, source, recovery_policy)
+        if binding != intent_binding:
+            raise AuthoredPageRemakeError("svg_page_remake_source_changed", stage="publish_validation")
     from services.generation_core.native_objects import SLIDE_CONTENT_KEY as NATIVE_OBJECTS_KEY
     if local_measurement:
         native_objects = deepcopy((target.content or {}).get(NATIVE_OBJECTS_KEY))
@@ -634,7 +703,11 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
     from services.svg_presentation_checkpoint import _write_png
     if not local_measurement and isinstance(data.get("raw_response"), str):
         receipt["raw_response_sha256"] = sha256_hex(data["raw_response"].encode("utf-8"))
+    if intent is not None:
+        receipt["visual_intent"] = intent
+        content["role"] = intent["page_role"]
     receipt["remake"] = {"preview_task_id": str(task.id), "source_revision": data["source_revision"],
+        **({"intent_binding": intent_binding} if intent_binding is not None else {}),
         **({"mode": mode, "source_digest": source_binding, "provider_calls": 0} if local else
            {"provider_receipt": deepcopy(data.get("provider_receipt") or {})})}
     if native_objects is not None:
@@ -654,9 +727,7 @@ async def publish_svg_candidate(session, presentation, slides, index, task, *, s
     content["svgReceipt"] = receipt
     if envelope is not None:
         content["svgAssetManifest"] = envelope
-    from services.svg_authoring_profile import read_quality_recovery_policy
     from services.svg_page_publication import classify_svg_page_quality, current_review_flag, set_svg_page
-    recovery_policy = read_quality_recovery_policy(presentation.theme["svg"].get("styleSnapshot", {}))
     # The design verdict on the old bytes is gone with them. Under a review
     # policy the deck review cannot certify the new page: it is unreviewed
     # (publication's vocabulary) until a saved review judges it.

@@ -7,6 +7,8 @@ import {
   type AuthoredCanvasContract,
 } from "@/lib/authored-canvas";
 import { buildSvgPreviewSrcDoc } from "@/lib/svg-preview-fonts";
+import { EditorContext } from "./svg-direct-edit/SvgEditorHost";
+import { SvgDirectEditor } from "./svg-direct-edit/SvgDirectEditor";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../services/api/api-error-handler";
 
 interface SvgSlidePreviewProps {
@@ -83,6 +85,7 @@ export function SvgSlidePreview({
   fixedGlyphPreview,
 }: SvgSlidePreviewProps) {
   const t = useTranslations("a2cPreview");
+  const editor = React.useContext(EditorContext);
   // The app is web-only now: there is no Electron runtime branch left to
   // special-case (mirrors AuthoredSlidePreview). `runtime` stays only as a
   // post-mount gate so the SVG resolution effect below, and the srcDoc it
@@ -171,13 +174,17 @@ export function SvgSlidePreview({
     <div
       data-testid={`svg-slide-preview-${slideIndex}`}
       data-svg-runtime={runtime}
-      className="h-full w-full overflow-hidden bg-white"
+      className="relative h-full w-full overflow-hidden bg-white"
       style={{ aspectRatio: `${canvas.widthPx} / ${canvas.heightPx}` }}
     >
       {srcDoc ? <iframe title={t("slide", { number: slideIndex + 1 })} srcDoc={srcDoc} sandbox="" loading="eager" referrerPolicy="no-referrer" tabIndex={-1} className="pointer-events-none block h-full w-full border-0" /> : !wantsFixedGlyph && imageSrc ? (
         // eslint-disable-next-line @next/next/no-img-element -- backend artifacts may use non-Next URLs.
         <img src={imageSrc} alt={t("slide", { number: slideIndex + 1 })} className="h-full w-full object-cover" draggable={false} />
       ) : loading ? <div role="status" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("loading")}</div> : <div role="alert" className="flex h-full w-full items-center justify-center bg-gray-100 text-sm text-gray-600">{t("unavailable")}</div>}
+      {editor && srcDoc && editor.slideId === slideId && editor.index === slideIndex && editor.svg === svg && (
+        <SvgDirectEditor key={`${editor.slideId}:${editor.revision}`} scope={editor}
+          canvas={canvas} protectedPreview={wantsFixedGlyph} />
+      )}
     </div>
   );
 }

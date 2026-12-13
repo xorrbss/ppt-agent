@@ -1590,7 +1590,7 @@ def convert_polyline(elem: ET.Element, ctx: ConvertContext) -> ShapeResult | Non
             ctx,
             shape_id, f'Polyline {shape_id}',
             off_x, off_y, w_emu, h_emu,
-            geom, '<a:noFill/>', stroke, xfrm_attr=xfrm_attr,
+            geom, fill, stroke, xfrm_attr=xfrm_attr,
         ),
         bounds_emu=bounds_emu,
     )

@@ -3,8 +3,6 @@ import { Play, Redo2, Undo2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import ToolTip from "@/components/ToolTip";
-import { Separator } from "@/components/ui/separator";
-import { cn } from "@/lib/utils";
 import type { PresentationData } from "@/store/slices/presentationGeneration";
 
 const HeaderToolbar = ({
@@ -27,9 +25,10 @@ const HeaderToolbar = ({
   handleStartPresentation: () => void;
 }) => {
   const t = useTranslations("presentationHeader");
+  const iconButton = "devax-btn devax-btn--ghost devax-btn--sm devax-btn--icon";
 
   return (
-  <div className="flex items-center gap-2 bg-[#F6F6F9] px-3.5 h-[38px] border border-[#EDECEC] rounded-[80px]">
+  <div className="devax-actions shrink-0 !flex-nowrap !gap-0.5">
     {historyEnabled && (
       <>
         <ToolTip content={t("undo")}>
@@ -38,32 +37,24 @@ const HeaderToolbar = ({
             disabled={!canUndo}
             data-testid="presentation-undo"
             aria-label={t("undo")}
-            className={cn(
-              "cursor-pointer group",
-              "disabled:cursor-not-allowed disabled:opacity-50",
-            )}
+            className={iconButton}
             onClick={onUndo}
           >
-            <Undo2 className="w-3.5 h-3.5 text-[#101323] group-hover:text-brand duration-300" />
+            <Undo2 className="size-4" aria-hidden="true" />
           </button>
         </ToolTip>
-        <Separator orientation="vertical" className="h-4" />
         <ToolTip content={t("redo")}>
           <button
             type="button"
             disabled={!canRedo}
             data-testid="presentation-redo"
             aria-label={t("redo")}
-            className={cn(
-              "cursor-pointer group",
-              "disabled:cursor-not-allowed disabled:opacity-50",
-            )}
+            className={iconButton}
             onClick={onRedo}
           >
-            <Redo2 className="w-3.5 h-3.5 text-[#101323] group-hover:text-brand duration-300" />
+            <Redo2 className="size-4" aria-hidden="true" />
           </button>
         </ToolTip>
-        <Separator orientation="vertical" className="h-4" />
       </>
     )}
     <ToolTip content={t("startPresentation")}>
@@ -76,9 +67,9 @@ const HeaderToolbar = ({
           presentationData?.slides.length === 0
         }
         aria-label={t("startPresentation")}
-        className="cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed group"
+        className={iconButton}
       >
-        <Play className="w-3.5 h-3.5 text-[#101323] group-hover:text-brand duration-300" />
+        <Play className="size-4" aria-hidden="true" />
       </button>
     </ToolTip>
   </div>

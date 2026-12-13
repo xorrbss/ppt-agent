@@ -174,7 +174,7 @@ def source_binding_correction_hint(page, image_slots, previous_response, hint, *
 
 
 async def _author_source_whole_page(manifest, page_index, style_snapshot, *, source_images,
-        image_slots, min_font_size_px, width, height, instructions, correction_hint,
+        image_slots, min_font_size_px, width, height, instructions, correction_hint, page_role,
         receipt_attempt_ordinal, before_dispatch, _validated_pages, visual_intent, previous_svg,
         correction_mode=None, previous_render_png=None, previous_render_png_digest=None,
         writing_policy=None, header_page=None, author_attempt_identity=None):
@@ -183,11 +183,26 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
 
     pages = source_pages(manifest, chart_contract=style_snapshot.get("source_chart_contract")) if _validated_pages is None else _validated_pages
     facts = _whole_page_facts(pages[page_index], image_slots)
+    # Keep binding/replay facts unchanged. Visible footers can have the semantic
+    # role source_note even though actual speaker notes are absent from facts.
+    blocks = {b.source_block_id: b for b in pages[page_index].blocks}
+    prompt_facts = []
+    for fact in facts:
+        block = blocks[fact["source_id"]]
+        if block.kind == "text":
+            role = "footer" if block.semantic_role == "source_note" else block.semantic_role
+            fact = {**fact, "semantic_role": role}
+        prompt_facts.append({**fact, "source_order": block.order})
     content = json.dumps({"source_authoring_contract": style_snapshot["source_authoring_contract"],
-        "source_page_id": pages[page_index].source_unit_id, "source_facts": facts}, ensure_ascii=False)
+        "source_page_id": pages[page_index].source_unit_id, "source_facts": prompt_facts}, ensure_ascii=False)
     source_rules = (
         "Compose the entire page directly as free SVG; do not return a JSON layout plan. "
         "Source element_id values are provenance identities, not layout slots. Place and group content freely. "
+        "Keep this page intact and preserve source_order within each reading group. Respect semantic_role: "
+        "keep titles above subordinate headings and subtitles, and footnotes with their references. "
+        "Reserve space for footers, images, chart labels and wrapped table rows before fitting body text. "
+        "If ink overlaps or overflows, reflow this page within its available area without splitting, "
+        "shortening or moving facts to another page. "
         "For each text fact and table cell, emit one text with that exact element_id and exact original text; "
         "immediate tspan children may wrap it without adding or removing any characters. "
         "Emit each source image once with its specified slot_id and element_id. "
@@ -243,7 +258,7 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
             correction_kwargs["previous_render_png"] = previous_render_png
         if previous_render_png_digest is not None:
             correction_kwargs["previous_render_png_digest"] = previous_render_png_digest
-    authored = await author_slide_svg(content=content, style_snapshot=style_snapshot, role="content",
+    authored = await author_slide_svg(content=content, style_snapshot=style_snapshot, role=page_role,
         index=page_index, n=len(pages), instructions=(instructions or "") + "\n" + source_rules,
         correction_hint=correction_hint, source_images=source_images, canonical_source_images=True,
         receipt_attempt_ordinal=receipt_attempt_ordinal, before_dispatch=before_dispatch,
@@ -358,6 +373,7 @@ async def author_source_svg_layout(
     source_images,
     image_slots,
     min_font_size_px,
+    page_role="content",
     width=DEFAULT_CANVAS_WIDTH_PX,
     height=DEFAULT_CANVAS_HEIGHT_PX,
     instructions=None,
@@ -379,6 +395,7 @@ async def author_source_svg_layout(
         if contract != {"version": "svg-source-whole-page/v1"}:
             raise ValueError("svg_source_authoring_contract_invalid")
         return await _author_source_whole_page(manifest, page_index, style_snapshot,
+            page_role=page_role,
             source_images=source_images, image_slots=image_slots, min_font_size_px=min_font_size_px,
             width=width, height=height, instructions=instructions, correction_hint=correction_hint,
             receipt_attempt_ordinal=receipt_attempt_ordinal, before_dispatch=before_dispatch,

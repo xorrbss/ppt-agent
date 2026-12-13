@@ -475,6 +475,7 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                         output_view=snapshot_output_view(ctx.snapshot))
                 authored = await author_source_svg_layout(
                     ctx.source_document, index, ctx.snapshot,
+                    page_role=role,
                     source_images=offered_images,
                     image_slots=image_slots,
                     min_font_size_px=source_floor,

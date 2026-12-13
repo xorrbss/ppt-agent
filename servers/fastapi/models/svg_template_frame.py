@@ -58,6 +58,14 @@ class SvgTemplateFontManifest(FrameModel):
     digest: str
 
 
+class SvgTemplateNativeFixedTextNormalization(FrameModel):
+    rule_code: Literal["native_fixed_text_remove_empty_u_fill_tx_v1"]
+    removal_count: int = Field(gt=0, le=100)
+    legacy_digest: str
+    source_tx_body_digest: str
+    normalized_tx_body_digest: str
+
+
 class SvgTemplateNativeFixedText(FrameModel):
     schema_version: Literal["svg-template-native-fixed-text/v1"] = "svg-template-native-fixed-text/v1"
     source_digest: str
@@ -71,6 +79,14 @@ class SvgTemplateNativeFixedText(FrameModel):
     sp_pr_xml: str = Field(max_length=16384)
     tx_body_xml: str = Field(max_length=32768)
     digest: str
+    normalization_receipt: SvgTemplateNativeFixedTextNormalization | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_without_absent_normalization(self, handler):
+        value = handler(self)
+        if self.normalization_receipt is None:
+            value.pop("normalization_receipt", None)
+        return value
 
 
 class SvgTemplateFontSubstitution(FrameModel):
@@ -100,20 +116,27 @@ class SvgTemplateRasterPreservation(FrameModel):
 
 
 #: Dynamic text that replaces a page's own header text (title, path) as a whole.
-HEADER_TEXT_KEYS = frozenset({"title", "breadcrumb", "breadcrumb_number", "requirement_id"})
+HEADER_TEXT_KEYS = frozenset({"title", "breadcrumb", "breadcrumb_number", "requirement_id", "governing"})
 #: Header slots a page may leave empty (the element is then not drawn).
 #: The cover belongs to no chapter, so its chapter tab may be empty too.
-OPTIONAL_HEADER_KEYS = frozenset({"breadcrumb", "breadcrumb_number", "chapter_number", "chapter_title", "requirement_id"})
+OPTIONAL_HEADER_KEYS = frozenset({"breadcrumb", "breadcrumb_number", "chapter_number", "chapter_title", "requirement_id", "governing"})
 
 
 class SvgTemplateHeaderField(FrameModel):
     """Reviewed source text slot; punctuation and labels belong to the template."""
     key: Literal["fixed", "title", "page_number", "section_number", "chapter_number", "chapter_title",
-                 "breadcrumb", "breadcrumb_number", "requirement_id"]
+                 "breadcrumb", "breadcrumb_number", "requirement_id", "governing"]
     text_template: str | None = Field(default=None, max_length=500)
     run_templates: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=100)
     hide_when_missing: bool = False
     fit_policy: Literal["shrink-wrap/v1"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def governing_missing_policy(cls, value):
+        if isinstance(value, dict) and value.get("key") == "governing" and "hide_when_missing" not in value:
+            return {**value, "hide_when_missing": True}
+        return value
 
     @model_serializer(mode="wrap")
     def serialize_missing_policy(self, handler):
@@ -129,7 +152,14 @@ class SvgTemplateHeaderField(FrameModel):
     @model_validator(mode="after")
     def validate_template(self):
         from string import Formatter
-        allowed = HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}
+        if self.key == "governing":
+            patterns = (self.run_templates if self.run_templates is not None else
+                        (self.text_template if self.text_template is not None else "{governing}",))
+            if (not self.hide_when_missing or self.run_templates is not None and self.text_template is not None
+                    or patterns.count("{governing}") != 1 or any(pattern not in {"", "{governing}"} for pattern in patterns)):
+                raise ValueError("svg_template_header_format_invalid")
+            return self
+        allowed = (HEADER_TEXT_KEYS | OPTIONAL_HEADER_KEYS | {"page_number", "section_number"}) - {"governing"}
         page_number_specs = {"02d", "03d", "04d", "05d", "06d"}
         if self.run_templates is not None:
             if self.key == "fixed" or self.text_template is not None:
@@ -194,7 +224,7 @@ class SvgTemplateFrameElement(FrameModel):
     anchor_y: Literal["top", "bottom", "center"] = "top"
     size_policy: Literal["physical-fixed", "aspect-locked", "span-between-anchors"] = "physical-fixed"
     dynamic_key: Literal["title", "page_number", "section_number", "chapter_number", "chapter_title",
-                          "breadcrumb", "breadcrumb_number", "requirement_id"] | None = None
+                          "breadcrumb", "breadcrumb_number", "requirement_id", "governing"] | None = None
     header_field: SvgTemplateHeaderField | None = None
     header_typography: SvgTemplateHeaderTypography | None = None
     font_asset_ids: tuple[str, ...] = ()
@@ -412,6 +442,39 @@ class SvgTemplateBodyComposition(FrameModel):
     exemplars: tuple[SvgTemplateBodyExemplar, ...] = Field(default=(), max_length=12)
 
 
+class SvgTemplateCleanupSelection(FrameModel):
+    """An explicit source-bound classification, never an empty-band warning."""
+
+    source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_part: str = Field(min_length=1, max_length=256)
+    shape_id: str = Field(min_length=1, max_length=128)
+    shape_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    role: Literal["redundant_empty_band", "redundant_empty_box"]
+
+
+class SvgTemplateCleanupCandidate(FrameModel):
+    """Eligible for explicit review; eligibility never proves redundancy."""
+
+    source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_part: str = Field(min_length=1, max_length=256)
+    shape_id: str = Field(min_length=1, max_length=128)
+    shape_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    bounds: FrameRect
+    geometry: Literal["rect", "roundRect"]
+
+
+class SvgTemplateCleanupReceipt(FrameModel):
+    """Server-derived omission evidence; source PPTX bytes are never modified."""
+
+    rule_code: Literal["template-object-cleanup/v1"] = "template-object-cleanup/v1"
+    source_digest: str
+    source_part: str
+    shape_id: str
+    shape_digest: str
+    reason: Literal["proven_nonrendering", "redundant_empty_band", "redundant_empty_box"]
+    bounds: FrameRect | None = None
+
+
 class SvgTemplateFrame(FrameModel):
     schema_version: Literal["svg-template-frame/v1", "svg-template-frame/v2", "svg-template-frame/v3"] = "svg-template-frame/v1"
     frame_id: str
@@ -427,17 +490,30 @@ class SvgTemplateFrame(FrameModel):
     issues: tuple[FrameIssue, ...] = ()
     digest: str
     fixed_glyph_preview: SvgTemplateFixedGlyphPreview | None = None
+    cleanup_receipts: tuple[SvgTemplateCleanupReceipt, ...] = Field(default=(), max_length=2000)
+    cleanup_candidates: tuple[SvgTemplateCleanupCandidate, ...] | None = Field(default=None, max_length=2000)
 
     @model_serializer(mode="wrap")
     def serialize_glyph_authority(self, handler):
         value = handler(self)
         if self.fixed_glyph_preview is None:
             value.pop("fixed_glyph_preview", None)
+        if not self.cleanup_receipts:
+            value.pop("cleanup_receipts", None)
+        if self.cleanup_candidates is None:
+            value.pop("cleanup_candidates", None)
         return value
 
     @model_validator(mode="after")
     def validate_native_version(self):
+        if "governing" in self.dynamic_fields and not any(
+                element.header_field is not None and element.header_field.key == "governing"
+                for element in self.elements):
+            raise ValueError("svg_template_governing_selection_required")
         for element in self.elements:
+            reviewed_governing = element.header_field is not None and element.header_field.key == "governing"
+            if (element.dynamic_key == "governing") != reviewed_governing:
+                raise ValueError("svg_template_governing_selection_required")
             owned = element.native_fixed_text is not None
             if (self.schema_version.endswith("/v1") and owned) or (
                 self.schema_version.endswith(("/v2", "/v3")) and owned != (element.kind == "text" and element.dynamic_key is None)

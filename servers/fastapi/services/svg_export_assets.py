@@ -49,6 +49,17 @@ def _attest_furniture(svg, *, source_preservation, system_furniture, source_mani
     if source_preservation:
         nodes = attested_source_furniture(svg, source_preservation)
         receipt = source_preservation.get("system_furniture", {})
+        if source_preservation.get("template_composition"):
+            from services.svg_export_source_fonts import verify_source_template_furniture
+            verify_source_template_furniture(source_preservation, system_furniture)
+            template_nodes = attested_svg_furniture(svg, system_furniture,
+                source_manifest=source_manifest, width=width, height=height)
+            if (set(nodes).intersection(template_nodes)
+                    or set(template_nodes).intersection(item["element_id"]
+                        for item in source_preservation.get("bindings", []))):
+                raise ValueError("svg_source_furniture_receipt_mismatch")
+            nodes = {**nodes, **template_nodes}
+            receipt = {"images": {**receipt.get("images", {}), **system_furniture.get("images", {})}}
     elif system_furniture:
         nodes = attested_svg_furniture(svg, system_furniture, source_manifest=source_manifest, width=width, height=height)
         receipt = system_furniture
@@ -524,7 +535,7 @@ async def build_slide_export_assets(slide, *, service, session, claim, tenant_id
     if pointer is None:
         raise ValueError("svg_export_asset_fence_lost")
     binding = {"sourceManifest": envelope["sourceManifest"], "placementManifest": pointer.model_dump(mode="json", by_alias=True), "pageIndex": page_index, "slideRevision": revision}
-    if system_furniture and not source_preservation:
+    if system_furniture and (not source_preservation or source_preservation.get("template_composition")):
         # The worker re-validates this page with the same furniture receipt the
         # placement was just validated with; without it a template's own
         # images (a logo, preserved decoration) read as unknown asset slots.

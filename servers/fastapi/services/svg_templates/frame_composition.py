@@ -388,10 +388,21 @@ def _element_node(element, frame, values, *, require_dynamic):
     node = secure_xml(element.svg.encode(), part_name="frame-element.svg")
     if element.dynamic_key:
         key = element.dynamic_key
+        if key == "governing" or element.header_field is not None and element.header_field.key == "governing":
+            if key != "governing" or element.header_field is None or element.header_field.key != "governing":
+                raise ValueError("svg_template_governing_selection_required")
+            if key in values and len(str(values[key])) > 500:
+                raise ValueError("svg_template_governing_overflow")
         if key not in values:
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
             return node
+        if element.header_field is not None and element.header_field.hide_when_missing:
+            from services.svg_templates.header_fields import field_dependencies
+
+            dependencies = field_dependencies(element.header_field)
+            if dependencies <= values.keys() and any(not str(values[field]).strip() for field in dependencies):
+                return svg_node("g", id=node.get("id"))
         if element.header_typography is not None:
             from services.svg_templates.frame_header_typography import compose_reviewed_header
             return compose_reviewed_header(element, node, frame, values)
@@ -467,8 +478,14 @@ def render_frame_groups(frame: SvgTemplateFrame, *, dynamic_values: dict | None 
     background = svg_node("g", id=BACKGROUND_ID)
     foreground = svg_node("g", id=FOREGROUND_ID)
     for element in frame.elements:
+        try:
+            node = _element_node(element, frame, dynamic_values or {}, require_dynamic=require_dynamic)
+        except ValueError as error:
+            if element.dynamic_key == "governing" and str(error) == "svg_template_dynamic_text_overflow":
+                raise ValueError("svg_template_governing_overflow") from error
+            raise
         (background if element.layer == "background" else foreground).append(
-            _element_node(element, frame, dynamic_values or {}, require_dynamic=require_dynamic))
+            node)
     return background, foreground
 
 
@@ -509,7 +526,9 @@ def strip_template_furniture(svg: str) -> str:
 
 @font_validation_scope()
 def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body_svg: str, *,
-                      dynamic_values: dict, source_manifest: dict | None = None) -> str:
+                      dynamic_values: dict, source_manifest: dict | None = None,
+                      preserve_source_body: bool = False, body_font_manifest=None,
+                      source_body_proof=None) -> str:
     """Compose a candidate. validate_body_paint must gate final publication."""
     if isinstance(frame, SvgTemplateFrameAdaptation):
         if artifact_digest(frame) != frame.digest:
@@ -520,34 +539,56 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     if any(issue.severity == "blocked" for issue in frame.issues):
         raise ValueError("svg_template_frame_unsupported")
     canvas = frame.source_canvas
+    frame_proven_body = False
+    if source_body_proof is not None:
+        # This internal tuple carries the admitted manifest and exact body
+        # receipt, not an author-controlled request to disable text validation.
+        from services.svg_source_layout import verify_source_receipt
+        from services.source_content.template_composition import FRAME_CONTENT
+
+        manifest, page_index, receipt = source_body_proof
+        proof = receipt.get(FRAME_CONTENT)
+        if (not preserve_source_body or receipt.get("template_composition")
+                or not isinstance(proof, dict) or proof.get("frame") != frame.model_dump(mode="json")
+                or proof.get("page_context", {}).get("dynamic_values") != dynamic_values):
+            raise ValueError("svg_source_frame_admission_mismatch")
+        verify_source_receipt(body_svg, receipt, manifest, page_index)
+        frame_proven_body = True
     validate_svg(body_svg, width=canvas.width_px, height=canvas.height_px,
-                 allow_system_page_number=False, source_manifest=source_manifest)
+                 allow_system_page_number=False, source_manifest=source_manifest,
+                 _allow_textless_frame_review=frame_proven_body)
     body = secure_xml(body_svg.encode(), part_name="body.svg")
+    from services.svg_templates.glyph_fallback import checked_superset, materialize_body_fallbacks
+    fonts = (checked_superset(frame.font_manifest, body_font_manifest)
+             if body_font_manifest is not None else frame.font_manifest)
     # A repair is shown its previous composed page, whose id-less nodes had become body-node-N,
     # and copies some of those ids onto a drawing whose nodes sit at other positions. Measured
     # 2026-11-04: a retry then got a generated id equal to a copied one, failed
     # svg_contract_invalid_id (duplicate) and the page fell back. A generated id skips taken ones.
     taken = {node.get("id") for node in body.iter() if node.get("id")}
+    from services.svg_text_defaults import _inherited
+    parents = {child: parent for parent in body.iter() for child in parent}
     for index, node in enumerate(body.iter()):
         node_id = node.get("id")
-        if node_id and not node_id.startswith("body-"):
+        if node_id and (node_id.startswith("svg-system-") or
+                        (not preserve_source_body and not node_id.startswith("body-"))):
             # The detail is the repair hint of the next attempt (attempt_cause keeps only the code).
             raise ValueError(f"svg_template_body_namespace_required: id {node_id[:60]!r} must start with body-")
-        if not node_id:
+        if not node_id and not preserve_source_body:
             node_id, suffix = f"body-node-{index}", 0
             while node_id in taken:
                 suffix += 1
                 node_id = f"body-node-{index}-{suffix}"
             taken.add(node_id)
-        node.set("id", node_id)
+        if node_id:
+            node.set("id", node_id)
         if etree.QName(node).localname in {"text", "tspan"}:
-            parent = node.getparent()
-            family = node.get("font-family") or (parent.get("font-family") if parent is not None else None)
-            weight = node.get("font-weight") or (parent.get("font-weight", "400") if parent is not None else "400")
+            family = _inherited(node, "font-family", parents, None)
+            weight = _inherited(node, "font-weight", parents, "400")
             weight = {"normal": "400", "bold": "700"}.get(weight, weight)
             asset, error = None, None
             try:
-                asset = font_asset_for(frame.font_manifest, family or "", int(weight))
+                asset = font_asset_for(fonts, family or "", int(weight))
             except ValueError as missing:
                 # A weight this page lacks, of a family it has: write the face the browser's font
                 # matching draws for it anyway (frame_fonts.matched_font_asset), so the page, its
@@ -555,7 +596,8 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
                 # cover frame with only Pretendard 700) failed their first draft on regular-weight
                 # text, and 3 fell back after the retry failed the same way.
                 error = missing
-                asset = matched_font_asset(frame.font_manifest, family or "", weight)
+                asset = (None if preserve_source_body else
+                         matched_font_asset(fonts, family or "", weight))
                 if asset is not None:
                     node.set("font-weight", str(asset.weight))
             if asset is None:
@@ -567,8 +609,12 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
                     f" {(family or '')[:60]!r} weight {str(weight)[:12]}; this page has only the faces {faces}."
                     " Give every text an explicit font-family and font-weight from these faces"
                     " (a text without font-weight is weight 400).") from error
-            from services.svg_templates.frame_fonts import verify_font_text
-            verify_font_text(asset, "".join(node.itertext()))
+    if body_font_manifest is not None:
+        materialize_body_fallbacks(body, frame.font_manifest, fonts)
+    # Validate direct runs and tails with their inherited faces, never a parent's
+    # concatenated text against its font when a child has an explicit face.
+    from services.svg_renderer import _template_manifest_materials
+    _template_manifest_materials(fonts, etree.tostring(body, encoding="unicode"))
     root = svg_node("svg", width=canvas.width_px, height=canvas.height_px,
                     viewBox=f"0 0 {canvas.width_px} {canvas.height_px}")
     background, foreground = render_frame_groups(frame, dynamic_values=dynamic_values)

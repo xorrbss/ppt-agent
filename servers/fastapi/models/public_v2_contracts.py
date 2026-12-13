@@ -153,6 +153,7 @@ class PresentationGenerationRequestV2(PublicWireModel):
     svg_canvas: SvgCanvasInput | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_design_reference_snapshot_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_pin: SvgTemplatePinInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    svg_design_skill_pin: SvgTemplatePinInput | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_mode: Literal["free-design", "template-redesign"] | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_frame_map: dict[str, str] | None = Field(default=None, exclude_if=lambda value: value is None)
     page_size: Literal["A4"] | None = None

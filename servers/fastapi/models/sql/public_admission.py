@@ -20,6 +20,7 @@ from sqlalchemy import (
     Uuid,
     func,
     text,
+    false,
     true,
 )
 from sqlmodel import Field, SQLModel
@@ -443,7 +444,7 @@ class PublicProviderLogicalCall(SQLModel, table=True):
     )
     provider_idempotency_capable: bool = Field(
         default=False,
-        sa_column=Column(Boolean, nullable=False, server_default=text("0")),
+        sa_column=Column(Boolean, nullable=False, server_default=false()),
     )
     state: str = Field(
         default="reserved",

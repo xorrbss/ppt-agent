@@ -143,6 +143,14 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
                 reclassify = True
         source_preservation = {"schemaVersion": "svg-source-preservation/v1",
             "manifestDigest": manifest.manifest_digest, "pageCount": len(pages)}
+        if getattr(request, "svg_design_skill_pin", None) is not None:
+            from services.provider_usage_instrumentation import active_provider_operation_usage
+            from services.generation_core.authoring.skill_evidence.source import summarize_source_evidence
+            usage = active_provider_operation_usage()
+            if usage is not None:
+                usage.design_skill_source_evidence = summarize_source_evidence(
+                    manifest, [payload for payload, _ in pages]
+                )
     # Flags added above are classified exactly as the deck pass classifies.
     if reclassify:
         quality_summary = deck_quality.reclassify_pages(pages, summary=quality_summary)
@@ -202,6 +210,8 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
     render_advisory_count = sum(len(payload.get("rasterRenderAdvisories", [])) for payload, _ in pages)
     presentation.theme = merge_presentation_canvas({
         **(presentation.theme or {}), "mode": "svg", "style": request.authored_style,
+        **({"svgDesignSkillPin": request.svg_design_skill_pin.model_dump(mode="json", by_alias=True)}
+           if getattr(request, "svg_design_skill_pin", None) is not None else {}),
         **({"commonHeaderDesign": request.common_header_design.model_dump(mode="json")}
            if getattr(request, "common_header_design", None) is not None else {}),
         "svg": {"schemaVersion": "svg-document/v1", "styleSnapshot": snapshot,

@@ -1,6 +1,7 @@
 from typing import Annotated, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from api.v1.ppt.endpoints.svg_direct_edit import ROUTER as SVG_DIRECT_EDIT_ROUTER
 import uuid
 
 from constants.user_messages import UserMessageKey, user_message
@@ -22,6 +23,7 @@ from services.process_slides import process_old_and_new_slides_and_fetch_assets
 
 
 SLIDE_ROUTER = APIRouter(prefix="/slide", tags=["Slide"])
+SLIDE_ROUTER.include_router(SVG_DIRECT_EDIT_ROUTER)
 
 
 @SLIDE_ROUTER.get("/{id}/svg-preview")

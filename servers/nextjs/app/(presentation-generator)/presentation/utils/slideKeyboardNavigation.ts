@@ -71,7 +71,16 @@ export function getSlideNavigationIntent(
     event.ctrlKey ||
     event.metaKey ||
     event.shiftKey ||
-    eventPath(event).some(isEditorEditableTarget)
+    eventPath(event).some((target) => {
+      if (isEditorEditableTarget(target)) return true;
+      if (!isRecord(target)) return false;
+      const role = typeof target.getAttribute === "function"
+        ? target.getAttribute("role")
+        : target.role;
+      return role === "radio" || role === "radiogroup" || role === "slider" ||
+        role === "tablist" || role === "menu" || role === "listbox" ||
+        role === "combobox" || role === "separator";
+    })
   ) {
     return null;
   }

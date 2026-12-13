@@ -141,6 +141,8 @@ export interface PresentationConfig {
   svgTemplateName?: string;
   svgTemplateKind?: "style" | "framed";
   svgTemplateCapabilityState?: "checking" | "available" | "preparation-required" | "blocked";
+  svgDesignSkillPin?: import("../services/api/svg-templates").SvgTemplatePin;
+  svgDesignSkillName?: string;
   svgDesignReferenceSnapshotId?: string;
   svgDesignReferencePending?: boolean;
   svgCanvas?: import("./utils/svgCanvasSelection").SvgCanvasSelection;

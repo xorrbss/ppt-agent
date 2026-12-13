@@ -49,6 +49,12 @@ def _data_labels_config(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 def _data_label_position(value: Any, chart_type: str, grouping: str | None) -> str | None:
     """Normalize and validate a label position for its chart plot."""
+    if chart_type == "doughnut":
+        # MS-OI29500 2.1.1456 forbids dLblPos beneath a doughnut series;
+        # omission preserves Office's Center default for series and point labels.
+        if value is not None and _compact_key(value) != "center":
+            raise RuntimeError("Native PPTX doughnut data labels only support center position")
+        return None
     if chart_type == "area":
         if value is not None:
             raise RuntimeError("Native PPTX area data labels do not support label position")
@@ -253,7 +259,7 @@ def _chart_axes(
         if not isinstance(raw_config, dict):
             raise RuntimeError(f"Native PPTX chart axes.{role} must be an object")
         allowed_fields = {
-            "kind", "label_position", "major_gridlines", "major_unit",
+            "kind", "label_position", "label_offset", "major_gridlines", "major_unit",
             "maximum", "minimum", "number_format", "position", "reverse",
             "visible",
         }
@@ -328,6 +334,16 @@ def _chart_axes(
                     "high, low, next_to, none"
                 )
             config["label_position"] = label_position
+
+        if "label_offset" in raw_config:
+            label_offset = raw_config["label_offset"]
+            if (role not in {"category", "secondary_category"}
+                    or isinstance(label_offset, bool) or not isinstance(label_offset, int)
+                    or not 0 <= label_offset <= 1000):
+                raise RuntimeError(
+                    f"Native PPTX chart axes.{role}.label_offset must be a category integer from 0 to 1000"
+                )
+            config["label_offset"] = label_offset
 
         raw_number_format = raw_config.get("number_format")
         if raw_number_format is not None:
