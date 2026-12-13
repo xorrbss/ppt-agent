@@ -2609,6 +2609,8 @@
     "registrationType": "Registration type",
     "registerLayout": "Analyze and register layouts",
     "layoutHelp": "Review fixed elements and fonts, then choose the layouts to reuse.",
+    "optimizeDesign": "Automatically improve readability",
+    "optimizeDesignHelp": "Text contrast and heading size are adjusted locally only when a readability improvement is verified. No extra AI calls are made.",
     "referenceHelp": "Use colors and typography as a guide for new layouts. Original frames are excluded.",
     "approvalHelp": "Register selected frames to reuse their layouts. Registering a design reference excludes all frames.",
     "extractRequested": "Instructions will be extracted from the PPTX. Any instructions you entered will stay in this form.",

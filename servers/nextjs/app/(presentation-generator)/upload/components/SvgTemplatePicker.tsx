@@ -84,6 +84,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [nativeFixedTextLayout, setNativeFixedTextLayout] = useState(false);
+  const [optimizeDesign, setOptimizeDesign] = useState(true);
   const [sourcePages, setSourcePages] = useState("");
   const selectedSourcePages = useMemo(() => {
     if (!sourcePages.trim()) return undefined;
@@ -131,7 +132,8 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       ownerEpoch.current += 1; ownerAlive.current = false; capabilityEpoch.current += 1;
       setOwnerInvalidated(true); setAvailable(false); setCards([]); setPinnedCard(null); setDraft(null); setPreparation(null); setCapability(null);
       setFile(null); setFavorites(new Set()); setQuery(""); setName(""); setNativeFixedTextLayout(false); setSourcePages(""); setBusy(false); setConfirmed(false); setReviewDirty(false);
-      setReferenceOnly(false); setRegistrationDesign(initialSvgTemplateRegistrationDesign); setRegistrationDesignImporting(false);
+      setOptimizeDesign(true); setReferenceOnly(false);
+      setRegistrationDesign(initialSvgTemplateRegistrationDesign); setRegistrationDesignImporting(false);
       dispatch(invalidateSvgTemplateSession());
       onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
       onConfigChange("svgTemplateFrameMap", undefined); onConfigChange("svgTemplateCapabilityState", undefined);
@@ -340,11 +342,13 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       const admission = await PresentationGenerationApi.uploadDoc([file], `svg-template:${crypto.randomUUID()}`);
       if (!current()) return;
       const common = { name: name.trim(), referenceSnapshotId: admission.referenceSnapshotId };
+      const framedOptions = { optimizeDesign };
       const result = await SvgTemplatesApi.register(referenceOnly ? {
         ...common, registrationMode: "style-only",
         ...(registrationDesign.text.trim() ? { designInstructions: { text: registrationDesign.text, source: "user" as const } } : {}),
       } : {
         ...common, registrationMode: "framed",
+        ...framedOptions,
         ...svgTemplateRegistrationDesignPayload(registrationDesign),
         ...(nativeFixedTextLayout ? { nativeFixedTextLayout: true } : {}),
         ...(selectedSourcePages ? { sourcePages: selectedSourcePages } : {}),
@@ -434,6 +438,15 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
             <label className="flex gap-2"><input type="radio" name={addFormId} checked={referenceOnly} onChange={() => setReferenceOnly(true)} />{t("registerReferenceOnly")}</label>
             <p className="text-xs text-slate-600">{referenceOnly ? t("referenceHelp") : t("layoutHelp")}</p>
           </fieldset>
+          {!referenceOnly && <div className="mt-3 text-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={optimizeDesign} disabled={busy}
+                aria-describedby={`${addFormId}-optimize-help`}
+                onChange={event => setOptimizeDesign(event.target.checked)} />
+              {t("optimizeDesign")}
+            </label>
+            <p id={`${addFormId}-optimize-help`} className="mt-1 text-xs text-slate-600">{t("optimizeDesignHelp")}</p>
+          </div>}
           {!referenceOnly && <details className="mt-3 text-sm">
             <summary className="cursor-pointer">{t("analysisOptions")}</summary>
             <label className="mt-2 flex gap-2"><input type="checkbox" checked={nativeFixedTextLayout} disabled={busy} onChange={event => setNativeFixedTextLayout(event.target.checked)} />{t("preserveFixedTextLayout")}</label>
