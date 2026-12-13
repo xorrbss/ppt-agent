@@ -1,5 +1,7 @@
 """Optional v6 compositions for directed dependencies and ordered milestones."""
 
+from copy import copy
+
 from .transfer_layout import Painter
 from .vector_graphics import _arrow, _point, _routes
 
@@ -48,6 +50,20 @@ def _graph(p, items, links, u):
         for row, i in enumerate(group):
             centers[i] = x + col * (width + gap), y + h * (row + .5) / len(group)
 
+    c = p.colors
+    v7 = "focus_surface" in c
+    upstream = {a for a, _ in links}
+    degree = [sum(b == i for _, b in links) for i in range(len(items))]
+    focus = {i for i in upstream if degree[i] != 1}
+    if v7:
+        joins = {i for i, count in enumerate(degree) if count > 1}
+        # Prefer joins that feed a later stage over the final collection point.
+        highlighted = (joins & upstream) or joins
+        # Share the drawing layer while keeping the arrow palette local.
+        ordinary, incoming = copy(p), copy(p)
+        ordinary.colors = {**c, "section": c["series"]}
+        incoming.colors = {**c, "section": c["accent"]}
+
     for a, b in sorted(links):
         left, start = centers[a]
         right, end = centers[b]
@@ -63,22 +79,29 @@ def _graph(p, items, links, u):
         if start != end:
             path += f" L {_point(mid, start)} L {_point(mid, end)}"
         path += f" L {_point(right, end)}"
-        _arrow(p, a, b, path, (right, end), (1, 0), u)
+        pen = p
+        if v7:
+            pen = incoming if b in highlighted else ordinary
+        _arrow(pen, a, b, path, (right, end), (1, 0), u)
 
-    c = p.colors
-    # Direct attention to the entry point and intermediate joins.
-    # Pure output nodes remain neutral, even when several paths end there.
-    upstream = {a for a, _ in links}
-    degree = [sum(b == i for _, b in links) for i in range(len(items))]
-    focus = {i for i in upstream if degree[i] != 1}
     for i, item in enumerate(items):
         left, center = centers[i]
         top = center - height / 2
         dark = i in focus
         panel = c["section"] if dark else c["soft"]
         heading = c["paper"] if dark else c["section"]
+        stripe = c["accent" if dark else "section"]
+        body = metric = heading
+        if v7:
+            if i not in upstream:
+                panel, heading = c["focus_surface"], c["ink"]
+                stripe, metric, body = c["accent"], c["focus_ink"], c["text"]
+            elif dark:
+                stripe = c["accent" if i in highlighted else "series"]
+            else:
+                stripe, heading, body = c["series"], c["ink"], c["text"]
         p.rect(left, top, width, height, panel)
-        p.rect(left, top, width, 5 * u, c["accent" if dark else "section"])
+        p.rect(left, top, width, 5 * u, stripe)
         l, inner = left + 14 * u, width - 28 * u
         p.text(f"ordinal.{i}", f"{i + 1:02d}", [l, top + 11*u, 38*u, 36*u],
                20*u, color=heading, weight=700)
@@ -89,8 +112,8 @@ def _graph(p, items, links, u):
                27*u, color=heading, weight=800)
         p.line(l, top + 101*u, l + inner, top + 101*u, c["line"], sw=1.5*u)
         p.text(key + "metric", item["metric"], [l, top + 107*u, inner, 40*u],
-               22*u, color=heading, weight=700)
-        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u, color=heading)
+               22*u, color=metric, weight=700)
+        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u, color=body)
 
 
 def _strip(p, items, u):
@@ -99,24 +122,47 @@ def _strip(p, items, u):
     pitch = w / len(items)
     rail = y + .374 * h
     end = x + w - 12*u
-    p.line(x + 22*u, rail, end, rail, c["section"], sw=3*u)
-    for sign in (-1, 1):
-        p.line(end - 12*u, rail + sign*8*u, end, rail, c["section"], sw=3*u)
+    v7 = "focus_surface" in c
+    if v7:
+        # The endpoint is determined by source order, independent of metric units.
+        last = len(items) - 1
+        start = x + 31*u
+        finish = start + last*pitch
+        p.rect(x + last*pitch, rail - 166*u, pitch, 506*u, c["focus_surface"])
+        p.line(start, rail, finish, rail, c["series"], sw=5*u)
+        p.line(finish, rail, end, rail, c["accent"], sw=5*u)
+        for sign in (-1, 1):
+            p.line(end - 13*u, rail + sign*9*u, end, rail, c["accent"], sw=5*u)
+    else:
+        p.line(x + 22*u, rail, end, rail, c["section"], sw=3*u)
+        for sign in (-1, 1):
+            p.line(end - 12*u, rail + sign*8*u, end, rail, c["section"], sw=3*u)
     for i, item in enumerate(items):
         left, width = x + pitch*i + 7*u, pitch - 24*u
-        p.circle(left + 15*u, rail, 13*u, c["section"])
-        p.circle(left + 15*u, rail, 7*u, c["accent" if i == 0 else "paper"])
-        p.text(f"ordinal.{i}", f"{i + 1:02d}", [left, rail - 169*u, width, 42*u],
-               23*u, color=c["section"], weight=700)
+        metric, detail, rule = c["ink"], c["section"], c["line"]
+        if v7:
+            center = start + i*pitch
+            if i == last:
+                metric = detail = c["focus_ink"]
+                rule = c["accent"]
+            p.circle(center, rail, 27*u, c["accent" if i == last else "soft"])
+            p.circle(center, rail, 23*u, c["section"])
+            p.text(f"ordinal.{i}", f"{i + 1:02d}", [center - 19*u, rail - 18*u, 38*u, 36*u],
+                   21*u, color=c["paper"], weight=700, align="center")
+        else:
+            p.circle(left + 15*u, rail, 13*u, c["section"])
+            p.circle(left + 15*u, rail, 7*u, c["accent" if i == 0 else "paper"])
+            p.text(f"ordinal.{i}", f"{i + 1:02d}", [left, rail - 169*u, width, 42*u],
+                   23*u, color=c["section"], weight=700)
         key = f"items.{i}."
         p.text(key + "metric", item["metric"], [left, rail - 120*u, width, 92*u],
-               32*u, color=c["ink"], weight=800)
+               32*u, color=metric, weight=800)
         p.text(key + "title", item["title"], [left, rail + 35*u, width, 68*u],
                29*u, color=c["ink"], weight=800)
         p.text(key + "body", item["body"], [left, rail + 108*u, width, 112*u], 23*u)
-        p.line(left, rail + 233*u, left + width, rail + 233*u, c["line"], sw=1.5*u)
+        p.line(left, rail + 233*u, left + width, rail + 233*u, rule, sw=1.5*u)
         p.text(key + "detail", item["detail"], [left, rail + 247*u, width, 72*u],
-               22*u, color=c["section"], weight=700)
+               22*u, color=detail, weight=700)
 
 
 def draw(p: Painter, page: dict, name: str) -> int:
