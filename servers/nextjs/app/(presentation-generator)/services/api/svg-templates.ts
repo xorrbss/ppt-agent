@@ -42,7 +42,7 @@ export type SvgTemplateRegistrationRequest = {
   name: string; referenceSnapshotId: string; conversationId?: string;
   templateId?: string; expectedHeadRevision?: number;
 } & (
-  | ({ registrationMode: "framed" } & SvgTemplateRegistrationDesign)
+  | ({ registrationMode: "framed"; optimizeDesign?: boolean } & SvgTemplateRegistrationDesign)
   | { registrationMode: "style-only"; designInstructions?: SvgTemplateUserDesignInstructions; extractDesignSkill?: never }
 );
 export interface SvgTemplateOperation { state: string; progress?: unknown; result?: unknown; errorCode?: string }
@@ -107,6 +107,7 @@ export interface SvgTemplateDesignExtraction {
   holdout: { trainCount: number; testCount: number };
   pages: Array<{
     qualitySelection?: {
+      limits?: Array<"structure" | "image_crop" | "replacement" | "replacement_overflow" | "source_fit" | "text_measurement">;
       selected: "source" | "tidy" | "enhance";
       reason: "strict_gain" | "no_safe_gain" | "tie" | "source_unverified" | "missing_replay";
     };

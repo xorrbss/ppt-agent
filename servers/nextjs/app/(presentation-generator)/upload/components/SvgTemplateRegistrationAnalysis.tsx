@@ -211,6 +211,11 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
   ] as const;
   const representatives = new Set(extraction.representativePages);
   const showSelection = extraction.pages.some(page => page.qualitySelection);
+  const limits = english
+    ? { structure: "Check object mapping", image_crop: "Check image cropping", replacement: "Check replacement text",
+        replacement_overflow: "Sample text may overflow", source_fit: "Check original text fit", text_measurement: "Check text size and contrast" }
+    : { structure: "개체 연결 확인", image_crop: "이미지 자르기 확인", replacement: "교체 문구 확인",
+        replacement_overflow: "시험 문구 넘침 위험", source_fit: "원문 배치 확인", text_measurement: "글자 크기와 대비 확인" };
   const selection = english
     ? { source: "Original", tidy: "Tidied", enhance: "Enhanced", missing_replay: "No replay",
         source_unverified: "Unverified", tie: "Tied", no_safe_gain: "No proven gain", strict_gain: "Improved" }
@@ -255,6 +260,9 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
                       <>
                         {selection[page.qualitySelection.selected]}
                         <span className="ml-2 text-muted-foreground">{selection[page.qualitySelection.reason]}</span>
+                        {page.qualitySelection.limits?.map(limit => (
+                          <span key={limit} className="block text-xs text-amber-800">{limits[limit]}</span>
+                        ))}
                       </>
                     ) : "—"}
                   </td>

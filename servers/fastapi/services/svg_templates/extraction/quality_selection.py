@@ -4,12 +4,15 @@ from __future__ import annotations
 from copy import deepcopy
 from hashlib import sha256
 from math import isfinite
+from statistics import median
 from xml.etree.ElementTree import ParseError
 
 from defusedxml.ElementTree import fromstring
 
 from .assets import build_assets
-from .design_variants import _color, _contrast, _is_text, _permissions, _text_styles, text_backdrops
+from .design_variants import (
+    _color, _contrast, _headings, _is_text, _permissions, _text_styles, text_backdrops,
+)
 from .replay import replay_case
 from .verification import verify_asset, verify_variants
 
@@ -95,18 +98,55 @@ def _measure(case, values, svg, replay, structure, replacement):
     return metrics
 
 
+def _review_limits(page, replay):
+    """Describe unresolved evidence without returning content, slot IDs or pixels."""
+    structure = page["checks"].get("structure", {})
+    replacement = page["checks"].get("replacement", {})
+    counts = replacement.get("counts", {})
+    limits = []
+    unsupported = page.get("asset", {}).get("unsupported", [])
+    if structure.get("status") != "passed" or unsupported:
+        remaining = set(structure.get("unverified", [])) - {"office_rendering", "glyph_fit", "visual_fidelity"}
+        crop_only = remaining == {"raster_content_and_crop"} and not structure.get("failed") and not unsupported
+        limits.append("image_crop" if crop_only else "structure")
+    if replacement.get("status") != "passed":
+        if counts.get("overflow_risk"):
+            limits.append("replacement_overflow")
+        if replacement.get("failed") or counts.get("fit_unknown") or not counts.get("overflow_risk"):
+            limits.append("replacement")
+    if replay.get("status") != "passed":
+        limits.append("source_fit")
+    return limits or ["text_measurement"]
+
+
+def _hierarchy(page, measured):
+    """Compare the rendered title/body ratio, giving each object one vote."""
+    slots = {slot["object_id"]: slot for slot in page["slots"]}
+    by_id = {}
+    for key, _, _, size in measured:
+        by_id.setdefault(key, []).append(size)
+    # Use the same source roles (including inferred headings) for both samples.
+    texts = [obj for obj in page["objects"] if obj["id"] in by_id and _is_text(obj)]
+    title_ids, heads = _headings(texts, slots, page)
+    titles = [median(by_id[key]) for key in title_ids]
+    body = [median(by_id[obj["id"]]) for obj in texts if obj["id"] not in title_ids | heads]
+    return min(titles) / median(body) if titles and body else None
+
+
 def _gain(baseline, measured):
-    contrast = size = 0
+    contrast = size = legibility = 0
     for old, new in zip(baseline, measured, strict=True):
         if old[:2] != new[:2] or new[2] < old[2] or new[3] < old[3]:
             raise ValueError
+        # Resolving poor contrast comes before cosmetic gains on already legible text.
+        legibility += round(1000 * (min(new[2], 4.5) - min(old[2], 4.5)))
         contrast += round(1000 * (new[2] - old[2]))
         size += round(1000 * (new[3] - old[3]))
-    return contrast, size
+    return legibility, size, contrast
 
 
 def select_design(page, values):
-    """Prefer a unique strict gain in contrast, then fitted size, else retain source."""
+    """Rank strictly safe improvements and retain the original when evidence is incomplete."""
     from .bundle import design_case
 
     replay = {}
@@ -120,15 +160,18 @@ def select_design(page, values):
         replay["source_replay"] = result
         baseline = _measure(page, values, svg, result, page["checks"]["structure"],
                             page["checks"]["replacement"])
+        initial_ratio = _hierarchy(page, baseline)
     except _INVALID:
         replay.setdefault("source_replay", {"status": "failed", "reason": "svg_template_source_replay_failed"})
         review["reason"] = "source_unverified"
+        review["limits"] = _review_limits(page, replay["source_replay"])
         return original
 
     winners = []
     for level in _LEVELS:
         try:
-            case = design_case(deepcopy(page), level)
+            # design_case already isolates editable objects and excludes the original SVG.
+            case = design_case(page, level)
             if not _same_source(page, case):
                 raise ValueError
             if case["objects"] == page["objects"]:
@@ -141,12 +184,18 @@ def select_design(page, values):
             metrics = _measure(case, values, svg, result, verify_asset(case, case["asset"]),
                                verify_variants(case, case["asset"]))
             gain = _gain(baseline, metrics)
+            if initial_ratio is not None:
+                ratio = _hierarchy(page, metrics)
+                if ratio is None or ratio < initial_ratio:
+                    candidates[level] = {"status": "rejected", "reason": "hierarchy_regression"}
+                    continue
         except _INVALID:
             candidates[level] = {"status": "rejected"}
             continue
         candidates[level] = {
             "status": "improved" if any(gain) else "unchanged",
-            "contrastGainMilli": gain[0], "fontSizeGainMilli": gain[1],
+            "readabilityGainMilli": gain[0], "fontSizeGainMilli": gain[1],
+            "contrastGainMilli": gain[2],
         }
         if any(gain):
             winners.append((gain, level, case, result))
