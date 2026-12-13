@@ -319,4 +319,3 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
                                         "style": style, "content": context.get("content_digest")})
     fields = tuple(dict.fromkeys(k.partition(".")[0] for k in expected if not k.startswith(("ordinal.", "derived."))))
     return Component(_PREFIX + digest.removeprefix("sha256:")[:16], box, candidate.layer, hint, fields, canvas)
-

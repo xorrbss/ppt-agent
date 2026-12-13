@@ -219,4 +219,3 @@ def proposal(content, intent, role):
     except (ValueError, RecursionError, OverflowError):
         return None
     return None
-

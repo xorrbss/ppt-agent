@@ -121,4 +121,3 @@ def try_body(base, frame, style, page):
     candidate.root = base.root
     return candidate, {"selected": name, "reason": "selected",
                        "attempts": [{"pattern": name, "reason": "eligible"}]}
-

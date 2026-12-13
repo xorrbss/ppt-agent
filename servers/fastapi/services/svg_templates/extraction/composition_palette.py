@@ -64,4 +64,3 @@ def role_colors(base, case=None):
         muted=_readable(palette["muted"], ink, paper, palette["soft"]),
     )
     return palette
-

@@ -72,4 +72,3 @@ def add_narrative(painter, context, edges, page, minimum):
     painter.text("takeaway", page["takeaway"], [x+20, bottom-below+2, w-40, below-4],
                  max(minimum, min(21, below*.34)), align="center", weight=700, color=colors["paper"])
     return labels
-
