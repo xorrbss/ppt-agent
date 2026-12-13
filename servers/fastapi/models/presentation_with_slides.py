@@ -3,7 +3,7 @@ import re
 from typing import Any, List, Literal, Optional
 import uuid
 
-from pydantic import BaseModel, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, computed_field, field_serializer, field_validator, model_validator
 
 from models.sql.slide import SlideModel
 from models.presentation_profiles import (
@@ -12,6 +12,7 @@ from models.presentation_profiles import (
     resolve_presentation_driver,
 )
 from services.authored_canvas import merge_presentation_canvas, presentation_canvas_metadata
+from services.svg_document_constraints import svg_direct_edit_block_reason, svg_export_unavailable
 from templates.native_ui.constants import LEGACY_PRESENTATION_VERSION
 
 
@@ -59,6 +60,21 @@ class PresentationWithSlides(BaseModel):
     lifecycle_status: str = "published"
     profile: PresentationProfile
     capabilities: PresentationCapabilities
+
+    @computed_field
+    @property
+    def export_unavailable(self) -> dict[str, str]:
+        if self.profile.driver_id != "svg-v1":
+            return {}
+        return svg_export_unavailable(self.theme, self.slides)
+
+    @computed_field
+    @property
+    def direct_edit_unavailable(self) -> dict[str, str]:
+        if self.profile.driver_id != "svg-v1":
+            return {}
+        return {str(slide.id): reason for slide in self.slides
+                if (reason := svg_direct_edit_block_reason(self.theme, slide))}
 
     @field_serializer("slides", mode="wrap")
     def serialize_public_slides(self, slides: List[SlideModel], handler):

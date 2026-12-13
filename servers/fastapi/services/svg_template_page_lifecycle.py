@@ -227,6 +227,27 @@ async def _measure(session, presentation, slide, snapshot, context, body, *, ind
     return prepared
 
 
+def validate_saved_template_page(snapshot, slide, *, index, count, chapter, role=None):
+    """Prove the saved page against its source position, before any target rebind."""
+    content = slide.content or {}
+    receipt = content.get("svgReceipt") or {}
+    old = receipt.get("svg_template_page")
+    source = content.get("source")
+    if (not isinstance(old, dict) or not isinstance(source, str) or not slide.is_svg()
+            or not slide.svg_content or type(old.get("page_index")) is not int
+            or type(old.get("page_count")) is not int
+            or old["page_index"] != index or old["page_count"] != count):
+        raise ValueError("svg_template_page_change_requires_new_generation")
+    payload = {**receipt, "svg_content": slide.svg_content,
+        **({"svgAssetManifest": content["svgAssetManifest"]} if "svgAssetManifest" in content else {})}
+    validate_template_publication_page(snapshot, payload, index=index, count=count,
+                                       content=source, chapter=chapter, role=role)
+    compose_template_page(snapshot, slide.svg_content, old, allow_existing=True,
+        source_manifest={node.get("href"): {"required": True} for node in ET.fromstring(slide.svg_content).iter()
+            if node.tag.rsplit("}", 1)[-1] == "image" and node.get("href", "").startswith("source-slot-")} or None)
+    return payload
+
+
 @lifecycle_page_timing
 async def prepare_template_page_rebind(session, presentation, slide, snapshot, *, index, count,
                                        context=None, old_snapshot=None, operation_id=None,
@@ -236,24 +257,21 @@ async def prepare_template_page_rebind(session, presentation, slide, snapshot, *
     No ORM fields are changed. Asset derivatives require the existing operation
     fence; callers publish every prepared field in their own CAS transaction.
     """
-    old_snapshot = old_snapshot if old_snapshot is not None else snapshot
-    await ensure_snapshot_material(session, old_snapshot)
+    source_snapshot = old_snapshot if old_snapshot is not None else snapshot
+    await ensure_snapshot_material(session, source_snapshot)
     content = deepcopy(slide.content or {})
     receipt = content.get("svgReceipt") or {}
     old = receipt.get("svg_template_page")
     source = content.get("source")
-    if (not isinstance(old, dict) or not isinstance(source, str) or not slide.is_svg()
-            or not slide.svg_content or type(old.get("page_index")) is not int
-            or type(old.get("page_count")) is not int):
+    if not isinstance(old, dict):
         raise ValueError("svg_template_page_change_requires_new_generation")
-    payload = {**receipt, "svg_content": slide.svg_content,
-        **({"svgAssetManifest": content["svgAssetManifest"]} if "svgAssetManifest" in content else {})}
     chapter = saved_template_page_chapter(presentation, slide, old)
-    validate_template_publication_page(old_snapshot, payload,
-        index=old["page_index"], count=old["page_count"], content=source, chapter=chapter)
-    compose_template_page(old_snapshot, slide.svg_content, old, allow_existing=True,
-        source_manifest={node.get("href"): {"required": True} for node in ET.fromstring(slide.svg_content).iter()
-            if node.tag.rsplit("}", 1)[-1] == "image" and node.get("href", "").startswith("source-slot-")} or None)
+    # Only a structural edit supplies separate source and destination snapshots.
+    # A publication refresh must already have a page bound to this position.
+    source_index = old.get("page_index") if old_snapshot is not None else index
+    source_count = old.get("page_count") if old_snapshot is not None else count
+    payload = validate_saved_template_page(source_snapshot, slide, index=source_index,
+                                           count=source_count, chapter=chapter)
     await ensure_snapshot_material(session, snapshot)
     new = context if context is not None else template_page_context(snapshot, index, count, source,
         role=old.get("role"), chapter=chapter, saved_context=old)

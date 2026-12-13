@@ -7,7 +7,7 @@ import uuid
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from models.document_canvas import DocumentCanvasMetadata
 from models.sql.svg_template import SvgTemplate, SvgTemplateVersion, SvgTemplateFrameAdaptation
@@ -28,6 +28,18 @@ def principal() -> tuple[uuid.UUID, str]:
 def scoped(model):
     owner, tenant = principal()
     return model.owner_id == owner, model.tenant_id == tenant
+
+
+def analysis_scope(owner, tenant):
+    """Match a template analysis to the authenticated principal or its scoped template."""
+    from models.sql.workspace import WorkspaceOperation, get_workspace_owner_scope
+
+    return (
+        WorkspaceOperation.kind == "svg.template.analyze",
+        WorkspaceOperation.owner_scope == get_workspace_owner_scope(),
+        WorkspaceOperation.owner_id == owner,
+        WorkspaceOperation.request_payload["principal_tenant_id"].as_string() == tenant,
+    )
 
 
 def normalized_canvas(value) -> dict:
@@ -89,6 +101,7 @@ def template_card(template, version=None, *, draft=None) -> dict:
               "issues": issues, "operationId": str(template.draft_operation_id) if template.draft_operation_id else None,
               "pin": {"templateId": str(template.id), "revision": version.revision, "digest": version.digest} if version else None}
     profile = version.style_projection if version else (draft or {}).get("style_projection", {})
+    result["hasDesignSkill"] = bool((profile.get("design_instructions") or {}).get("text", "").strip())
     examples = profile.get("references", {}).get("content", [])
     if examples:
         result["previewUrl"] = examples[0].get("data_url")
@@ -113,17 +126,56 @@ async def list_templates(session) -> list[dict]:
     from services.svg_templates.availability import user_templates_enabled
     if not user_templates_enabled():
         return cards
-    rows = (await session.scalars(select(SvgTemplate).where(*scoped(SvgTemplate), SvgTemplate.archived.is_(False)).order_by(SvgTemplate.created_at.desc()))).all()
+    from models.sql.workspace import WorkspaceOperation
+
+    package = SvgTemplateVersion.package
+    profile = SvgTemplateVersion.style_projection
+    # Check presence in SQL so even the first font's embedded bytes stay in the database.
+    first_font = package["font_manifest", "assets", 0].as_string()
+    rows = await session.execute(
+        select(
+            SvgTemplate,
+            SvgTemplateVersion.revision,
+            SvgTemplateVersion.digest,
+            SvgTemplateVersion.kind,
+            first_font.is_not(None).label("has_font_assets"),
+            package["issues"].label("issues"),
+            package["source_canvas"].label("source_canvas"),
+            profile["design_instructions", "text"].as_string().label("design_text"),
+            profile["references", "content", 0].label("first_example"),
+            WorkspaceOperation.state.label("draft_state"),
+        )
+        .select_from(SvgTemplate)
+        .outerjoin(SvgTemplateVersion, and_(
+            SvgTemplateVersion.template_id == SvgTemplate.id,
+            SvgTemplateVersion.revision == SvgTemplate.head_revision,
+            *scoped(SvgTemplateVersion),
+        ))
+        .outerjoin(WorkspaceOperation, and_(
+            WorkspaceOperation.id == SvgTemplate.draft_operation_id,
+            *analysis_scope(SvgTemplate.owner_id, SvgTemplate.tenant_id),
+        ))
+        .where(*scoped(SvgTemplate), SvgTemplate.archived.is_(False))
+        .order_by(SvgTemplate.created_at.desc(), SvgTemplate.id)
+    )
     for row in rows:
-        version = await session.scalar(select(SvgTemplateVersion).where(SvgTemplateVersion.template_id == row.id,
-                    SvgTemplateVersion.revision == row.head_revision, *scoped(SvgTemplateVersion)))
-        card = template_card(row, version)
-        if row.draft_operation_id:
-            from models.sql.workspace import WorkspaceOperation
-            operation = await session.scalar(select(WorkspaceOperation).where(
-                WorkspaceOperation.id == row.draft_operation_id, WorkspaceOperation.owner_id == principal()[0]))
-            if operation and operation.state in {"failed", "cancelled"}:
-                card["registrationState"] = "failed"
+        version = None
+        if row.revision is not None:
+            version = SimpleNamespace(
+                revision=row.revision, digest=row.digest, kind=row.kind,
+                package={
+                    "font_manifest": {"assets": row.has_font_assets},
+                    "issues": row.issues or [],
+                    "source_canvas": row.source_canvas,
+                },
+                style_projection={
+                    "design_instructions": {"text": row.design_text or ""},
+                    "references": {"content": [row.first_example] if row.first_example is not None else []},
+                },
+            )
+        card = template_card(row.SvgTemplate, version)
+        if row.draft_state in {"failed", "cancelled"}:
+            card["registrationState"] = "failed"
         cards.append(card)
     return cards
 
@@ -135,6 +187,24 @@ def require_source_canvas(package: dict, canvas_json: dict) -> None:
     source = DocumentCanvasMetadata.model_validate(package.get("source_canvas"))
     if DocumentCanvasMetadata.model_validate(canvas_json) != source:
         raise HTTPException(422, "svg_template_canvas_locked")
+
+
+async def admitted_template_version(session, pin: dict, *, allow_archived: bool = False):
+    """Resolve an owned immutable revision before reading its frame or design brief."""
+    template = await get_template(session, str(pin.get("templateId", "")))
+    if template.archived and not allow_archived:
+        raise HTTPException(409, "svg_template_archived")
+    revision, digest = pin.get("revision"), pin.get("digest")
+    if (type(revision) is not int or not 1 <= revision <= 2**31 - 1
+            or not isinstance(digest, str) or not digest.isascii()):
+        raise HTTPException(409, "svg_template_pin_stale")
+    version = await session.scalar(select(SvgTemplateVersion).where(
+        SvgTemplateVersion.template_id == template.id,
+        SvgTemplateVersion.revision == revision, *scoped(SvgTemplateVersion)))
+    if version is None or not hmac.compare_digest(version.digest, digest):
+        raise HTTPException(409, "svg_template_pin_stale")
+    await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
+    return version
 
 
 async def resolve_template_selection(session, *, pin: dict, mode: str, canvas,
@@ -161,14 +231,7 @@ async def resolve_template_selection(session, *, pin: dict, mode: str, canvas,
                 return {"template_pin": pin, "mode": mode, "style_id": style.id,
                         "package": {}, "style_projection": {}, "adaptations": {}}
         raise HTTPException(404, "svg_template_not_found")
-    template = await get_template(session, template_id)
-    if template.archived and not allow_archived:
-        raise HTTPException(409, "svg_template_archived")
-    version = await session.scalar(select(SvgTemplateVersion).where(SvgTemplateVersion.template_id == template.id,
-                    SvgTemplateVersion.revision == pin.get("revision"), *scoped(SvgTemplateVersion)))
-    if version is None or not hmac.compare_digest(version.digest, str(pin.get("digest", ""))):
-        raise HTTPException(409, "svg_template_pin_stale")
-    await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
+    version = await admitted_template_version(session, pin, allow_archived=allow_archived)
     from services.svg_templates.storage import load_material
     material = await load_material(session, version)
     package = deepcopy(material["package"])

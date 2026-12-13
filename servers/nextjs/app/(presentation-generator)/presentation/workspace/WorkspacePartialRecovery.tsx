@@ -1,10 +1,34 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { refreshGenerationActivity, useGenerationActivity } from "../../hooks/useGenerationActivity";
 import { getWorkspacePartialRecoveryPlan, WorkspaceApiError } from "../../services/api/workspace";
 import type { WorkspaceOperationActionOptions, WorkspacePartialRecoveryPlan } from "./types";
+import { findResumedGeneration } from "./generationFailure";
 import { safeRequestError } from "./WorkspaceOperationResult";
+
+// The slide preview and the conversation can show recovery for the same attempt.
+const submittingOperations = new Set<string>();
+const submissionListeners = new Set<() => void>();
+
+function subscribeToSubmissions(listener: () => void) {
+  submissionListeners.add(listener);
+  return () => { submissionListeners.delete(listener); };
+}
+
+function formatPages(indices: number[], locale: string) {
+  const number = new Intl.NumberFormat(locale);
+  const pages = indices.slice().sort((left, right) => left - right);
+  const ranges: string[] = [];
+  for (let index = 0; index < pages.length; index += 1) {
+    const first = pages[index] + 1;
+    while (pages[index + 1] === pages[index] + 1) index += 1;
+    const last = pages[index] + 1;
+    ranges.push(first === last ? number.format(first) : `${number.format(first)}–${number.format(last)}`);
+  }
+  return ranges.join(", ");
+}
 
 interface Props {
   operationId: string;
@@ -16,9 +40,12 @@ interface Props {
 
 export function WorkspacePartialRecovery({ operationId, operationVersion, currentRevision, disabled = false, onAction }: Props) {
   const t = useTranslations("generationFailure.recovery");
+  const locale = useLocale();
+  const activity = useGenerationActivity();
+  const alreadyResumed = findResumedGeneration(activity?.items ?? [], operationId) !== null;
   const [plan, setPlan] = useState<WorkspacePartialRecoveryPlan>();
   const [loading, setLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = useSyncExternalStore(subscribeToSubmissions, () => submittingOperations.has(operationId), () => false);
   const [unknownAcknowledged, setUnknownAcknowledged] = useState(false);
   const [budgetAcknowledged, setBudgetAcknowledged] = useState(false);
   const [budgetPercent, setBudgetPercent] = useState(25);
@@ -42,7 +69,7 @@ export function WorkspacePartialRecovery({ operationId, operationVersion, curren
   }, [operationId, operationVersion, currentRevision]);
 
   const loadPlan = async () => {
-    if (disabled || loading || submitting || attempt.current) return;
+    if (disabled || alreadyResumed || loading || submittingOperations.has(operationId) || attempt.current || started) return;
     controller.current?.abort();
     const read = new AbortController();
     controller.current = read;
@@ -53,7 +80,10 @@ export function WorkspacePartialRecovery({ operationId, operationVersion, curren
     setUnknownAcknowledged(false);
     try {
       const next = await getWorkspacePartialRecoveryPlan(operationId, read.signal);
-      if (!read.signal.aborted) setPlan(next);
+      if (!read.signal.aborted) {
+        if (next.operationId !== operationId) throw new Error("recovery_plan_operation_mismatch");
+        setPlan(next);
+      }
     } catch (reason) {
       if (!read.signal.aborted) setError(safeRequestError(reason, t("planUnavailable")));
     } finally {
@@ -62,7 +92,8 @@ export function WorkspacePartialRecovery({ operationId, operationVersion, curren
   };
 
   const confirm = async () => {
-    if (!plan || disabled || submitting || !budgetAcknowledged || (plan.unknownIndices.length > 0 && !unknownAcknowledged)) return;
+    if (!plan || disabled || alreadyResumed || submittingOperations.has(operationId) || !budgetAcknowledged ||
+      (plan.unknownIndices.length > 0 && !unknownAcknowledged)) return;
     const additionalBudgetMicrounits = Math.min(plan.additionalBudgetLimitMicrounits,
       Math.max(1, Math.floor(plan.additionalBudgetLimitMicrounits / 100 * budgetPercent)));
     if (!attempt.current) {
@@ -75,7 +106,8 @@ export function WorkspacePartialRecovery({ operationId, operationVersion, curren
           acknowledgedUnknownIndices: plan.unknownIndices.slice(), additionalBudgetMicrounits },
       };
     }
-    setSubmitting(true);
+    submittingOperations.add(operationId);
+    submissionListeners.forEach((listener) => listener());
     setError(undefined);
     try {
       await onAction(operationId, "retry", attempt.current);
@@ -97,21 +129,30 @@ export function WorkspacePartialRecovery({ operationId, operationVersion, curren
         setError(t("outcomeUnknown"));
       }
     } finally {
-      setSubmitting(false);
+      submittingOperations.delete(operationId);
+      submissionListeners.forEach((listener) => listener());
+      void refreshGenerationActivity();
     }
   };
 
+  if (alreadyResumed) return null;
+
   return <div className="mt-3 space-y-2" data-testid="workspace-partial-recovery">
-    {!plan && <button type="button" disabled={disabled || loading || submitting} onClick={() => void loadPlan()}
+    {!plan && !started && <button type="button" disabled={disabled || loading || submitting} onClick={() => void loadPlan()}
       className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
       {loading ? t("checking") : t("start")}
     </button>}
     {plan && <section className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" aria-label={t("planAria")}>
       <h4 className="font-semibold text-slate-900">{t("planTitle", { count: plan.expectedPageCount })}</h4>
       <ul className="space-y-1 text-xs leading-5 text-slate-700">
-        <li>{t("reuse", { count: plan.knownIndices.length })}</li>
-        <li>{t("create", { count: plan.newIndices.length })}</li>
-        <li>{t("unknownResult", { count: plan.unknownIndices.length })}</li>
+        {([
+          ["reuse", plan.knownIndices],
+          ["create", plan.newIndices],
+          ["unknownResult", plan.unknownIndices],
+        ] as const).map(([key, indices]) => <li key={key}>
+          {t(key, { count: indices.length })}
+          {indices.length > 0 && <bdi className="ml-2 font-medium tabular-nums">({formatPages(indices, locale)})</bdi>}
+        </li>)}
       </ul>
       {plan.unknownIndices.length > 0 && <label className="flex items-start gap-2 text-xs leading-5" htmlFor={`${identity}-unknown`}>
         <input id={`${identity}-unknown`} type="checkbox" className="mt-1" checked={unknownAcknowledged}

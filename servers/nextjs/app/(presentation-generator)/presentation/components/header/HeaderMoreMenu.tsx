@@ -1,10 +1,10 @@
 "use client";
 
-import { Ellipsis, RotateCcw, ScanSearch } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { Ellipsis, FilePlus2, RotateCcw, ScanSearch } from "lucide-react";
+import Link from "next/link";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
@@ -13,6 +13,7 @@ import {
 
 import AuthoredPageRemake from "../AuthoredPageRemake";
 import VersionHistoryPopover from "../VersionHistoryPopover";
+import { getSlideManagementCopy } from "../slideManagementCopy";
 import type {
   WorkspaceCommandDispatcher,
   WorkspacePageRemakeRequester,
@@ -20,7 +21,7 @@ import type {
 } from "../../workspace";
 
 const menuButtonClass =
-  "h-9 w-full justify-start rounded-lg px-3 text-sm font-medium shadow-none";
+  "devax-btn devax-btn--ghost devax-btn--sm w-full !justify-start";
 
 interface HeaderMoreMenuProps {
   presentationId: string;
@@ -56,6 +57,7 @@ const HeaderMoreMenu = ({
   onRegenerate,
 }: HeaderMoreMenuProps) => {
   const t = useTranslations("presentationHeader");
+  const copy = getSlideManagementCopy(useLocale());
   const [open, setOpen] = useState(false);
   const closeThen = (action: () => void) => {
     setOpen(false);
@@ -65,26 +67,26 @@ const HeaderMoreMenu = ({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
+        <button
           type="button"
-          variant="toolbar"
-          size="icon"
-          className="h-[38px] w-[38px] shrink-0 rounded-full"
+          className="devax-btn devax-btn--ghost devax-btn--sm devax-btn--icon shrink-0"
           data-testid="presentation-more-trigger"
           aria-label={t("moreAria")}
           title={t("more")}
         >
           <Ellipsis className="h-4 w-4" aria-hidden="true" />
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="max-h-[min(640px,calc(100vh-5rem))] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-[18px] p-3"
+        aria-label={t("actions")}
+        className="devax-panel max-h-[min(640px,calc(100dvh-5rem))] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto p-3"
       >
-        <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          {t("actions")}
-        </p>
         <div className="space-y-1">
+          <Link href="/upload" className={menuButtonClass} onClick={() => setOpen(false)}>
+            <FilePlus2 className="size-4" aria-hidden="true" />
+            {copy.newPresentation}
+          </Link>
           {canRemakePage ? (
             <div
               className="[&>button]:h-9 [&>button]:w-full [&>button]:justify-start [&>button]:rounded-lg [&>button]:border-0 [&>button]:px-3 [&>button]:text-sm [&>button]:font-medium [&>button]:shadow-none"
@@ -103,9 +105,8 @@ const HeaderMoreMenu = ({
             </div>
           ) : null}
           {isSvgDeck ? (
-            <Button
+            <button
               type="button"
-              variant="ghost"
               className={menuButtonClass}
               disabled={
                 !workspaceCommandsEnabled ||
@@ -118,12 +119,11 @@ const HeaderMoreMenu = ({
             >
               <ScanSearch className="h-4 w-4" aria-hidden="true" />
               {t("qualityReview")}
-            </Button>
+            </button>
           ) : null}
           {mutationsEnabled ? (
-            <Button
+            <button
               type="button"
-              variant="ghost"
               className={menuButtonClass}
               onClick={() => closeThen(onRegenerate)}
               data-testid="presentation-regenerate"
@@ -131,7 +131,7 @@ const HeaderMoreMenu = ({
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               {t("regenerate")}
-            </Button>
+            </button>
           ) : null}
           <VersionHistoryPopover
             presentationId={presentationId}

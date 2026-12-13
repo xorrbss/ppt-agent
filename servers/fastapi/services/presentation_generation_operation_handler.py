@@ -301,6 +301,11 @@ class PresentationGenerationOperationHandler:
                     raise NonRetryableWorkspaceOperationError(AUTHORED_STRATEGY_REMOVED)
             status_error = _snapshot_status_error(status)
             with provider_operation_usage_scope() as provider_usage:
+                if getattr(request, "svg_design_skill_pin", None) is not None:
+                    provider_usage.enable_design_skill_usage(
+                        operation_id=context.claim.operation_id,
+                        attempt_number=context.claim.attempt_number,
+                    )
                 try:
                     request._quality_receipt_v3_persistence_port = PostgresOperationQualityReceiptV3Port(
                         session,
@@ -407,6 +412,14 @@ class PresentationGenerationOperationHandler:
                 result_revision = await session.scalar(
                     select(PresentationModel.revision).where(PresentationModel.id == context.claim.presentation_id)
                 )
+            skill_metrics = {}
+            if getattr(request, "svg_design_skill_pin", None) is not None:
+                from fastapi.encoders import jsonable_encoder
+                report = provider_usage.design_skill_usage_snapshot()
+                if report is not None:
+                    skill_metrics["design_skill_usage"] = jsonable_encoder(report)
+                if provider_usage.design_skill_source_evidence is not None:
+                    skill_metrics["design_skill_source_evidence"] = provider_usage.design_skill_source_evidence
             publication_result = (
                 operation_projection_row.result if isinstance(operation_projection_row.result, Mapping) else {}
             )
@@ -416,6 +429,7 @@ class PresentationGenerationOperationHandler:
                     "task_id": task_id,
                     "job_id": str(job_id),
                     **publication_result,
+                    **skill_metrics,
                     **success_timing_projection,
                 },
                 result_revision=(int(result_revision) if result_revision is not None else None),

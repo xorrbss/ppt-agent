@@ -9,9 +9,10 @@ import { useTranslations as useA2bTranslations } from "next-intl";
  * useUploadPageState; this component only reorganizes the interaction surface.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { LayoutTemplate } from "lucide-react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, LayoutTemplate } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { useSearchParams } from "next/navigation";
 import { useDispatch, useSelector } from "react-redux";
 
 import Wrapper from "@/components/Wrapper";
@@ -41,25 +42,46 @@ import GenerationGuardDialog from "./upload-page/GenerationGuardDialog";
 import RasterSourceReview from "./upload-page/RasterSourceReview";
 import { useUploadPageState } from "./upload-page/useUploadPageState";
 import { useMasterCatalogController } from "./upload-page/useMasterCatalogController";
-import { useDashboardPromptHandoff } from "./upload-page/useDashboardPromptHandoff";
-import { SourceContentSummaryPanel } from "./upload-page/SourceContentSummaryPanel";
-import { GenerateActionRow } from "./upload-page/GenerateActionRow";
+import { validateSourceContentFiles } from "../../services/api/source-content/contract";
+import { AUTH_SESSION_EXPIRED_EVENT } from "../../services/api/api-error-handler";
+import { SourceAnalysisStatus, SourceAttachmentOptions } from "./upload-page/SourceAttachmentOptions";
+import { useUploadComposerCopy } from "./upload-page/useUploadComposerCopy";
+import SelectedStyleSummary from "./SelectedStyleSummary";
 import UploadDesignGallery from "./UploadDesignGallery";
 import { GenerationPreparation } from "../../generation-workspace/GenerationPreparation";
+import { useGenerationWorkspace } from "../../generation-workspace/GenerationWorkspaceProvider";
 import { PreviousAttemptNotice } from "./upload-page/PreviousAttemptNotice";
 
 const masterClient = new AuthoredVnextMasterClient();
+const UPLOAD_PROMPT_DRAFT_KEY = "upload-composer";
+// File objects stay in memory for the lifetime of the account's workspace.
+const attachmentDrafts = new WeakMap<object, {
+  files: File[];
+  preserve: boolean;
+  rewrite: boolean;
+}>();
 
 export interface UploadPageProps {
   /** Component harness seam; production keeps the environment feature gate. */
   masterFeatureEnabled?: boolean;
+  recentWork?: { id: string; label: string };
 }
 
-const UploadPage = ({
+const UploadComposer = ({
   masterFeatureEnabled = isAuthoredVnextMasterEnabled(),
-}: UploadPageProps = {}) => {
+  recentWork,
+  previousId,
+}: UploadPageProps & { previousId: string | null }) => {
   const tA2b = useA2bTranslations("uploadExtras");
   const t = useTranslations("upload");
+  const copy = useUploadComposerCopy();
+  const attachmentDescriptionId = useId();
+  const workspace = useGenerationWorkspace();
+  const draftScope = previousId ? undefined : workspace?.views.current;
+  const [restoredAttachments] = useState(() =>
+    draftScope && !workspace?.pendingAdmission ? attachmentDrafts.get(draftScope) : undefined,
+  );
+  const promptEditedOrRestored = useRef(false);
   const uploadLimits = useUploadLimits();
   const dispatch = useDispatch();
   const selectedThemeId = useSelector(
@@ -75,22 +97,49 @@ const UploadPage = ({
     (state: RootState) => state.pptGenUpload.sourceContentMode,
   );
   const [reviewBeforeGeneration, setReviewBeforeGeneration] = useState(false);
+  const [designOpen, setDesignOpen] = useState(false);
+  const showDesignOptions = (open: boolean) => {
+    setDesignOpen(open);
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(open ? "authored-style-catalog" : "upload-design-toggle");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: open ? "start" : "center" });
+    });
+  };
+  const [rewriteRequested, setRewriteRequested] = useState(restoredAttachments?.rewrite ?? false);
+
+  const updateAttachmentDraft = (files: File[], preserve: boolean, rewrite: boolean) => {
+    if (draftScope && !workspace?.pendingAdmission) {
+      if (files.length) attachmentDrafts.set(draftScope, { files, preserve, rewrite });
+      else attachmentDrafts.delete(draftScope);
+    }
+    setRewriteRequested(rewrite);
+    dispatch(setSourceContentMode(preserve));
+  };
+
+  useEffect(() => {
+    if (restoredAttachments) dispatch(setSourceContentMode(restoredAttachments.preserve));
+  }, [dispatch, restoredAttachments]);
 
   const {
     files,
     filesRef,
     replaceFiles,
+    addFiles,
+    attachmentIssues,
     isDragOver,
     handleCardDragOver,
     handleCardDragLeave,
     handleCardDrop,
   } = useSupportingFiles({
+    initialFiles: restoredAttachments?.files,
     onFilesChange: (nextFiles) => {
-      const isSinglePptx =
-        nextFiles.length === 1 && /\.pptx$/i.test(nextFiles[0].name);
-      if (isSinglePptx) dispatch(setSourceContentMode(true));
+      updateAttachmentDraft(nextFiles, validateSourceContentFiles(nextFiles) === null, false);
     },
   });
+  const canPreserve = validateSourceContentFiles(files) === null;
+  const roleRequired = files.length > 0 && !sourceContentMode && !rewriteRequested;
+  const activeMaster = sourceContentMode ? null : companyStandard;
   const analysisSourceFile = useMemo(
     () => files.find((file) => /\.(?:ppt|pptx)$/i.test(file.name)) ?? null,
     [files],
@@ -146,6 +195,7 @@ const UploadPage = ({
     sourceContentSummary,
     sourceContentCanvas,
     isSourceContentAnalyzing,
+    imageOnlyDecision,
     sourceContentLossPrompt,
     resolveSourceContentLossPrompt,
     generationGuard,
@@ -165,61 +215,97 @@ const UploadPage = ({
   } = useUploadPageState({
     files,
     filesRef,
+    rewriteRequested,
     selectedThemeId,
     masterFeatureEnabled,
     onMasterRequired: () => openMasterCatalog(),
   });
+  const isNewRequest = !previousGenerationAttempt.requestedId && !workspace?.pendingAdmission;
+  const savedPrompt = workspace?.drafts[UPLOAD_PROMPT_DRAFT_KEY]?.draft;
+  useEffect(() => {
+    if (!isNewRequest || generationAttemptActive || promptEditedOrRestored.current || savedPrompt === undefined) return;
+    promptEditedOrRestored.current = true;
+    if (!config.prompt) handleConfigChange("prompt", savedPrompt);
+  }, [config.prompt, generationAttemptActive, handleConfigChange, isNewRequest, savedPrompt]);
+
+  const changePrompt = (prompt: string) => {
+    promptEditedOrRestored.current = true;
+    handleConfigChange("prompt", prompt);
+    if (isNewRequest) workspace?.setDraft(UPLOAD_PROMPT_DRAFT_KEY, prompt);
+  };
+
+  useEffect(() => {
+    const invalidateDraft = () => {
+      promptEditedOrRestored.current = true;
+      replaceFiles([]);
+      if (draftScope) attachmentDrafts.delete(draftScope);
+      handleConfigChange("prompt", "");
+    };
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, invalidateDraft);
+    window.addEventListener("presenton:auth-logout", invalidateDraft);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, invalidateDraft);
+      window.removeEventListener("presenton:auth-logout", invalidateDraft);
+    };
+  }, [draftScope, handleConfigChange, replaceFiles]);
+
+  useEffect(() => {
+    if (!generationAttemptActive && files.length === 0 && sourceContentMode) {
+      dispatch(setSourceContentMode(false));
+    }
+  }, [dispatch, files.length, sourceContentMode, generationAttemptActive]);
+
   // A master is optional.  Only a previously selected master that failed
   // published-head resolution blocks retrying the authored request.
-  const masterBlocksGeneration = Boolean(masterAdmissionError);
+  const masterBlocksGeneration = !sourceContentMode && Boolean(masterAdmissionError);
   const generationBusy = loadingState.isLoading || isMasterResolving;
 
-  const handleReviewThenGenerate = useCallback(() => {
-    if (generationBusy) return;
-    if (masterBlocksGeneration) {
-      openMasterCatalog();
-      return;
-    }
-    void handleReviewOutline();
-  }, [generationBusy, handleReviewOutline, masterBlocksGeneration, openMasterCatalog]);
+  const designIssue = config.svgTemplatePin && config.svgTemplateCapabilityState !== "available"
+    ? config.svgTemplateCapabilityState === "checking" ? copy.checkingTemplate : copy.checkTemplate
+    : config.svgDesignReferencePending ? copy.pendingReference : null;
+  const generationDisabled = (!config.prompt.trim() && files.length === 0)
+    || roleRequired || generationBusy || previousGenerationAttempt.blocked || Boolean(designIssue);
+  const sourceDecision = imageOnlyDecision ?? (sourceContentLossPrompt ? resolveSourceContentLossPrompt : null);
 
   const handlePrimaryGenerate = useCallback(() => {
-    if (reviewBeforeGeneration) {
-      handleReviewThenGenerate();
-      return;
-    }
-    if (generationBusy) return;
+    if (generationDisabled) return;
     if (masterBlocksGeneration) {
       openMasterCatalog();
       return;
     }
-    void handleGeneratePresentation();
+    if (reviewBeforeGeneration) void handleReviewOutline();
+    else void handleGeneratePresentation();
   }, [
-    generationBusy,
+    generationDisabled,
     handleGeneratePresentation,
-    handleReviewThenGenerate,
+    handleReviewOutline,
     masterBlocksGeneration,
     openMasterCatalog,
     reviewBeforeGeneration,
   ]);
 
-  useDashboardPromptHandoff(config.prompt, handleConfigChange, previousGenerationAttempt.requestedId);
 
   if (generationAttemptActive && rasterReview) return (
     <Wrapper className="max-w-none pb-20">
       <main className="mx-auto max-w-7xl px-4 pt-8 sm:px-6">
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
-          <label htmlFor="raster-common-header-mode">{tA2b("commonHeaderModeLabel")}</label>
-          <select id="raster-common-header-mode" value={config.commonHeaderMode ?? "uniform"} onChange={(event) => handleConfigChange("commonHeaderMode", event.target.value)} className="rounded border border-slate-200 bg-white px-2 py-1.5">
-            <option value="uniform">{tA2b("commonHeaderModeUniform")}</option>
-            <option value="reduced">{tA2b("commonHeaderModeReduced")}</option>
-            <option value="free">{tA2b("commonHeaderModeFree")}</option>
-          </select>
-          {hasCommonHeader(config.commonHeaderMode) ? <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.commonHeaderCoverException ?? false} onChange={(event) => handleConfigChange("commonHeaderCoverException", event.target.checked)} />{tA2b("commonHeaderCoverException")}</label> : null}
-          <span className="text-slate-500">{tA2b("commonHeaderRasterPreservationNote")}</span>
-          {(config.commonHeaderMode ?? "uniform") === "uniform" ? <CommonHeaderDesignInput config={config} onConfigChange={handleConfigChange} /> : null}
-          {hasCommonHeader(config.commonHeaderMode) && rasterReview.pages.some((page) => page.renderMode === "full_page_preserve") ? <p className="basis-full text-amber-700" role="alert">{tA2b("commonHeaderRasterUniformUnavailable")}</p> : null}
-        </div>
+        <details className="group mb-4 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
+          <summary className="devax-focus flex cursor-pointer list-none items-center gap-2 font-medium">
+            {tA2b("commonHeaderModeLabel")}
+            <ChevronDown aria-hidden="true" className="h-4 w-4 group-open:rotate-180" />
+          </summary>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <label htmlFor="raster-common-header-mode">{tA2b("commonHeaderModeLabel")}</label>
+            <select id="raster-common-header-mode" value={config.commonHeaderMode ?? "uniform"} onChange={(event) => handleConfigChange("commonHeaderMode", event.target.value)} className="rounded border border-slate-200 bg-white px-2 py-1.5">
+              <option value="uniform">{tA2b("commonHeaderModeUniform")}</option>
+              <option value="reduced">{tA2b("commonHeaderModeReduced")}</option>
+              <option value="free">{tA2b("commonHeaderModeFree")}</option>
+            </select>
+            {hasCommonHeader(config.commonHeaderMode) ? <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.commonHeaderCoverException ?? false} onChange={(event) => handleConfigChange("commonHeaderCoverException", event.target.checked)} />{tA2b("commonHeaderCoverException")}</label> : null}
+            <span className="text-slate-500">{tA2b("commonHeaderRasterPreservationNote")}</span>
+            {(config.commonHeaderMode ?? "uniform") === "uniform" ? <CommonHeaderDesignInput config={config} onConfigChange={handleConfigChange} /> : null}
+            {hasCommonHeader(config.commonHeaderMode) && rasterReview.pages.some((page) => page.renderMode === "full_page_preserve") ? <p className="basis-full text-amber-700" role="alert">{tA2b("commonHeaderRasterUniformUnavailable")}</p> : null}
+          </div>
+        </details>
         <RasterSourceReview
           analysis={rasterReview}
           variant={rasterAnalysisMode === "auto_redesign" ? "redesign" : "manual"}
@@ -240,20 +326,37 @@ const UploadPage = ({
 
   if (generationAttemptActive) return (
     <GenerationPreparation
-      status={sourceContentLossPrompt ? "원본 처리 방법을 확인해 주세요." : loadingState.message || "발표자료를 준비하고 있습니다."}
-      busy={loadingState.isLoading && !sourceContentLossPrompt}
-      progressLabel={loadingState.progressLabel}
-      detail={loadingState.extra_info}
+      status={sourceDecision ? copy.reviewSource : isSourceContentAnalyzing ? copy.analyzing : loadingState.message || t("generating")}
+      busy={loadingState.isLoading && !sourceDecision}
+      progressLabel={isSourceContentAnalyzing ? undefined : loadingState.progressLabel}
+      detail={isSourceContentAnalyzing ? undefined : loadingState.extra_info}
       actions={<>
         {canCancelDocumentProcessing && <Button variant="outline" onClick={() => abortDocumentProcessing(decomposeAbortControllerRef.current)}>{tA2b("cancelDocumentProcessing")}</Button>}
-        {!generationBusy && !sourceContentLossPrompt && (rasterRetryAvailable
+        {!generationBusy && !sourceDecision && (rasterRetryAvailable
           ? <Button onClick={() => void retryRasterAnalysis()}>{tA2b("checkAnalysisStatusAgain")}</Button>
           : loadingState.awaitingReceipt
             ? <Button onClick={() => void recoverCreate()}>{tA2b("checkAdmissionAndContinue")}</Button>
             : <Button variant="outline" onClick={editGenerationRequest}>{tA2b("editRequest")}</Button>)}
       </>}
     >
-      <SourceContentLossDialog inline prompt={sourceContentLossPrompt} onDecide={resolveSourceContentLossPrompt} />
+      {sourceContentSummary && !isSourceContentAnalyzing && (
+        <SourceAnalysisStatus summary={sourceContentSummary} analyzing={false} showWarnings={false} />
+      )}
+      {sourceDecision && (
+        <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4" data-testid="source-content-loss-dialog">
+          <p className="text-sm text-amber-900" role="alert">
+            {imageOnlyDecision ? copy.imageOnlyRisk : copy.fallbackWarning}
+          </p>
+          <div className="devax-actions flex flex-wrap gap-2">
+            <button type="button" className="devax-btn devax-btn--ghost" onClick={() => sourceDecision(false)} data-testid="source-content-loss-cancel">
+              {tA2b("cancel")}
+            </button>
+            <button type="button" className="devax-btn devax-btn--primary" onClick={() => sourceDecision(true)} data-testid="source-content-loss-confirm">
+              {imageOnlyDecision ? copy.reconstruct : copy.keepImages}
+            </button>
+          </div>
+        </section>
+      )}
     </GenerationPreparation>
   );
 
@@ -261,9 +364,9 @@ const UploadPage = ({
     <Wrapper className="max-w-none pb-20">
       <PreviousAttemptNotice attempt={previousGenerationAttempt} />
 
-      <main className="px-4 sm:px-6 lg:px-10" inert={previousGenerationAttempt.blocked} aria-busy={previousGenerationAttempt.blocked && !previousGenerationAttempt.error}>
+      <main className="px-4 sm:px-6 lg:px-10" inert={previousGenerationAttempt.blocked || generationBusy} aria-busy={previousGenerationAttempt.blocked && !previousGenerationAttempt.error}>
         <section
-          className="flex flex-col items-center pt-10 md:pt-16"
+          className="flex flex-col items-center pt-6 md:pt-9"
           aria-labelledby="upload-hero-title"
         >
           <div className="w-full max-w-[880px] text-center">
@@ -280,7 +383,7 @@ const UploadPage = ({
 
           <div
             className={cn(
-              "mt-8 w-full rounded-3xl border bg-white p-5 transition-colors md:p-7",
+              "mt-5 w-full rounded-3xl border bg-white p-3 transition-colors sm:p-5",
               isDragOver
                 ? "border-violet-300 ring-4 ring-violet-100/60"
                 : "border-slate-200/90"
@@ -297,92 +400,118 @@ const UploadPage = ({
           >
             <PromptInput
               value={config.prompt}
-              onChange={(value) => handleConfigChange("prompt", value)}
+              onChange={changePrompt}
               onSubmit={handlePrimaryGenerate}
+              submitEnabled={!generationDisabled}
               label={
                 sourceContentMode ? t("simplify.sourcePromptLabel") : undefined
               }
               placeholder={
                 sourceContentMode
-                  ? t("simplify.sourcePromptPlaceholder")
+                  ? copy.sourcePrompt
                   : t("simplify.promptPlaceholder")
               }
             />
 
-            <div className="mt-2">
+            <div className="mt-2 space-y-2">
               <SupportingDoc
-                files={[...files]}
+                files={files}
                 onFilesChange={replaceFiles}
+                onFilesAdded={addFiles}
+                attachmentDescriptionId={attachmentDescriptionId}
                 compact
               />
-              {files.length > 0 || sourceContentMode ? (
-                <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2.5 text-sm font-medium text-[#242629]">
-                <input
-                  type="checkbox"
-                  checked={sourceContentMode}
-                  onChange={(event) =>
-                    dispatch(
-                      setSourceContentMode(event.target.checked),
-                    )
-                  }
-                  data-testid="source-content-mode-checkbox"
+              <div id={attachmentDescriptionId} aria-live="polite" aria-atomic="true">
+                <p className={cn("text-xs", isDragOver ? "font-semibold text-violet-700" : "text-slate-600")}>
+                  {isDragOver ? copy.dropFiles : files.length > 0 ? copy.attachmentCount(files.length) : copy.attachmentHint}
+                </p>
+                {attachmentIssues.length > 0 && (
+                  <ul className="mt-1 list-inside list-disc text-sm text-amber-800">
+                    {attachmentIssues.map((issue) => <li key={issue}>{issue}</li>)}
+                  </ul>
+                )}
+              </div>
+              {files.length > 0 && (
+                <SourceAttachmentOptions
+                  canPreserve={canPreserve}
+                  preserving={sourceContentMode}
+                  rewriting={!sourceContentMode && rewriteRequested}
+                  onSelect={(preserve) => updateAttachmentDraft(files, preserve, !preserve)}
                 />
-                <span>
-                  {t("simplify.preserveSource")}
-                  <span className="ml-2 font-normal text-[#737780]">
-                    {t("simplify.preserveSourceDescription")}
-                  </span>
-                </span>
-              </label>
-              ) : null}
+              )}
+              {sourceContentMode && (
+                <SourceAnalysisStatus
+                  summary={sourceContentSummary}
+                  analyzing={isSourceContentAnalyzing}
+                  masterPaused={Boolean(companyStandard)}
+                />
+              )}
             </div>
 
-            {sourceContentMode ? (
-              <SourceContentSummaryPanel
-                authoredStyle={authoredStyle}
-                templateName={config.svgTemplateName}
-                isSourceContentAnalyzing={isSourceContentAnalyzing}
-                sourceContentSummary={sourceContentSummary}
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <SelectedStyleSummary
+                config={config}
+                expanded={designOpen}
+                onChange={() => showDesignOptions(!designOpen)}
               />
-            ) : null}
-
-            {sourceContentMode && config.pageSize === "A4" && authoredStyle === "screenshot-blue" &&
-              <details className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
-                <summary className="cursor-pointer font-medium">{tA2b("advancedOptionReviewEveryRegionManually")}</summary>
-                <label className="mt-3 flex items-start gap-2">
-                  <input type="checkbox" className="mt-1" checked={rasterAdvancedReview}
-                    onChange={(event) => setRasterAdvancedReview(event.target.checked)} />
-                  <span>{tA2b("byDefaultTheServerReconstructsContentAutomatically")}</span>
-                </label>
-              </details>}
-
-            <SvgTemplatePicker config={config} onConfigChange={handleConfigChange} sourceContentMode={sourceContentMode} hasCompanyMaster={Boolean(companyStandard)} />
-
-            <SvgDesignReferenceInput config={config} onConfigChange={handleConfigChange} disabled={Boolean(config.svgTemplatePin || companyStandard)} templateInUse={Boolean(config.svgTemplatePin)} />
-
-            <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-4 xl:flex-row xl:items-center xl:justify-between">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-                <>
+              {designIssue && (
+                <p className="mb-3 text-sm text-amber-800" role="status">{designIssue}</p>
+              )}
+            </div>
+            <div className="flex flex-col gap-3">
+              <div className="min-w-0">
                   <ConfigurationSelects
                     config={config}
                     onConfigChange={handleConfigChange}
                     sourceContentMode={sourceContentMode}
                     authoredStyle={authoredStyle}
-                    hasCompanyStandard={Boolean(companyStandard) && !sourceContentMode}
+                    hasCompanyStandard={Boolean(activeMaster)}
                     sourceDocumentCanvas={sourceContentCanvas}
-                  />
-                </>
+                >
+                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={reviewBeforeGeneration}
+                      onChange={(event) => setReviewBeforeGeneration(event.target.checked)}
+                      data-testid="review-outline-checkbox"
+                      className="devax-focus mt-1 accent-violet-700"
+                    />
+                    <span>
+                      {t("simplify.reviewBeforeCreate")}
+                    <span className="block text-xs text-slate-500">
+                      {sourceContentMode && !config.svgTemplatePin && !config.sourceCanvas
+                        ? t("simplify.reviewSourcePages")
+                        : t("simplify.reviewBeforeCreateDescription")}
+                    </span>
+                    </span>
+                  </label>
+                  {sourceContentMode && !config.svgTemplatePin && !config.sourceCanvas && (
+                    <label className="flex items-start gap-2 text-sm text-slate-700">
+                      <input type="checkbox" className="mt-1" checked={rasterAdvancedReview}
+                        onChange={(event) => setRasterAdvancedReview(event.target.checked)} />
+                      <span>{tA2b("advancedOptionReviewEveryRegionManually")}</span>
+                    </label>
+                  )}
+                </ConfigurationSelects>
               </div>
-              <GenerateActionRow
-                reviewBeforeGeneration={reviewBeforeGeneration}
-                onReviewBeforeGenerationChange={setReviewBeforeGeneration}
-                onGenerate={handlePrimaryGenerate}
-                disabled={generationBusy || previousGenerationAttempt.blocked || (Boolean(config.svgTemplatePin) && config.svgTemplateCapabilityState !== "available")}
-                generating={loadingState.isLoading}
-              />
+              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
+                {!generationDisabled && (
+                  <span className="hidden text-xs text-slate-600 sm:inline">{copy.createShortcut}</span>
+                )}
+                <button
+                  type="button"
+                  className="devax-btn devax-btn--primary min-h-11 justify-center"
+                  onClick={handlePrimaryGenerate}
+                  disabled={generationDisabled}
+                  data-testid="generate-presentation-button"
+                >
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                  {loadingState.isLoading ? t("generating") : t("simplify.createPresentation")}
+                </button>
+              </div>
             </div>
 
-            {masterAdmissionError ? (
+            {masterBlocksGeneration ? (
               <div
                 className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-900"
                 role="alert"
@@ -401,9 +530,30 @@ const UploadPage = ({
               </div>
             ) : null}
           </div>
+          {recentWork && (
+            <a
+              href={`#${recentWork.id}`}
+              className="devax-focus mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              {recentWork.label}
+              <ArrowDown className="h-4 w-4" aria-hidden="true" />
+            </a>
+          )}
         </section>
 
-        <UploadDesignGallery>
+        <UploadDesignGallery expanded={designOpen} onDone={() => showDesignOptions(false)}>
+          <SvgTemplatePicker
+            config={config}
+            onConfigChange={handleConfigChange}
+            sourceContentMode={sourceContentMode}
+            hasCompanyMaster={Boolean(activeMaster)}
+          />
+          <SvgDesignReferenceInput
+            config={config}
+            onConfigChange={handleConfigChange}
+            disabled={Boolean(config.svgTemplatePin || activeMaster)}
+            templateInUse={Boolean(config.svgTemplatePin)}
+          />
         {/* A source-content restyle never applies a company standard. */}
         {masterFeatureEnabled && !sourceContentMode ? (
           <section
@@ -458,7 +608,15 @@ const UploadPage = ({
         ) : null}
 
         <section className="mx-auto mt-10 max-w-[1080px]">
-          <TemplateSelection />
+            <TemplateSelection
+              comparisonText={
+                designOpen && !sourceContentMode && files.length === 0 && !activeMaster &&
+                !config.svgTemplatePin && !config.svgDesignSkillPin &&
+                !config.svgDesignReferencePending && !config.svgDesignReferenceSnapshotId
+                  ? config.prompt.trim() || undefined
+                  : undefined
+              }
+            />
         </section>
         </UploadDesignGallery>
         {masterFeatureEnabled ? (
@@ -490,4 +648,7 @@ const UploadPage = ({
   );
 };
 
-export default UploadPage;
+export default function UploadPage(props: UploadPageProps = {}) {
+  const previousId = useSearchParams()?.get("previous") || null;
+  return <UploadComposer key={previousId ?? ""} previousId={previousId} {...props} />;
+}

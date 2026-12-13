@@ -1,7 +1,8 @@
-import type { SvgTemplateMode, SvgTemplatePin } from "./svg-templates";
+import { SvgTemplatesApi, type SvgTemplateCard, type SvgTemplateMode, type SvgTemplatePin } from "./svg-templates";
 import { LanguageType, ToneType, VerbosityType, type PresentationConfig } from "../../upload/type";
 import { parseDocumentCanvas } from "@/lib/document-canvas";
 import type { SourceContentAdmissionSelection } from "@/store/slices/presentationGenUpload";
+import { sameSvgTemplatePin } from "../../upload/utils/svgDesignSkillSelection";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const own = (value: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(value, key);
@@ -19,6 +20,28 @@ export function savedSvgTemplateSelection(settingsValue: unknown, themeValue: un
   return { svgTemplatePin: pin as unknown as SvgTemplatePin, svgTemplateMode: mode as SvgTemplateMode,
     svgTemplateFrameMap: mapValue && Object.values(map).every(value => typeof value === "string") ? map as Record<string, string> : undefined };
 }
+export async function restoreSvgDesignSkillSelection(
+  settingsValue: unknown,
+  template?: SvgTemplateCard,
+): Promise<Pick<PresentationConfig, "svgDesignSkillPin" | "svgDesignSkillName">> {
+  const settings = object(settingsValue);
+  const raw = settings.svg_design_skill_pin ?? settings.svgDesignSkillPin;
+  if (raw == null) return { svgDesignSkillPin: undefined, svgDesignSkillName: undefined };
+
+  const { templateId, revision, digest } = object(raw);
+  if (typeof templateId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(templateId) ||
+      typeof revision !== "number" || !Number.isInteger(revision) || revision < 1 ||
+      typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
+    throw new Error("svg_design_skill_pin_mismatch");
+  }
+  const pin = { templateId, revision, digest };
+  const card = template && sameSvgTemplatePin(template.pin, pin) ? template : (await SvgTemplatesApi.version(pin)).template;
+  if (!sameSvgTemplatePin(card.pin, pin) || card.hasDesignSkill !== true) {
+    throw new Error("svg_design_skill_pin_mismatch");
+  }
+  return { svgDesignSkillPin: pin, svgDesignSkillName: card.name };
+}
+
 export function templateRestoreConfig(selection: ReturnType<typeof savedSvgTemplateSelection>, settingsValue: unknown): PresentationConfig {
   const settings = object(settingsValue);
   const verbosityTouched = Object.values(VerbosityType).includes(settings.verbosity as VerbosityType);

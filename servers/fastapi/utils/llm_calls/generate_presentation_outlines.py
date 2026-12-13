@@ -451,8 +451,21 @@ async def generate_ppt_outline(
     structure_policy: StructurePolicy | None = None,
     is_retry: bool = False,
     template_sections: bool = False,
+    design_skill: bool = False,
+    design_policy_version: int | None = None,
 ):
-    model = get_model()
+    if design_skill:
+        from services.svg_design_skill_policy import POLICY_VERSION, design_model_pin, require_skill_provider
+        from services.generation_core.authoring.author_call_runtime import _authoring_extra_body
+        from utils.llm_provider import get_llm_provider
+        from utils.stage_model_tiers import tiered_generate_kwargs
+        model, design_effort = design_model_pin(
+            POLICY_VERSION if design_policy_version is None else design_policy_version
+        )
+        design_provider = get_llm_provider().value
+        require_skill_provider(design_provider, model=model)
+    else:
+        model = get_model()
     verbosity_key = _canvas_verbosity_key(verbosity)
     # The per-slide content budget (outline_canvas_budget.outline_content_budget)
     # is the single number the prompt states and this function enforces. It no
@@ -547,7 +560,7 @@ async def generate_ppt_outline(
         )
 
         def outline_kwargs(call_instructions: Optional[str]) -> dict:
-            return get_generate_kwargs(
+            kwargs = get_generate_kwargs(
                 model=model,
                 messages=get_messages(
                     content,
@@ -569,6 +582,17 @@ async def generate_ppt_outline(
                 tools=([WebSearchTool()] if use_search_tool else None),
                 stream=True,
             )
+            if design_skill:
+                extra = _authoring_extra_body(design_effort, model=model)
+                expected = ({"reasoning": {"effort": design_effort}} if design_provider == "codex"
+                            else {"reasoning_effort": design_effort})
+                if kwargs.get("model") != model or extra != expected:
+                    raise ValueError("svg_design_skill_dispatch_conflict")
+                kwargs["extra_body"] = extra
+                effective = tiered_generate_kwargs(design_provider, kwargs)
+                if effective.get("model") != model or effective.get("extra_body") != expected:
+                    raise ValueError("svg_design_skill_dispatch_conflict")
+            return kwargs
 
         async def outline_stream(
             call_instructions: Optional[str], *, call_is_retry: bool, slot_suffix: str

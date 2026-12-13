@@ -114,6 +114,13 @@ def validate_svg_template_selection(request: Any) -> None:
     pin = request.svg_template_pin
     mode = request.svg_template_mode
     frame_map = request.svg_template_frame_map
+    skill = getattr(request, "svg_design_skill_pin", None)
+    if skill is not None:
+        if request.strategy != "svg" or request.source_mode == "raster_reconstruction":
+            raise ValueError("svg_design_skill_mode_unsupported")
+        if ((pin is not None and pin != skill) or request.svg_design_reference_snapshot_id is not None
+                or request.master_pin is not None):
+            raise ValueError("svg_design_skill_selection_conflict")
     if (pin is None) != (mode is None):
         raise ValueError("svg_template_pin_mode_required")
     if frame_map is not None and mode != "template-redesign":
@@ -192,6 +199,7 @@ class GeneratePresentationRequest(BaseModel):
     _authored_canvas: Any = PrivateAttr(default=None)
     _document_canvas: Any = PrivateAttr(default=None)
     _svg_template_selection: Any = PrivateAttr(default=None)
+    _svg_design_skill_instructions: Any = PrivateAttr(default=None)
     _svg_style_snapshot: Any = PrivateAttr(default=None)
     _svg_header_title_plan: Any = PrivateAttr(default=None)
     _svg_header_design_plan: Any = PrivateAttr(default=None)
@@ -261,6 +269,9 @@ class GeneratePresentationRequest(BaseModel):
     svg_canvas: Optional[SvgCanvasInput] = Field(default=None, alias="svgCanvas", exclude_if=lambda value: value is None)
     svg_design_reference_snapshot_id: Optional[uuid.UUID] = Field(default=None, alias="svgDesignReferenceSnapshotId", exclude_if=lambda value: value is None)
     svg_template_pin: Optional[SvgTemplatePinInput] = Field(default=None, alias="svgTemplatePin", exclude_if=lambda value: value is None)
+    svg_design_skill_pin: Optional[SvgTemplatePinInput] = Field(
+        default=None, alias="svgDesignSkillPin", exclude_if=lambda value: value is None,
+    )
     svg_template_mode: Optional[Literal["free-design", "template-redesign"]] = Field(default=None, alias="svgTemplateMode", exclude_if=lambda value: value is None)
     svg_template_frame_map: Optional[dict[str, str]] = Field(default=None, alias="svgTemplateFrameMap", exclude_if=lambda value: value is None)
     page_size: Optional[Literal["A4"]] = None

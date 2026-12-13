@@ -78,6 +78,7 @@ def build_internal_generation_request(
            else {"aspect_ratio": request.aspect_ratio} if "aspect_ratio" in request.model_fields_set
            else {}),
         svg_template_pin=request.svg_template_pin,
+        svg_design_skill_pin=request.svg_design_skill_pin,
         svg_template_mode=request.svg_template_mode,
         svg_template_frame_map=request.svg_template_frame_map,
         svg_design_reference_snapshot_id=request.svg_design_reference_snapshot_id,

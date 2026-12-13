@@ -12,10 +12,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from services.provider_call_timing import ProviderCallTimingLedger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from services.generation_core.authoring.skill_usage import SkillUsageReport
+    from services.generation_core.authoring.skill_usage.integration import SkillUsageCollector
+    from services.provider_pricing import ProviderPricingCatalog
     from services.provider_usage_instrumentation import ProviderUsageScope
 
 #: Stage names are receipt keys, so the vocabulary is bounded on the way in.
@@ -88,6 +92,31 @@ class ProviderOperationUsage:
     call_timing: ProviderCallTimingLedger = field(
         default_factory=ProviderCallTimingLedger
     )
+    design_skill_usage: SkillUsageCollector | None = field(default=None, init=False, repr=False)
+    design_skill_source_evidence: dict | None = field(default=None, init=False, repr=False)
+
+    def enable_design_skill_usage(
+        self,
+        *,
+        operation_id: UUID,
+        attempt_number: int,
+        pricing_catalog: ProviderPricingCatalog | None = None,
+    ) -> None:
+        """Attach design-skill observations to the current workspace attempt."""
+        from services.generation_core.authoring.skill_usage import SkillUsageScope
+        from services.generation_core.authoring.skill_usage.integration import SkillUsageCollector
+
+        scope = SkillUsageScope(operation_id, attempt_number)
+        collector = self.design_skill_usage
+        if collector is None:
+            self.design_skill_usage = SkillUsageCollector(scope, pricing_catalog)
+        elif collector.scope != scope or collector.pricing_catalog is not pricing_catalog:
+            raise ValueError("skill_usage_scope_conflict")
+
+    def design_skill_usage_snapshot(self) -> SkillUsageReport | None:
+        """Return the skill report separately from the existing receipt schema."""
+        collector = self.design_skill_usage
+        return collector.snapshot() if collector is not None else None
 
     def _stage(self, name: str) -> _ProviderStageUsage:
         normalized = str(name).strip().lower()

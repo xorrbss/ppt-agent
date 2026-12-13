@@ -310,6 +310,7 @@ async def stream_outlines(
             presentation.include_table_of_contents,
             disconnect_checker=request.is_disconnected,
             canvas_budget=canvas_budget,
+            **({"design_skill": True} if (presentation.theme or {}).get("svgDesignSkillPin") else {}),
             common_header_mode=common_header_mode,
         ):
             # Give control to the event loop

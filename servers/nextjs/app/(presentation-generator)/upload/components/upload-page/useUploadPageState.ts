@@ -1,6 +1,6 @@
 "use client";
 import { useTranslations as useA2bTranslations } from "next-intl";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { useDispatch, useSelector } from "react-redux";
 import {
@@ -50,6 +50,8 @@ import { useRasterBatchPreserve } from "./useRasterBatchPreserve";
 import { useRasterSessionRecovery } from "./useRasterSessionRecovery";
 import { createRasterRedesignStarter } from "./createRasterRedesignStarter";
 import { useGenerationGuard } from "./useGenerationGuard";
+import { svgDesignSkillConflict } from "../../utils/svgDesignSkillSelection";
+import { useUploadComposerCopy } from "./useUploadComposerCopy";
 
 const masterClient = new AuthoredVnextMasterClient();
 
@@ -58,6 +60,7 @@ export type UploadMasterAdmissionError = "required" | "unavailable";
 interface UseUploadPageStateArgs {
   files: File[];
   filesRef?: RefObject<File[]>;
+  rewriteRequested?: boolean;
   selectedThemeId: string | null;
   masterFeatureEnabled?: boolean;
   onMasterRequired?: () => void;
@@ -73,12 +76,15 @@ interface UseUploadPageStateArgs {
 export const useUploadPageState = ({
   files,
   filesRef,
+  rewriteRequested = false,
   selectedThemeId,
   masterFeatureEnabled = isAuthoredVnextMasterEnabled(),
   onMasterRequired,
 }: UseUploadPageStateArgs) => {
   const tA2b = useA2bTranslations("uploadExtras");
+  const copy = useUploadComposerCopy();
   const tTemplate = useA2bTranslations("svgTemplatePicker");
+  const tSkill = useA2bTranslations("svgDesignSkill");
   // Allocate the server-visible deck id before the create command so the
   // workspace operation and its retries hash the exact same stable id.
   const [pendingPresentationId, setPendingPresentationId] = useState<string>(
@@ -89,6 +95,7 @@ export const useUploadPageState = ({
   const workspace = useGenerationWorkspace();
   const [generationAttemptActive, setGenerationAttemptActive] = useState(false);
   const [rasterRecovery, setRasterRecovery] = useState<RasterReviewRecovery | null>(null);
+  const [imageOnlyDecision, setImageOnlyDecision] = useState<((accepted: boolean) => void) | null>(null);
   const [rasterAdvancedReview, setRasterAdvancedReview] = useState(false);
   const recoverCreateRef = useRef<(() => Promise<void>) | null>(null);
   const previousAttemptIdRef = useRef<string | null>(null);
@@ -130,7 +137,7 @@ export const useUploadPageState = ({
     useState<UploadMasterAdmissionError | null>(null);
   const [isMasterResolving, setIsMasterResolving] = useState(false);
 
-  const [config, setConfig] = useState<PresentationConfig>({
+  const [draftConfig, setConfig] = useState<PresentationConfig>({
     slides: "8",
     language: LanguageType.Korean,
     prompt: "",
@@ -162,6 +169,27 @@ export const useUploadPageState = ({
   }, [svgTemplateSelection]);
   const previousGenerationAttempt = usePreviousGenerationAttempt(setConfig, Boolean(workspace?.pendingAdmission));
 
+  // Project the settings for this request only. Recovery with no local files
+  // must replay its saved settings, and leaving source mode reveals the draft.
+  const preserving = sourceContentMode && files.length > 0;
+  const [reviewHeader, setReviewHeader] = useState<Partial<Pick<PresentationConfig,
+    "commonHeaderMode" | "commonHeaderCoverException" | "commonHeaderDesign">>>({});
+  const config = useMemo<PresentationConfig>(() => {
+    const templateHeader = draftConfig.svgTemplatePin && draftConfig.svgTemplateMode === "template-redesign";
+    if (!preserving && !templateHeader) return draftConfig;
+    return {
+      ...draftConfig,
+      commonHeaderMode: "free",
+      commonHeaderCoverException: false,
+      commonHeaderDesign: undefined,
+      ...(preserving ? {
+        slides: null, includeTitleSlide: false, includeTableOfContents: false, webSearch: false,
+        ...(draftConfig.sourceCanvas ? { pageSize: undefined, orientation: undefined } : {}),
+        ...(generationAttemptActive && rasterRecovery && !templateHeader ? reviewHeader : {}),
+      } : {}),
+    };
+  }, [draftConfig, preserving, generationAttemptActive, rasterRecovery, reviewHeader]);
+
   const handoffRasterGeneration = useRasterHandoff(router, setRasterRecovery);
 
   const [loadingState, setLoadingState] = useState<LoadingState>({
@@ -172,12 +200,10 @@ export const useUploadPageState = ({
     extra_info: "",
   });
   const selectedFileIdentity = fileIdentityOf(files);
-  const priorRasterSourceIdentityRef = useRef(selectedFileIdentity);
+  const sourceFile = files[0];
   useEffect(() => {
-    if (priorRasterSourceIdentityRef.current === selectedFileIdentity) return;
-    priorRasterSourceIdentityRef.current = selectedFileIdentity;
     setRasterAdvancedReview(false);
-  }, [selectedFileIdentity]);
+  }, [selectedFileIdentity, sourceFile]);
   const decomposeAbortControllerRef = useRef<AbortController | null>(null);
   const companyStandardRef = useRef(companyStandard);
 
@@ -266,11 +292,15 @@ export const useUploadPageState = ({
   useEffect(() => {
     if (recoveringPersistedAdmissionRef.current) return;
     sourceContentGate.reset();
+    setReviewHeader({});
+    if (!sourceContentMode) {
+      setConfig(previous => previous.sourceCanvas ? { ...previous, sourceCanvas: undefined } : previous);
+    }
     rasterReviewState.setRasterOperation(null);
     rasterReviewState.setRasterPage(null);
     dispatch(setPptGenUploadState({ sourceContentAdmission: null }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, selectedFileIdentity, sourceContentMode]);
+  }, [dispatch, selectedFileIdentity, sourceFile, sourceContentMode]);
 
   useEffect(() => {
     setMasterAdmissionError(null);
@@ -285,7 +315,7 @@ export const useUploadPageState = ({
   const resolveMasterForGeneration = async (): Promise<
     CompanyStandardSelection | null | undefined
   > => {
-    if (!masterFeatureEnabled) return undefined;
+    if (!masterFeatureEnabled || sourceContentMode) return undefined;
     // A master is an optional structural layer.  Authored styles still own
     // the full-canvas path when no master was selected, so do not make the
     // ordinary template-only flow wait for a catalog choice.
@@ -328,6 +358,16 @@ export const useUploadPageState = ({
   };
 
   const handleConfigChange = (key: keyof PresentationConfig, value: unknown) => {
+    if (preserving) {
+      if (key === "commonHeaderMode" || key === "commonHeaderDesign" || key === "commonHeaderCoverException") {
+        if (generationAttemptActive && rasterRecovery) {
+          setReviewHeader(previous => ({ ...previous, [key]: value }));
+        }
+        return;
+      }
+      // The advanced dialog submits these fields even when hidden.
+      if (key === "slides" || key === "includeTableOfContents" || key === "includeTitleSlide" || key === "webSearch") return;
+    }
     setConfig((prev) => ({ ...prev, [key]: value } as PresentationConfig));
   };
 
@@ -336,6 +376,11 @@ export const useUploadPageState = ({
    * @returns boolean indicating if the configuration is valid
    */
   const validateConfiguration = (selectedFiles: File[]): boolean => {
+    const skillConflict = svgDesignSkillConflict(config);
+    if (skillConflict) {
+      notify.warning(tSkill("conflictTitle"), tSkill(skillConflict));
+      return false;
+    }
     if (sourceContentMode && hasCommonHeader(config.commonHeaderMode)) {
       notify.warning(tA2b("commonHeaderModeRequired"), tA2b("commonHeaderSourcePreservationNote"));
       return false;
@@ -348,7 +393,7 @@ export const useUploadPageState = ({
     if (config.svgDesignReferencePending) {
       notify.warning(tA2b("svgReferenceRegistrationRequired"), tA2b("svgReferenceRegistrationRequiredBody")); return false;
     }
-    if (config.svgDesignReferenceSnapshotId && companyStandard) {
+    if (config.svgDesignReferenceSnapshotId && companyStandard && !sourceContentMode) {
       notify.warning(tA2b("svgReferenceSelectionConflict"), tA2b("svgReferenceSelectionConflictBody")); return false;
     }
     if (sourceContentMode) {
@@ -389,6 +434,8 @@ export const useUploadPageState = ({
     const runConfig = config;
     if (!aliveRef.current || startInFlightRef.current || previousGenerationAttempt.blocked) return;
     const selectedFiles = filesRef?.current ?? files;
+    // Never submit a newly attached file using the previous render's role.
+    if (selectedFiles !== files || (selectedFiles.length > 0 && !sourceContentMode && !rewriteRequested)) return;
     if (previousGenerationAttempt.info?.attachment_file_names.length && selectedFiles.length === 0) {
       notify.error(tA2b("pleaseCheckTheAttachments"), tA2b("attachTheFilesForTheRevisedRequest"));
       return;
@@ -397,7 +444,7 @@ export const useUploadPageState = ({
     startInFlightRef.current = true;
     // Single entry for every user-initiated start (document, direct and raster
     // paths all continue below). The recovery/resume path does not come here.
-    if (!(await generationGuard.confirmStart())) {
+    if (!(await generationGuard.confirmStart()) || !aliveRef.current || (filesRef && filesRef.current !== selectedFiles)) {
       startInFlightRef.current = false;
       return;
     }
@@ -449,12 +496,19 @@ export const useUploadPageState = ({
         return;
       }
     }
+    if (!aliveRef.current || (filesRef && filesRef.current !== selectedFiles)) {
+      startInFlightRef.current = false;
+      if (aliveRef.current) setLoadingState({ isLoading: false, message: "", showProgress: false });
+      return;
+    }
     setGenerationAttemptActive(true);
     workspace?.beginSession({
       presentationId: pendingPresentationId,
       prompt: config.prompt,
       files: selectedFiles.map((file) => ({ name: file.name, size: file.size })),
-      settings: [sourceContentMode ? "원본 콘텐츠 유지" : `${config.slides}장`, config.language ?? "", authoredStyle],
+      settings: sourceContentMode
+        ? [copy.preserve, config.svgTemplateName ?? authoredStyle]
+        : [config.slides ? copy.slideCount(config.slides) : copy.automatic, config.language ?? "", config.svgTemplateName ?? authoredStyle],
     }, previousAttemptIdRef.current ?? previousGenerationAttempt.presentationId);
     previousAttemptIdRef.current = pendingPresentationId;
     setLoadingState({ isLoading: true, message: "요청과 생성 설정을 확인하고 있습니다.", showProgress: false });
@@ -503,11 +557,33 @@ export const useUploadPageState = ({
       admitted.analysis.summary.tables === 0 &&
       admitted.analysis.summary.charts === 0 &&
       admitted.analysis.summary.imageOccurrences >= admitted.analysis.summary.sourceUnits);
-    if (sourceContentMode && !runConfig.svgTemplatePin && !config.sourceCanvas && imageOnlySource && admitted) {
+    // Raster redesign has no template pin field. Keep a pinned deck on
+    // the source SVG path with its verified template and frame map.
+    if (sourceContentMode && !config.sourceCanvas && !runConfig.svgTemplatePin && imageOnlySource && admitted) {
+      const skillConflict = svgDesignSkillConflict(runConfig, true);
+      if (skillConflict) {
+        const message = tSkill(skillConflict);
+        notify.warning(tSkill("conflictTitle"), message);
+        abandonRun(message);
+        return;
+      }
+      // Turning image pixels into editable content can alter wording and
+      // numbers. The default source choice is not consent to OCR.
+      setLoadingState({ isLoading: false, message: copy.reviewSource, showProgress: false });
+      const accepted = await new Promise<boolean>((resolve) => setImageOnlyDecision(() => resolve));
+      if (!aliveRef.current) return;
+      setImageOnlyDecision(null);
+      if (!accepted) {
+        abandonRun(copy.cancelled);
+        setGenerationAttemptActive(false);
+        return;
+      }
       await createRasterRedesignStarter({
         config,
         authoredStyle,
-        rasterAdvancedReview,
+          // Image-only sources have fixed page order. Honor the requested
+          // review before generation through the page review step.
+          rasterAdvancedReview: rasterAdvancedReview || !auto,
         selectedThemeId,
         pendingPresentationId,
         previousPresentationId: previousGenerationAttempt.presentationId,
@@ -539,14 +615,16 @@ export const useUploadPageState = ({
         return;
       }
     }
-    if (admitted && !runConfig.svgTemplatePin && admitted.analysis.summary.charts > 0) {
-      const reason = "원본에 차트가 있어 SVG 재구성을 시작하지 않았습니다. 차트를 이미지로 바꾼 PPTX를 사용해 주세요.";
-      notify.warning(
-        tA2b("pagesContainingChartsCannotBeRearranged"),
-        reason,
-      );
-      abandonRun(reason);
-      return;
+    // Source admission validates chart support against the pinned manifest.
+    if (admitted && admitted.analysis.summary.rasterFallbackBlocks > 0) {
+      const accepted = await sourceContentGate.confirmLosses(admitted.analysis.summary);
+      if (!aliveRef.current) return;
+      if (!accepted) {
+        abandonRun(copy.cancelled);
+        setGenerationAttemptActive(false);
+        return;
+      }
+      setLoadingState({ isLoading: true, message: copy.preserve, showProgress: false });
     }
     const resolvedMaster = await resolveMasterForGeneration();
     if (resolvedMaster === null) {
@@ -641,6 +719,7 @@ export const useUploadPageState = ({
     sourceContentSummary: sourceContentGate.summary,
     sourceContentCanvas: sourceContentGate.admission?.analysis.documentCanvas ?? null,
     isSourceContentAnalyzing: sourceContentGate.isAnalyzing,
+    imageOnlyDecision,
     sourceContentLossPrompt: sourceContentGate.lossPrompt,
     resolveSourceContentLossPrompt: sourceContentGate.resolveLossPrompt,
     rasterReview: rasterReviewState.rasterOperation ? rasterReviewSummary(rasterReviewState.rasterOperation) : null,

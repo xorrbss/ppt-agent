@@ -706,9 +706,9 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         fragment_sources = {}
         named_fragments = {}
 
-        def prepared(page_paths, pages, *, width, height, pt_per_px):
+        def prepared(page_paths, pages, *, width, height, pt_per_px, canonical_sources):
             scene = original_prepare(page_paths, pages, width=width, height=height,
-                                     pt_per_px=pt_per_px, canonical_sources=source_originals)
+                                     pt_per_px=pt_per_px, canonical_sources=canonical_sources)
             for page_index, path in enumerate(page_paths):
                 source_chart_claims.append([claim for (index, _), claim in
                     scene.source_chart_projections.items() if index == page_index])
@@ -828,12 +828,11 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         try:
             readback = convert_pptx(paths, target, notes, canvas,
                 source_preservation=None, font_embedding=False,
-                native_objects=native_objects,
+                native_objects=native_objects, canonical_sources=source_originals,
                 **({"font_manifest": font_manifest, "font_usage": font_usage,
                     # Furniture receipts attest canonical slot SVGs, while paths
                     # contain the separately admitted materialized image bytes.
                     "system_furniture": system_furniture,
-                    "furniture_sources": source_originals,
                     "furniture_source_manifests": [
                         {binding["slot_id"]: {"required": True}
                          for binding in (receipt or {}).get("bindings", [])

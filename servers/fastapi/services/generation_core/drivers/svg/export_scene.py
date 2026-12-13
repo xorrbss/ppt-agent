@@ -403,8 +403,9 @@ def prepare_svg_pptx_inputs(paths: list[Path], pages: list[PageNativeObjects] | 
     """
     if pages is not None and len(pages) != len(paths):
         raise ValueError("svg_native_objects_page_count_mismatch")
-    if canonical_sources is not None and (len(canonical_sources) != len(paths)
-            or any(not isinstance(source, str) for source in canonical_sources)):
+    if canonical_sources is not None and (
+            not isinstance(canonical_sources, (list, tuple)) or len(canonical_sources) != len(paths)
+            or any(not isinstance(svg, str) or not svg for svg in canonical_sources)):
         raise ValueError("svg_native_objects_canonical_sources_invalid")
     inputs = SvgPptxInputs()
     for index, path in enumerate(paths):

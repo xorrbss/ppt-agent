@@ -1,13 +1,17 @@
 "use client";
-import React from "react";
+import React, { useMemo } from "react";
 import { AlertTriangle } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
+import { ReviewEvidenceSummary } from "../workspace/QualityReviewRemainingIssues";
+import { presentationReviewEvidence } from "../workspace/reviewEvidence";
 
 interface ReviewRequiredBannerProps {
   /** 0-based positions of the slides that need review. */
   pages: readonly number[];
+  /** Published page receipts and stable slide identities. */
+  presentation?: unknown;
   selectedSlide: number;
   onSelectPage: (position: number) => void;
   /** Opens the existing quality-review flow scoped to the flagged pages. */
@@ -20,24 +24,27 @@ interface ReviewRequiredBannerProps {
  */
 export function ReviewRequiredBanner({
   pages,
+  presentation,
   selectedSlide,
   onSelectPage,
   onReview,
 }: ReviewRequiredBannerProps) {
   const t = useTranslations("pageQualityReview");
-  if (pages.length === 0) return null;
+  const review = useMemo(() => presentationReviewEvidence(presentation), [presentation]);
+  const reviewPages = presentation === undefined ? pages : review.pages;
+  if (reviewPages.length === 0 && review.evidence.size === 0) return null;
   return (
     <div
       role="status"
       data-testid="review-required-banner"
       className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-y border-amber-200 bg-amber-50 px-6 py-2 text-xs text-amber-900"
     >
-      <span className="inline-flex items-center gap-1.5 font-semibold">
+      {reviewPages.length > 0 && <span className="inline-flex items-center gap-1.5 font-semibold">
         <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
-        {t("banner.title", { count: pages.length })}
-      </span>
+        {t("banner.title", { count: reviewPages.length })}
+      </span>}
       <ul aria-label={t("banner.pagesLabel")} className="flex min-w-0 flex-wrap gap-1.5">
-        {pages.map((position) => (
+        {reviewPages.map((position) => (
           <li key={position}>
             <button
               type="button"
@@ -56,7 +63,7 @@ export function ReviewRequiredBanner({
           </li>
         ))}
       </ul>
-      {onReview && (
+      {onReview && reviewPages.length > 0 && (
         <Button
           type="button"
           size="sm"
@@ -68,6 +75,7 @@ export function ReviewRequiredBanner({
           {t("banner.review")}
         </Button>
       )}
+      {presentation !== undefined && <div className="basis-full"><ReviewEvidenceSummary evidence={review.evidence} /></div>}
     </div>
   );
 }

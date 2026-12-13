@@ -1,119 +1,23 @@
 import asyncio
 import logging
-import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
 from PIL import Image
-import yaml
+import pytest
 
 from api.v1.ppt.endpoints.authored import AUTHORED_ROUTER
 from utils.llm_calls.author_slide_effort import EXACT_RECONSTRUCTION
 from utils.llm_calls.author_slide_options import STYLE_REFERENCE
 from utils.authored_styles import (
-    AUTHORED_STYLE_CATEGORIES,
+    authored_style_directory_is_empty,
     AUTHORED_STYLES_DIRECTORY,
     load_authored_styles,
     resolve_authored_style,
 )
-from utils.authored_style_catalogue import AUTHORED_STYLE_ALIASES
-from utils.authored_style_samples import load_style_samples
-
-EXPECTED_AUTHORED_STYLE_IDS = {
-    "academic-edge",
-    "architectural-portfolio",
-    "atelier-monograph",
-    "botanical-journal",
-    "broadside",
-    "chroma-fold",
-    "clinical-precision",
-    "cobalt-editorial",
-    "cyber-ai",
-    "decision-atlas",
-    "default",
-    "devax-si-proposal",
-    "editorial-tritone",
-    "exec-report",
-    "flat-infographic",
-    "geometric-mono",
-    "groovy-70s",
-    "hyundai-culture-center",
-    "iso-blueprint",
-    "kbs-company-proposal",
-    "liquid-executive",
-    "luxury-editorial",
-    "minimal-vellum",
-    "national-ai-msp-proposal",
-    "neo-grid-bold",
-    "neon-venture",
-    "osb-smart-banking",
-    "prestige-gold",
-    "prime-noir",
-    "prismatic-tech",
-    "product-lab",
-    "project-launch",
-    "scholars-journal",
-    "science-sketch",
-    "screenshot-blue",
-    "signal",
-    "silicon-refined",
-    "sketch-note",
-    "soft-editorial",
-    "startup-aura",
-    "strategic-insight",
-    "strategic-navy",
-    "structured-mint",
-    "tech-blueprint",
-    "technical-proposal-verified-svg",
-    "visual-discovery",
-}
-TECHNOLOGY_STYLE_IDS = {
-    "cyber-ai",
-    "iso-blueprint",
-    "neon-venture",
-    "prismatic-tech",
-    "product-lab",
-    "project-launch",
-    "screenshot-blue",
-    "startup-aura",
-    "tech-blueprint",
-    "visual-discovery",
-}
-REQUIRED_BRIEF_SECTIONS = (
-    "MOOD",
-    "PALETTE",
-    "TYPOGRAPHY",
-    "LAYOUT SYSTEM",
-    "SIGNATURE ELEMENTS",
-    "DATA VISUALIZATION",
-    "IMAGE DIRECTION",
-    "SLIDE ARCHETYPES",
-    "AVOID",
-)
-PLACEHOLDER_PATTERN = re.compile(
-    r"\b(?:TODO|TBD|FIXME|placeholder)\b|lorem ipsum|"
-    r"\{\{.*?\}\}|\$\{[^}]+\}|"
-    r"<(?:placeholder|replace)[^>]*>|\[(?:placeholder|replace)[^]]*\]",
-    re.IGNORECASE | re.DOTALL,
-)
-BRIEF_SECTION_PATTERN = re.compile(
-    r"(?m)^[ \t]*(" + "|".join(map(re.escape, REQUIRED_BRIEF_SECTIONS))
-    + r")[ \t]*(?::(?:[ \t]|$)|$)"
-)
-REQUIRED_SLIDE_ARCHETYPES = (
-    "cover",
-    "section",
-    "agenda",
-    "content",
-    "architecture",
-    "data",
-    "timeline",
-    "closing",
-)
-OPTIONAL_SLIDE_ARCHETYPES = {"image", "comparison"}
+from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN, resolve_source_template_style
 
 
 def _write(path: Path, content: str) -> None:
@@ -124,49 +28,22 @@ def _write_exact_image(path: Path) -> None:
     Image.new("RGB", (1280, 720), "#123456").save(path, format="PNG")
 
 
-def _tracked_authored_style_sources() -> list[Path]:
-    """Return the repository catalogue, not machine-local ignored style drafts.
-
-    `load_authored_styles()` deliberately discovers every YAML file on disk so a
-    developer can preview a local style.  The catalogue contract, however,
-    describes the versioned product surface.  Resolving that surface via Git
-    keeps this test hermetic when a developer has an ignored draft next to the
-    shipped styles, while still failing if a tracked file is added, removed,
-    or renamed without updating the contract. Explicit catalogue members are
-    also included before their first Git add, without admitting unrelated drafts.
-    """
-
-    repository_root = AUTHORED_STYLES_DIRECTORY.parents[2]
-    relative_glob = (
-        AUTHORED_STYLES_DIRECTORY.relative_to(repository_root).as_posix()
-        + "/*.yaml"
-    )
-    completed = subprocess.run(
-        ["git", "ls-files", "-z", "--", relative_glob],
-        cwd=repository_root,
-        check=False,
+@pytest.fixture
+def shipped_catalogue(tmp_path, monkeypatch):
+    """Only ship the empty directory marker. Ignore local style drafts."""
+    root = AUTHORED_STYLES_DIRECTORY
+    files = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.yaml"],
+        cwd=root,
+        check=True,
         capture_output=True,
-        text=False,
     )
-    assert completed.returncode == 0, completed.stderr.decode(
-        "utf-8", errors="replace"
-    )
-    sources = [
-        repository_root / relative_path
-        for relative_path in completed.stdout.decode("utf-8").split("\0")
-        if relative_path
-    ]
-    assert sources, "Git did not report any tracked authored styles"
-    sources = list(
-        set(sources)
-        | {
-            AUTHORED_STYLES_DIRECTORY / f"{style_id}.yaml"
-            for style_id in EXPECTED_AUTHORED_STYLE_IDS
-        }
-    )
-    assert all(source.parent == AUTHORED_STYLES_DIRECTORY for source in sources)
-    assert all(source.is_file() for source in sources)
-    return sorted(sources)
+    assert not [name for name in files.stdout.decode().split("\0") if name and (root / name).exists()]
+    marker = root / ".gitkeep"
+    assert marker.is_file() and not marker.is_symlink()
+    (tmp_path / marker.name).write_bytes(marker.read_bytes())
+    monkeypatch.setattr("utils.authored_styles.AUTHORED_STYLES_DIRECTORY", tmp_path)
+    return tmp_path
 
 
 def test_load_authored_styles_keeps_legacy_yaml_compatible(tmp_path):
@@ -199,7 +76,7 @@ def test_load_authored_styles_keeps_legacy_yaml_compatible(tmp_path):
     }
 
 
-def test_load_authored_styles_parses_rich_public_metadata(tmp_path):
+def _write_research_style(tmp_path):
     _write(
         tmp_path / "research.yaml",
         """id: research
@@ -223,6 +100,9 @@ brief: structured private brief
 """,
     )
 
+
+def test_load_authored_styles_parses_rich_public_metadata(tmp_path):
+    _write_research_style(tmp_path)
     style = load_authored_styles(tmp_path)[0]
 
     assert style.category == "research"
@@ -518,100 +398,21 @@ brief: private
     assert "must stay inside authored_style_assets" in caplog.text
 
 
-def test_authored_catalogue_has_complete_contracts(tmp_path, caplog):
-    sources = _tracked_authored_style_sources()
-    tracked_catalogue = tmp_path / "authored_styles"
-    tracked_catalogue.mkdir()
-    for source in sources:
-        shutil.copy2(source, tracked_catalogue / source.name)
-    shutil.copytree(
-        AUTHORED_STYLES_DIRECTORY.parent / "authored_style_assets",
-        tmp_path / "authored_style_assets",
-    )
+def test_authored_catalogue_is_intentionally_empty(shipped_catalogue):
+    assert load_authored_styles(fail_on_scan_error=True) == []
+    assert authored_style_directory_is_empty()
+    assert resolve_source_template_style("default", allow_automatic_design=True) is AUTOMATIC_SOURCE_DESIGN
+    with pytest.raises(ValueError, match="svg_source_template_unavailable"):
+        resolve_source_template_style("default")
 
-    with caplog.at_level(logging.WARNING, logger="utils.authored_styles"):
-        styles = load_authored_styles(tracked_catalogue)
-
-    assert len(sources) == len(styles) == len(EXPECTED_AUTHORED_STYLE_IDS) == 46
-    assert {source.stem for source in sources} == EXPECTED_AUTHORED_STYLE_IDS
-    assert {style.id for style in styles} == EXPECTED_AUTHORED_STYLE_IDS
-    assert not [
-        record
-        for record in caplog.records
-        if record.name == "utils.authored_styles"
-        and record.levelno >= logging.WARNING
-    ]
-
-    for source in sources:
-        data = yaml.safe_load(source.read_text(encoding="utf-8"))
-        style_id = data["id"]
-
-        assert source.stem == style_id
-        assert data["category"] in AUTHORED_STYLE_CATEGORIES
-        if style_id == "clinical-precision":
-            assert data["category"] == "research"
-        if style_id in TECHNOLOGY_STYLE_IDS:
-            assert data["category"] == "technology"
-        assert data["tags"] and all(isinstance(tag, str) and tag.strip() for tag in data["tags"])
-        assert data["use_cases"] and all(
-            isinstance(use_case, str) and use_case.strip() for use_case in data["use_cases"]
-        )
-        assert re.search(r"[가-힣]", data["name"])
-        assert re.search(r"[가-힣]", data["description"])
-
-        preview = data["preview"]
-        expected_preview_fields = {"bg", "accent", "palette", "variant"}
-        # The evaluation candidate ships without a catalogue preview image.
-        if style_id not in AUTHORED_STYLE_ALIASES and style_id != "technical-proposal-verified-svg":
-            expected_preview_fields.add("image")
-        assert set(preview) == expected_preview_fields
-        assert len(preview["palette"]) >= 3
-        assert preview["variant"]
-
-        brief = data["brief"]
-        assert not PLACEHOLDER_PATTERN.search(source.read_text(encoding="utf-8"))
-        if style_id == "kbs-company-proposal":
-            assert set(REQUIRED_SLIDE_ARCHETYPES) <= data["reference_images"].keys()
-            continue
-        if style_id == "national-ai-msp-proposal":
-            # Source-faithful style: no section-structured brief and no timeline reference page.
-            assert data["reference_images"].keys() <= set(REQUIRED_SLIDE_ARCHETYPES)
-            assert {"cover", "content", "architecture"} <= data["reference_images"].keys()
-            continue
-        assert tuple(BRIEF_SECTION_PATTERN.findall(brief)) == REQUIRED_BRIEF_SECTIONS
-        for section in REQUIRED_BRIEF_SECTIONS:
-            headings = re.findall(
-                rf"(?m)^[ \t]*{re.escape(section)}[ \t]*:?(?:[ \t]|$)",
-                brief,
-            )
-            assert len(headings) == 1, f"{style_id}: {section} section"
-
-        archetypes = re.search(
-            r"(?ms)^[ \t]*SLIDE ARCHETYPES[ \t]*:?[ \t]*(.*?)"
-            r"(?=^[ \t]*AVOID[ \t]*:?)",
-            brief,
-        )
-        assert archetypes, f"{style_id}: SLIDE ARCHETYPES body"
-        archetype_labels = re.findall(
-            r"(?im)(?:^|[;\n])[ \t]*(?:-\s*)?"
-            r"([a-z][a-z0-9 -]*?)[ \t]*:",
-            archetypes.group(1),
-        )
-        archetype_names = {label.strip().lower() for label in archetype_labels}
-        assert set(REQUIRED_SLIDE_ARCHETYPES) <= archetype_names, (
-            f"{style_id}: missing required slide archetypes: "
-            f"{set(REQUIRED_SLIDE_ARCHETYPES) - archetype_names}"
-        )
-        assert len(archetype_labels) == len(archetype_names), (
-            f"{style_id}: duplicate slide archetypes: {archetype_labels}"
-        )
-        assert archetype_names <= set(REQUIRED_SLIDE_ARCHETYPES) | OPTIONAL_SLIDE_ARCHETYPES, (
-            f"{style_id}: unknown slide archetypes: "
-            f"{archetype_names - set(REQUIRED_SLIDE_ARCHETYPES) - OPTIONAL_SLIDE_ARCHETYPES}"
-        )
+    _write(shipped_catalogue / ".gitkeep", "unexpected")
+    assert not authored_style_directory_is_empty()
+    _write(shipped_catalogue / ".gitkeep", "")
+    _write(shipped_catalogue / "unrecognized.txt", "")
+    assert not authored_style_directory_is_empty()
 
 
-def test_authored_styles_api_hides_briefs_and_returns_exact_catalogue():
+def test_authored_styles_api_hides_briefs_and_returns_exact_catalogue(shipped_catalogue):
     app = FastAPI()
     app.include_router(AUTHORED_ROUTER, prefix="/api/v1/ppt")
 
@@ -625,85 +426,18 @@ def test_authored_styles_api_hides_briefs_and_returns_exact_catalogue():
     response = asyncio.run(fetch("/api/v1/ppt/authored/styles"))
 
     assert response.status_code == 200
-    body = response.json()
-    assert len(body) == 41
-    assert [style["id"] for style in body] == sorted(style["id"] for style in body)
-    assert {style["id"] for style in body} == (
-        EXPECTED_AUTHORED_STYLE_IDS - set(AUTHORED_STYLE_ALIASES)
-    )
-    assert all(
-        set(style)
-        == {
-            "id",
-            "name",
-            "description",
-            "category",
-            "tags",
-            "use_cases",
-            "preview",
-            "supportedAspectRatios",
-            "supportedCanvases",
-        }
-        | ({"aliases"} if style["id"] in AUTHORED_STYLE_ALIASES.values() else set())
-        # Styles with rendered sample decks on disk expose them (D1-D10).
-        | ({"samples"} if load_style_samples(style["id"]) is not None else set())
-        for style in body
-    )
-    assert all("brief" not in style for style in body)
-    assert all({"bg", "accent"} <= set(style["preview"]) for style in body)
+    assert response.json() == []
+    for route in ("default/preview", "academic-edge/samples/1"):
+        assert asyncio.run(fetch(f"/api/v1/ppt/authored/styles/{route}")).status_code == 404
 
-    by_id = {style["id"]: style for style in body}
-    for alias, canonical in AUTHORED_STYLE_ALIASES.items():
-        assert alias in by_id[canonical]["aliases"]
-        assert resolve_authored_style(alias).id == canonical
-    assert by_id["cyber-ai"]["preview"]["image"] == (
-        "/api/v1/ppt/authored/styles/cyber-ai/preview"
-    )
-    assert by_id["tech-blueprint"]["preview"]["image"] == (
-        "/api/v1/ppt/authored/styles/tech-blueprint/preview"
-    )
-    assert by_id["osb-smart-banking"]["preview"]["image"] == (
-        "/api/v1/ppt/authored/styles/osb-smart-banking/preview"
-    )
-    assert by_id["devax-si-proposal"]["preview"]["image"] == (
-        "/api/v1/ppt/authored/styles/devax-si-proposal/preview"
-    )
-    assert by_id["default"]["name"] == "기본 블루프린트"
-    assert by_id["default"]["description"] == (
-        "깔끔한 흰 바탕과 브랜드 블루로 구성한 범용 프레젠테이션 스타일"
-    )
-    expected_categories = {
-        "default": "general",
-        "osb-smart-banking": "business",
-        "strategic-navy": "business",
-        "editorial-tritone": "editorial",
-        "neo-grid-bold": "creative",
-        "minimal-vellum": "editorial",
+    _write_research_style(shipped_catalogue)
+    response = asyncio.run(fetch("/api/v1/ppt/authored/styles"))
+    assert response.status_code == 200
+    style, = response.json()
+    assert style["id"] == "research"
+    assert set(style) == {
+        "id", "name", "description", "category", "tags", "use_cases", "preview",
+        "supportedAspectRatios", "supportedCanvases",
     }
-    for style_id, category in expected_categories.items():
-        style = by_id[style_id]
-        assert style["category"] == category
-        assert style["tags"]
-        assert style["use_cases"]
-        assert len(style["preview"]["palette"]) >= 3
-        assert style["preview"]["variant"]
-
-    exec_report = by_id["exec-report"]
-    assert exec_report["category"] == "business"
-    assert exec_report["tags"] == ["executive", "finance", "data"]
-    assert exec_report["use_cases"] == ["경영 실적 보고", "이사회 보고", "투자 검토"]
-    assert exec_report["preview"] == {
-        "bg": "#051C2C",
-        "accent": "#00A3E0",
-        "palette": ["#051C2C", "#FFFFFF", "#2E3338", "#00A3E0", "#A7B0B7"],
-        "variant": "executive-ledger",
-        "image": "/api/v1/ppt/authored/styles/exec-report/preview",
-    }
-
-    for style_id in ("cyber-ai", "osb-smart-banking", "tech-blueprint"):
-        preview_response = asyncio.run(
-            fetch(f"/api/v1/ppt/authored/styles/{style_id}/preview")
-        )
-        assert preview_response.status_code == 200
-        assert preview_response.headers["content-type"] == "image/png"
-        assert preview_response.content.startswith(b"\x89PNG")
+    assert style["preview"]["variant"] == "evidence-grid"
+    assert "structured private brief" not in response.text

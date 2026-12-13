@@ -4,7 +4,7 @@ import type { RootState } from "@/store/store";
 import { setPptGenUploadState, invalidateSvgTemplateSession } from "@/store/slices/presentationGenUpload";
 import { DashboardApi } from "../../services/api/dashboard";
 import { SvgTemplatesApi } from "../../services/api/svg-templates";
-import { savedSourceContentSelection, savedSvgTemplateSelection, savedSvgTemplateCanvas, templateRestoreConfig } from "../../services/api/svg-template-restore";
+import { restoreSvgDesignSkillSelection, savedSourceContentSelection, savedSvgTemplateSelection, savedSvgTemplateCanvas, templateRestoreConfig } from "../../services/api/svg-template-restore";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../../services/api/api-error-handler";
 
 export function useSavedSvgTemplate(presentationId: string | null) {
@@ -35,9 +35,12 @@ export function useSavedSvgTemplate(presentationId: string | null) {
         const version = selection.svgTemplatePin ? await SvgTemplatesApi.version(selection.svgTemplatePin) : null;
         if (controller.signal.aborted) return;
         if (version && version.template.pin?.digest !== selection.svgTemplatePin?.digest) throw new Error("svg_template_pin_mismatch");
-        if (selection.svgTemplatePin) {
-          dispatch(setPptGenUploadState({ ...sourceSelection, config: { ...templateRestoreConfig(selection, info.settings), ...savedSvgTemplateCanvas(presentation?.theme), svgTemplateName: version?.template.name, svgTemplateKind: version?.template.kind } }));
-        } else if (selection.authoredStyle) {
+        const skill = await restoreSvgDesignSkillSelection(info.settings, version?.template);
+        if (controller.signal.aborted) return;
+        if (selection.svgTemplatePin || skill.svgDesignSkillPin) {
+          dispatch(setPptGenUploadState({ ...sourceSelection, config: { ...templateRestoreConfig(selection, info.settings), ...savedSvgTemplateCanvas(presentation?.theme), ...skill, svgTemplateName: version?.template.name, svgTemplateKind: version?.template.kind } }));
+        }
+        if (selection.authoredStyle) {
           dispatch(setPptGenUploadState({ authoredStyle: selection.authoredStyle }));
         }
         setResult({ id: presentationId, state: "ready" });

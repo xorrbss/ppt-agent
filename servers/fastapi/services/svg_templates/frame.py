@@ -708,8 +708,10 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                              frame_reviews: dict[str, dict] | None = None,
                              native_fixed_text_layout: bool = False,
                              source_pages: list[int] | tuple[int, ...] | None = None,
+                             analyze_all_pages: bool = False,
                              font_substitutions: list[dict] | None = None,
-                             raster_renderer=None) -> SvgTemplatePackage:
+                             raster_renderer=None, extraction_pages: list[dict] | None = None,
+                             extraction_values=None) -> SvgTemplatePackage:
     """Compile frames from selected source pages (1-based ``source_pages``).
 
     Without ``source_pages`` a deck of at most ``DEFAULT_REPRESENTATIVE_PAGES``
@@ -747,6 +749,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         substitutions = _font_substitutions(font_substitutions)
         context.font_substitutions = substitutions
         selection = _selected_pages(source_pages, len(all_slides))
+        if selection is None and analyze_all_pages:
+            selection = tuple(range(len(all_slides)))
         if selection is None:
             selection = (tuple(range(len(all_slides))) if len(all_slides) <= DEFAULT_REPRESENTATIVE_PAGES
                          else representative_pages(context, all_slides))
@@ -1128,6 +1132,14 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             evidence.append(SvgTemplateBodyEvidence(source_page=page_index, source_part=slide_part,
                 source_digest=xml_digest(context.root(slide_part)), body_shape_ids=tuple(body_ids),
                 body_bounds=tuple(body_bounds), body_kinds=tuple(body_kinds)))
+        # Body component styles over every page whose layout has a body frame (style only).
+        if extraction_pages is not None:
+            from services.svg_templates.extraction.objects import read_page
+            if extraction_pages:
+                raise ValueError("svg_template_extraction_nonempty")
+            for state, frame in zip(pending, frames, strict=True):
+                extraction_pages.append(read_page(context, state["slide_part"], frame.source_page, frame,
+                                                  source_values=extraction_values))
         # Body pages keep their own region; only explicit reviews can exclude non-body pages.
         regions, slide_regions, excluded_shape_ids = {}, {}, {}
         for state, frame in zip(pending, frames, strict=True):

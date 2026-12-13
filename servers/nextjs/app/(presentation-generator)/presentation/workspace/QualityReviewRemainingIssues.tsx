@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   issueLabel,
   type QualityReviewIssueDetail,
@@ -10,6 +10,7 @@ import {
   toggleSelection,
 } from "./qualityReviewIssueSelection";
 import type { WorkspacePageRemakeRequester } from "./types";
+import { reviewEvidenceGroups, type ReviewEvidence } from "./reviewEvidence";
 
 const SHOWN_ISSUE_LIMIT = 8;
 
@@ -19,6 +20,23 @@ const MOVE_BUTTON_CLASS =
   "rounded border border-blue-200 bg-white px-1.5 py-0.5 font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1";
 const CHIP_BUTTON_CLASS =
   "rounded-md border border-blue-200 bg-white px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1";
+
+export function ReviewEvidenceSummary({ evidence }: { evidence: ReviewEvidence }) {
+  const locale = useLocale();
+  const ko = locale.startsWith("ko");
+  const groups = reviewEvidenceGroups(evidence, locale);
+  if (groups.length === 0) return <p>{ko ? "문제 유형 확인 정보 없음" : "Issue category details unavailable"}</p>;
+  return <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={ko ? "기록된 문제 유형" : "Recorded issue categories"}>
+    {groups.map(({ category, label, pages, hasUnattributed }) => {
+      const pageNumbers = pages.map((page) => page + 1).join(", ");
+      return <li key={category}>
+        <span className="font-medium">{label}</span>
+        {pageNumbers && <span>{ko ? ` · ${pageNumbers}쪽` : ` · pages ${pageNumbers}`}</span>}
+        {hasUnattributed && <span>{ko ? " · 페이지 정보 없음" : " · page unknown"}</span>}
+      </li>;
+    })}
+  </ul>;
+}
 
 /**
  * The residual issues a quality review left behind. Structured per-slide
@@ -47,6 +65,8 @@ export function QualityReviewRemainingIssues({
   totalIssueCount,
   remainingSlideIndexes,
   disabled = false,
+  evidence,
+  pageLinksCurrent = true,
   onFocusSlide,
   onRemakePage,
 }: {
@@ -54,15 +74,18 @@ export function QualityReviewRemainingIssues({
   totalIssueCount: number;
   remainingSlideIndexes: number[];
   disabled?: boolean;
+  evidence?: ReviewEvidence;
+  pageLinksCurrent?: boolean;
   onFocusSlide?: (slideIndex: number) => void;
   onRemakePage?: WorkspacePageRemakeRequester;
 }) {
   const t = useTranslations("qualityReview.workspace");
+  const locale = useLocale();
   const [selected, setSelected] = useState<number[]>([]);
 
   const shownIssues = issues.slice(0, SHOWN_ISSUE_LIMIT);
   const rows = remainingIssueRows(shownIssues);
-  const selectableIndexes = selectableSlideIndexes(shownIssues);
+  const selectableIndexes = pageLinksCurrent ? selectableSlideIndexes(shownIssues) : [];
   // A result refresh can retire a slide that was ticked; only slides still on
   // screen may reach the remake request.
   const selection = selected.filter((slideIndex) =>
@@ -70,8 +93,15 @@ export function QualityReviewRemainingIssues({
   );
   // Slides the review reported as still failing without naming an issue; they
   // stay reachable as jump targets even though no row describes them.
-  const unlistedSlideIndexes = remainingSlideIndexes.filter(
-    (slideIndex) => !selectableIndexes.includes(slideIndex),
+  const shownSlideIndexes = selectableSlideIndexes(shownIssues);
+  const unlistedSlideIndexes = [...new Set([
+    ...remainingSlideIndexes,
+    ...selectableSlideIndexes(issues),
+    ...Array.from(evidence?.values() ?? []).flatMap((pages) =>
+      Array.from(pages).filter((page): page is number => page !== undefined),
+    ),
+  ])].filter(
+    (slideIndex) => !shownSlideIndexes.includes(slideIndex),
   );
   const hiddenIssueCount = Math.max(0, totalIssueCount - shownIssues.length);
   const allSelected =
@@ -79,7 +109,8 @@ export function QualityReviewRemainingIssues({
   const someSelected = selection.length > 0 && !allSelected;
   const remakeUnavailable = disabled || !onRemakePage || selection.length === 0;
 
-  if (shownIssues.length === 0 && remainingSlideIndexes.length === 0) return null;
+  if (shownIssues.length === 0 && unlistedSlideIndexes.length === 0 &&
+      totalIssueCount === 0 && !evidence?.size) return null;
 
   return (
     <section
@@ -109,6 +140,10 @@ export function QualityReviewRemainingIssues({
           </label>
         )}
       </div>
+      {evidence && <div className="mt-1.5"><ReviewEvidenceSummary evidence={evidence} /></div>}
+      {!pageLinksCurrent && (shownSlideIndexes.length > 0 || unlistedSlideIndexes.length > 0) && (
+        <p className="mt-1.5">{locale.startsWith("ko") ? "현재 버전의 페이지 위치를 확인할 수 없습니다." : "Page positions in the current revision could not be confirmed."}</p>
+      )}
       <ol className="mt-1.5 space-y-1.5">
         {rows.map(({ issue, selectable }, index) => {
           const { slideIndex } = issue;
@@ -118,7 +153,7 @@ export function QualityReviewRemainingIssues({
               className="rounded-md bg-white/70 px-2 py-1.5 text-[11px] text-blue-900"
             >
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                {selectable && slideIndex !== undefined && (
+                {pageLinksCurrent && selectable && slideIndex !== undefined && (
                   <input
                     type="checkbox"
                     className={CHECKBOX_CLASS}
@@ -141,7 +176,7 @@ export function QualityReviewRemainingIssues({
                         description: issue.description,
                       })}
                 </span>
-                {slideIndex !== undefined && (
+                {pageLinksCurrent && slideIndex !== undefined && (
                   <button
                     type="button"
                     onClick={() => onFocusSlide?.(slideIndex)}
@@ -167,7 +202,7 @@ export function QualityReviewRemainingIssues({
           {t("moreIssues", { count: hiddenIssueCount })}
         </p>
       )}
-      {unlistedSlideIndexes.length > 0 && (
+      {pageLinksCurrent && unlistedSlideIndexes.length > 0 && (
         <div
           className="mt-2 flex flex-wrap gap-1.5"
           aria-label={t("remainingSlidesAria")}

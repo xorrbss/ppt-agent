@@ -70,6 +70,7 @@ export interface PresentationGenerationSettings {
   svg_template_pin?: import("./svg-templates").SvgTemplatePin | null;
   svg_template_mode?: import("./svg-templates").SvgTemplateMode | null;
   svg_template_frame_map?: Record<string, string> | null;
+  svg_design_skill_pin?: import("./svg-templates").SvgTemplatePin | null;
 }
 
 export interface PresentationGenerationInfo {

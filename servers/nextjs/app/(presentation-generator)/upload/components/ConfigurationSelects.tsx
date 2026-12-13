@@ -24,6 +24,7 @@ import AdvanceSettings from "./AdvanceSettings";
 import { CanvasSelect } from "./CanvasSelect";
 import type { DocumentCanvas } from "@/lib/document-canvas";
 import { useTranslations } from "next-intl";
+import { useUploadComposerCopy } from "./upload-page/useUploadComposerCopy";
 
 // Types
 interface ConfigurationSelectsProps {
@@ -33,6 +34,7 @@ interface ConfigurationSelectsProps {
     authoredStyle: string;
     hasCompanyStandard?: boolean;
     sourceDocumentCanvas?: DocumentCanvas | null;
+  children?: React.ReactNode;
 }
 
 // Constants
@@ -74,7 +76,8 @@ const SlideCountSelect: React.FC<{
         }
     };
 
-    const displayLabel = value ? `슬라이드 ${value}개` : "슬라이드 자동";
+  const copy = useUploadComposerCopy();
+  const displayLabel = value ? copy.slideCount(value) : copy.automatic;
 
     return (
         <Popover open={open} onOpenChange={onOpenChange}>
@@ -127,10 +130,10 @@ const SlideCountSelect: React.FC<{
                             }}
                             onBlur={applyCustomValue}
                             placeholder="--"
-                            aria-label={`Slide count (maximum ${MAX_NUMBER_OF_SLIDES})`}
+              aria-label={copy.maxSlides(MAX_NUMBER_OF_SLIDES)}
                             className="h-8 w-16 px-2 text-sm"
                         />
-                        <span className="text-sm font-medium">슬라이드</span>
+            <span className="text-sm font-medium">{copy.slides}</span>
                     </div>
                 </div>
                 <Command>
@@ -154,7 +157,7 @@ const SlideCountSelect: React.FC<{
                                             value === option ? "opacity-100" : "opacity-0"
                                         )}
                                     />
-                                    슬라이드 {option}개
+                  {copy.slideCount(option)}
                                 </CommandItem>
                             ))}
                         </CommandGroup>
@@ -172,60 +175,79 @@ export function ConfigurationSelects({
     authoredStyle,
     hasCompanyStandard = false,
     sourceDocumentCanvas = null,
+  children,
 }: ConfigurationSelectsProps) {
     const [openSlides, setOpenSlides] = useState(false);
     const t = useTranslations("uploadExtras");
+  const copy = useUploadComposerCopy();
+  const templateHeader = Boolean(config.svgTemplatePin && config.svgTemplateMode === "template-redesign");
 
     return (
-        <div className="flex min-w-0 flex-wrap order-1 gap-2 items-center">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
             {!sourceContentMode ? <SlideCountSelect
                 value={config.slides}
                 onValueChange={(value) => onConfigChange("slides", value)}
                 open={openSlides}
                 onOpenChange={setOpenSlides}
-            /> : null}
-            <CanvasSelect
-                config={config}
-                onConfigChange={onConfigChange}
-                sourceContentMode={sourceContentMode}
-                authoredStyle={authoredStyle}
-                hasCompanyStandard={hasCompanyStandard}
-                sourceDocumentCanvas={sourceDocumentCanvas}
-            />
-            <div className="flex items-center gap-2 text-sm text-slate-700">
-                    <label htmlFor="svg-common-header-mode">{t("commonHeaderModeLabel")}</label>
-                    <select
-                        id="svg-common-header-mode"
-                        value={config.commonHeaderMode ?? "uniform"}
-                        onChange={(event) => onConfigChange("commonHeaderMode", event.target.value)}
-                        className="rounded-md border border-slate-200 bg-white px-2 py-1.5"
-                    >
-                        <option value="uniform">{t("commonHeaderModeUniform")}</option>
-                        <option value="reduced">{t("commonHeaderModeReduced")}</option>
-                        <option value="free">{t("commonHeaderModeFree")}</option>
-                    </select>
-                    {hasCommonHeader(config.commonHeaderMode) ? (
-                        <label className="flex items-center gap-1.5 whitespace-nowrap">
-                            <input
-                                type="checkbox"
-                                checked={config.commonHeaderCoverException ?? false}
-                                onChange={(event) => onConfigChange("commonHeaderCoverException", event.target.checked)}
-                            />
-                            {t("commonHeaderCoverException")}
-                        </label>
-                    ) : null}
-            </div>
-            {(config.commonHeaderMode ?? "uniform") === "uniform" ? <CommonHeaderDesignInput config={config} onConfigChange={onConfigChange} /> : null}
-            {sourceContentMode && hasCommonHeader(config.commonHeaderMode) ? (
-                <p className="basis-full text-sm text-amber-700" role="alert">
-                    {t("commonHeaderSourcePreservationNote")}
-                </p>
-            ) : null}
-            <AdvanceSettings
-                config={config}
-                onConfigChange={onConfigChange}
-                sourceContentMode={sourceContentMode}
-            />
+      /> : (
+        <span className="rounded-xl bg-slate-50 px-3 py-2 text-sm font-medium text-slate-700" data-testid="source-page-count">
+          {copy.sourcePages}
+        </span>
+      )}
+      <details className="group/options min-w-0 open:basis-full">
+        <summary className="devax-focus flex w-fit cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          {copy.options}
+          <ChevronUp aria-hidden="true" className="h-4 w-4 rotate-180 group-open/options:rotate-0" />
+        </summary>
+        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3">
+                <CanvasSelect
+                    config={config}
+                    onConfigChange={onConfigChange}
+                    sourceContentMode={sourceContentMode}
+                    authoredStyle={authoredStyle}
+                    hasCompanyStandard={hasCompanyStandard}
+                    sourceDocumentCanvas={sourceDocumentCanvas}
+                />
+          {sourceContentMode || templateHeader ? (
+            <p className="text-sm text-slate-600" data-testid="fixed-header-mode">
+              {templateHeader ? copy.templateHeader : copy.sourceHeader}
+            </p>
+          ) : (
+            <>
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                            <label htmlFor="svg-common-header-mode">{t("commonHeaderModeLabel")}</label>
+                            <select
+                                id="svg-common-header-mode"
+                                value={config.commonHeaderMode ?? "uniform"}
+                                onChange={(event) => onConfigChange("commonHeaderMode", event.target.value)}
+                                className="rounded-md border border-slate-200 bg-white px-2 py-1.5"
+                            >
+                                <option value="uniform">{t("commonHeaderModeUniform")}</option>
+                                <option value="reduced">{t("commonHeaderModeReduced")}</option>
+                                <option value="free">{t("commonHeaderModeFree")}</option>
+                            </select>
+                            {hasCommonHeader(config.commonHeaderMode) ? (
+                                <label className="flex items-center gap-1.5 whitespace-nowrap">
+                                    <input
+                                        type="checkbox"
+                                        checked={config.commonHeaderCoverException ?? false}
+                                        onChange={(event) => onConfigChange("commonHeaderCoverException", event.target.checked)}
+                                    />
+                                    {t("commonHeaderCoverException")}
+                                </label>
+                            ) : null}
+                    </div>
+                    {(config.commonHeaderMode ?? "uniform") === "uniform" ? <CommonHeaderDesignInput config={config} onConfigChange={onConfigChange} /> : null}
+            </>
+          )}
+                <AdvanceSettings
+                    config={config}
+                    onConfigChange={onConfigChange}
+                    sourceContentMode={sourceContentMode}
+                />
+          {children}
         </div>
+      </details>
+    </div>
     );
 }

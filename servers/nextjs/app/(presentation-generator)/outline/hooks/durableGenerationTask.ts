@@ -46,6 +46,7 @@ export interface DurableGenerationTask {
     svgTemplateMode?: import("@/app/(presentation-generator)/services/api/svg-templates").SvgTemplateMode;
     svgTemplateFrameMap?: Record<string, string>;
     svgDesignReferenceSnapshotId?: string;
+    svgDesignSkillPin?: import("@/app/(presentation-generator)/services/api/svg-templates").SvgTemplatePin;
     svgCanvas?: import("../../upload/utils/svgCanvasSelection").SvgCanvasSelection;
     sourceCanvas?: boolean;
     pageSize?: "A4";

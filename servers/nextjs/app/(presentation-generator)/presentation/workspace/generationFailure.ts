@@ -17,7 +17,7 @@ export type GenerationFailureClass = (typeof GENERATION_FAILURE_CLASSES)[number]
 export const GENERATION_FAILURE_STATUSES = ["failed", "dead_letter", "deadline_exceeded", "expired"] as const;
 
 /** Failure states that the recovery plan endpoint accepts (matches the operation card). */
-export const GENERATION_RESUMABLE_STATUSES = ["failed", "dead_letter", "deadline_exceeded"] as const;
+export const GENERATION_RESUMABLE_STATUSES = ["failed", "cancelled", "dead_letter", "deadline_exceeded"] as const;
 
 /** Accepts only the contract values; anything else is treated as unclassified. */
 export function parseGenerationFailureClass(value: unknown): GenerationFailureClass | null {

@@ -20,6 +20,7 @@ from services.page_remake_core import _canonical_digest, authored_page_source_di
 from services.svg_contract import source_digest
 
 _PENDING = "svg_chat_body_edits"
+_CONFLICTS = "svg_chat_body_edit_conflicts"
 _QUALITY_REASONS = frozenset({
     "font_unresolved", "measurement_incomplete", "required_text_missing", "small_body_text",
     "text_clipped", "text_hidden", "text_off_canvas", "text_overlap", "source_classification_unproven",
@@ -105,16 +106,95 @@ async def _operation(session, operation_id, presentation_id, expected_revision, 
     return operation
 
 
+def _check_edit_target(operation, target, index):
+    if target.index != index or target.presentation != operation.presentation_id:
+        raise ValueError("svg_body_edit_target_mismatch")
+    context = operation.request_payload.get("context") or {}
+    if not isinstance(context, dict):
+        raise ValueError("svg_body_edit_outside_operation_scope")
+    indices = context.get("slide_indices")
+    if indices is not None and (not isinstance(indices, list) or
+            any(type(value) is not int for value in indices) or index not in indices):
+        raise ValueError("svg_body_edit_outside_operation_scope")
+    if operation.kind != "slide.edit":
+        if operation.kind == "presentation.edit" and indices is None and context.get("scope") != "all":
+            raise ValueError("svg_body_edit_outside_operation_scope")
+        return
+    if indices != [index]:
+        raise ValueError("svg_body_edit_outside_operation_scope")
+    if "svg_direct_edit" in context:
+        # The direct editor supplies its own baseline and checkpoint.
+        direct = context["svg_direct_edit"]
+        if (not isinstance(direct, dict) or direct.get("slide_id") != str(target.id)
+                or type(direct.get("index")) is not int or direct["index"] != index):
+            raise ValueError("svg_body_edit_target_mismatch")
+        return
+    if context.get("scope") != "current" or context.get("slide_id") != str(target.id):
+        raise ValueError("svg_body_edit_target_mismatch")
+    for key in ("current_slide", "slide_index"):
+        if key in context and (type(context[key]) is not int or context[key] != index):
+            raise ValueError("svg_body_edit_target_mismatch")
+    if context.get("current_slide_id", str(target.id)) != str(target.id):
+        raise ValueError("svg_body_edit_target_mismatch")
+    if "currentSlide" in context:
+        current = context["currentSlide"]
+        if (not isinstance(current, dict) or current.get("slideId") != str(target.id)
+                or type(current.get("index")) is not int or current["index"] != index):
+            raise ValueError("svg_body_edit_target_mismatch")
+
+
+async def validate_edit_retry_target(session, operation, presentation):
+    """Recheck the stored selection under the workspace admission lock."""
+    payload = operation.request_payload
+    context = payload.get("context", {})
+    if not isinstance(context, dict):
+        raise ValueError("svg_body_edit_target_mismatch")
+    # Older chat turns without a selection cannot write a page via _check_edit_target.
+    selectors = {"slide_indices", "slide_id", "slide_index", "current_slide",
+                 "current_slide_id", "currentSlide", "svg_direct_edit"}
+    if selectors.isdisjoint(context):
+        if operation.kind == "presentation.edit" and context.get("scope") in (None, "all"):
+            return
+        if "command" not in payload and "scope" not in context:
+            return
+        raise ValueError("svg_body_edit_target_mismatch")
+
+    indices = context.get("slide_indices")
+    if (not isinstance(indices, list) or not indices
+            or any(type(i) is not int or i < 0 for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError("svg_body_edit_target_mismatch")
+    if operation.kind == "presentation.edit" and (
+            context.get("scope") not in (None, "subset")
+            or not (selectors - {"slide_indices"}).isdisjoint(context)):
+        raise ValueError("svg_body_edit_target_mismatch")
+
+    slides = list(await session.scalars(select(SlideModel).where(
+        SlideModel.presentation == presentation.id, SlideModel.index.in_(indices),
+    ).execution_options(populate_existing=True)))
+    if len(slides) != len(indices) or {slide.index for slide in slides} != set(indices):
+        raise ValueError("svg_body_edit_target_mismatch")
+    for slide in slides:
+        if slide.owner_id != presentation.owner_id:
+            raise ValueError("svg_body_edit_target_mismatch")
+        _check_edit_target(operation, slide, slide.index)
+    if "svg_direct_edit" in context:
+        from services.svg_direct_edit import SvgDirectEdit, check_baseline
+        edit = SvgDirectEdit.model_validate(context["svg_direct_edit"])
+        if (set(context) != {"slide_indices", "svg_direct_edit"} or payload.get("asset_ids")
+                or payload.get("expected_revision") != edit.expected_revision):
+            raise ValueError("svg_body_edit_target_mismatch")
+        check_baseline(edit, slides[0], presentation)
+
+
 async def _load(session, *, presentation_id, index, operation_id, expected_revision):
-    from services.svg_page_remake import _local_svg_supported, _template_context
+    from services.svg_document_constraints import require_local_svg_edit
+    from services.svg_page_remake import _template_context
     from services.svg_templates.selection_material import ensure_snapshot_material
     from utils.owner_context import get_current_owner_id
     if type(index) is not int or index < 0:
         raise ValueError("svg_body_edit_index_invalid")
     operation = await _operation(session, operation_id, presentation_id, expected_revision)
-    scope = (operation.request_payload.get("context") or {}).get("slide_indices")
-    if scope is not None and (not isinstance(scope, list) or index not in scope):
-        raise ValueError("svg_body_edit_outside_operation_scope")
     presentation = await session.get(PresentationModel, presentation_id)
     slides = list(await session.scalars(select(SlideModel).where(
         SlideModel.presentation == presentation_id).order_by(SlideModel.index)))
@@ -125,10 +205,11 @@ async def _load(session, *, presentation_id, index, operation_id, expected_revis
     from services.compatibility_migration.runtime import require_svg_mutation_evidence
     await require_svg_mutation_evidence(session, presentation, owner_id=get_current_owner_id())
     target = slides[index]
+    _check_edit_target(operation, target, index)
     if (target.index != index or target.owner_id != presentation.owner_id
             or not target.is_svg() or not target.svg_content):
         raise ValueError("svg_body_edit_source_changed")
-    _local_svg_supported(presentation, target)
+    require_local_svg_edit(presentation, target)
     content = target.content or {}
     from services.svg_document_mutations import read_svg_slide_assets
     assets = await read_svg_slide_assets(session, presentation, target)
@@ -420,7 +501,12 @@ async def prepare_svg_body_edit(session, *, presentation_id, index, operation_id
         svg=final, content=content, quality=deepcopy(quality), png=capture.png, provenance=provenance)
     prepared = PreparedSvgBodyEdit(**values, digest=_prepared_digest(values))
     pending = session.info.setdefault(_PENDING, {})
-    pending[(operation_id, index)] = prepared
+    # Both tools read the persisted page. A different candidate built from that
+    # same baseline cannot prove it includes the first edit.
+    previous = pending.setdefault((operation_id, index), prepared)
+    if previous.digest != prepared.digest:
+        session.info.setdefault(_CONFLICTS, set()).add(operation_id)
+        raise ValueError("svg_body_edit_candidate_conflict")
     return {"saved": True, "pending": True, "index": index, "slide_id": str(target.id),
             "source_digest": baseline, "candidate_digest": prepared.digest}
 
@@ -430,7 +516,13 @@ async def finalize_svg_body_edits(session, *, operation_id, attempt_token, expec
     from services.svg_page_publication import set_svg_page, classify_svg_page_quality
     from services.slide_image_sets import _save_slide_pngs
     from services.svg_presentation_checkpoint import _write_png
-    pending = getattr(session, "info", {}).get(_PENDING, {})
+    info = getattr(session, "info", {})
+    # The chat loop translates tool exceptions into results and may continue.
+    # Reject the entire turn before snapshotting or publishing even one page.
+    if operation_id in info.get(_CONFLICTS, ()):
+        from services.workspace_operation_handler_registry import NonRetryableWorkspaceOperationError
+        raise NonRetryableWorkspaceOperationError("svg_body_edit_candidate_conflict")
+    pending = info.get(_PENDING, {})
     candidates = [value for key, value in pending.items() if key[0] == operation_id]
     if not candidates:
         return []
@@ -448,10 +540,20 @@ async def finalize_svg_body_edits(session, *, operation_id, attempt_token, expec
         # Refresh the persisted row before any mutation, never overwrite pending edits.
         await session.refresh(target)
         await session.refresh(deck)
+        _check_edit_target(op, target, candidate.index)
         if (deck.revision != expected_revision or authored_page_source_digest(target) != candidate.baseline_digest
                 or _deck_digest(deck) != candidate.deck_digest):
             raise ValueError("svg_body_edit_source_changed")
         loaded.append((candidate, deck, target, assets))
+    # All candidates are fenced to the same operation and presentation. Record
+    # the whole pre-edit deck once, after validation and before the first write.
+    if not (op.kind == "slide.edit" and "svg_direct_edit" in (op.request_payload.get("context") or {})):
+        from services.presentation_version_service import snapshot_slides
+        version = await snapshot_slides(session, deck.id,
+            [slide.model_dump(mode="json") for slide in slides],
+            label="대화형 편집 전", force=True)
+        if version is None:
+            raise ValueError("svg_body_edit_version_missing")
     results = []
     for candidate, deck, target, assets in loaded:
         image = _save_slide_pngs(deck.id, [candidate.png], str(operation_id))[0]

@@ -14,12 +14,18 @@ from services.svg_templates.glyph_fallback import effective_template_font_manife
 from services.svg_templates.generation_guidance import (
     CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
 )
+from services.svg_templates.glyph_fallback import effective_template_font_manifest
+from services.svg_templates.frame_selection import (
+    AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, line_widths,
+)
+from services.svg_templates.extraction.design_patterns import REVISION as COMPARISON_GUIDANCE, author_pattern
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
 )
 from utils.hashing import canonical_json_digest
 
 SELECTION_SCHEMA = SELECTION_SCHEMA_V1
+_PREVIOUS_GUIDANCE = "svg-comparison-guidance/v1"
 
 
 def template_selection(snapshot: dict | None) -> dict | None:
@@ -31,6 +37,29 @@ def template_selection(snapshot: dict | None) -> dict | None:
                 {key: value for key, value in selection.items() if key != "digest"})):
         raise ValueError("svg_template_execution_snapshot_invalid")
     return selection
+
+
+async def bind_approved_design(session, selection: dict, *, frozen: dict | None = None) -> None:
+    """Attach verified, copy-free design material before sealing a new selection.
+
+    Older jobs have no design pin. Looking up a newly available analysis for
+    those jobs would change the author prompt in the middle of a replay.
+    """
+    if selection["mode"] != "template-redesign" or (
+            frozen is not None and "approved_design" not in frozen):
+        return
+    from services.svg_templates.extraction.admission import admit_design
+
+    design = await admit_design(session, selection, allow_archived=frozen is not None)
+    if frozen is not None and (design is None or design != frozen["approved_design"]):
+        raise HTTPException(409, "svg_template_design_pin_conflict")
+    if design is not None:
+        selection["approved_design"] = design
+        if frozen is None or "comparison_guidance" in frozen:
+            revision = COMPARISON_GUIDANCE if frozen is None else frozen["comparison_guidance"]
+            if revision not in (_PREVIOUS_GUIDANCE, COMPARISON_GUIDANCE):
+                raise HTTPException(409, "svg_template_design_pin_conflict")
+            selection["comparison_guidance"] = revision
 
 
 async def prepare_template_request(request, session) -> None:
@@ -74,8 +103,12 @@ async def prepare_template_request(request, session) -> None:
     # retain their historical context bytes and selection digest.
     if frozen is None:
         selection["page_context_revision"] = 3
+        if mode == "template-redesign":
+            selection["frame_selection_revision"] = FRAME_SELECTION_REVISION
     elif "page_context_revision" in frozen:
         selection["page_context_revision"] = frozen["page_context_revision"]
+        if "frame_selection_revision" in frozen:
+            selection["frame_selection_revision"] = frozen["frame_selection_revision"]
     if mode == "template-redesign":
         frames = selection["package"].get("frames", [])
         if not frames or any(frame["frame_id"] not in selection["adaptations"] for frame in frames):
@@ -86,6 +119,7 @@ async def prepare_template_request(request, session) -> None:
             if (adapted.source_frame_digest != frame["digest"]
                     or adapted.target_canvas != canvas):
                 raise HTTPException(409, "svg_template_adaptation_conflict")
+    await bind_approved_design(session, selection, frozen=frozen)
     selection["digest"] = canonical_json_digest(selection)
     # New admissions store the material by reference (v2); a job frozen with
     # an inline v1 selection keeps replaying against the same v1 form.
@@ -133,7 +167,8 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
             observed = (profile.get("fonts", {}).get(role) or {}).get("family")
             snapshot["tokens"][role + "_font"] = observed if observed in families else families[0]
         snapshot["tokens"]["mono_font"] = snapshot["tokens"]["body_font"]
-        snapshot["composition_guidance"] = template_composition_guidance(free_body=True)
+        snapshot["composition_guidance"] = template_composition_guidance(
+            free_body=True, approved_design="approved_design" in selection)
         from utils.get_env_concurrency import get_svg_template_body_renders_env
         if get_svg_template_body_renders_env():
             # Frozen: every page, retry and remake of this deck follows its admission.
@@ -207,10 +242,19 @@ def snapshot_has_visual_guidance(snapshot: dict) -> bool:
     return TEMPLATE_VOCABULARY_LINE in (snapshot.get("composition_guidance") or ())
 
 
-def template_composition_guidance(*, free_body: bool = False) -> list[str]:
+def template_composition_guidance(*, free_body: bool = False, approved_design: bool = False) -> list[str]:
     """The composition guidance lines frozen into a template-redesign snapshot."""
     from utils.get_env_concurrency import get_svg_template_visual_guidance_env
 
+    if free_body and approved_design:
+        return [
+            "The server owns the approved frame. Compose only the permitted body.",
+            "Use template_design_case as a relative guide to hierarchy, rhythm and spacing when it fits."
+            " Reflow to fit actual text and images. Never copy donor text, slot IDs or absolute coordinates.",
+            "The current page's required content, native tables, charts, and editable assets take priority."
+            " Use only supported geometry. Avoid repeating a card grid for unrelated relationships.",
+            "Use the request's facts, units, labels and relationships exclusively.",
+        ]
     if free_body:
         return [
             "The server preserves template fonts, background, header, footer and logos.",
@@ -258,47 +302,48 @@ def source_chapter_ordinal(frame) -> int | None:
 
 
 def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, shared_body_frame_id=None,
-                       role: str | None = None) -> str:
-    """The frame of a page the request's frame map does not name.
-
-    Page 1 takes the cover frame. Any other page takes the body frame that shows
-    most of the header fields (title, chapter number, chapter name), then most
-    dynamic fields, then has the largest body region; the first such frame in
-    source order wins a tie.
-
-    ``chapter`` (``{"number", "title"}``, the page's outline chapter) refines
-    that choice among the frames that tie on the header and dynamic fields: when
-    some of them were registered from the page's chapter (the same ordinal on
-    their chapter tab), the best of those is taken, so each chapter keeps its
-    own fixed decoration. Without a chapter, or with no frame for it, the best
-    frame is taken. The cover page ignores the chapter. The choice depends on
-    the template and the page's chapter only, so every caller recomputes it.
-    """
+                       role: str | None = None, content: str = "", body_size: float = 18,
+                       legacy: bool = False) -> str:
+    """Choose an unmapped frame. Unversioned snapshots retain the original ranking."""
     if not frames:
         raise ValueError("svg_template_frame_selection_invalid")
-    if role is not None and role not in {"cover", "contents", "section", "body", "ending"}:
-        raise ValueError("svg_template_page_role_invalid")
-    if role is not None and role != "body":
-        matches = [frame for frame in frames if frame["role"] == role]
-        if matches:
-            return automatic_frame_id(matches, 1, chapter)
+    if role is not None:
+        role = template_page_role(role, index, index + 1)
+    matches = [frame for frame in frames if frame["role"] == role] if role not in (None, "body") else []
     if index == 0 and role is None:
         cover = next((frame for frame in frames if frame["role"] == "cover"), None)
         if cover is not None:
             return cover["frame_id"]
         chapter = None
-    if shared_body_frame_id is not None:
+    if not matches and shared_body_frame_id is not None:
         if not any(frame["frame_id"] == shared_body_frame_id and frame["role"] == "body" for frame in frames):
             raise ValueError("svg_template_shared_body_frame_invalid")
         return shared_body_frame_id
-    bodies = [frame for frame in frames if frame["role"] == "body"] or list(frames)
+    bodies = matches or [frame for frame in frames if frame["role"] == "body"]
+    if not bodies:
+        bodies = list(frames) if legacy else [f for f in frames if f["role"] in {"section", "contents"}]
+    if not bodies:
+        raise ValueError("svg_template_frame_selection_invalid")
+
+    if len(bodies) == 1:
+        return bodies[0]["frame_id"]
+    lines = () if legacy else line_widths(content)
 
     def level(frame) -> tuple:
         fields = set(frame.get("dynamic_fields") or ())
-        return sum(key in fields for key in _HEADER_KEYS), len(fields)
+        headers = sum(key in fields for key in _HEADER_KEYS)
+        if lines:
+            optional = {e.get("dynamic_key") for e in frame.get("elements", ())
+                        if (e.get("header_field") or {}).get("hide_when_missing")}
+            required = {e.get("dynamic_key") for e in frame.get("elements", ())
+                        if not (e.get("header_field") or {}).get("hide_when_missing")}
+            return headers, len(fields - (optional - required))
+        return headers, len(fields)
 
     def fit(frame) -> tuple:
         region = frame.get("body_region") or {}
+        if lines:
+            return level(frame) + capacity_score(frame, lines, body_size) + (len(frame.get("dynamic_fields") or ()),)
         return level(frame) + (float(region.get("width", 0)) * float(region.get("height", 0)),)
 
     best = max(bodies, key=fit)
@@ -317,7 +362,8 @@ def automatic_frame_id(frames, index: int, chapter: dict | None = None, *, share
 def template_page_role(role: str | None, index: int, count: int, content: str = "") -> str:
     """Canonical page roles without treating source template facts as an outline."""
     aliases = {"agenda": "contents", "closing": "ending", "content": "body",
-               "data": "body", "timeline": "body", "architecture": "body"}
+               "data": "body", "timeline": "body", "architecture": "body",
+               "summary": "body", "appendix": "body"}
     if role in aliases and role != "content":
         return aliases[role]
     if role is not None and role not in aliases:
@@ -333,8 +379,29 @@ def template_page_role(role: str | None, index: int, count: int, content: str = 
     return aliases.get(role, "cover" if index == 0 else "body")
 
 
+def unmapped_frame_id(selection: dict, index: int, role: str | None, chapter: dict | None,
+                      content: str) -> str:
+    """Use the selection's frozen policy, including for pages added since a header change."""
+    package = template_package(selection)
+    frames = package["frames"]
+    revision = selection.get("frame_selection_revision")
+    if revision not in (None, FRAME_SELECTION_REVISION):
+        raise ValueError("svg_template_execution_snapshot_invalid")
+    size = 18.0
+    if revision:
+        adaptations = template_adaptations(selection)
+        if any(f["frame_id"] not in adaptations for f in frames):
+            raise ValueError("svg_template_canvas_preparation_required")
+        frames = [adaptations[f["frame_id"]]["frame"] for f in frames]
+        composition = package.get("body_composition")
+        if composition:
+            size = composition["grammar"]["text_sizes"][1] or size
+    return automatic_frame_id(frames, index, chapter, shared_body_frame_id=package.get("shared_body_frame_id"),
+                              content=content, body_size=size, legacy=revision is None, role=role)
+
+
 def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
-               chapter: dict | None = None) -> SvgTemplateFrame:
+               chapter: dict | None = None, *, content: str = "") -> SvgTemplateFrame:
     """The frame of page ``index``: the frame map's, else :func:`automatic_frame_id`
     for the page's ``chapter`` (callers holding only the page context use
     :func:`context_frame`)."""
@@ -342,7 +409,6 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
     if selection is None or selection["mode"] != "template-redesign" or not 0 <= index < count:
         raise ValueError("svg_template_page_context_invalid")
     package, adaptations = template_package(selection), template_adaptations(selection)
-    frames = package["frames"]
     selected_id = selection["frame_map"].get(str(index + 1))
     from services.svg_templates.supplied_authoring import read_policy
     supplied_policy = read_policy(snapshot)
@@ -351,10 +417,9 @@ def page_frame(snapshot: dict, index: int, count: int, role: str | None = None,
             raise ValueError("svg_supplied_template_shared_frame_conflict")
         selected_id = supplied_policy["frame_id"]
     if selected_id is None:
-        selected_id = automatic_frame_id(frames, index, chapter,
-                                         shared_body_frame_id=package.get("shared_body_frame_id"),
-                                         role=template_page_role(role, index, count)
-                                         if selection.get("page_context_revision", 1) >= 3 else None)
+        resolved = (template_page_role(role, index, count, content)
+                    if selection.get("page_context_revision", 1) >= 3 else None)
+        selected_id = unmapped_frame_id(selection, index, resolved, chapter, content)
     if selected_id not in adaptations:
         raise ValueError("svg_template_canvas_preparation_required")
     return SvgTemplateFrameAdaptation.model_validate(unpack_adaptation_fonts(
@@ -460,10 +525,6 @@ def context_frame(snapshot: dict, context: dict) -> SvgTemplateFrame:
                       role=context.get("role"), chapter=chapter_from_context(context))
 
 
-#: Margin between the region the author is given and the region a page is validated against.
-AUTHORING_MARGIN_PX = 4.0
-
-
 def _inset(box, margin: float) -> dict:
     return {"x": box.x + margin, "y": box.y + margin,
             "width": max(0.0, box.width - 2 * margin), "height": max(0.0, box.height - 2 * margin)}
@@ -494,7 +555,7 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                             role=role, saved_context=saved_context)
     frame = (context_frame(snapshot, {**saved_context, "page_index": index, "page_count": count})
              if saved_context is not None and revision == 1
-             else page_frame(snapshot, index, count, role, chapter=chapter))
+             else page_frame(snapshot, index, count, role, chapter=chapter, content=content))
     from services.svg_templates.header_fields import bind_header_fields, governing_source
     governing = None
     governing_proof = None
@@ -630,7 +691,13 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
         "near the bottom-left corner; never inside the reserved bottom-right footer area.",
         "The server owns all template wordmarks; do not add another wordmark.",
     )
-    if free_body_style:
+    if free_body_style and "approved_design" in selection:
+        component_rules += (
+            "\nFollow the selected case's visual hierarchy within template_body_edges."
+            " Its proportions are suggestions. Keep the template font faces and readable sizes."
+            " Recompose when needed for legibility. Never add donor facts or invent values.\n"
+        )
+    elif free_body_style:
         component_rules += (
             "\nTEMPLATE BODY STYLE: template_style_examples describes appearance only: colours,"
             " typography and table treatments. Use this visual language for components the page's own"
@@ -736,7 +803,8 @@ BODY_LIMIT_RULES = (
 
 
 def template_prompt_facts(context: dict | None, content: str, *, quality_policy: dict | None = None,
-                          source_preserved: bool = False, snapshot: dict | None = None) -> dict:
+                          source_preserved: bool = False, snapshot: dict | None = None,
+                          visual_intent: dict | None = None) -> dict:
     """What the author prompt shows of a template page: its context, the body edges, the
     figures the page's required-text check looks for (``render.py``), so a draft does not
     reformat them, and (with ``snapshot``) the advance widths and ink extents of the page's
@@ -752,6 +820,26 @@ def template_prompt_facts(context: dict | None, content: str, *, quality_policy:
                       if snapshot is not None and snapshot_has_free_body_style(snapshot) else context)
     facts = {"template_page": prompt_context, "template_body_edges": template_body_edges(context)}
     if snapshot is not None:
+        selection = template_selection(snapshot)
+        if selection is not None and "approved_design" in selection:
+            from services.svg_templates.extraction.admission import design_guidance
+            frame = context_frame(snapshot, context)
+            facts["template_design_case"] = design_guidance(
+                selection["approved_design"], role=context.get("role") or frame.role,
+                content=content, index=context["page_index"], count=context["page_count"],
+                source_page=frame.source_page)
+        revision = selection.get("comparison_guidance")
+        if revision == COMPARISON_GUIDANCE:
+            hint = author_pattern(content, visual_intent, context["page_index"], context.get("role") or frame.role)
+            if hint:
+                facts["template_design_case"]["composition"] = hint
+        elif revision == _PREVIOUS_GUIDANCE:
+            from services.svg_templates.extraction.admission import comparison_guidance
+            hints = comparison_guidance(content)
+            if hints:
+                facts["template_design_case"]["comparison_guidance"] = hints
+        elif "comparison_guidance" in selection:
+            raise ValueError("svg_template_design_pin_conflict")
         facts["template_text_metrics"] = template_text_metrics(snapshot, context)
     if not source_preserved:
         from services.svg_presentation_checkpoint import _required_numeric_claims
@@ -977,7 +1065,8 @@ def validate_template_publication(snapshot: dict, pages, outline) -> None:
     selection = template_selection(snapshot)
     if not selection or selection["mode"] != "template-redesign":
         return
-    page_frame(snapshot, 0, len(pages))
+    if not pages:
+        raise ValueError("svg_template_page_context_invalid")
     for index, (payload, _png) in enumerate(pages):
         validate_template_publication_page(snapshot, payload, index=index, count=len(pages),
                                            content=outline.slides[index].content,
@@ -995,11 +1084,12 @@ def validate_template_publication_page(snapshot: dict, payload: dict, *, index: 
                                        content: str, chapter: dict | None = None, role: str | None = None) -> None:
     """Share the intact page proof between terminal keep and deck publication."""
     from services.svg_master_furniture import master_furniture_receipt
-    canvas = page_frame(snapshot, 0, count).source_canvas
     expected = template_page_context(snapshot, index, count, content, role=role, chapter=chapter,
                                      saved_context=payload.get("svg_template_page"))
     if expected != payload.get("svg_template_page"):
         raise ValueError("svg_template_publication_context_mismatch")
+    frame = context_frame(snapshot, expected)
+    canvas = frame.source_canvas
     svg = payload["svg_content"]
     source_manifest = {node.get("href"): {"required": True} for node in ET.fromstring(svg).iter()
                        if node.tag.rsplit("}", 1)[-1] == "image" and node.get("href", "").startswith("source-slot-")}
@@ -1015,7 +1105,6 @@ def validate_template_publication_page(snapshot: dict, payload: dict, *, index: 
             or proof.get("body_paint_measured") is not True
             or (payload.get("quality") or {}).get("measurement_complete") is not True):
         raise ValueError("svg_template_preservation_unverified")
-    frame = context_frame(snapshot, expected)
     marker = payload.get("fixedGlyphPreview")
     quality = payload.get("quality") or {}
     glyph_quality = quality.get("fixed_glyph_preview")

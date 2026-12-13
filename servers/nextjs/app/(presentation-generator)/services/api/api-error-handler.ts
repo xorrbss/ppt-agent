@@ -91,7 +91,15 @@ const IDEMPOTENCY_ERROR_MESSAGES: Record<string, string> = {
     "재개 시도 횟수를 초과하여 이어서 생성할 수 없습니다. 생성을 다시 실행하면 새 작업으로 처음부터 생성됩니다.",
 };
 
-const SOURCE_SVG_ERROR_MESSAGES: Record<string, string> = {
+const SVG_GENERATION_ERROR_MESSAGES: Record<string, string> = {
+  svg_design_skill_selection_conflict:
+    "디자인 스킬 버전을 확인하고 별도 디자인 레퍼런스 또는 다른 템플릿과의 충돌을 해결해 주세요.",
+  svg_design_skill_mode_unsupported:
+    "이 생성 방식에서는 디자인 스킬을 사용할 수 없습니다. 스킬을 해제한 뒤 다시 시도해 주세요.",
+  svg_design_skill_instructions_required:
+    "선택한 버전의 디자인 스킬을 찾을 수 없습니다. 스킬을 다시 선택해 주세요.",
+  svg_design_skill_instructions_conflict:
+    "저장된 디자인 스킬 지침이 요청과 일치하지 않습니다. 스킬을 다시 선택해 주세요.",
   svg_review_remake_stale:
     "품질 검토 이후 페이지나 검토 결과가 변경되었습니다. 품질 검토를 다시 실행한 뒤 페이지를 선택해 주세요.",
   svg_review_remake_unavailable:
@@ -210,7 +218,7 @@ export function getApiErrorDisplayMessage(
   const message =
     (apiError.code &&
       (IDEMPOTENCY_ERROR_MESSAGES[apiError.code] ||
-        SOURCE_SVG_ERROR_MESSAGES[apiError.code.split(":", 1)[0]])) ||
+        SVG_GENERATION_ERROR_MESSAGES[apiError.code.split(":", 1)[0]])) ||
     apiError.message ||
     fallbackMessage;
   const failureContext = getGenerationFailureContext(apiError);

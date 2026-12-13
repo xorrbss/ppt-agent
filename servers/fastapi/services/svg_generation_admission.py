@@ -1,6 +1,8 @@
 """Server-owned SVG creation admission; existing authored DTO remains frozen."""
 from __future__ import annotations
 
+from uuid import UUID
+
 from fastapi import HTTPException
 from models.generate_presentation_request import uses_registered_source_template
 
@@ -13,18 +15,25 @@ def source_svg_capability(*, strategy: str | None, source_content: bool | None,
                           style_id: str | None = None) -> dict:
     selected = strategy == "svg" and source_content is True
     template_reason = None
+    requirements = {}
     if selected:
         try:
-            from utils.svg_template_rules import resolve_source_template_style
+            from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN, resolve_source_template_style
 
             if not style_id:
                 raise ValueError("svg_source_template_selection_required")
-            resolve_source_template_style(style_id)
+            # Canvas discovery runs before the client submits the registration pin.
+            style = resolve_source_template_style(style_id, allow_automatic_design=has_company_standard is False)
+            if style is AUTOMATIC_SOURCE_DESIGN:
+                from services.svg_templates.availability import user_templates_enabled
+                if not user_templates_enabled():
+                    raise ValueError("svg_user_templates_disabled")
+                requirements["requiresDesignSkillPin"] = True
         except ValueError as error:
             template_reason = str(error).split(":", 1)[0]
     reason = "svg_source_selection_required" if not selected else template_reason
     return {"enabled": reason is None, "reason": reason, "canvasSource": "selected-svg",
-            "inputFormats": ["pptx"], "productVerified": False}
+            "inputFormats": ["pptx"], "productVerified": False, **requirements}
 
 
 def pin_fresh_common_header_mode(request: object) -> None:
@@ -63,6 +72,67 @@ def _common_header_preservation_conflict(request: object) -> bool:
     pages = analysis.get("pages", ()) if isinstance(analysis, dict) else getattr(analysis, "pages", ())
     return any((page.get("render_mode") if isinstance(page, dict) else getattr(page, "render_mode", None))
                == "full_page_preserve" for page in pages)
+
+
+def _automatic_source_request(request: object) -> bool:
+    from models.generate_presentation_request import SvgTemplatePinInput
+    from utils.authored_styles import DEFAULT_AUTHORED_STYLE_ID
+
+    pin = getattr(request, "svg_design_skill_pin", None)
+    if not isinstance(pin, SvgTemplatePinInput):
+        return False
+    try:
+        UUID(pin.template_id)  # Registered templates only, never builtin: pins.
+    except ValueError:
+        return False
+    return (
+        getattr(request, "source_mode", None) == "source_content_restyle"
+        and getattr(request, "strategy", None) == "svg"
+        and getattr(request, "generation_mode", None) in {"auto", "free-design"}
+        and getattr(request, "authored_style", None) == DEFAULT_AUTHORED_STYLE_ID
+        and all(getattr(request, key, None) is None for key in (
+            "svg_template_pin", "svg_template_mode", "master_pin", "svg_design_reference_snapshot_id",
+            "_authored_style_snapshot",
+        ))
+    )
+
+
+def source_request_style(request: object):
+    """Preflight can precede owner admission. Only pin_svg_style may freeze the engine."""
+    from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN, resolve_source_template_style
+
+    frozen = getattr(request, "_svg_style_snapshot", None)
+    if isinstance(frozen, dict) and (
+        "source_design_base" in frozen or frozen.get("style_id") == AUTOMATIC_SOURCE_DESIGN.id
+    ):
+        from services.svg_design_skill_policy import SNAPSHOT_KEY, validate_skill_selection
+
+        if (not _automatic_source_request(request)
+                or frozen.get("style_id") != AUTOMATIC_SOURCE_DESIGN.id
+                or "svg_template" in frozen):
+            raise ValueError("svg_source_style_binding_mismatch")
+        validate_skill_selection(frozen, request)
+        policy = frozen[SNAPSHOT_KEY]
+        if frozen.get("source_design_base") != source_design_base(policy["skill_pin"], policy["instructions_digest"]):
+            raise ValueError("svg_source_style_binding_mismatch")
+        return AUTOMATIC_SOURCE_DESIGN
+    fresh = (frozen is None and getattr(request, "_generation_strategy_reason", None) is None
+             and not getattr(request, "_svg_authoring_profile_selected", False))
+    style = resolve_source_template_style(
+        getattr(request, "authored_style", None) or "",
+        allow_automatic_design=fresh and _automatic_source_request(request))
+    if style is not AUTOMATIC_SOURCE_DESIGN and getattr(request, "_svg_source_skill_admission", None) is not None:
+        raise ValueError("svg_source_style_binding_mismatch")
+    return style
+
+
+def source_design_base(pin: dict, instructions_digest: str) -> dict:
+    """Bind the validated registration to the exact instructions loaded for this request."""
+    from utils.authored_styles import DEFAULT_AUTHORED_STYLE_ID
+    from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN
+
+    return {"version": AUTOMATIC_SOURCE_DESIGN.id, "selector": DEFAULT_AUTHORED_STYLE_ID, "source_format": "pptx",
+            "pin_digest": canonical_json_digest(pin), "instructions_digest": instructions_digest}
 
 
 def svg_creation_admission_violation(request: object) -> str | None:
@@ -107,12 +177,11 @@ def svg_creation_admission_violation(request: object) -> str | None:
             return "source_content_preservation_policy_required"
     elif source_restyle:
         from utils.svg_template_rules import resolve_source_template_style
-
         style_id = getattr(request, "authored_style", None)
         if not style_id:
             return "svg_source_template_selection_required"
         try:
-            resolve_source_template_style(style_id)
+            source_request_style(request)
         except ValueError as error:
             return str(error).split(":", 1)[0]
     else:
@@ -299,7 +368,7 @@ def pin_svg_style(request: object) -> dict:
                 seal_new_header_design_plan(request)
             if source_restyle:
                 from services.document_canvas import canvas_digest
-                from utils.svg_template_rules import resolve_source_template_style
+                from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN
 
                 if getattr(request, "_document_canvas", None) is None:
                     raise ValueError("svg_source_canvas_binding_required")
@@ -307,7 +376,14 @@ def pin_svg_style(request: object) -> dict:
                     from services.svg_templates.source_restyle import registered_source_style
                     style = registered_source_style(request)
                 else:
-                    style = resolve_source_template_style(getattr(request, "authored_style", None))
+                    style = source_request_style(request)
+                    if style is AUTOMATIC_SOURCE_DESIGN:
+                        base = source_design_base(
+                            request.svg_design_skill_pin.model_dump(mode="json", by_alias=True),
+                            canonical_json_digest(getattr(request, "_svg_design_skill_instructions", None)),
+                        )
+                        if getattr(request, "_svg_source_skill_admission", None) != base:
+                            raise ValueError("svg_design_skill_admission_required")
             else:
                 from utils.authored_styles import resolve_authored_style
 
@@ -320,6 +396,8 @@ def pin_svg_style(request: object) -> dict:
                 design_reference_rules=design_reference_rules,
             )
             if source_restyle:
+                if style is AUTOMATIC_SOURCE_DESIGN:
+                    frozen["source_design_base"] = base
 
                 # Historical field name: binds the source-restyle OUTPUT
                 # canvas, including a selected A4 target in v2 input bindings.
@@ -517,8 +595,20 @@ def pin_svg_style(request: object) -> dict:
             freeze_policy(frozen, request)
             frozen["digest"] = canonical_json_digest(
                 {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
+        skill_pin = getattr(request, "svg_design_skill_pin", None)
+        if skill_pin is not None:
+            from services.svg_design_skill_policy import SKILL_MODE, freeze_skill_policy
+            try:
+                freeze_skill_policy(
+                    frozen, SKILL_MODE, pin=skill_pin.model_dump(mode="json", by_alias=True),
+                    raw=getattr(request, "_svg_design_skill_instructions", None),
+                )
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
         request._svg_style_snapshot = frozen
     try:
+        from services.svg_design_skill_policy import validate_skill_selection
+        validate_skill_selection(frozen, request)
         if getattr(request, "svg_template_pin", None) is not None:
             from services.svg_templates.generation import template_selection
             selected = template_selection(frozen)
@@ -562,7 +652,6 @@ def pin_svg_style(request: object) -> dict:
         from services.document_canvas import canvas_digest
 
         canvas = getattr(request, "_document_canvas", None)
-        from utils.svg_template_rules import resolve_source_template_style
         if uses_registered_source_template(request):
             from services.svg_templates.source_restyle import registered_source_style, source_template_binding
             try:
@@ -572,7 +661,7 @@ def pin_svg_style(request: object) -> dict:
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
         else:
-            expected_style_id = resolve_source_template_style(getattr(request, "authored_style", None)).id
+            expected_style_id = source_request_style(request).id
         template = frozen.get("source_template") if isinstance(frozen, dict) else None
         if (
             canvas is None
