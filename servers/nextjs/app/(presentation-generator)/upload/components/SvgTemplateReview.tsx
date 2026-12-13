@@ -1,6 +1,6 @@
 "use client";
 import { useId, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { resolveBackendAssetUrl } from "@/utils/api";
 import { Button } from "@/components/ui/button";
 import type { SvgTemplateDraft, SvgTemplateFrameReview, SvgTemplateUserDesignInstructions } from "../../services/api/svg-templates";
@@ -16,6 +16,7 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   onSave: (frames: SvgTemplateFrameReview[], representativeFrameId?: string, designInstructions?: SvgTemplateUserDesignInstructions) => Promise<void>;
 }) {
   const t = useTranslations("svgTemplatePicker");
+  const english = useLocale().startsWith("en");
   const [reviews, setReviews] = useState<SvgTemplateFrameReview[]>(() => (draft.package?.frames ?? []).map(frame => {
     const saved = draft.frameReviews?.find(review => review.frameId === frame.frame_id);
     const headerFields = Object.fromEntries((frame.elements ?? []).filter(element => element.header_field).map(element => [element.source_part + "#" + element.source_shape_id, element.header_field!]));
@@ -42,6 +43,11 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   const [importingInstructions, setImportingInstructions] = useState(false);
   const instructionsChanged = instructions !== savedInstructions && Boolean(instructions.trim() || savedInstructions);
   const editingDisabled = busy || importingInstructions;
+  const improved = draft.designInstructions?.source === "improved";
+  const updateInstructions = (text: string) => {
+    setInstructions(text);
+    onDirtyChange(changed || (text !== savedInstructions && Boolean(text.trim() || savedInstructions)));
+  };
   const update = (id: string, patch: Partial<SvgTemplateFrameReview>) => { setReviews(previous => previous.map(review => review.frameId === id ? { ...review, ...patch } : review)); setChanged(true); onDirtyChange(true); };
   const styleInstructions = draft.template.kind === "style" && (!!draft.designInstructions ||
     (!draft.package && draft.template.registrationState === "review-required"));
@@ -56,21 +62,34 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
     open={styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
   ><summary className="cursor-pointer text-sm font-medium">{t(reviews.length ? "reviewSummary" : "designInstructionsReview")}</summary>
     <div className="mt-2 space-y-2">
+      {improved && <p className="text-xs text-slate-700">
+        {english
+          ? "Review the AI suggestions for the slide body. The original or corrected layout shown in the analysis is separate from these instructions."
+          : "본문에 적용할 AI 제안을 검토하세요. 분석 화면의 원본·보정 배치와 아래 디자인 지침은 별도로 관리됩니다."}
+      </p>}
       <SvgTemplateDesignInstructions
         text={instructions}
         source={draft.designInstructions?.source}
         importing={importingInstructions}
         disabled={busy}
-        onChange={text => {
-          setInstructions(text);
-          onDirtyChange(changed || (text !== savedInstructions && Boolean(text.trim() || savedInstructions)));
-        }}
+        onChange={updateInstructions}
         onImportingChange={active => {
           setImportingInstructions(active);
           onDirtyChange(active || changed || instructionsChanged);
         }}
       />
       {savedInstructions ? <p className="text-xs text-slate-600">{t("designInstructionsClearHelp")}</p> : null}
+      {instructionsChanged && <div className="flex flex-wrap items-center gap-2 text-xs">
+        <p role="status" className="text-amber-800">
+          {instructions.trim()
+            ? (english ? "Save your edits as user instructions before approval." : "승인 전에 수정한 내용을 사용자 지침으로 저장하세요.")
+            : (english ? "Saving will remove the design instructions." : "저장하면 디자인 지침이 삭제됩니다.")}
+        </p>
+        <Button type="button" size="sm" variant="outline" disabled={editingDisabled}
+          onClick={() => updateInstructions(savedInstructions)}>
+          {english ? "Undo instruction edits" : "지침 수정 취소"}
+        </Button>
+      </div>}
     </div>
     {reviews.length ? <p className="mt-2 text-xs text-slate-500">{t("reviewHelp")}</p> : null}
     {reviews.map(review => {
@@ -128,7 +147,7 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
       analysis={draft.analysis}
       representativeFrameId={representative}
       previews={draft.source_previews}
-      hasUnsavedEdits={changed}
+      hasUnsavedEdits={changed || instructionsChanged}
     /> : null}
     <p className="text-xs text-slate-600">{t("managementVersionHelp")}</p>
     {controls}

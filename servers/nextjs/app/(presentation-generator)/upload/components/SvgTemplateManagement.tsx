@@ -21,7 +21,12 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
   onChanged: (event: ManagementChange) => void;
 }) {
   const t = useTranslations("svgTemplatePicker");
-  const catalogCopy = templateCatalogCopy(useLocale());
+  const locale = useLocale();
+  const catalogCopy = templateCatalogCopy(locale);
+  const [managementOpen, setManagementOpen] = useState(false);
+  const discardPrompt = locale.startsWith("en")
+    ? "Discard your unsaved review changes?"
+    : "저장하지 않은 검토 내용을 버리시겠습니까?";
   const [versions, setVersions] = useState<SvgTemplatePin[] | null>(null);
   const [replacement, setReplacement] = useState<File | null>(null);
   const [name, setName] = useState(card.name);
@@ -57,7 +62,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
   const head = card.headRevision ?? card.pin?.revision ?? 0;
   const draft: SvgTemplateDraft | null = detail ? { ...detail, operationId: "" } : null;
   const openChangedDraft = () => { if (alive.current) { setDetail(null); setDirty(false); completed.current = { kind: "draft", templateId: card.templateId }; } };
-  return <details className="mt-3 border-t pt-2 text-xs">
+  return <details onToggle={event => setManagementOpen(event.currentTarget.open)} className="mt-3 border-t pt-2 text-xs">
     <summary className="cursor-pointer font-medium">{t("managementTitle")}</summary>
     <div className="mt-2 space-y-3">
       {card.pin && <div className="space-y-2">
@@ -90,7 +95,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
       {(card.registrationState === "ready" || card.registrationState === "failed") && <form
         className="space-y-2 rounded border p-2" onSubmit={event => {
           event.preventDefault();
-          if (!replacement || dirty) return;
+          if (!replacement || !/\.pptx$/i.test(replacement.name) || dirty) return;
           void run(async () => {
             const admission = await PresentationGenerationApi.uploadDoc([replacement], `svg-template:${crypto.randomUUID()}`);
             if (!alive.current) return;
@@ -106,28 +111,37 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
         <p>{replacement && !/\.pptx$/i.test(replacement.name) ? catalogCopy.fileHelp : catalogCopy.publishHelp}</p>
         <Button type="submit" size="sm" disabled={busy || dirty || !replacement || !/\.pptx$/i.test(replacement.name)}>{t("startAnalysis")}</Button>
       </form>}
-      <form onSubmit={event => { event.preventDefault(); void run(async () => {
+      <form onSubmit={event => { event.preventDefault(); if (dirty) return; void run(async () => {
         await SvgTemplatesApi.update(card.templateId, { expectedHeadRevision: head, name: name.trim() });
         if (alive.current) completed.current = { kind: "updated", templateId: card.templateId, name: name.trim() };
       }); }}>
-        <label className="block">{t("templateName")}<input className="mt-1 w-full rounded border p-2" value={name} maxLength={160} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+        <label className="block">{t("templateName")}<input className="mt-1 w-full rounded border p-2" value={name} maxLength={160} disabled={busy || dirty} onChange={event => setName(event.target.value)} /></label>
         <Button className="mt-2" type="submit" size="sm" variant="outline" disabled={busy || dirty || !name.trim() || name.trim() === card.name}>{t("managementRename")}</Button>
       </form>
       {card.pin && card.registrationState === "ready" ? <>
         <Button type="button" size="sm" variant="outline" disabled={busy || !!detail} onClick={() => void run(async () => {
           const result = await SvgTemplatesApi.detail(card.templateId);
           if (!alive.current) return;
-          if (result.template.pin?.digest !== card.pin?.digest || result.template.pin?.revision !== head) { setError(t("managementConflict")); return; }
+          if (result.template.templateId !== card.templateId || result.template.pin?.templateId !== card.templateId ||
+              result.template.pin.digest !== card.pin?.digest || result.template.pin?.revision !== head) { setError(t("managementConflict")); return; }
           setDetail(result); setDirty(false);
         })}>{t("managementReview")}</Button>
         {card.provider === "user" && card.kind === "framed" && head === card.pin.revision && (
-          <SvgTemplateAiImprove key={head} sourceName={card.name} disabled={busy || !!detail}
-            onCreate={(name, aiImprove, failureMessage) => run(async () => {
-              const result = await SvgTemplatesApi.clone(card.templateId, { name, expectedHeadRevision: head, aiImprove });
-              const id = result.template.templateId;
-              if (!id || id === card.templateId || !result.operationId) throw new Error("template_draft_not_started");
-              if (alive.current) completed.current = { kind: "draft", templateId: id };
-            }, failureMessage)} />
+          <SvgTemplateAiImprove key={head} sourceName={card.name} sourceRevision={head}
+            disabled={!managementOpen || busy || !!detail || confirmDelete}
+            onCreate={async (name, aiImprove, failureMessage) => {
+              let accepted = false;
+              await run(async () => {
+                const result = await SvgTemplatesApi.clone(card.templateId, { name, expectedHeadRevision: head, aiImprove });
+                const id = result.template.templateId;
+                if (!id || id === card.templateId || !result.operationId) throw new Error("template_draft_not_started");
+                if (alive.current) {
+                  completed.current = { kind: "draft", templateId: id };
+                  accepted = true;
+                }
+              }, failureMessage);
+              return accepted;
+            }} />
         )}
         {draft ? <div className="space-y-2 rounded border bg-slate-50 p-2">
           <SvgTemplateReview draft={draft} busy={busy} onDirtyChange={setDirty} onSave={async (frameReviews, representativeFrameId, designInstructions) => run(async () => {
@@ -144,13 +158,17 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
             });
             return started;
           }} />
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setDetail(null); setDirty(false); }}>{t("managementCancelEdit")}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => {
+            if (dirty && !window.confirm(discardPrompt)) return;
+            setDetail(null);
+            setDirty(false);
+          }}>{t("managementCancelEdit")}</Button>
         </div> : null}
-        <form onSubmit={event => { event.preventDefault(); void run(async () => {
+        <form onSubmit={event => { event.preventDefault(); if (dirty) return; void run(async () => {
           const result = await SvgTemplatesApi.clone(card.templateId, { name: copyName.trim(), expectedHeadRevision: head });
           if (alive.current) completed.current = { kind: "draft", templateId: result.template.templateId };
         }); }}>
-          <label className="block">{t("managementCloneName")}<input className="mt-1 w-full rounded border p-2" maxLength={160} value={copyName} disabled={busy} onChange={event => setCopyName(event.target.value)} /></label>
+          <label className="block">{t("managementCloneName")}<input className="mt-1 w-full rounded border p-2" maxLength={160} value={copyName} disabled={busy || dirty} onChange={event => setCopyName(event.target.value)} /></label>
           <Button className="mt-2" type="submit" size="sm" variant="outline" disabled={busy || dirty || !copyName.trim()}>{t("managementClone")}</Button>
         </form>
       </> : null}
