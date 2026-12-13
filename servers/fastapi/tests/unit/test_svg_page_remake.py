@@ -2,7 +2,7 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import uuid
 
 import pytest
@@ -18,6 +18,7 @@ from utils.hashing import sha256_hex
 
 
 def _body_edit_harness(monkeypatch, *, empty_assets=False, ordinary_assets=False):
+    from models.sql.presentation_version import PresentationVersionModel
     from services import svg_chat_body_edit as edit
     from services.svg_contract import finalize_svg
     from services.workspace_operation_principal import PRINCIPAL_TENANT_PAYLOAD_KEY
@@ -42,28 +43,37 @@ def _body_edit_harness(monkeypatch, *, empty_assets=False, ordinary_assets=False
     deck = SimpleNamespace(id=presentation_id, owner_id=owner, revision=3,
         theme={"svg": {"styleSnapshot": snapshot}}, outlines={"slides": [{"content": source}]},
         instructions=None, is_svg=lambda: True)
-    operation = SimpleNamespace(id=operation_id, presentation_id=presentation_id, owner_id=owner,
+    operation = SimpleNamespace(id=operation_id, presentation_id=presentation_id, owner_id=owner, kind="slide.edit",
         state="running", expected_revision=3, attempt_token="attempt", fencing_token=7,
-        request_payload={PRINCIPAL_TENANT_PAYLOAD_KEY: "tenant", "context": {"slide_indices": [0]}})
+        request_payload={PRINCIPAL_TENANT_PAYLOAD_KEY: "tenant", "context": {
+            "scope": "current", "slide_indices": [0], "slide_id": str(target.id),
+            "current_slide_id": str(target.id), "current_slide": 0, "slide_index": 0}})
+    versions = []
+    async def scalars(statement):
+        if statement.column_descriptions[0]["entity"] is PresentationVersionModel:
+            return []  # No expired versions in this turn.
+        return [target]
     session = SimpleNamespace(info={}, scalar=AsyncMock(return_value=operation),
-        get=AsyncMock(return_value=deck), scalars=AsyncMock(return_value=[target]),
+        get=AsyncMock(return_value=deck), scalars=scalars, add=versions.append, versions=versions,
         refresh=AsyncMock(), add_all=lambda _rows: None)
     monkeypatch.setattr("utils.owner_context.get_current_owner_id", lambda: owner)
     monkeypatch.setattr("utils.owner_context.get_current_tenant_id", lambda: "tenant")
     monkeypatch.setattr("services.compatibility_migration.runtime.require_svg_mutation_evidence", AsyncMock())
     assets = (SimpleNamespace(slots=()), SimpleNamespace(placements=()), svg) if empty_assets else None
     if ordinary_assets:
+        target.content["svgAssetManifest"]["sourcePageIndex"] = 5
         # Pointers and descriptions stay in the owned manifest, outside the tool projection.
         slot = SimpleNamespace(slot_id="source-slot-photo", source_asset_id="PRIVATE_POINTER",
             semantic_description="PRIVATE_SOURCE", policy=SimpleNamespace(
                 kind="mandatory", required=True, allow_omit=False))
         other = SimpleNamespace(slot_id="source-slot-other-page", policy=slot.policy)
         assets = (SimpleNamespace(slots=(slot, other), offered_pages=(
-            SimpleNamespace(page_index=0, slot_ids=(slot.slot_id,)),
+            SimpleNamespace(page_index=5, slot_ids=(slot.slot_id,)),
             SimpleNamespace(page_index=1, slot_ids=(other.slot_id,)))),
             SimpleNamespace(placements=(SimpleNamespace(slot_id=slot.slot_id),)), svg)
     monkeypatch.setattr("services.svg_document_mutations.read_svg_slide_assets", AsyncMock(return_value=assets))
-    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", lambda *args, **kwargs: assets[1])
+    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", Mock(
+        return_value=assets[1] if assets else None))
     materialize = AsyncMock(side_effect=lambda _s, _p, svg, *args, **kwargs:
         svg.replace('href="source-slot-photo"', 'href="data:image/png;base64,OWNED"') if ordinary_assets else svg)
     monkeypatch.setattr("services.svg_document_mutations.materialize_rebound_svg", materialize)
@@ -110,12 +120,16 @@ def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypat
         candidate_svg=body(["Frozen title", *facts]).replace('x="800"', 'x="820"')))
     assert result["saved"] is True and result["pending"] is True
     assert target.content == original and deck.outlines["slides"][0]["content"] == original["source"]
+    assert not session.versions
     rebind.assert_not_awaited()
     assert capture.await_args.kwargs["required_text"] == ["Frozen title", *facts]
     assert read["image_assets"] == ({"source-slot-photo": {"required": True, "allowOmit": False}}
                                     if asset_kind != "empty" else {})
     assert "PRIVATE" not in str(read) and "source-slot-other-page" not in str(read)
     if asset_kind != "empty":
+        from services import svg_document_mutations as mutations
+        assert mutations.rebound_placement.call_args.kwargs["page_index"] == 5
+        assert mutations.materialize_rebound_svg.await_args.args[5] == 5
         assert 'href="data:image/png;base64,OWNED"' in capture.await_args.kwargs["materialized_svg"]
         assert 'x="820"' in capture.await_args.kwargs["materialized_svg"]
     asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3))
@@ -127,7 +141,14 @@ def test_chat_svg_body_edit_prepares_generic_source_and_finalizes_once(monkeypat
     assert deck.theme == snapshot_before
     assert rebind.await_args.kwargs["expected_revision"] == 3
     assert rebind.await_args.kwargs["attempt_token"] == op.attempt_token
+    assert rebind.await_args.kwargs["page_index"] == 0
     assert asyncio.run(edit.finalize_svg_body_edits(session, operation_id=op.id, attempt_token=op.attempt_token, expected_revision=3)) == []
+    assert len(session.versions) == 1
+    version = session.versions[0]
+    assert version.presentation_id == deck.id and len(version.slides) == 1
+    assert version.slides[0]["id"] == str(target.id)
+    assert version.slides[0]["content"] == original
+    assert version.slides[0]["_outlines"]["slides"][0]["content"] == original["source"]
 
 
 @pytest.mark.parametrize("refusal", ["tamper", "stale", "fence", "visibility", "header", "scope", "pin",

@@ -1,0 +1,245 @@
+/* Web chrome only. Opt-in controls also work in portals outside the workspace. */
+:where(.devax-workspace, .devax-sidebar, .devax-btn, .devax-input, .devax-panel, .devax-actions,
+       .devax-status, .devax-state, .devax-focus, .devax-editor-header,
+       .devax-gallery-tabs, .devax-upload):not(:where(.devax-workspace *)) {
+  --devax-ink: #202024;
+  --devax-muted: #656572;
+  --devax-surface: #fff;
+  --devax-panel: #f7f7f9;
+  --devax-hover: #eeeef2;
+  --devax-line: #e9e9ed;
+  --devax-control-line: #c6c5cf;
+  --devax-primary: #7160d5;
+  --devax-primary-strong: #5542ac;
+  --devax-selected: #eeebfa;
+  --devax-focus: #5948be;
+  --devax-info: #23569b;
+  --devax-info-bg: #edf4ff;
+  --devax-success: #116448;
+  --devax-success-bg: #e8f7ef;
+  --devax-warning: #895000;
+  --devax-warning-bg: #fff5dc;
+  --devax-error: #ae2537;
+  --devax-error-bg: #fff0f2;
+  --devax-radius: 10px;
+  --devax-shadow: 0 1px 4px rgb(24 24 27 / 8%);
+  --devax-gutter: 20px;
+  --devax-control-height: 40px;
+  --devax-font: "DevaxPretendard", system-ui, sans-serif;
+}
+
+.devax-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.devax-panel {
+  min-width: 0;
+  border: 1px solid var(--devax-line);
+  border-radius: calc(var(--devax-radius) + 6px);
+  background: var(--devax-surface);
+  box-shadow: var(--devax-shadow);
+}
+
+.devax-panel--padded { padding: var(--devax-gutter); }
+
+.devax-btn:is(button, a, [role="button"]), .devax-input:is(input, textarea, select) {
+  min-height: var(--devax-control-height);
+  max-width: 100%;
+  border: 1px solid var(--devax-control-line);
+  border-radius: var(--devax-radius);
+  background-color: var(--devax-surface);
+  color: var(--devax-ink);
+  font: 500 14px/1.5 var(--devax-font);
+  transition: background-color 150ms, border-color 150ms, color 150ms;
+}
+
+.devax-btn:is(button, a, [role="button"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  cursor: pointer;
+}
+
+.devax-btn.devax-btn--primary {
+  background-color: var(--devax-primary);
+  border-color: transparent;
+  color: white;
+  font-weight: 600;
+  --devax-btn-hover: var(--devax-primary-strong);
+}
+
+.devax-btn.devax-btn--ghost {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.devax-btn.devax-btn--danger {
+  background-color: var(--devax-error);
+  border-color: transparent;
+  color: white;
+  --devax-btn-hover: #901b2c;
+}
+
+.devax-btn.devax-btn--sm {
+  --devax-control-height: 32px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+.devax-btn.devax-btn--icon {
+  flex: none;
+  width: var(--devax-control-height);
+  padding: 0;
+}
+
+@media (hover: hover) {
+  .devax-btn:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+    background-color: var(--devax-btn-hover, var(--devax-hover));
+  }
+}
+
+.devax-input:is(input, textarea, select) {
+  min-width: 0;
+  width: 100%;
+  padding: 8px 12px;
+  font-weight: 400;
+}
+
+textarea.devax-input { --devax-control-height: 96px; resize: vertical; }
+
+.devax-input, .devax-editor-header input, .devax-upload [data-testid="compose-card"] textarea {
+  caret-color: var(--devax-primary-strong);
+}
+
+.devax-input::placeholder, .devax-upload [data-testid="compose-card"] textarea::placeholder {
+  color: var(--devax-muted);
+  opacity: 1;
+}
+
+.devax-input:focus { border-color: var(--devax-focus); }
+.devax-input[aria-invalid="true"] { border-color: var(--devax-error); }
+
+:is(.devax-btn, .devax-input):is(:disabled, [aria-disabled="true"]) {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.devax-btn[aria-busy="true"] { cursor: progress; }
+
+.devax-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 3px 9px;
+  color: var(--devax-muted);
+  background: var(--devax-panel);
+  font: 500 12px/1.5 var(--devax-font);
+  overflow-wrap: anywhere;
+}
+
+.devax-status--info { color: var(--devax-info); background: var(--devax-info-bg); }
+.devax-status--success { color: var(--devax-success); background: var(--devax-success-bg); }
+.devax-status--warning { color: var(--devax-warning); background: var(--devax-warning-bg); }
+.devax-status--error, .devax-sidebar__list-message[role="alert"] {
+  color: var(--devax-error);
+  background: var(--devax-error-bg);
+}
+
+.devax-state, .devax-sidebar__list-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 32px var(--devax-gutter);
+  text-align: center;
+  color: var(--devax-muted);
+  font: 400 14px/1.6 var(--devax-font);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.devax-state__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  background: var(--devax-panel);
+  border-radius: 50%;
+}
+
+.devax-state > [role] { min-width: 0; max-width: 100%; }
+.devax-state__title { color: var(--devax-ink); font-weight: 600; }
+.devax-state__description { max-width: 48ch; }
+.devax-state__actions { justify-content: center; margin-top: 4px; }
+.devax-state--loading .devax-state__icon { color: var(--devax-primary-strong); background: var(--devax-selected); }
+.devax-state--error .devax-state__icon { color: var(--devax-error); background: var(--devax-error-bg); }
+.devax-state--error .devax-state__title { color: var(--devax-error); }
+.devax-state--compact, .devax-sidebar__list-message { gap: 4px; padding: 12px 8px; font-size: 12px; }
+.devax-state--compact .devax-state__icon { width: 28px; height: 28px; }
+
+/* The recent list keeps its existing localized messages and retry handler. */
+.devax-sidebar__list-message {
+  margin-top: 6px;
+  border: 1px dashed var(--devax-control-line);
+  border-radius: var(--devax-radius);
+}
+
+.devax-sidebar__list-message[role="alert"] { border: 0; }
+.devax-sidebar__list-message[role="alert"] > button {
+  min-height: 32px;
+  margin: 0;
+  color: inherit;
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.devax-sidebar__recent-content[aria-busy="true"] > .devax-sidebar__list-message {
+  flex-direction: row;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+}
+
+.devax-sidebar__recent-content[aria-busy="true"] > .devax-sidebar__list-message::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--devax-control-line);
+  border-top-color: var(--devax-primary-strong);
+  border-radius: 50%;
+}
+
+@keyframes devax-spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .devax-state--loading .devax-state__icon,
+  .devax-sidebar__recent-content[aria-busy="true"] > .devax-sidebar__list-message::before {
+    animation: devax-spin 900ms linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .devax-btn:is(button, a, [role="button"]), .devax-input:is(input, textarea, select) { transition: none; }
+  .devax-sidebar__refresh .animate-spin { animation: none; }
+}
+
+@media (max-width: 639px) {
+  :is(.devax-panel, .devax-state) { --devax-gutter: 14px; }
+  .devax-btn, .devax-input { --devax-control-height: 44px; }
+  .devax-btn.devax-btn--sm { --devax-control-height: 40px; }
+  .devax-input:is(input, textarea, select) { font-size: 16px; }
+  .devax-state:not(.devax-state--compact) { padding-block: 24px; }
+}

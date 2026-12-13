@@ -153,6 +153,7 @@ class PresentationGenerationRequestV2(PublicWireModel):
     svg_canvas: SvgCanvasInput | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_design_reference_snapshot_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_pin: SvgTemplatePinInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    svg_design_skill_pin: SvgTemplatePinInput | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_mode: Literal["free-design", "template-redesign"] | None = Field(default=None, exclude_if=lambda value: value is None)
     svg_template_frame_map: dict[str, str] | None = Field(default=None, exclude_if=lambda value: value is None)
     page_size: Literal["A4"] | None = None
@@ -271,7 +272,13 @@ class PresentationGenerationRequestV2(PublicWireModel):
             raise ValueError("source_content_manifest_pin_required")
         if self.content_policy is None:
             raise ValueError("source_content_policy_required")
-        if not self.authored_style:
+        from models.generate_presentation_request import uses_registered_source_template
+        if uses_registered_source_template(self):
+            if (self.content_policy.text != "verbatim" or self.content_policy.allow_summarization
+                    or not self.content_policy.preserve_all_table_cells
+                    or not self.content_policy.preserve_all_chart_values):
+                raise ValueError("source_content_preservation_policy_required")
+        elif not self.authored_style:
             raise ValueError("source_content_template_required")
         if self.slides_markdown is not None or self.quality_policy == "release-v1":
             raise ValueError("source_content_generation_option_conflict")

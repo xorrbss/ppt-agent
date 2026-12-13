@@ -71,7 +71,7 @@ def template_furniture_receipt(svg, snapshot, *, width, height, index, count, pa
             "images": trusted_frame_images(frame)}
 
 
-def rebind_template_furniture_font_manifest(svg, snapshot, receipt, export_manifest):
+def rebind_template_furniture_font_manifest(svg, snapshot, receipt, export_manifest, *, source_image_manifest=None):
     """Seal native furniture against a byte-identical superset of its frame's fonts.
 
     The sealing caller must first compare the stored receipt with the authoritative
@@ -94,7 +94,8 @@ def rebind_template_furniture_font_manifest(svg, snapshot, receipt, export_manif
     if (binding.get("frame_digest") != frame.digest
             or binding.get("font_manifest_digest") != source_manifest.digest):
         raise ValueError("svg_template_export_font_binding_mismatch")
-    attested_svg_furniture(svg, receipt, width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
+    attested_svg_furniture(svg, receipt, source_manifest=source_image_manifest,
+        width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
     source_assets = {asset.asset_id: asset for asset in source_manifest.assets}
     target_assets = {asset.asset_id: asset for asset in target.assets}
     if (len(source_assets) != len(source_manifest.assets) or len(target_assets) != len(target.assets)
@@ -118,7 +119,8 @@ def rebind_template_furniture_font_manifest(svg, snapshot, receipt, export_manif
     sealed_binding["font_manifest_digest"] = target.digest
     sealed_binding["binding_digest"] = artifact_digest({key: value for key, value in sealed_binding.items()
                                                         if key != "binding_digest"})
-    attested_svg_furniture(svg, rebound, width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
+    attested_svg_furniture(svg, rebound, source_manifest=source_image_manifest,
+        width=frame.source_canvas.width_px, height=frame.source_canvas.height_px)
     return rebound
 
 

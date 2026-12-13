@@ -241,7 +241,7 @@ def _verify_trusted_symbol_runs(target, expected_usage, proof):
         "usedFonts": {family: sorted(weights) for family, weights in sorted(actual.items())}}
 
 
-def _embed_verified_whole_page_fonts(target, font_usage=None):
+def _embed_verified_whole_page_fonts(target, font_usage=None, *, font_manifest=None):
     """Embed licensed trusted faces after the last save and bind final package bytes."""
     import zipfile
     from xml.etree import ElementTree as ET
@@ -249,13 +249,13 @@ def _embed_verified_whole_page_fonts(target, font_usage=None):
         embed_trusted_fonts, export_font_faces, FONT_CONTENT_TYPE, FONT_RELATIONSHIP_TYPE,
     )
 
-    faces = export_font_faces(target, font_usage)
+    faces = export_font_faces(target, font_usage, font_manifest=font_manifest)
     with zipfile.ZipFile(target) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
             raise ValueError("svg_source_export_font_duplicate_part")
         before = {name: archive.read(name) for name in names}
-    digests = embed_trusted_fonts(target, font_usage=font_usage)
+    digests = embed_trusted_fonts(target, font_usage=font_usage, font_manifest=font_manifest)
     if tuple(digest for _, _, digest, _ in faces) != digests:
         raise ValueError("svg_source_export_font_identity_mismatch")
     with zipfile.ZipFile(target) as archive:
@@ -649,11 +649,20 @@ def _source_style_readback(target, table_alignment_claims, chart_claims):
 
 
 def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
-                            native_objects, source_originals, font_embedding):
+                            native_objects, source_originals, font_embedding,
+                            font_manifest=None, font_usage=None, system_furniture=None):
     if (len(paths) != len(receipts) or len(paths) != len(source_originals)
             or native_objects is None or len(paths) != len(native_objects)
             or type(font_embedding) is not bool):
         raise ValueError("svg_source_export_overlay_input_invalid")
+    if font_manifest is not None:
+        from services.svg_export_source_fonts import verify_source_template_fonts
+        from services.svg_renderer import _template_manifest_materials
+        if not font_embedding or system_furniture is None or len(system_furniture) != len(receipts):
+            raise ValueError("svg_source_export_template_font_binding_mismatch")
+        for source, receipt, furniture in zip(source_originals, receipts, system_furniture, strict=True):
+            verify_source_template_fonts(receipt, furniture, font_manifest)
+            _template_manifest_materials(font_manifest, source)
     projected_pages, table_alignment_claims = [], []
     for page_index, (page, source, receipt) in enumerate(
             zip(native_objects, source_originals, receipts, strict=True)):
@@ -692,14 +701,17 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         original_copy_text_attrs = flatten_tspan.copy_text_attrs
         original_create_line = flatten_tspan._create_text_element_from_line
         claims = []
+        source_chart_claims = []
         named = {}
         fragment_sources = {}
         named_fragments = {}
 
-        def prepared(page_paths, pages, *, width, height, pt_per_px):
+        def prepared(page_paths, pages, *, width, height, pt_per_px, canonical_sources):
             scene = original_prepare(page_paths, pages, width=width, height=height,
-                                     pt_per_px=pt_per_px)
+                                     pt_per_px=pt_per_px, canonical_sources=canonical_sources)
             for page_index, path in enumerate(page_paths):
+                source_chart_claims.append([claim for (index, _), claim in
+                    scene.source_chart_projections.items() if index == page_index])
                 with projection_page(page_index):
                     if receipts[page_index] is None:
                         claims.append([])  # a failure placeholder claims no source text
@@ -816,7 +828,17 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         try:
             readback = convert_pptx(paths, target, notes, canvas,
                 source_preservation=None, font_embedding=False,
-                native_objects=native_objects)
+                native_objects=native_objects, canonical_sources=source_originals,
+                **({"font_manifest": font_manifest, "font_usage": font_usage,
+                    # Furniture receipts attest canonical slot SVGs, while paths
+                    # contain the separately admitted materialized image bytes.
+                    "system_furniture": system_furniture,
+                    "furniture_source_manifests": [
+                        {binding["slot_id"]: {"required": True}
+                         for binding in (receipt or {}).get("bindings", [])
+                         if binding.get("kind") == "image"}
+                        for receipt in receipts]
+                    } if font_manifest is not None else {}))
         finally:
             capture.restore()
             svg_to_pptx.create_pptx_with_native_svg = original_create_pptx
@@ -837,13 +859,14 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                     for binding in claim["overlayIds"]}
         from pptx import Presentation
         from pptx.enum.chart import XL_TICK_LABEL_POSITION
+        from workers.public_svg_pptx_readback import iter_shapes
 
         deck = Presentation(str(target))
         for page_index, page_claims in enumerate(claims):
-            charts = [shape for shape in deck.slides[page_index].shapes if shape.has_chart]
+            charts = [shape for shape in iter_shapes(deck.slides[page_index].shapes) if shape.has_chart]
             by_name = {shape.name: shape for shape in charts}
             if len(by_name) != len(charts) or set(by_name) != {
-                    claim["chartId"] for claim in page_claims}:
+                    claim["chartId"] for claim in [*page_claims, *source_chart_claims[page_index]]}:
                 raise ValueError("svg_source_export_native_chart_owner_mismatch")
             for claim in page_claims:
                 chart = by_name[claim["chartId"]].chart
@@ -853,11 +876,14 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                 _bind_chart_sources(chart, claim)
                 _apply_source_grid_width(chart, claim, slide_width_emu=deck.slide_width,
                                          canvas_width_px=canvas.width_px)
-        font_usage, font_fallback = _project_trusted_symbol_runs(deck, source_originals, receipts)
+        if font_manifest is None:
+            font_usage, font_fallback = _project_trusted_symbol_runs(deck, source_originals, receipts)
         deck.save(str(target))
         if font_embedding:
-            readback["fontEmbedding"] = _embed_verified_whole_page_fonts(target, font_usage)
-        readback["fontFallback"] = _verify_trusted_symbol_runs(target, font_usage, font_fallback)
+            readback["fontEmbedding"] = _embed_verified_whole_page_fonts(
+                target, font_usage, font_manifest=font_manifest)
+        if font_manifest is None:
+            readback["fontFallback"] = _verify_trusted_symbol_runs(target, font_usage, font_fallback)
         if readback.get("commonHeaderReadback", {}).get("schemaVersion") == "svg-common-header-ooxml/v2":
             from workers.svg_common_header_export_v2 import verify_final_common_header_readback
             readback["commonHeaderReadback"] = verify_final_common_header_readback(
@@ -873,6 +899,8 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
         readback["nativeCoverageOoxml"]["measurements"].update(
             verifiedRightAlignedCells=len(style_readback["rightAlignedCells"]),
             verifiedSourceGridColorCharts=len(style_readback["uniformGridCharts"]))
+        for page_claims, source_claims in zip(claims, source_chart_claims, strict=True):
+            page_claims.extend(source_claims)
         return readback, claims, fragments
     finally:
         sys.path.remove(str(VENDOR_ROOT))

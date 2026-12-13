@@ -227,13 +227,16 @@ def test_page_publishes_with_zero_corrections_and_substitution_receipt(monkeypat
     assert slides[0].content["svgReceipt"]["quality"]["writing_policy"]["local_substitution"] == receipt
 
 
-def test_non_substitutable_symbol_still_requests_correction(monkeypatch):
+def test_non_substitutable_symbol_is_advisory_without_correction(monkeypatch):
     page, provider, renderer, _ = _page_flow(monkeypatch, "설계—개발")
-    assert provider.await_count == renderer.await_count == 2
+    assert provider.await_count == renderer.await_count == 1
     first = page[0]["attempts"][0]["quality"]
-    assert first["passed"] is False
+    assert first["passed"] is True
+    assert first["writing_policy"]["enforcement"] == "advisory"
     assert first["writing_policy"]["hard_violation_counts"] == {"long_dash": 1}
-    assert any(failure["kind"] == "writing_policy_visible_symbols" for failure in first["failures"])
+    assert not any(failure["kind"] == "writing_policy_visible_symbols" for failure in first["failures"])
+    assert "설계—개발" in renderer.await_args.args[0]
+    assert "설계—개발" in page[0]["svg_content"]
     assert "local_substitution" not in page[0]["quality"]["writing_policy"]
 
 

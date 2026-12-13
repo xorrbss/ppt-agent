@@ -6,7 +6,7 @@ from copy import deepcopy
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from constants.user_messages import UserMessageKey, user_message
 from models.canvas_defaults import canvas_or_default
@@ -19,8 +19,11 @@ from services.assets import AssetGateway
 from services.references import admit_reference_snapshot
 from services.references.service import _snapshot_content, _source_fingerprint
 from services.references.contracts import NormalizedReference
-from services.svg_templates.catalog import principal, scoped, get_template, template_card, normalized_canvas, persist_frame_adaptation
+from services.svg_templates.catalog import analysis_scope, principal, scoped, get_template, template_card, normalized_canvas, persist_frame_adaptation
 from services.svg_templates.availability import require_new_template_admission
+from services.svg_templates.design_instructions import freeze_design_instructions, registration_design_instructions
+from services.svg_templates.generated_registration import is_generated_registration, verify_generated_draft
+from services.svg_templates.registration_analysis import registration_analysis
 from services.workspace_asset_service import import_workspace_document_asset
 from services.workspace_operation_lease import TERMINAL_OPERATION_STATES
 from services.workspace_service import bootstrap_workspace
@@ -31,7 +34,7 @@ MAX_DRAFT_PACKAGE_BYTES = 64 * 1024 * 1024
 MAX_DRAFT_CHECKPOINT_BYTES = 128 * 1024 * 1024
 
 
-async def new_operation(session, *, kind: str, payload: dict, name: str, conversation_id=None):
+async def new_operation(session, *, kind: str, payload: dict, name: str, conversation_id=None, idempotency_key=None):
     require_new_template_admission()
     owner, tenant = principal()
     if conversation_id:
@@ -59,7 +62,7 @@ async def new_operation(session, *, kind: str, payload: dict, name: str, convers
         await session.flush()
         presentation_id = presentation.id
     conversation, _, operation, _ = await bootstrap_workspace(session, presentation_id=presentation_id,
-        request=WorkspaceBootstrapRequest(idempotency_key=str(uuid.uuid4()), prompt=name,
+        request=WorkspaceBootstrapRequest(idempotency_key=idempotency_key or str(uuid.uuid4()), prompt=name,
             operation_type=kind, generation_settings={"svg_template_registration": payload}), commit=False)
     operation.max_attempts = 1
     return conversation, operation
@@ -68,7 +71,13 @@ async def new_operation(session, *, kind: str, payload: dict, name: str, convers
 async def register_template(session, *, name, snapshot_id, registration_mode,
                             template_id=None, expected_head_revision=0, conversation_id=None,
                             native_fixed_text_layout=False, fixed_glyph_preview=False,
-                            source_pages=None, font_substitutions=None):
+                            source_pages=None, font_substitutions=None, authoring_profile=None, design_instructions=None,
+                            extract_design_skill=False):
+    if type(extract_design_skill) is not bool or (extract_design_skill and (
+            design_instructions is not None or registration_mode != "framed" or template_id is not None)):
+        raise ValueError("svg_design_skill_registration_conflict")
+    if design_instructions is not None:
+        design_instructions = registration_design_instructions(design_instructions)
     if type(native_fixed_text_layout) is not bool or (native_fixed_text_layout and registration_mode != "framed"):
         raise ValueError("svg_template_native_layout_selector_invalid")
     if type(fixed_glyph_preview) is not bool or (fixed_glyph_preview and
@@ -128,6 +137,9 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
         asset.expires_at = None
         payload = {"template_id": str(template.id), "source_snapshot_id": str(snapshot.id),
                    "registration_mode": registration_mode, "expected_head_revision": expected_head_revision}
+        if authoring_profile is not None:
+            from models.svg_template_authoring import SvgTemplateAuthoringProfile
+            payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
         if native_fixed_text_layout:
             payload["native_fixed_text_layout"] = True
         if fixed_glyph_preview:
@@ -136,6 +148,16 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             payload["source_pages"] = list(source_pages)
         if font_substitutions:
             payload["font_substitutions"] = [dict(item) for item in font_substitutions]
+        if design_instructions is not None:
+            payload["design_instructions"] = design_instructions
+        if extract_design_skill:
+            payload["extract_design_skill"] = True
+            from services.svg_templates.extraction.bundle import SCHEMA
+            payload["extraction_schema"] = SCHEMA
+            # Replays keep the design level captured with the original request.
+            payload["extraction_design_level"] = "auto"
+            if source_pages is None:
+                payload["analyze_all_pages"] = True
         conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
             name=name, conversation_id=conversation_id)
         changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,
@@ -165,28 +187,39 @@ def frame_reviews_wire(reviews: dict) -> list[dict]:
 async def draft_detail(session, template_id):
     template = await get_template(session, template_id)
     operation = await session.scalar(select(WorkspaceOperation).where(
-        WorkspaceOperation.id == template.draft_operation_id,
-        WorkspaceOperation.owner_id == principal()[0],
-        WorkspaceOperation.request_payload["principal_tenant_id"].as_string() == principal()[1])) if template.draft_operation_id else None
+        WorkspaceOperation.id == template.draft_operation_id, *analysis_scope(*principal()),
+    )) if template.draft_operation_id else None
     result = deepcopy(operation.result or {}) if operation else {}
+    payload = (operation.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
+               if operation else {})
+    if is_generated_registration(payload, result) and operation.state != "succeeded":
+        result = {}
     card = template_card(template, draft=result)
     if operation and operation.state in {"failed", "cancelled"}:
         card["registrationState"] = "failed"
-    payload = (operation.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
-               if operation else {})
+    instructions = (result.get("improved_design_instructions") or result.get("extracted_design_instructions")
+                    or payload.get("design_instructions"))
+    if is_generated_registration(payload, result):
+        instructions = None
+        if operation.state == "succeeded":
+            await verify_generated_draft(session, template=template, payload=payload, result=result)
+            frozen = result["style_projection"].get("design_instructions", {})
+            instructions = {key: value for key, value in frozen.items() if key != "version"} or None
     return {"template": card, "operationId": str(operation.id) if operation else None,
             "state": operation.state if operation else None, "package": result.get("package"),
+            "analysis": await asyncio.to_thread(registration_analysis, result) if result.get("package") else None,
             "source_previews": result.get("source_previews", {}), "reviewEvidence": result.get("review_evidence", {}),
             "representativeFrameId": result.get("representative_frame_id"),
             "frameReviews": frame_reviews_wire(payload.get("frame_reviews", {})),
             "fontSubstitutions": [{"sourceFamily": item["source_family"], "targetFamily": item["target_family"],
                                    "targetWeight": item["target_weight"]}
                                   for item in payload.get("font_substitutions", [])],
+            "designInstructions": deepcopy(instructions),
             "errorCode": operation.error_code if operation else None}
 
 
 def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_head_revision,
-                                 representative_frame_id=None, font_substitutions=None) -> dict:
+                                 representative_frame_id=None, font_substitutions=None, authoring_profile=None, design_instructions=None) -> dict:
     """The analysis payload of a revision: reviews merge per frame; a given
     substitution map replaces the previous one (``[]`` clears it)."""
     reviews = deepcopy(old_payload.get("frame_reviews", {}))
@@ -200,36 +233,57 @@ def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_h
     payload = {**old_payload, "frame_reviews": reviews,
                "expected_head_revision": expected_head_revision,
                "representative_frame_id": representative_frame_id or old_payload.get("representative_frame_id")}
+    if frame_reviews or font_substitutions is not None or representative_frame_id is not None:
+        payload.pop("reuse_reviewed_version", None)
     if font_substitutions is not None:
         payload.pop("font_substitutions", None)
         if font_substitutions:
             payload["font_substitutions"] = [dict(item) for item in font_substitutions]
+    if authoring_profile is not None:
+        from models.svg_template_authoring import SvgTemplateAuthoringProfile
+        payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
+    if design_instructions is not None:
+        payload["design_instructions"] = registration_design_instructions(design_instructions)
     return payload
 
 
 async def revise_draft(session, *, template_id, operation_id, expected_head_revision,
-                       frame_reviews, representative_frame_id=None, font_substitutions=None):
+                       frame_reviews, representative_frame_id=None, font_substitutions=None, authoring_profile=None, design_instructions=None):
     """Re-analyse a draft with corrected frame reviews and/or a new explicit
     font substitution map (``None`` keeps the previous map, ``[]`` clears it)."""
     require_new_template_admission()
     template = await get_template(session, template_id)
-    owner, _ = principal()
     previous = await session.scalar(select(WorkspaceOperation).where(
-        WorkspaceOperation.id == operation_id, WorkspaceOperation.owner_id == owner,
-        WorkspaceOperation.request_payload["principal_tenant_id"].as_string() == principal()[1]))
+        WorkspaceOperation.id == operation_id, *analysis_scope(*principal())))
     if (previous is None or previous.id != template.draft_operation_id or previous.state != "succeeded"
             or template.head_revision != expected_head_revision or template.archived):
         raise HTTPException(409, "svg_template_draft_conflict")
     prior = previous.result or {}
     package = prior.get("package") or {}
     known = {frame["frame_id"] for frame in package.get("frames", [])}
-    if (not frame_reviews and font_substitutions is None or not set(frame_reviews).issubset(known)
+    if (not frame_reviews and font_substitutions is None and authoring_profile is None and design_instructions is None
+            or not set(frame_reviews).issubset(known)
             or representative_frame_id is not None and representative_frame_id not in known):
         raise HTTPException(422, "svg_template_frame_selection_invalid")
     old_payload = previous.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
+    if is_generated_registration(old_payload, prior):
+        if (font_substitutions or design_instructions is None
+                or registration_design_instructions(design_instructions)["source"] != "user"):
+            raise HTTPException(422, "svg_template_generated_edit_invalid")
+        old_payload = await verify_generated_draft(session, template=template, payload=old_payload, result=prior)
+    if old_payload.get("extract_design_skill") or "ai_improve" in old_payload:
+        improved = "ai_improve" in old_payload
+        generated = prior.get("improved_design_instructions" if improved else "extracted_design_instructions")
+        if not generated:
+            if improved:
+                raise HTTPException(409, "svg_template_design_improvement_missing")
+            raise HTTPException(409, "svg_design_skill_extraction_missing")
+        old_payload = {key: value for key, value in old_payload.items()
+                       if key not in {"extract_design_skill", "ai_improve", "improvement_source"}}
+        old_payload["design_instructions"] = generated
     payload = revised_registration_payload(old_payload, frame_reviews=frame_reviews,
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
-        font_substitutions=font_substitutions)
+        font_substitutions=font_substitutions, authoring_profile=authoring_profile, design_instructions=design_instructions)
     conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
         name=template.name, conversation_id=previous.conversation_id)
     changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,
@@ -249,8 +303,7 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
     owner, tenant = principal()
     template = await get_template(session, template_id)
     operation = await session.scalar(select(WorkspaceOperation).where(
-        WorkspaceOperation.id == operation_id, WorkspaceOperation.owner_id == owner,
-        WorkspaceOperation.request_payload["principal_tenant_id"].as_string() == tenant))
+        WorkspaceOperation.id == operation_id, *analysis_scope(owner, tenant)))
     if (operation is None or operation.id != template.draft_operation_id or operation.state != "succeeded"
             or not confirm_review or template.archived):
         raise HTTPException(409, "svg_template_review_not_ready")
@@ -260,7 +313,12 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
         raise HTTPException(409, "svg_template_head_conflict")
     if not draft.get("style_projection"):
         raise HTTPException(409, "svg_template_design_reference_missing")
-    await admit_reference_snapshot(session, snapshot_id=uuid.UUID(draft["source_snapshot_id"]))
+    if is_generated_registration(original, draft):
+        if selected_frame_ids:
+            raise HTTPException(422, "svg_template_generated_style_only")
+        await verify_generated_draft(session, template=template, payload=original, result=draft)
+    else:
+        await admit_reference_snapshot(session, snapshot_id=uuid.UUID(draft["source_snapshot_id"]))
     package = draft.get("package") or {}
     kind = "style" if style_only or original.get("registration_mode") == "style-only" else "framed"
     if kind == "framed":
@@ -273,6 +331,8 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
             if frame.frame_id in selected and frame.font_manifest.assets:
                 validate_template_export_fonts(frame.font_manifest)
         evidence = draft.get("review_evidence", {})
+        if original.get("extraction_schema") and not evidence.get("design_extraction"):
+            raise HTTPException(409, "svg_template_extraction_missing")
         from services.svg_templates.source_review import verify_source_review_assets
         await verify_source_review_assets(session, {**evidence,
             "frames": [item for item in evidence.get("frames", []) if item.get("frame_id") in selected]})
@@ -293,7 +353,16 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
         if not selected or len(selected) != len(selected_frame_ids):
             raise HTTPException(422, "svg_template_frame_selection_required")
         from services.svg_templates.frame_review import select_reviewed_package
-        package = select_reviewed_package(validated, selected_frame_ids=tuple(selected_frame_ids)).model_dump(mode="json", by_alias=True)
+        approved = select_reviewed_package(validated, selected_frame_ids=tuple(selected_frame_ids))
+        package = approved.model_dump(mode="json", by_alias=True)
+        if record := evidence.get("design_extraction"):
+            from services.svg_templates.extraction.persistence import select_analysis
+            try:
+                evidence["design_extraction"] = await select_analysis(
+                    session, record, validated, approved, operation.id,
+                )
+            except ValueError as error:
+                raise HTTPException(409, "svg_template_extraction_material_mismatch") from error
         validate_template_export_fonts(package["font_manifest"])
         representative = draft.get("representative_frame_id")
         if representative is not None and representative not in selected:
@@ -334,6 +403,8 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
             snapshot_id=binding.snapshot_id, binding=deepcopy(binding.binding)))
     from services.svg_templates.retention import retain_artifacts
     artifact_ids = [package_metadata["artifact_ref"]["artifactId"]]
+    if record := payload["review_evidence"].get("design_extraction"):
+        artifact_ids.append(record["artifact"]["artifactId"])
     for entry in payload["review_evidence"].get("frames", []):
         for role in ("source_image_ref", "frame_image_ref"):
             if isinstance(entry.get(role), dict) and entry[role].get("artifact_id"):
@@ -370,6 +441,9 @@ class SvgTemplateOperationHandler:
         settings = claim.request_payload.get("generation_settings", {})
         payload = settings.get("svg_template_registration", {})
         await context.raise_if_cancelled()
+        if payload.get("reuse_reviewed_version"):
+            from services.svg_templates.reviewed_reuse import reuse_reviewed_draft
+            return await reuse_reviewed_draft(context, payload)
         await context.progress(stage="template-analysis", percent=10, message=user_message(UserMessageKey.SVG_TEMPLATE_ANALYSIS_CHECKING))
         async with async_session_maker() as session:
             if claim.kind == "svg.template.prepare":
@@ -402,13 +476,31 @@ class SvgTemplateOperationHandler:
             template = await get_template(session, payload["template_id"])
             if template.draft_operation_id != claim.operation_id:
                 raise WorkspaceOperationLeaseLost()
+            if is_generated_registration(payload, {}):
+                from services.svg_templates.generated_registration import analyze_generated_style
+                return await analyze_generated_style(session, context=context, template=template, payload=payload)
+            if template.archived or template.head_revision != payload.get("expected_head_revision", 0):
+                raise ValueError("svg_template_head_conflict")
             snapshot_id = uuid.UUID(payload["source_snapshot_id"])
             admitted = await admit_reference_snapshot(session, snapshot_id=snapshot_id)
+            if admitted.provider_id != "uploaded_document" or len(admitted.asset_bindings) != 1:
+                raise ValueError("svg_template_single_uploaded_document_required")
             binding = admitted.asset_bindings[0]
             gateway = AssetGateway()
             before, source_path = await gateway.resolve_for_processing(session,
                 asset_id=binding.asset_id, kind=binding.kind)
+            if before != binding:
+                raise ValueError("svg_template_source_changed")
             package = None
+            extraction = computation = None
+            extraction_options = {}
+            if "extraction_schema" in payload:
+                from services.svg_templates.extraction.bundle import SCHEMA
+                if payload["extraction_schema"] != SCHEMA or payload["registration_mode"] != "framed":
+                    raise ValueError("svg_template_extraction_schema_invalid")
+                from services.svg_templates.extraction.replay import SourceValues
+                extraction_options["extraction_pages"] = []
+                extraction_options["extraction_values"] = SourceValues()
             render_artifact_ids, render_receipt, libreoffice_pdf = [], None, None
             if payload["registration_mode"] == "framed":
                 from services.svg_templates.frame import extract_template_package
@@ -417,10 +509,11 @@ class SvgTemplateOperationHandler:
                 # source renderer is installed; otherwise it keeps blocking.
                 package_model = await asyncio.to_thread(extract_template_package, source_path,
                     frame_reviews=payload.get("frame_reviews"),
+                    **({"analyze_all_pages": True} if payload.get("analyze_all_pages") else {}),
                     native_fixed_text_layout=payload.get("native_fixed_text_layout", False),
                     source_pages=payload.get("source_pages"),
                     font_substitutions=payload.get("font_substitutions"),
-                    raster_renderer=libreoffice_raster_renderer())
+                    raster_renderer=libreoffice_raster_renderer(), **extraction_options)
                 captured_pdf = capture_receipt = None
                 if payload.get("fixed_glyph_preview"):
                     if payload.get("fixed_glyph_preview") is not True or payload.get("native_fixed_text_layout") is not True:
@@ -444,30 +537,81 @@ class SvgTemplateOperationHandler:
                 package = package_model.model_dump(mode="json", by_alias=True)
                 if len(canonical_json_bytes(package)) > MAX_DRAFT_PACKAGE_BYTES:
                     raise ValueError("svg_template_package_size_limit")
-            from services.svg_uploaded_design_reference import project_uploaded_design_reference
-            canvas = package_model.source_canvas if package else None
-            profile = await asyncio.to_thread(project_uploaded_design_reference, source_path,
-                expected_sha256=binding.sha256, media_type=binding.media_type,
-                snapshot_id=snapshot_id, snapshot_content_sha256=admitted.content_sha256,
-                width=canvas_or_default(canvas)[0], height=canvas_or_default(canvas)[1])
+                if extraction_options and package_model.registration_state != "failed":
+                    from services.svg_templates.extraction.reuse import registration_bundle
+                    await context.raise_if_cancelled()
+                    if binding.sha256.removeprefix("sha256:") != package_model.source_digest.removeprefix("sha256:"):
+                        raise ValueError("svg_template_source_changed")
+                    extraction, computation = await registration_bundle(
+                        session, operation_id=claim.operation_id, package=package_model,
+                        pages=extraction_options.pop("extraction_pages"),
+                        values=extraction_options.pop("extraction_values"), payload=payload,
+                    )
+            improving = "ai_improve" in payload or "improvement_source" in payload
+            if improving:
+                from services.svg_templates.skill_extraction.improvement import improvement_profile
+                profile = await improvement_profile(session, payload=payload, template=template, package=package)
+            else:
+                from services.svg_uploaded_design_reference import project_uploaded_design_reference
+                canvas = package_model.source_canvas if package else None
+                profile = await asyncio.to_thread(project_uploaded_design_reference, source_path,
+                    expected_sha256=binding.sha256, media_type=binding.media_type,
+                    snapshot_id=snapshot_id, snapshot_content_sha256=admitted.content_sha256,
+                    width=canvas_or_default(canvas)[0], height=canvas_or_default(canvas)[1])
+                from services.svg_templates.supplied_authoring import project_registered_profile
+            profile = project_registered_profile(profile, payload.get("authoring_profile"))
+            profile = freeze_design_instructions(profile, payload.get("design_instructions"))
             evidence, previews = {}, {}
             if package:
                 from services.svg_templates.source_review import prepare_source_review
                 evidence, previews = await prepare_source_review(session, package_model, source_path,
                     operation_id=claim.operation_id, captured_pdf=captured_pdf, capture_receipt=capture_receipt,
                     libreoffice_pdf=libreoffice_pdf)
+            generated = None
+            if improving or payload.get("extract_design_skill"):
+                if not improving and (payload["extract_design_skill"] is not True or not package
+                        or payload.get("design_instructions") is not None):
+                    raise ValueError("svg_design_skill_registration_conflict")
+                await context.raise_if_cancelled()
+                from services.svg_templates.skill_extraction.runtime import extract_design_instructions
+                generated = await extract_design_instructions(
+                    session=session, operation_id=claim.operation_id, package=package,
+                    review_evidence=evidence, style_projection=profile,
+                    **({"extraction": extraction} if extraction is not None else {}),
+                    **({"ai_improve": payload["ai_improve"]} if improving else {}),
+                )
+                if improving and (not generated or generated.get("source") != "improved"
+                                  or not generated.get("text", "").strip()):
+                    raise ValueError("svg_template_design_improvement_missing")
+                profile = freeze_design_instructions(profile, generated)
             after = await gateway.bind(session, asset_id=binding.asset_id, kind=binding.kind)
             if before != after:
                 raise ValueError("svg_template_source_changed")
             await context.raise_if_cancelled()
+            now = get_current_utc_datetime()
             operation = await session.scalar(select(WorkspaceOperation).where(
                 WorkspaceOperation.id == claim.operation_id, WorkspaceOperation.attempt_token == claim.attempt_token,
                 WorkspaceOperation.fencing_token == claim.fencing_token, WorkspaceOperation.state == "running",
-                WorkspaceOperation.lease_expires_at > get_current_utc_datetime()).with_for_update())
+                *analysis_scope(*principal()), WorkspaceOperation.cancel_requested_at.is_(None),
+                WorkspaceOperation.lease_expires_at > now,
+                or_(WorkspaceOperation.deadline_at.is_(None), WorkspaceOperation.deadline_at > now),
+            ).with_for_update())
             if operation is None:
+                raise WorkspaceOperationLeaseLost()
+            template = await session.scalar(select(SvgTemplate).where(
+                SvgTemplate.id == template.id, *scoped(SvgTemplate), SvgTemplate.archived.is_(False),
+                SvgTemplate.head_revision == payload.get("expected_head_revision", 0),
+                SvgTemplate.draft_operation_id == claim.operation_id,
+            ).with_for_update().execution_options(populate_existing=True))
+            if template is None:
                 raise WorkspaceOperationLeaseLost()
             from services.svg_templates.retention import retain_artifacts
             artifact_ids = []
+            if extraction is not None:
+                from services.svg_templates.extraction.persistence import attach_record, store_analysis
+                record = await store_analysis(session, extraction, claim.operation_id)
+                attach_record(evidence, record)
+                artifact_ids.append(record["artifact"]["artifactId"])
             for entry in evidence.get("frames", []):
                 for role in ("source_image_ref", "frame_image_ref"):
                     if isinstance(entry.get(role), dict) and entry[role].get("artifact_id"):
@@ -479,6 +623,10 @@ class SvgTemplateOperationHandler:
                 "representative_frame_id": payload.get("representative_frame_id"),
                 "registration_mode": payload["registration_mode"],
                 **({"body_renders": render_receipt} if render_receipt is not None else {})}
+            if computation is not None:
+                result["extraction_computation"] = computation
+            if generated is not None:
+                result["improved_design_instructions" if improving else "extracted_design_instructions"] = generated
             if len(canonical_json_bytes(result)) > MAX_DRAFT_CHECKPOINT_BYTES:
                 raise ValueError("svg_template_checkpoint_size_limit")
             operation.result = result

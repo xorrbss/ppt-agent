@@ -13,6 +13,8 @@ import {
 interface SupportingDocProps {
     files: File[]
     onFilesChange: (files: File[]) => void
+    onFilesAdded?: (files: File[]) => void
+    attachmentDescriptionId?: string
     accept?: string
     multiple?: boolean
     /** Compact variant for the compose card: a paperclip button + file chips instead of the full dropzone. */
@@ -74,6 +76,8 @@ const ACCEPT_DEFAULT = [...ALLOWED_MIME_TYPES, ...ALLOWED_EXTENSIONS].join(',')
 const SupportingDoc = ({
     files,
     onFilesChange,
+    onFilesAdded,
+    attachmentDescriptionId,
     accept = ACCEPT_DEFAULT,
     multiple = true,
     compact = false,
@@ -126,15 +130,17 @@ const SupportingDoc = ({
         return candidateFiles.slice(0, MAX_SUPPORTED_FILES)
     }
 
-    const handleFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
-        const selectedFiles = Array.from(e.target.files ?? [])
-        if (selectedFiles.length === 0) return
-
-        const nextFiles = multiple ? [...files, ...selectedFiles] : [selectedFiles[0]]
+    const acceptFiles = (incoming: File[]) => {
+        if (incoming.length === 0) return
+        const selectedFiles = multiple ? incoming : incoming.slice(0, 1)
+        if (onFilesAdded) {
+            onFilesAdded(selectedFiles)
+            return
+        }
+        const nextFiles = multiple ? [...files, ...selectedFiles] : selectedFiles
         const sourceLockedError = sourceLocked ? validateSourceLockedFiles(nextFiles) : null
         if (sourceLockedError) {
             notify.error(tA2b("fileLimitForSourceDocumentGeneration"), sourceLockedSelectionErrorMessage(sourceLockedError))
-            e.currentTarget.value = ''
             return
         }
         const allowedFiles = applyFileLimit(
@@ -146,31 +152,19 @@ const SupportingDoc = ({
         if (allowedFiles.length > files.length) {
             notify.success('파일 선택 완료', `${allowedFiles.length - files.length}개의 파일이 추가되었습니다.`)
         }
-        e.currentTarget.value = ''
+    }
+
+    const handleFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
+        const input = e.currentTarget
+        acceptFiles(Array.from(input.files ?? []))
+        input.value = ''
     }
 
     const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
         e.preventDefault()
         setIsDragging(false)
 
-        const droppedFiles = Array.from(e.dataTransfer.files ?? [])
-        if (droppedFiles.length === 0) return
-
-        const nextFiles = multiple ? [...files, ...droppedFiles] : [droppedFiles[0]]
-        const sourceLockedError = sourceLocked ? validateSourceLockedFiles(nextFiles) : null
-        if (sourceLockedError) {
-            notify.error(tA2b("fileLimitForSourceDocumentGeneration"), sourceLockedSelectionErrorMessage(sourceLockedError))
-            return
-        }
-        const allowedFiles = applyFileLimit(
-            nextFiles.filter((file) => isAllowedFile(file) && file.size <= uploadLimits.document.bytes)
-        )
-
-        onFilesChange(allowedFiles)
-        handleValidate(nextFiles)
-        if (allowedFiles.length > files.length) {
-            notify.success('파일 선택 완료', `${allowedFiles.length - files.length}개의 파일이 추가되었습니다.`)
-        }
+        acceptFiles(Array.from(e.dataTransfer.files ?? []))
     }
 
     const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -207,7 +201,7 @@ const SupportingDoc = ({
             {compact ? (
                 <div className="flex min-w-0 flex-wrap items-center gap-3">
                     <div
-                        className="relative inline-flex h-9 items-center gap-2 overflow-hidden rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 font-syne ring-1 ring-inset ring-slate-200/80 transition-colors hover:bg-slate-100 focus-within:ring-2 focus-within:ring-violet-400 focus-within:ring-offset-2"
+                        className="relative inline-flex min-h-11 items-center gap-2 overflow-hidden rounded-xl bg-slate-50 px-3 text-sm font-medium text-slate-700 ring-1 ring-inset ring-slate-200/80 transition-colors hover:bg-slate-100 focus-within:ring-2 focus-within:ring-violet-400 focus-within:ring-offset-2"
                     >
                         <input
                             ref={fileInputRef}
@@ -218,15 +212,16 @@ const SupportingDoc = ({
                             multiple={multiple}
                             data-testid="file-upload-input"
                             aria-label={tA2b("selectAttachment")}
+                            aria-describedby={attachmentDescriptionId}
                         />
                         <Paperclip aria-hidden="true" className="w-3.5 h-3.5" />
-                        <span aria-hidden="true">{hasFiles ? `첨부 ${filteredFiles.length}개` : '파일 첨부'}</span>
+                        <span aria-hidden="true">{tA2b("selectAttachment")}</span>
                     </div>
                     {hasFiles && (
                         <button
                             type="button"
                             onClick={handleClearFiles}
-                            className="text-xs font-medium text-red-600 hover:text-red-700 font-syne"
+                            className="devax-focus min-h-11 rounded-lg px-2 text-sm font-medium text-red-700 hover:bg-red-50"
                             data-testid="attachments-clear-button"
                         >
                             모두 지우기
@@ -316,7 +311,7 @@ const SupportingDoc = ({
                                 <button
                                     type="button"
                                     onClick={() => handleRemoveFileAt(idx)}
-                                    className="ml-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                                    className="ml-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
                                     aria-label={`${file.name} 삭제`}
                                     data-testid="remove-file-button"
                                 >

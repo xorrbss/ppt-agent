@@ -91,14 +91,17 @@ def source_digest(svg: str) -> str:
 
 
 def normalize_svg_response(value: str) -> str:
-    """Remove presentation wrappers and well-formed inert XML comments only."""
+    """Remove inert wrappers and lower equivalent static author CSS."""
     value = value.strip()
     match = re.fullmatch(r"```(?:svg|xml)?\s*([\s\S]*?)\s*```", value)
     if match:
         value = match[1].strip()
     # Keep malformed comments, declarations and processing instructions for
     # the strict validator to reject. Never remove arbitrary <! ... > input.
-    return re.sub(r"<!--(?:[^-]|-(?!-))*-->", "", value).strip()
+    value = re.sub(r"<!--(?:[^-]|-(?!-))*-->", "", value).strip()
+    from utils.svg_css_normalization import normalize_svg_styles
+
+    return normalize_svg_styles(value, namespace=SVG_NS, allowed_elements=set(ELEMENT_ATTRIBUTES))
 
 
 def _numbers(value: str) -> list[float]:
@@ -147,11 +150,11 @@ def validate_svg(
         name = node.tag.removeprefix(f"{{{SVG_NS}}}")
         if name not in ELEMENT_ATTRIBUTES or len(node.attrib) > 24:
             raise ValueError("svg_contract_unsupported_element")
-        if (name == "svg" and parent is not None) or (name == "tspan" and parent != "text"):
+        if (name == "svg" and parent is not None) or (name == "tspan" and parent not in {"text", "tspan"}):
             raise ValueError("svg_contract_invalid_nesting")
         if parent in {"text", "tspan"} and name != "tspan":
             raise ValueError("svg_contract_invalid_text_child")
-        if parent not in {None, "svg", "g", "text"}:
+        if parent not in {None, "svg", "g", "text", "tspan"}:
             raise ValueError("svg_contract_invalid_parent")
         for key, value in node.attrib.items():
             if name in {"text", "tspan"} and key == "{http://www.w3.org/XML/1998/namespace}space":

@@ -465,15 +465,26 @@ async def refresh_svg_page_numbers(session, presentation, *, operation_id=None, 
 
 
 def rebound_placement(svg, source, placement, *, revision, system_furniture=None,
-                      width=None, height=None):
+                      width=None, height=None, page_index=None):
     """Rebind geometry while retaining the authorized immutable image bytes."""
     import xml.etree.ElementTree as ET
     from services.svg_asset_manifest import PlacementManifest
     from services.svg_contract import source_digest, _numbers
     from services.svg_asset_resolver import _contract_manifest
     from services.svg_master_furniture import attested_svg_furniture
+    if page_index is None:
+        if len(source.offered_pages) != 1:
+            raise ValueError("svg_asset_placement_page_required")
+        page_index = source.offered_pages[0].page_index
+    if type(page_index) is not int:
+        raise ValueError("svg_asset_placement_page_not_offered")
+    offered_page = next((page for page in source.offered_pages if page.page_index == page_index), None)
+    if offered_page is None:
+        raise ValueError("svg_asset_placement_page_not_offered")
+    offered = set(offered_page.slot_ids)
+    source_contract = {slot: policy for slot, policy in _contract_manifest(source).items() if slot in offered}
     furniture = (attested_svg_furniture(svg, system_furniture,
-        source_manifest=_contract_manifest(source), width=width, height=height)
+        source_manifest=source_contract, width=width, height=height)
         if system_furniture is not None else {})
     previous = {item.slot_id: item for item in placement.placements}
     result = []
@@ -485,7 +496,7 @@ def rebound_placement(svg, source, placement, *, revision, system_furniture=None
             ty += values[1] if len(values) > 1 else 0
         if node.tag.rsplit("}", 1)[-1] == "image" and node.get("id") not in furniture:
             slot = node.get("href")
-            if slot in used or slot not in previous:
+            if slot in used or slot not in previous or slot not in source_contract:
                 raise ValueError("svg_asset_revision_slot_invalid")
             used.add(slot)
             item = previous[slot].model_dump(mode="json", by_alias=True)
@@ -495,9 +506,14 @@ def rebound_placement(svg, source, placement, *, revision, system_furniture=None
         for child in node:
             visit(child, tx, ty)
     visit(ET.fromstring(svg))
-    return PlacementManifest.seal(dict(canonicalSvgDigest=source_digest(svg),
+    rebound = PlacementManifest.seal(dict(canonicalSvgDigest=source_digest(svg),
         sourceManifestDigest=source.digest, slideRevision=revision, purpose="screen",
         placements=result, rendererVersion=placement.renderer_version))
+    # The old placement was authorized by read_svg_slide_assets. ``source``
+    # may now be the caller's newly sealed, per-page publication manifest;
+    # verify the result against that exact scope while retaining derivatives.
+    rebound.validate_source(source, page_index=page_index)
+    return rebound
 
 
 async def materialize_rebound_svg(session, presentation, svg, source, placement, page_index, *,
@@ -544,7 +560,8 @@ async def rebind_svg_assets(session, presentation, slide, svg, assets, *, page_i
         offeredPages=[dict(pageIndex=page_index, slotIds=list(offered))]))
     canvas = presentation_canvas_contract(presentation.theme)
     placement = rebound_placement(svg, source, previous, revision=revision,
-        system_furniture=system_furniture, width=canvas.width_px, height=canvas.height_px)
+        system_furniture=system_furniture, width=canvas.width_px, height=canvas.height_px,
+        page_index=page_index)
     materialized = await materialize_rebound_svg(session, presentation, svg, source, placement, page_index,
         system_furniture=system_furniture)
     service = configured_public_artifact_service()

@@ -20,6 +20,7 @@ import {
 } from "@/store/slices/presentationGeneration";
 import { addToHistory } from "@/store/slices/undoRedoSlice";
 import SlideScale, { ViewportCulledSlide } from "../../components/PresentationRender";
+import { SvgEditorHost } from "../../components/svg-direct-edit/SvgEditorHost";
 import { LEGACY_AUTHORED_CANVAS, resolveAuthoredCanvas } from "@/lib/authored-canvas";
 import { FlaggedSlideBadge } from "./FlaggedSlideBadge";
 import { flaggedSlideKey } from "../utils/flaggedSlides";
@@ -138,21 +139,28 @@ const SlideContent = ({
                 : "relative"
             }
           >
-            <ViewportCulledSlide enabled={deferRender} priority={renderPriority} canvas={canvas}>
-              <div
-                data-testid="slide-page-boundary"
-                className="h-full overflow-hidden rounded-[2px] bg-white shadow-[0_3px_12px_rgba(15,23,42,0.16)] ring-1 ring-inset ring-slate-300"
-              >
-                <SlideScale
-                  slide={slide}
-                  theme={presentationData?.theme || null}
-                  isEditMode={mutationsEnabled}
-                  showEditScan={isChatEditing}
-                  preferAuthoredHtml
-                  resolveSvgAssets={resolveSvgAssets}
-                />
-              </div>
-            </ViewportCulledSlide>
+            <SvgEditorHost
+              enabled={resolveSvgAssets && !isStreaming && !isChatEditing && !isChatTargeted}
+              index={index}
+              slideId={slide.id}
+              svg={slide.svg_content}
+            >
+              <ViewportCulledSlide enabled={deferRender} priority={renderPriority} canvas={canvas}>
+                <div
+                  data-testid="slide-page-boundary"
+                  className="h-full overflow-hidden rounded-[2px] bg-white shadow-[0_3px_12px_rgba(15,23,42,0.16)] ring-1 ring-inset ring-slate-300"
+                >
+                  <SlideScale
+                    slide={slide}
+                    theme={presentationData?.theme || null}
+                    isEditMode={mutationsEnabled}
+                    showEditScan={isChatEditing}
+                    preferAuthoredHtml
+                    resolveSvgAssets={resolveSvgAssets}
+                  />
+                </div>
+              </ViewportCulledSlide>
+            </SvgEditorHost>
           </div>
           {mutationsEnabled && !isStreaming && (
             <div

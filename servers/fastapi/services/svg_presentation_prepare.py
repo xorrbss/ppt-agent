@@ -744,9 +744,9 @@ async def _prepare_generation(request, presentation_id, outline, session, job) -
         except (ValueError, KeyError, OSError) as error:
             raise AuthoredStageError(slide_index=index, stage="author",
                                     code="preflight_failed", retryable=False) from error
-    roles = ["cover" if i == 0 and request.include_title_slide else "content" for i in range(count)]
-    if (snapshot.get("svg_template") or {}).get("page_context_revision", 1) >= 3:
-        roles = [getattr(slide, "page_role", None) or roles[i] for i, slide in enumerate(outline.slides)]
+    from services.svg_visual_intent_checkpoint import freeze_visual_intents, intent_contents, svg_page_roles
+    roles = svg_page_roles(snapshot, (getattr(slide, "page_role", None) for slide in outline.slides),
+                           include_title_slide=request.include_title_slide)
     try:
         preflight_svg_style_images(snapshot, roles)
     except (ValueError, KeyError, OSError) as error:
@@ -758,7 +758,6 @@ async def _prepare_generation(request, presentation_id, outline, session, job) -
     if job is not None:
         await initialize_checkpoints(job_id=job.id, attempt_token=job.attempt_token, roles=roles,
                                      fencing_token=getattr(job, "_workspace_fencing_token", None))
-    from services.svg_visual_intent_checkpoint import freeze_visual_intents, intent_contents
     from services.svg_authoring_profile import read_quality_recovery_policy
 
     visual_intents = await freeze_visual_intents(
@@ -824,10 +823,12 @@ async def _prepare_generation(request, presentation_id, outline, session, job) -
                         asset_session, service, pointer=seed["source_manifest_ref"],
                         owner_id=asset_context.owner_id, tenant_id=asset_context.tenant_id)
                     planned = _restore_pinned_source_image_plan(pinned_manifest, candidates, planned)
+                from services.source_content.retention import reviewable_occurrences
                 source_manifest, source_pointer = await prepare_source_manifest(asset_session, service,
                     context=asset_context, revision=asset_revision, presentation_id=presentation_id,
                     planned=planned, saved_pointer=seed.get("source_manifest_ref"),
                     source_preservation_required=source_preservation_required,
+                    reviewable_source_occurrences=reviewable_occurrences(source_document, snapshot),
                     inherited_operation_id=(job.workspace_operation_id if job is not None
                             and ((getattr(job, "request_payload", None) or {}).get("_svg_recovery_lineage")
                                  or partial_recovery_manifest) else None),

@@ -26,6 +26,7 @@ from services.public_export_errors import PublicExportOperationError
 from services.svg_contract import validate_svg
 from services.svg_export_bundle import (ExportIoCounters, build_svg_export_bundle, digest as _digest,
                                         digest_embedding, encode_sealed_manifest_async)
+from services.svg_document_constraints import svg_export_block_reason
 from services.svg_export_source_preservation import (
     source_preservation_receipts as _source_preservation_receipts,
     sealed_whole_page_manifest as _sealed_whole_page_manifest,
@@ -894,6 +895,13 @@ class _StageClock:
             pass
 
 
+def _require_source_export_format(source_preservation, export_format):
+    # PDF font and page counts do not attest the source objects on each page.
+    reason = svg_export_block_reason(export_format, source_preserved=source_preservation is not None)
+    if reason:
+        raise PublicExportOperationError(reason)
+
+
 async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format, canvas, session_factory,
                                  asset_bindings=None, source_preservation=None, deadline_grant=None,
                                  font_embedding=False, native_objects=None, slide_refs=None,
@@ -908,8 +916,7 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
         raise PublicExportOperationError("svg_export_asset_count_invalid")
     if source_preservation is not None and len(source_preservation) != len(svgs):
         raise PublicExportOperationError("svg_source_export_receipt_count_invalid")
-    if source_preservation is not None and export_format != "pptx":
-        raise PublicExportOperationError("svg_source_export_format_unsupported")
+    _require_source_export_format(source_preservation, export_format)
     if font_embedding and export_format != "pptx":
         raise PublicExportOperationError("svg_font_embedding_pptx_only")
     if native_objects is not None and len(native_objects) != len(svgs):
@@ -985,6 +992,10 @@ async def render_and_export_svgs(claim, *, tenant_id, svgs, notes, export_format
             asset_refs.append(glyph_ref)
             payload["pdfFixedGlyphPreviewsRef"] = {
                 "artifactRef": _worker_ref(glyph_ref).to_wire(), "previewsDigest": canonical_json_digest(previews)}
+        from services.svg_export_source_proof_transport import persist_source_proofs
+        payload, proof_refs = await persist_source_proofs(
+            payload, service=service, session=session, claim=claim, tenant_id=tenant_id)
+        asset_refs.extend(proof_refs)
         bundle = await service.persist_bytes(
             session, owner_id=claim.owner_id, tenant_id=tenant_id, kind="export-bundle",
             payload=json.dumps(payload).encode(), media_type="application/vnd.presenton.export-bundle+json",
@@ -1404,6 +1415,7 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
     try:
         measured_source_preservation = _source_preservation_receipts(
             presentation, slides, parse_canvas_metadata(canvas))
+        _require_source_export_format(measured_source_preservation, fmt)
         source_manifest = None
         if measured_source_preservation is not None:
             async with session_factory() as session:
@@ -1507,14 +1519,20 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
             from services.svg_templates.selection_material import ensure_selection_material, template_package
             async with session_factory() as material_session:
                 await ensure_selection_material(material_session, template_selection)
-            package = template_package(template_selection)
-            if not isinstance(package, dict):
-                raise PublicExportOperationError("svg_template_font_manifest_missing")
-            font_manifest = package.get("font_manifest")
-            if font_manifest is None:
-                raise PublicExportOperationError("svg_template_font_manifest_missing")
-            if source_preservation is not None:
-                raise PublicExportOperationError("svg_template_font_export_unsupported")
+            try:
+                package = template_package(template_selection)
+            except KeyError as error:
+                raise PublicExportOperationError("svg_template_font_manifest_missing") from error
+            from services.svg_templates.glyph_fallback import effective_template_font_manifest
+            font_manifest = (effective_template_font_manifest(svg_meta["styleSnapshot"])
+                             if isinstance(package, dict) and package.get("font_manifest") is not None else None)
+            reason = svg_export_block_reason(
+                fmt, source_preserved=source_preservation is not None,
+                template_redesign=True, missing_font_manifest=font_manifest is None,
+                source_template_v4=source_manifest is not None,
+            )
+            if reason:
+                raise PublicExportOperationError(reason)
             from services.svg_templates.frame_attestation import (
                 template_furniture_receipt, rebind_template_furniture_font_manifest, rebind_template_asset_furniture,
             )
@@ -1530,7 +1548,14 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
                 if receipt.get("system_furniture") != expected:
                     raise PublicExportOperationError("svg_template_furniture_binding_mismatch")
                 original_system_furniture.append(expected)
-                system_furniture.append(rebind_template_furniture_font_manifest(source, snapshot, expected, font_manifest))
+                source_image_manifest = ({item["slot_id"]: {"required": True}
+                    for item in (source_preservation[index] or {}).get("bindings", []) if item.get("kind") == "image"}
+                    if source_preservation is not None else None)
+                system_furniture.append(rebind_template_furniture_font_manifest(source, snapshot, expected,
+                    font_manifest, source_image_manifest=source_image_manifest))
+                if source_preservation is not None:
+                    from services.svg_export_source_fonts import verify_source_template_fonts
+                    verify_source_template_fonts(source_preservation[index], system_furniture[-1], font_manifest)
             if fmt == "pdf":
                 from services.svg_pdf_glyph_export import build_pdf_glyph_previews
                 pdf_fixed_glyph_previews = build_pdf_glyph_previews(snapshot, slides)

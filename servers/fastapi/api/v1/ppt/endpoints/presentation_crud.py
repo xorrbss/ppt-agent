@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlmodel import select
-from models.generate_presentation_request import SvgTemplatePinInput
+from models.generate_presentation_request import SvgTemplatePinInput, SourceContentManifestPinInput, SourceContentPolicy
 from models.svg_canvas import SvgCanvasInput
 from models.common_header_design import CommonHeaderDesignInput
 
@@ -342,6 +342,7 @@ async def get_presentation_generation_info(
         prompt=prompt,
         attachment_file_names=attachment_file_names,
         settings=PresentationGenerationSettings(
+            svg_design_skill_pin=(presentation.theme or {}).get("svgDesignSkillPin"),
             n_slides=presentation.n_slides,
             language=presentation.language,
             tone=presentation.tone,
@@ -393,8 +394,12 @@ async def create_presentation(
     svg_canvas: Annotated[Optional[SvgCanvasInput], Body()] = None,
     svg_design_reference_snapshot_id: Annotated[Optional[uuid.UUID], Body()] = None,
     svg_template_pin: Annotated[Optional[SvgTemplatePinInput], Body()] = None,
+    svg_design_skill_pin: Annotated[Optional[SvgTemplatePinInput], Body()] = None,
     svg_template_mode: Annotated[Optional[Literal["free-design", "template-redesign"]], Body()] = None,
     svg_template_frame_map: Annotated[Optional[dict[str, str]], Body()] = None,
+    source_mode: Annotated[Optional[Literal["source_content_restyle", "raster_reconstruction"]], Body(alias="sourceMode")] = None,
+    source_content_manifest_pin: Annotated[Optional[SourceContentManifestPinInput], Body(alias="sourceContentManifestPin")] = None,
+    content_policy: Annotated[Optional[SourceContentPolicy], Body(alias="contentPolicy")] = None,
     http_request: Request = None,
     idempotency_key: Annotated[
         Optional[str], Header(alias="Idempotency-Key")
@@ -417,6 +422,15 @@ async def create_presentation(
         raise HTTPException(status_code=422, detail="svg_template_pin_mode_required")
     if svg_template_frame_map is not None and svg_template_mode != "template-redesign":
         raise HTTPException(status_code=422, detail="svg_template_frame_map_requires_redesign")
+    if svg_design_skill_pin is not None:
+        if strategy != "svg" or (await http_request.json()).get("strategy") != "svg":
+            raise HTTPException(422, "svg_design_skill_strategy_required")
+        if svg_design_reference_snapshot_id is not None or (
+            svg_template_pin is not None and svg_template_pin != svg_design_skill_pin
+        ):
+            raise HTTPException(422, "svg_design_skill_selection_conflict")
+        from services.svg_design_skill_policy import load_skill_instructions
+        await load_skill_instructions(sql_session, svg_design_skill_pin)
     if svg_template_pin is not None:
         body = await http_request.json()
         if strategy != "svg" or body.get("strategy") != "svg":
@@ -499,6 +513,18 @@ async def create_presentation(
                 detail="duplicate_reference_asset",
             )
 
+    from services.svg_templates.source_create import admit_source_template_create
+    source_request = await admit_source_template_create(
+        sql_session, source_mode=source_mode, manifest_pin=source_content_manifest_pin,
+        content_policy=content_policy, template_pin=svg_template_pin,
+        template_mode=svg_template_mode, frame_map=svg_template_frame_map,
+        canvas=create_canvas, reference_snapshot_ids=reference_snapshot_ids,
+        instructions=instructions, web_search=web_search,
+    )
+    if source_request is not None:
+        n_slides = source_request.n_slides
+        include_title_slide = include_table_of_contents = False
+
     if n_slides is not None and n_slides < 1:
         raise HTTPException(
             status_code=400,
@@ -567,12 +593,25 @@ async def create_presentation(
         presentation.theme,
         create_canvas,
     )
+    if svg_design_skill_pin is not None:
+        presentation.theme = {**(presentation.theme or {}),
+                              "svgDesignSkillPin": svg_design_skill_pin.model_dump(mode="json", by_alias=True)}
     if svg_template_pin is not None:
         presentation.theme = {**(presentation.theme or {}),
                               "svgTemplatePin": svg_template_pin.model_dump(mode="json", by_alias=True),
                               "svgTemplateMode": svg_template_mode}
         if svg_template_frame_map is not None:
             presentation.theme["svgTemplateFrameMap"] = svg_template_frame_map
+    if source_request is not None:
+        presentation.theme.update({"sourceMode": source_mode,
+            "sourceContentManifestPin": source_content_manifest_pin.model_dump(mode="json", by_alias=True),
+            "contentPolicy": content_policy.model_dump(mode="json", by_alias=True),
+            "sourceContentReferenceSnapshotId": source_request._svg_source_binding["referenceSnapshotId"],
+            "sourceContentDocumentCanvas": source_request._svg_source_binding["documentCanvas"]})
+        presentation.outlines = {"slides": [
+            {"content": content, "page_id": page_id}
+            for content, page_id in zip(source_request.slides_markdown,
+                source_request._svg_source_binding["pageIds"], strict=True)]}
     if svg_design_reference_snapshot_id is not None:
         presentation.theme = {**(presentation.theme or {}),
                               "svgDesignReferenceSnapshotId": str(svg_design_reference_snapshot_id)}
@@ -606,6 +645,8 @@ async def create_presentation(
         if svg_canvas is not None:
             settings.pop("aspect_ratio", None)
             settings["svg_canvas"] = svg_canvas.model_dump(mode="json", by_alias=True)
+        if svg_design_skill_pin is not None:
+            settings["svg_design_skill_pin"] = svg_design_skill_pin.model_dump(mode="json", by_alias=True)
         if svg_template_pin is not None:
             settings["svg_template_pin"] = svg_template_pin.model_dump(mode="json", by_alias=True)
             settings["svg_template_mode"] = svg_template_mode
@@ -613,6 +654,10 @@ async def create_presentation(
                 settings["svg_template_frame_map"] = svg_template_frame_map
         if svg_design_reference_snapshot_id is not None:
             settings["svg_design_reference_snapshot_id"] = str(svg_design_reference_snapshot_id)
+        if source_request is not None:
+            settings.update({"source_mode": source_mode,
+                "source_content_manifest_pin": source_content_manifest_pin.model_dump(mode="json", by_alias=True),
+                "content_policy": content_policy.model_dump(mode="json", by_alias=True)})
         # Authored-only admission stamps a theme-less presentation with the
         # internal {"mode": "authored"} marker. That marker is not a catalog
         # theme and therefore has no public id/name/user metadata.

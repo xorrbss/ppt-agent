@@ -14,9 +14,11 @@ from models.sql.presentation_version import PresentationVersionModel
 from models.sql.slide import SlideModel
 from models.sql.svg_template import SvgTemplateVersion
 from services.svg_templates.catalog import get_template, resolve_template_selection, scoped
+from services.svg_templates.frame_selection import FRAME_SELECTION_REVISION
 from services.svg_templates.generation import (
-    apply_template_body_quality, automatic_frame_id, compose_template_page, context_frame,
-    template_page_context, template_selection,
+    apply_template_body_quality, bind_approved_design, compose_template_page, context_frame,
+    snapshot_has_free_body_style, template_composition_guidance,
+    template_page_context, template_page_role, template_selection, unmapped_frame_id,
 )
 from services.svg_templates.selection_material import compact_selection, ensure_snapshot_material, template_package
 from utils.hashing import canonical_json_digest
@@ -107,13 +109,13 @@ def _rollback_snapshot(deck, slides, snapshot, historical_slides):
                     raise ValueError
                 chosen = frame.frame_id
             else:
-                role = context.get("role")
-                if role not in {"cover", "contents", "section", "body", "ending"} or not any(
-                        frame["role"] == role for frame in frames.values()):
+                if not context.get("role"):
                     raise ValueError
-                chosen = automatic_frame_id(list(frames.values()), index,
-                    saved_template_page_chapter(deck, slide, context),
-                    shared_body_frame_id=package.get("shared_body_frame_id"), role=role)
+                role = template_page_role(context["role"], index, len(slides), content["source"])
+                if not any(frame["role"] == role for frame in frames.values()):
+                    raise ValueError
+                chosen = unmapped_frame_id(selection, index, role,
+                    saved_template_page_chapter(deck, slide, context), content["source"])
             if chosen not in frames:
                 raise ValueError
             mapped[str(index + 1)] = chosen
@@ -182,6 +184,7 @@ async def target_snapshot(session, current, revision, template_id=None):
     full.update(canvas=deepcopy(selection["canvas"]), frame_map=deepcopy(frame_map))
     # An explicit application is a new context contract; the prior snapshot remains frozen.
     full["page_context_revision"] = 3
+    full["frame_selection_revision"] = FRAME_SELECTION_REVISION
     body_families = {current["tokens"][role] for role in ("heading_font", "body_font", "mono_font")
                      if current.get("tokens", {}).get(role)}
     old_fonts = template_package(selection)["font_manifest"]["assets"]
@@ -193,6 +196,11 @@ async def target_snapshot(session, current, revision, template_id=None):
             or body_fonts(old_fonts) != body_fonts(new_fonts)):
         raise ValueError("svg_template_header_body_font_incompatible")
     result = deepcopy(current)
+    await bind_approved_design(session, full)
+    if snapshot_has_free_body_style(current) and (
+            "approved_design" in selection or "approved_design" in full):
+        result["composition_guidance"] = template_composition_guidance(
+            free_body=True, approved_design="approved_design" in full)
     result["svg_template"] = compact_selection(full)
     result["provenance"] = {**result.get("provenance", {}), "template_pin": deepcopy(full["template_pin"])}
     return _sealed(result)
@@ -265,7 +273,8 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
             furniture = master_furniture_receipt(final, target, index=index, n=len(slides),
                 width=canvas.width_px, height=canvas.height_px, template_page_context=new, source_manifest=manifest)
             placement = rebound_placement(final, assets[0], assets[1], revision=assets[1].slide_revision,
-                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px)
+                system_furniture=furniture, width=canvas.width_px, height=canvas.height_px,
+                page_index=source_index)
             page["displaySvg"] = await materialize_rebound_svg(session, deck, final,
                 assets[0], placement, source_index, system_furniture=furniture)
         if materialize:
@@ -277,7 +286,8 @@ async def preview_pages(session, deck, slides, current, target, *, materialize=F
                 from utils.svg_template_glyph_materialization import materialize_fixed_glyph_svg
                 authority = validate_frame_glyph_authority(frame)
                 display = page.get("displaySvg", final)
-                font_manifest = template_package(target["svg_template"])["font_manifest"]
+                from services.svg_templates.glyph_fallback import effective_template_font_manifest
+                font_manifest = effective_template_font_manifest(target)
                 page["displaySvg"] = materialize_fixed_glyph_svg(final, display, authority,
                     trusted_font_css=template_manifest_font_css(font_manifest, display)).display_svg
         pages.append(page)
@@ -302,7 +312,8 @@ async def preview_header_change(session, presentation_id, request):
     combined = ET.Element("svg")
     for page in result["slides"]:
         combined.append(ET.fromstring(page["svg"]))
-    font_css = template_manifest_font_css(template_package(target["svg_template"])["font_manifest"],
+    from services.svg_templates.glyph_fallback import effective_template_font_manifest
+    font_css = template_manifest_font_css(effective_template_font_manifest(target),
         ET.tostring(combined, encoding="unicode"))
     return {**result, "fontCss": font_css,
             "slides": [{"id": p["id"], "slideNumber": p["slideNumber"],

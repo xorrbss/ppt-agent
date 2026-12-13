@@ -379,15 +379,16 @@ def test_header_version_preview_uses_trusted_glyph_display_without_changing_cand
     slide = SimpleNamespace(id=uuid.uuid4(), index=0, svg_content=canonical, properties={}, content={
         "source": source, "svgReceipt": {"svg_template_page": context,
             "quality": {"source_digest": source_digest(canonical), "measurement_complete": True}},
-        **({"svgAssetManifest": {"sourcePageIndex": 0}} if has_assets else {})})
+        **({"svgAssetManifest": {"sourcePageIndex": 7}} if has_assets else {})})
     deck = SimpleNamespace(id=uuid.uuid4(), revision=4, theme={})
     old_content = deepcopy(slide.content)
-    assets = (SimpleNamespace(offered_pages=[SimpleNamespace(page_index=0, slot_ids=[])]),
+    assets = (SimpleNamespace(offered_pages=[SimpleNamespace(page_index=7, slot_ids=[])]),
               SimpleNamespace(slide_revision=4), None) if has_assets else None
     resolved = AsyncMock(return_value=canonical)
     monkeypatch.setattr("services.svg_document_mutations.read_svg_slide_assets", AsyncMock(return_value=assets))
     monkeypatch.setattr("services.svg_document_mutations.materialize_rebound_svg", resolved)
-    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", Mock(return_value=SimpleNamespace()))
+    rebound = Mock(return_value=SimpleNamespace())
+    monkeypatch.setattr("services.svg_document_mutations.rebound_placement", rebound)
     monkeypatch.setattr("services.svg_asset_resolver._contract_manifest", Mock(return_value={}))
     monkeypatch.setattr("services.svg_master_furniture.master_furniture_receipt", Mock(return_value={}))
     monkeypatch.setattr("services.authored_canvas.presentation_canvas_contract",
@@ -412,4 +413,8 @@ def test_header_version_preview_uses_trusted_glyph_display_without_changing_cand
     assert slide.svg_content == canonical and slide.content == old_content
     assert "fixedGlyphPreview" not in page and "fixedGlyphPreview" not in slide.content["svgReceipt"]
     assert resolved.await_count == int(has_assets)
+    if has_assets:
+        assert rebound.call_args.kwargs["page_index"] == 7
+        assert rebound.call_args.kwargs["revision"] == 4
+        assert resolved.await_args.args[5] == 7
 

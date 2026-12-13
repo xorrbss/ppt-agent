@@ -142,3 +142,45 @@ def test_public_slide_projection_preserves_internal_manifest():
     assert public["slides"][0]["content"] == {"title": "Original title"}
     assert slide.content == content
     assert "svgAssetManifest" in slide.model_dump()["content"]
+
+    import json
+    from copy import deepcopy
+
+    font_asset = {"id": "font-1", "sha256": "font-digest", "size_bytes": 5,
+                  "data_base64": "Zm9udA==", "artifact_ref": "font-ref"}
+    font_manifest = {"schemaVersion": "font-manifest/v1", "assets": [font_asset]}
+    source_frame = {"frame": {"font_manifest": deepcopy(font_manifest)}}
+    receipt = {
+        "source_digest": "svg-digest",
+        "source_preservation": {
+            "source_ids": ["source-1"], "checks": {"text_exact": True},
+            "source_frame_content": deepcopy(source_frame),
+            "template_composition": {
+                "frame": {"font_manifest": deepcopy(font_manifest)},
+                "body_font_manifest": deepcopy(font_manifest),
+                "body_receipt": {"source_frame_content": deepcopy(source_frame)},
+            },
+        },
+        "image_asset": {"data_base64": "aW1hZ2U=", "digest": "image-digest"},
+    }
+    slide.content["svgReceipt"] = receipt
+    slide.content["data_base64"] = "non-font-bytes"
+    response.theme = {"svg": {"styleSnapshot": {"svg_template": {
+        "template_pin": {"templateId": "template-1", "revision": 7, "digest": "pin-digest"}
+    }}}}
+    canonical_before = json.dumps(slide.model_dump(mode="json"), sort_keys=True).encode()
+    theme_before = deepcopy(response.theme)
+    expected_content = deepcopy(slide.content)
+    expected_content.pop("svgAssetManifest")
+    preservation = expected_content["svgReceipt"]["source_preservation"]
+    composition = preservation["template_composition"]
+    manifests = [composition["frame"]["font_manifest"], composition["body_font_manifest"],
+                 preservation["source_frame_content"]["frame"]["font_manifest"],
+                 composition["body_receipt"]["source_frame_content"]["frame"]["font_manifest"]]
+    for manifest in manifests:
+        manifest["assets"][0].pop("data_base64")
+    for _ in range(2):
+        wire = response.model_dump(mode="json")
+        assert wire["slides"][0]["content"] == expected_content
+        assert wire["theme"] == theme_before
+        assert json.dumps(slide.model_dump(mode="json"), sort_keys=True).encode() == canonical_before

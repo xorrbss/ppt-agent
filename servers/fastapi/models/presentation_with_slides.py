@@ -3,7 +3,7 @@ import re
 from typing import Any, List, Literal, Optional
 import uuid
 
-from pydantic import BaseModel, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, computed_field, field_serializer, field_validator, model_validator
 
 from models.sql.slide import SlideModel
 from models.presentation_profiles import (
@@ -12,7 +12,31 @@ from models.presentation_profiles import (
     resolve_presentation_driver,
 )
 from services.authored_canvas import merge_presentation_canvas, presentation_canvas_metadata
+from services.svg_document_constraints import svg_direct_edit_block_reason, svg_export_unavailable
 from templates.native_ui.constants import LEGACY_PRESENTATION_VERSION
+
+
+def _project_receipt_font_bytes(value: Any) -> Any:
+    """Keep canonical receipt metadata while omitting embedded font bytes on the wire."""
+    if isinstance(value, list):
+        return [_project_receipt_font_bytes(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    projected = {}
+    for key, item in value.items():
+        if key in {"font_manifest", "body_font_manifest"} and isinstance(item, dict):
+            manifest = dict(item)
+            assets = manifest.get("assets")
+            if isinstance(assets, list):
+                manifest["assets"] = [
+                    {name: field for name, field in asset.items() if name != "data_base64"}
+                    if isinstance(asset, dict) else asset
+                    for asset in assets
+                ]
+            projected[key] = manifest
+        else:
+            projected[key] = _project_receipt_font_bytes(item)
+    return projected
 
 
 class PresentationWithSlides(BaseModel):
@@ -37,14 +61,31 @@ class PresentationWithSlides(BaseModel):
     profile: PresentationProfile
     capabilities: PresentationCapabilities
 
+    @computed_field
+    @property
+    def export_unavailable(self) -> dict[str, str]:
+        if self.profile.driver_id != "svg-v1":
+            return {}
+        return svg_export_unavailable(self.theme, self.slides)
+
+    @computed_field
+    @property
+    def direct_edit_unavailable(self) -> dict[str, str]:
+        if self.profile.driver_id != "svg-v1":
+            return {}
+        return {str(slide.id): reason for slide in self.slides
+                if (reason := svg_direct_edit_block_reason(self.theme, slide))}
+
     @field_serializer("slides", mode="wrap")
-    def serialize_public_slides(self, slides, handler):
+    def serialize_public_slides(self, slides: List[SlideModel], handler):
         serialized = handler(slides)
         for slide in serialized:
             content = slide.get("content")
-            if isinstance(content, dict) and "svgAssetManifest" in content:
-                slide["content"] = {key: value for key, value in content.items()
-                                    if key != "svgAssetManifest"}
+            if isinstance(content, dict):
+                projected = {key: value for key, value in content.items() if key != "svgAssetManifest"}
+                if "svgReceipt" in projected:
+                    projected["svgReceipt"] = _project_receipt_font_bytes(projected["svgReceipt"])
+                slide["content"] = projected
         return serialized
 
     @model_validator(mode="before")

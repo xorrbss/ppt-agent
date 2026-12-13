@@ -748,8 +748,24 @@ def _assets_directory_for(styles_directory: Optional[Path]) -> Path:
     return AUTHORED_STYLE_ASSETS_DIRECTORY if styles_directory is None else directory.parent / "authored_style_assets"
 
 
+def authored_style_directory_is_empty() -> bool:
+    """Recognize an empty catalogue with or without its Git directory placeholder."""
+    try:
+        return all(
+            entry.name == ".gitkeep"
+            and not entry.is_symlink()
+            and entry.is_file()
+            and entry.stat().st_size == 0
+            for entry in AUTHORED_STYLES_DIRECTORY.iterdir()
+        )
+    except OSError:
+        return False
+
+
 def load_authored_styles(
     styles_directory: Optional[Path] = None,
+    *,
+    fail_on_scan_error: bool = False,
 ) -> list[AuthoredStyle]:
     """Load valid YAML style files in a deterministic order.
 
@@ -769,6 +785,8 @@ def load_authored_styles(
     try:
         sources = sorted(directory.glob("*.yaml"), key=lambda path: path.name)
     except OSError as exc:
+        if fail_on_scan_error:
+            raise ValueError("authored_style_catalogue_unavailable") from exc
         LOGGER.warning(
             "Unable to enumerate authored style presets (%s)",
             type(exc).__name__,

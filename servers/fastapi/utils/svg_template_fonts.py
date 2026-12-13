@@ -207,6 +207,10 @@ def trusted_font_marker(family: str = FONT_FAMILY) -> str:
 
 
 def source_font_profile(snapshot: dict) -> str:
+    if snapshot.get("svg_template") is not None or snapshot.get("source_template_binding") is not None:
+        from services.svg_templates.source_restyle import registered_source_font_profile
+
+        return registered_source_font_profile(snapshot)
     template = snapshot.get("source_template", snapshot)
     roles = template.get("fonts", {})
     if not roles or any(r.get("family") != FONT_FAMILY or r.get("digest") != FONT_DIGEST for r in roles.values()):

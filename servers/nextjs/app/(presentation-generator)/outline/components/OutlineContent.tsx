@@ -1,159 +1,99 @@
 "use client";
-import React from "react";
-import {
-    DndContext,
-    closestCenter,
-    KeyboardSensor,
-    PointerSensor,
-    useSensor,
-    useSensors,
-} from "@dnd-kit/core";
-import {
-    SortableContext,
-    sortableKeyboardCoordinates,
-    verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { OutlineItem } from "./OutlineItem";
-import { Button } from "@/components/ui/button";
-import { FileText, Loader2 } from "lucide-react";
-import { useTranslations } from "next-intl";
 
-interface OutlineContentProps {
-    outlines: { content: string }[] | null;
-    isLoading: boolean;
-    isStreaming: boolean;
-    activeSlideIndex: number | null;
-    highestActiveIndex: number;
-    onDragEnd: (oldIndex: number, newIndex: number) => void;
-    onAddSlide: () => void;
-    onRetry: () => void;
+import { useRef, useState } from "react";
+import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVertical, Plus, Trash2 } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { useGenerationCopy } from "../../generation-workspace/generationCopy";
+
+type Outline = { content: string };
+type Row = { id: string; outline: Outline };
+
+function OutlineRow({ row, number, onChange, onRemove }: {
+  row: Row;
+  number: number;
+  onChange: (content: string) => void;
+  onRemove?: () => void;
+}) {
+  const copy = useGenerationCopy();
+  const t = useTranslations("outlineExtras");
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: row.id });
+  return (
+    <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={`relative flex items-start gap-1 bg-white py-2 ${isDragging ? "z-10 shadow-lg" : ""}`}>
+      <button ref={setActivatorNodeRef} type="button" {...attributes} {...listeners}
+        className="devax-btn devax-btn--ghost shrink-0 touch-none cursor-grab tabular-nums"
+        aria-label={t("reorderSlideValue", { value0: number })}>
+        <GripVertical className="h-4 w-4" aria-hidden />{number}
+      </button>
+      <textarea value={row.outline.content} aria-label={copy.page(number)}
+        aria-invalid={!row.outline.content.trim()} rows={3}
+        onChange={(event) => onChange(event.target.value)}
+        className="devax-input min-h-20 min-w-0 flex-1 resize-y text-sm leading-6 [field-sizing:content]" />
+      <button type="button" className="devax-btn devax-btn--ghost devax-btn--icon shrink-0"
+        onClick={onRemove} disabled={!onRemove} aria-label={t("deleteSlideValue", { value0: number })}>
+        <Trash2 className="h-4 w-4" aria-hidden />
+      </button>
+    </li>
+  );
 }
 
-const OutlineContent: React.FC<OutlineContentProps> = ({
-    outlines,
-    isLoading,
-    isStreaming,
-    activeSlideIndex,
-    highestActiveIndex,
-    onDragEnd,
-    onAddSlide,
-    onRetry,
-}) => {
-    const t = useTranslations("generation");
-    const sensors = useSensors(
-        useSensor(PointerSensor),
-        useSensor(KeyboardSensor, {
-            coordinateGetter: sortableKeyboardCoordinates,
-        })
-    );
+// Keep unapplied edits out of Redux so recovery always sees the last accepted outline.
+export default function OutlineContent({ outlines, onApply, onCancel }: {
+  outlines: Outline[];
+  onApply: (next: Outline[]) => void;
+  onCancel: () => void;
+}) {
+  const t = useTranslations("outlineExtras");
+  const copy = useGenerationCopy();
+  const [rows, setRows] = useState<Row[]>(() => outlines.map((outline, index) => ({ id: `slide-${index}`, outline })));
+  const nextId = useRef(rows.length);
+  const list = useRef<HTMLOListElement>(null);
+  const valid = rows.length > 0 && rows.every(({ outline }) => outline.content.trim().length > 0);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  function addPage() {
+    const id = `slide-${nextId.current++}`;
+    setRows((previous) => [...previous, { id, outline: { content: "" } }]);
+    requestAnimationFrame(() => list.current?.lastElementChild?.querySelector("textarea")?.focus());
+  }
 
-    return (
-        <div className="space-y-6 font-syne ">
-            {isLoading && (!outlines || outlines.length === 0) && (
-                <div className="flex items-center justify-center">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 text-blue-600 px-2 py-0.5 text-xs">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        생각하는 중
-                    </span>
-                </div>
-            )}
-
-            {isLoading && (
-                <div className="space-y-4 bg-white">
-                    {[...Array(6)].map((_, index) => (
-                        <div key={index} className="animate-pulse">
-                            <div className="flex items-start space-x-3 p-4 border rounded-lg bg-white">
-                                <div className="w-6 h-6 bg-gray-200 rounded-full flex-shrink-0"></div>
-                                <div className="flex-1 space-y-2">
-                                    <div className="h-5 bg-gray-200 rounded w-3/4"></div>
-                                    <div className="space-y-1">
-                                        <div className="h-4 bg-gray-100 rounded w-full"></div>
-                                        <div className="h-4 bg-gray-100 rounded w-5/6"></div>
-                                        <div className="h-4 bg-gray-100 rounded w-4/6"></div>
-                                    </div>
-                                </div>
-                                <div className="w-5 h-5 bg-gray-200 rounded flex-shrink-0"></div>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            )}
-
-            {/* Outlines content */}
-
-            {outlines && outlines.length > 0 && (
-                <div className="bg-[#F9F8F8] p-7 relative z-20 rounded-[20px] min-h-[calc(100vh-200px)]">
-                    <DndContext
-                        sensors={sensors}
-                        collisionDetection={closestCenter}
-                        onDragEnd={({ active, over }) => {
-                            if (!over || active.id === over.id) return;
-                            const oldIndex = outlines.findIndex(
-                                (_, index) => `slide-${index}` === active.id
-                            );
-                            const newIndex = outlines.findIndex(
-                                (_, index) => `slide-${index}` === over.id
-                            );
-                            onDragEnd(oldIndex, newIndex);
-                        }}
-                    >
-                        <SortableContext
-                            items={outlines.map((_, index) => `slide-${index}`)}
-                            strategy={verticalListSortingStrategy}
-                        >
-                            {outlines.map((item, index) => (
-                                <OutlineItem
-                                    key={`slide-${index}`}
-                                    sortableId={`slide-${index}`}
-                                    index={index + 1}
-                                    slideOutline={item}
-                                    isStreaming={isStreaming}
-                                    isActiveStreaming={activeSlideIndex === index}
-                                    isStableStreaming={highestActiveIndex >= 0 && index < highestActiveIndex}
-                                />
-                            ))}
-                        </SortableContext>
-                    </DndContext>
-
-                    <Button
-                        variant="outline"
-                        onClick={() => {
-                            onAddSlide();
-                        }}
-                        disabled={isLoading || isStreaming}
-                        className="w-full my-4 text-blue-600 border-blue-200"
-                    >
-                        + 슬라이드 추가
-                    </Button>
-                </div>
-            )}
-
-            {/* Empty state */}
-            {!isStreaming && !isLoading && outlines && outlines.length === 0 && (
-                <div className="text-center py-12 bg-white rounded-lg border-2 border-dashed border-gray-200">
-                    <FileText className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-                    <p className="text-gray-600 mb-4">사용할 수 있는 개요가 없습니다</p>
-                    <div className="flex justify-center gap-2">
-                        <Button
-                            onClick={onRetry}
-                            className="bg-blue-600 text-white hover:bg-blue-700"
-                        >
-                            {t("retryOutline")}
-                        </Button>
-                        <Button
-                            variant="outline"
-                            onClick={() => {
-                                onAddSlide();
-                            }}
-                            className="text-blue-600 border-blue-200"
-                        >
-                            + 첫 슬라이드 추가
-                        </Button>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-};
-
-export default OutlineContent; 
+  return (
+    <section className="devax-panel px-2 py-3 sm:px-4" aria-label={copy.editingLabel}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-semibold">{copy.count(rows.length)}</h2>
+        <button type="button" className="devax-btn devax-btn--sm" onClick={addPage}>
+          <Plus aria-hidden className="h-4 w-4" />{copy.add}
+        </button>
+      </div>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={({ active, over }) => {
+        if (!over || active.id === over.id) return;
+        const from = rows.findIndex(({ id }) => id === active.id);
+        const to = rows.findIndex(({ id }) => id === over.id);
+        if (from >= 0 && to >= 0) setRows(arrayMove(rows, from, to));
+      }}>
+        <SortableContext items={rows} strategy={verticalListSortingStrategy}>
+          <ol ref={list} className="my-2 max-h-[44dvh] divide-y divide-slate-100 overflow-y-auto p-1">
+            {rows.map((row, index) => (
+              <OutlineRow key={row.id} row={row} number={index + 1}
+                onChange={(content) => setRows((previous) => previous.map((item) => item.id === row.id
+                  ? { ...item, outline: { ...item.outline, content } } : item))}
+                onRemove={rows.length > 1 ? () => setRows((previous) => previous.filter((item) => item.id !== row.id)) : undefined} />
+            ))}
+          </ol>
+        </SortableContext>
+      </DndContext>
+      {!valid && <p role="status" className="mb-2 text-xs text-red-700">{copy.empty}</p>}
+      <div className="devax-actions justify-end">
+        <button type="button" className="devax-btn" onClick={onCancel}>{t("discardChanges")}</button>
+        <button type="button" className="devax-btn devax-btn--primary" disabled={!valid}
+          onClick={() => onApply(rows.map(({ outline }) => outline))}>{t("applyChanges")}</button>
+      </div>
+    </section>
+  );
+}

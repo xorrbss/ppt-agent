@@ -267,6 +267,9 @@ def _image(payload: dict) -> dict:
     cropped = result.get("croppedFrom")
     if isinstance(cropped, dict) and set(cropped) == {"contentDigest", "crop"}:
         result.pop("croppedFrom")
+    transformed = result.get("colorTransformedFrom")
+    if isinstance(transformed, dict) and set(transformed) == {"contentDigest", "colorTransforms"}:
+        result.pop("colorTransformedFrom")  # Appearance is already sealed into the image asset.
     return result
 
 

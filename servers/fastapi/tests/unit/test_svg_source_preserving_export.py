@@ -242,6 +242,69 @@ def test_free_svg_source_export_keeps_template_and_application_identity():
 
 
 
+def test_whole_page_source_chart_export_requires_bound_numeric_proof():
+    from copy import deepcopy
+    from services.svg_export_source_preservation import source_preservation_receipts
+    from services.svg_source_charts import SOURCE_CHART_CONTRACT, chart_semantics
+    from services.source_content.digests import digest_json
+
+    canvas = canvas_metadata_for_aspect_ratio("16:9")
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><g id="original-chart"/></svg>'
+    raw = {"chartType": "column", "categories": ["A", "B"],
+           "series": [{"name": "Original", "values": [12, 25]}]}
+    chart = dict(source_id="source-chart", element_id="original-chart",
+        content_digest="sha256:content", native_source_digest="sha256:native",
+        numeric_digest=digest_json(chart_semantics(raw)), projection_digest="sha256:projection",
+        axis_policy=SOURCE_CHART_CONTRACT["axisPolicy"],
+        declaration=dict(kind="chart", id="original-chart", raw=raw))
+    receipt = dict(contract_version="svg-source-preservation/v1", manifest_digest="manifest",
+        source_digest="source", source_page_id="page", source_page_index=0, page_count=1,
+        page_digest="page", svg_digest=source_digest(svg), style_digest="style",
+        canvas={"width": 1280, "height": 720}, rendering_verified=True,
+        source_authoring_contract={"version": "svg-source-whole-page/v1"},
+        source_chart_contract=deepcopy(SOURCE_CHART_CONTRACT), source_native_charts=[chart],
+        bindings=[dict(kind="chart", source_id="source-chart", element_id="original-chart")])
+    snapshot = dict(digest="style", source_template=dict(composition_mode="free-svg"),
+                    source_authoring_contract=receipt["source_authoring_contract"],
+                    source_chart_contract=deepcopy(SOURCE_CHART_CONTRACT))
+    presentation = SimpleNamespace(theme={"svg": dict(styleSnapshot=snapshot,
+        sourcePreservation=dict(schemaVersion="svg-source-preservation/v1",manifestDigest="manifest",pageCount=1))})
+    def admit(value):
+        slide = SimpleNamespace(svg_content=svg, content={"svgReceipt": dict(source_preservation=value,
+            quality=dict(source_digest=source_digest(svg), passed=True, measurement_complete=True))})
+        return source_preservation_receipts(presentation, [slide], canvas)
+
+    assert admit(receipt) == [receipt]
+    mutations = [
+        lambda r: r.pop("source_chart_contract"),
+        lambda r: r.update(source_native_charts=[]),
+        lambda r: r["source_native_charts"].append(deepcopy(chart)),
+        lambda r: r["source_native_charts"][0].update(source_id="unbound-source"),
+        lambda r: r["source_native_charts"][0].update(element_id="unbound-element"),
+        lambda r: r["source_native_charts"][0]["declaration"].update(id="unbound-declaration"),
+        lambda r: r["source_native_charts"][0]["declaration"]["raw"]["series"][0]["values"].__setitem__(0, 99),
+        lambda r: r["source_native_charts"][0]["declaration"]["raw"]["categories"].reverse(),
+        lambda r: r["source_native_charts"][0].pop("projection_digest"),
+        lambda r: r["bindings"][0].update(kind="shape"),
+    ]
+    for mutate in mutations:
+        changed = deepcopy(receipt)
+        mutate(changed)
+        with pytest.raises(PublicExportOperationError, match="svg_source_export_chart_binding_invalid"):
+            admit(changed)
+    snapshot.pop("source_chart_contract")
+    with pytest.raises(PublicExportOperationError, match="svg_source_export_chart_binding_invalid"):
+        admit(receipt)
+    snapshot["source_chart_contract"] = deepcopy(SOURCE_CHART_CONTRACT)
+    historical = deepcopy(receipt)
+    historical.pop("source_authoring_contract")
+    historical.update(plan_digest="plan", checks=dict(source_ids_exact=True, text_exact=True,
+        table_structure_exact=True, image_occurrences_exact=True))
+    snapshot.pop("source_template")
+    with pytest.raises(PublicExportOperationError, match="svg_source_export_chart_binding_invalid"):
+        admit(historical)
+
+
 def test_normal_master_furniture_attestation_is_derived_from_pinned_stamp():
     from services.svg_master_furniture import stamp_master_furniture, master_furniture_receipt, attested_svg_furniture
 

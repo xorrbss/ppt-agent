@@ -57,7 +57,7 @@ const SettingsPage = () => {
           <div className="mb-6 hidden min-h-12 items-center py-2 lg:flex">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
-                {tA2b("settings")}
+                {tA2b("providerSettings")}
               </h3>
               <p className="rounded-full border border-violet-100 bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700">
                 {textSummary} · {imageSummary}

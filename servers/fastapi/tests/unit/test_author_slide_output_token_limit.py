@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 
 from services.provider_usage_instrumentation import response_usage
 from utils.provider_terminal_outcome import (
@@ -139,7 +140,7 @@ def _guard_incomplete_error():
 # --- the author-stage rescue flags it by name ---------------------------------
 
 
-def test_terminal_usage_stands_in_for_a_missing_usage_everywhere_it_is_read():
+def test_terminal_usage_stands_in_for_a_missing_usage_everywhere_it_is_read(monkeypatch):
     usage = ProviderTerminalUsage(
         input_tokens=10,
         output_tokens=20,
@@ -147,3 +148,81 @@ def test_terminal_usage_stands_in_for_a_missing_usage_everywhere_it_is_read():
     )
 
     assert response_usage(SimpleNamespace(usage=usage)) == ("reported", 10, 20, 4)
+
+    from services.generation_core.authoring import author_slide_svg as author
+    from tests.unit.test_author_slide_svg_asset_offer import _stub_provider, _style, _svg
+
+    seen = {}
+    _stub_provider(monkeypatch, "", seen)
+    monkeypatch.setattr(author, "_authoring_output_profile", lambda **_: (16_000, None))
+    client = SimpleNamespace(
+        get_model_capabilities=lambda _model: SimpleNamespace(max_output_tokens=SimpleNamespace(value=None)),
+        _generation_defaults=SimpleNamespace(max_output_tokens_cap=None))
+    monkeypatch.setattr(author, "get_client", lambda **_: client)
+    monkeypatch.setattr(author, "get_generate_kwargs", lambda **kwargs: kwargs)
+    reply = {"text": _svg("")[:-6] + "<text", "usage": _USAGE, "terminal": None}
+    dispatched = []
+
+    def generate(_client, **kwargs):
+        dispatched.append(kwargs)
+        def call():
+            return SimpleNamespace(content=reply["text"], usage=reply["usage"])
+        call.terminal_outcome = reply["terminal"]
+        return call
+
+    monkeypatch.setattr(author, "provider_generate_call", generate)
+
+    def run(hint=None, *, preserved=True, recovery_budget=None):
+        return _run(author.author_slide_svg("Source fact", _style(), "content", 0, 1,
+                    source_preserved=preserved, correction_hint=hint,
+                    source_recovery_budget=recovery_budget))
+
+    first = run()
+    hint = first.receipt["validation_error"]
+    assert hint.startswith("svg_source_output_token_limit:")
+    assert first.raw_response == reply["text"]
+    assert first.receipt["source_output_budget"] == {
+        "version": "svg-source-output-budget/v1", "requested_tokens": 16_000,
+        "reported_output_tokens": 16_000, "finish_reason": None, "output_truncated": True}
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 16_000
+
+    reply.update(text=_svg(""), usage=usage)
+    recovered = run(hint)
+    assert recovered.receipt["validation_error"] is None
+    assert recovered.receipt["source_output_budget"]["requested_tokens"] == 32_768
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 32_768
+    assert dispatched[-1]["timeout_seconds"] == dispatched[-1]["wall_timeout_seconds"]
+    assert dispatched[-1]["timeout_seconds"] == author.svg_author_call_timeout_seconds(32_768)
+
+    kind = "published-source-xml-recovery/v1"
+    fresh = run(recovery_budget=kind)
+    assert fresh.receipt["validation_error"] is None
+    assert fresh.receipt["source_output_budget"] == {
+        "version": "svg-source-output-budget/v1", "requested_tokens": 32_768,
+        "reported_output_tokens": 20, "finish_reason": None, "output_truncated": False,
+        "recovery_kind": kind}
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 32_768
+    assert dispatched[-1]["timeout_seconds"] == dispatched[-1]["wall_timeout_seconds"]
+    calls = len(dispatched)
+    for preserved, invalid_kind in ((False, kind), (True, "unknown")):
+        with pytest.raises(ValueError, match="svg_source_recovery_budget_invalid"):
+            run(preserved=preserved, recovery_budget=invalid_kind)
+    assert len(dispatched) == calls
+    from services.generation_core.authoring.author_source_svg_layout import author_source_svg_layout
+    with pytest.raises(ValueError, match="svg_source_recovery_budget_invalid"):
+        _run(author_source_svg_layout(None, 0, {}, source_images={}, image_slots={},
+            min_font_size_px=20, source_recovery_budget=kind))
+
+    run(hint, preserved=False)
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 16_000
+    reply.update(text=_svg("")[:-6] + "<text", usage=usage)
+    malformed = run("unclosed token: line 1, column 1")
+    assert not malformed.receipt["validation_error"].startswith("svg_source_output_token_limit:")
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 16_000
+    reply.update(usage=None, terminal=_outcome("length"))
+    assert run().receipt["validation_error"].startswith("svg_source_output_token_limit:")
+
+    client.get_model_capabilities = lambda _model: SimpleNamespace(max_output_tokens=SimpleNamespace(value=24_000))
+    client._generation_defaults.max_output_tokens_cap = 20_000
+    run(hint)
+    assert dispatched[-1]["kwargs"]["max_tokens"] == 20_000

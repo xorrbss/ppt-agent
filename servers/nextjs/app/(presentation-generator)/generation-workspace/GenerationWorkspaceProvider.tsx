@@ -39,10 +39,21 @@ export interface GenerationWorkspaceView {
 }
 interface WorkspaceDraft {
   draft: string;
+  needsReview: boolean;
   pendingAssets: GenerationWorkspaceAsset[];
   scope: GenerationWorkspaceScope;
 }
-const EMPTY_DRAFT: WorkspaceDraft = { draft: "", pendingAssets: [], scope: { kind: "unselected" } };
+const EMPTY_DRAFT: WorkspaceDraft = { draft: "", needsReview: false, pendingAssets: [], scope: { kind: "unselected" } };
+
+function editDraft(previous: WorkspaceDraft, value: React.SetStateAction<string>, pending: boolean) {
+  const draft = typeof value === "function" ? value(previous.draft) : value;
+  return { ...previous, draft, needsReview: Boolean(draft.trim()) && (pending || previous.needsReview) };
+}
+
+// Confirmation only unlocks the regular composer. Never dispatch a command on completion.
+function reviewDraft(previous: WorkspaceDraft, expected: WorkspaceDraft) {
+  return previous === expected ? { ...previous, needsReview: false } : previous;
+}
 type DraftSetter<K extends keyof WorkspaceDraft> = (key: string, value: React.SetStateAction<WorkspaceDraft[K]>) => void;
 interface WorkspaceContextValue {
   session: GenerationWorkspaceSession | null;
@@ -50,7 +61,8 @@ interface WorkspaceContextValue {
   bindPresentation: (id: string) => void;
   clearSession: () => void;
   drafts: Record<string, WorkspaceDraft>;
-  setDraft: DraftSetter<"draft">;
+  setDraft: (key: string, value: React.SetStateAction<string>, pending?: boolean) => void;
+  confirmReview: (key: string, expected: WorkspaceDraft) => void;
   setPendingAssets: DraftSetter<"pendingAssets">;
   setScope: DraftSetter<"scope">;
   views: React.MutableRefObject<Record<string, GenerationWorkspaceView>>;
@@ -91,6 +103,7 @@ export function GenerationWorkspaceProvider({ children, accountId }: { children:
           if (!item || typeof item.draft !== "string" || !Array.isArray(item.pendingAssets)) continue;
           restored[id] = {
             draft: item.draft,
+            needsReview: item.needsReview === true && Boolean(item.draft.trim()),
             pendingAssets: item.pendingAssets.filter((asset) => asset && typeof asset.name === "string" && (!asset.id || typeof asset.id === "string")),
             scope: item.scope?.kind === "slide" && typeof item.scope.slideId === "string"
               ? item.scope
@@ -200,10 +213,16 @@ export function GenerationWorkspaceProvider({ children, accountId }: { children:
       return { ...current, [key]: { ...previous, [field]: resolved } };
     });
   }, []);
-  const setDraft = useCallback<DraftSetter<"draft">>((key, value) => update(key, "draft", value), [update]);
+  const setDraft = useCallback<WorkspaceContextValue["setDraft"]>((key, value, pending = false) => {
+    setDrafts((current) => ({ ...current, [key]: editDraft(current[key] ?? EMPTY_DRAFT, value, pending) }));
+  }, []);
+  const confirmReview = useCallback<WorkspaceContextValue["confirmReview"]>((key, expected) => {
+    setDrafts((current) => current[key] === expected
+      ? { ...current, [key]: reviewDraft(current[key], expected) } : current);
+  }, []);
   const setPendingAssets = useCallback<DraftSetter<"pendingAssets">>((key, value) => update(key, "pendingAssets", value), [update]);
   const setScope = useCallback<DraftSetter<"scope">>((key, value) => update(key, "scope", value), [update]);
-  const value = useMemo(() => ({ session, beginSession, bindPresentation, clearSession, drafts, setDraft, setPendingAssets, setScope, views, updateView, pendingAdmission, saveAdmission, preparationVisible, setPreparationVisible }), [session, beginSession, bindPresentation, clearSession, drafts, setDraft, setPendingAssets, setScope, updateView, pendingAdmission, saveAdmission, preparationVisible, hydratedViewsKey]);
+  const value = useMemo(() => ({ session, beginSession, bindPresentation, clearSession, drafts, setDraft, confirmReview, setPendingAssets, setScope, views, updateView, pendingAdmission, saveAdmission, preparationVisible, setPreparationVisible }), [session, beginSession, bindPresentation, clearSession, drafts, setDraft, confirmReview, setPendingAssets, setScope, updateView, pendingAdmission, saveAdmission, preparationVisible, hydratedViewsKey]);
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 
@@ -229,15 +248,20 @@ export function useWorkspaceComposerContinuity(presentationId?: string | null) {
   return { composerRef, onFocus, onBlur };
 }
 
-export function useWorkspaceDraft(presentationId?: string | null) {
+export function useWorkspaceDraft(presentationId?: string | null, generationPending = false) {
   const workspace = useGenerationWorkspace();
   const [fallback, setFallback] = useState<WorkspaceDraft>(EMPTY_DRAFT);
   const key = presentationId ?? workspace?.session?.presentationId ?? "pending";
-  const saved = workspace?.drafts[key] ?? EMPTY_DRAFT;
+  const saved = workspace ? workspace.drafts[key] ?? EMPTY_DRAFT : fallback;
   const setDraft = useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
-    if (workspace) workspace.setDraft(key, value);
-    else setFallback((current) => ({ ...current, draft: typeof value === "function" ? value(current.draft) : value }));
-  }, [key, workspace?.setDraft]);
+    if (workspace) workspace.setDraft(key, value, generationPending);
+    else setFallback((current) => editDraft(current, value, generationPending));
+  }, [key, workspace?.setDraft, generationPending]);
+  const confirmReview = useCallback(() => {
+    if (generationPending || !saved.needsReview) return;
+    if (workspace) workspace.confirmReview(key, saved);
+    else setFallback((current) => reviewDraft(current, saved));
+  }, [generationPending, key, saved, workspace?.confirmReview]);
   const setPendingAssets = useCallback<React.Dispatch<React.SetStateAction<GenerationWorkspaceAsset[]>>>((value) => {
     if (workspace) workspace.setPendingAssets(key, value);
     else setFallback((current) => ({ ...current, pendingAssets: typeof value === "function" ? value(current.pendingAssets) : value }));
@@ -246,5 +270,5 @@ export function useWorkspaceDraft(presentationId?: string | null) {
     if (workspace) workspace.setScope(key, value);
     else setFallback((current) => ({ ...current, scope: typeof value === "function" ? value(current.scope) : value }));
   }, [key, workspace?.setScope]);
-  return { ...(workspace ? saved : fallback), setDraft, setPendingAssets, setScope };
+  return { ...saved, setDraft, setPendingAssets, setScope, confirmReview };
 }

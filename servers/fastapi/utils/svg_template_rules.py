@@ -8,6 +8,7 @@ source objects supply every title, label and relationship.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -25,10 +26,25 @@ def _digest(value):
     return sha256_prefixed(json.dumps(value, sort_keys=True, ensure_ascii=False).encode())
 
 
-def resolve_source_template_style(style_id: str):
-    from utils.authored_styles import canonical_authored_style_id, load_authored_styles
+@dataclass(frozen=True)
+class _AutomaticSourceDesign:
+    """Use the SVG engine's own tokens, without a preset brief, mapping or assets."""
+    id: str = "svg-source-automatic-design/v1"
 
-    styles = load_authored_styles()
+
+AUTOMATIC_SOURCE_DESIGN = _AutomaticSourceDesign()
+
+
+def resolve_source_template_style(style_id: str, *, allow_automatic_design: bool = False):
+    from utils.authored_styles import (
+        DEFAULT_AUTHORED_STYLE_ID, authored_style_directory_is_empty,
+        canonical_authored_style_id, load_authored_styles,
+    )
+
+    automatic = allow_automatic_design and style_id == DEFAULT_AUTHORED_STYLE_ID
+    styles = load_authored_styles(fail_on_scan_error=True) if automatic else load_authored_styles()
+    if automatic and styles == [] and authored_style_directory_is_empty():
+        return AUTOMATIC_SOURCE_DESIGN
     style_id = canonical_authored_style_id(style_id, {style.id: style for style in styles})
     style = next((s for s in styles if s.id == style_id), None)
     if style is None:

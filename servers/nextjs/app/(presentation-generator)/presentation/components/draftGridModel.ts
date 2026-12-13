@@ -56,7 +56,8 @@ export function countRenderedTiles(tiles: readonly DraftTile[]): number {
 /** Integer percentage clamped to 0..100; an unknown total is 0 rather than NaN. */
 export function renderedPercent(rendered: number, total: number): number {
   if (!(total > 0)) return 0;
-  return Math.min(100, Math.max(0, Math.round((rendered / total) * 100)));
+  if (rendered >= total) return 100;
+  return Math.min(99, Math.max(0, Math.round((rendered / total) * 100)));
 }
 
 /**

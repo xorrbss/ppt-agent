@@ -116,6 +116,14 @@ def project_style(
             key: value for key, value in context.design_reference_rules.items()
             if key not in {"references", "diagnostics"}
         }
+        # Explicit design prose is independent of source geometry/assets. Free-body
+        # authoring excludes those private template fields, but must retain this
+        # separately admitted instruction text through the same author input.
+        instructions = context.design_reference_rules.get("design_instructions")
+        if instructions is not None:
+            from services.svg_templates.design_instructions import author_design_instructions
+
+            result["template_design_instructions"] = author_design_instructions(instructions)
         if context.master_rules is None:
             result["tokens"]["palette"] = context.design_reference_rules.get("tokens", {}).get("palette", [])
             if context.design_reference_rules.get("version") == "svg-uploaded-design-reference/v1":

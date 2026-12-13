@@ -8,7 +8,7 @@ legacy ``generation_mode`` column remains a compatibility input/output only.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeAlias, cast
 
@@ -288,6 +288,17 @@ def resolve_presentation_driver(
     profile = resolve_presentation_profile(identity)
     driver = get_presentation_driver(profile.driver_id)
     return profile, resolve_presentation_capabilities(profile), driver
+
+
+def resolve_svg_element_capabilities(identity: PersistedIdentity, actions: set[str]) -> PresentationCapabilities:
+    """Opt-in, page-scoped negotiation. Leave persisted profiles and old readers read-only."""
+    profile, base, _ = resolve_presentation_driver(identity)
+    if (profile.driver_id != "svg-v1" or base.editor_adapter_id != "svg-readonly"
+            or not actions or not actions <= {"text", "format", "move", "resize", "swap_images"}):
+        raise PresentationProfileError("unsupported_svg_element_editor")
+    editor = replace(base.editor, element_text_edit=bool(actions & {"text", "format"}),
+                     element_geometry_edit=bool(actions & {"move", "resize", "swap_images"}))
+    return replace(base, editor_adapter_id="svg-direct/v1", editor=editor)
 
 
 __all__ = [

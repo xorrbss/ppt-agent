@@ -10,16 +10,18 @@ import {
   useWorkspaceComposerContinuity,
   useWorkspaceDraft,
 } from "../../generation-workspace/GenerationWorkspaceProvider";
+import { useDirectEditStatus } from "../../components/svg-direct-edit/DirectEditSession";
 import { buildConversationContext } from "../conversation/context";
 import type { WorkspaceCommandDispatcher } from "./types";
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import type { WorkspaceComposerCancelOperation } from "./WorkspaceComposer";
 import { WorkspaceSuggestions } from "./WorkspaceSuggestions";
+import { slideReferencesFor, viewedSlideFor, type EditDeck } from "./workspaceEditTarget";
 
 interface WorkspaceConversationComposerProps {
   presentationId: string;
   conversationId?: string | null;
-  presentation?: { slides?: unknown } | null;
+  presentation?: EditDeck | null;
   currentSlide?: number;
   currentSlideId?: string;
   generationPending: boolean;
@@ -35,6 +37,7 @@ interface WorkspaceConversationComposerProps {
   onWillSend: () => void;
   onEditCurrentSlideReady?: (handler: (() => void) | null) => void;
   showSuggestions?: boolean;
+  collapseSuggestions?: boolean;
   /** False when the deck's driver has no chat editing; the composer is then disabled. */
   canEdit?: boolean;
 }
@@ -67,6 +70,7 @@ export function WorkspaceConversationComposer({
   onWillSend,
   onEditCurrentSlideReady,
   showSuggestions = false,
+  collapseSuggestions = false,
   canEdit = true,
 }: WorkspaceConversationComposerProps) {
   const { composerRef, onFocus, onBlur } =
@@ -78,7 +82,9 @@ export function WorkspaceConversationComposer({
     setPendingAssets,
     scope,
     setScope,
-  } = useWorkspaceDraft(presentationId);
+    needsReview,
+    confirmReview,
+  } = useWorkspaceDraft(presentationId, generationPending);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [assetVerification, setAssetVerification] = useState<{
@@ -149,42 +155,33 @@ export function WorkspaceConversationComposer({
     };
   }, [assetIdsKey, conversationId, presentationId, setPendingAssets, validationKey]);
 
-  const slideReferences = useMemo(() => {
-    const slides = Array.isArray(presentation?.slides) ? presentation.slides : [];
-    return slides.flatMap((slide, index) => {
-      const id =
-        slide && typeof slide === "object" && "id" in slide
-          ? (slide as { id?: unknown }).id
-          : undefined;
-      return typeof id === "string" && id.length > 0 ? [{ id, index }] : [];
-    });
-  }, [presentation]);
-  const viewedSlideId =
-    currentSlideId ??
-    slideReferences.find((slide) => slide.index === currentSlide)?.id;
-  const pinnedSlide =
-    scope.kind === "slide"
-      ? slideReferences.find((slide) => slide.id === scope.slideId)
-      : undefined;
-  const scopeError =
-    scope.kind === "slide" && !pinnedSlide
-      ? "선택한 슬라이드를 찾을 수 없습니다. 수정 범위를 다시 선택해 주세요."
+  const slideReferences = useMemo(() => slideReferencesFor(presentation), [presentation]);
+  const viewedSlide = viewedSlideFor(slideReferences, currentSlide, currentSlideId);
+  const viewedSlideId = viewedSlide?.id;
+  // A suggestion follows navigation. An explicit choice follows its ID, even after reorder.
+  const targetSlide = scope.kind === "slide"
+    ? slideReferences.find((slide) => slide.id === scope.slideId)
+    : scope.kind === "unselected" ? viewedSlide : undefined;
+  const wholeDeck = scope.kind === "presentation" && scope.explicit === true;
+  const targetReady = slideReferences.length > 0 && (wholeDeck || Boolean(targetSlide));
+  const staleDeck = (presentation?.revision !== undefined && presentation.revision !== revision) ||
+    (presentation?.id !== undefined && presentation.id !== presentationId);
+  const scopeError = generationPending || loading ? null
+    : staleDeck ? "최신 발표자료를 다시 불러온 뒤 수정 대상을 확인해 주세요."
+    : scope.kind === "slide" && !targetSlide
+      ? "고정한 페이지를 찾을 수 없습니다. 수정 대상을 다시 선택해 주세요."
       : null;
 
-  useEffect(() => {
-    if (!loading && presentation && scope.kind === "slide" && !pinnedSlide)
-      setScope({ kind: "unselected" });
-  }, [loading, pinnedSlide, presentation, scope.kind, setScope]);
-
   const pinViewedSlide = useCallback(() => {
-    setScope(viewedSlideId ? { kind: "slide", slideId: viewedSlideId } : { kind: "unselected" });
+    if (!viewedSlideId) return;
+    setScope({ kind: "slide", slideId: viewedSlideId });
     window.requestAnimationFrame(() => composerRef.current?.focus());
   }, [composerRef, setScope, viewedSlideId]);
 
   useEffect(() => {
-    onEditCurrentSlideReady?.(pinViewedSlide);
+    onEditCurrentSlideReady?.(viewedSlideId && !generationPending && canEdit ? pinViewedSlide : null);
     return () => onEditCurrentSlideReady?.(null);
-  }, [onEditCurrentSlideReady, pinViewedSlide]);
+  }, [onEditCurrentSlideReady, pinViewedSlide, viewedSlideId, generationPending, canEdit]);
 
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
@@ -233,9 +230,9 @@ export function WorkspaceConversationComposer({
   );
 
   const blockedReason = !canEdit
-    ? "svg 덱은 아직 채팅 편집을 지원하지 않습니다."
+    ? "이 발표자료에서는 대화형 편집을 사용할 수 없습니다."
     : generationPending
-    ? "PPT가 준비되어야 수정 요청을 보낼 수 있어요. 초안은 계속 작성할 수 있습니다."
+    ? "생성 중에도 후속 요청을 작성할 수 있습니다. 완료 후 초안을 확인하고 직접 전송해 주세요."
     : mutationActive
       ? "현재 작업이 끝나면 전송할 수 있어요. 초안은 계속 작성할 수 있습니다."
       : loading
@@ -244,13 +241,13 @@ export function WorkspaceConversationComposer({
           ? "대화 기록을 다시 불러온 뒤 전송할 수 있습니다."
           : !writesEnabled
             ? "현재는 새 요청을 전송할 수 없습니다."
-            : typeof revision !== "number" || !Number.isFinite(revision)
+            : typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0
               ? "발표자료의 기준 버전을 확인한 뒤 전송할 수 있습니다."
               : !draft.trim() && pendingAssets.length > 0
                 ? "첨부 파일로 수정할 내용을 입력해 주세요."
-                : scope.kind === "unselected"
+                : !targetReady
                   ? "수정할 대상을 선택해 주세요."
-                  : undefined;
+                  : needsReview ? "생성 중 작성한 초안과 수정 대상을 확인해 주세요." : undefined;
   const hasFailedAsset = pendingAssets.some(
     (asset) => !asset.id || (asset.id && verifiedAssets[asset.id] === "failed"),
   );
@@ -262,22 +259,26 @@ export function WorkspaceConversationComposer({
     : hasPendingAsset
       ? "첨부 파일 상태를 확인하고 있습니다. 준비될 때까지 전송할 수 없습니다."
       : null;
-  const composerError = scopeError ?? assetError;
+  const directEditStatus = useDirectEditStatus(revision);
+  const composerError = scopeError ?? assetError ?? directEditStatus;
   const canMutate =
     !submitting &&
     !loading &&
     historyError === null &&
     writesEnabled &&
-    typeof revision === "number" && Number.isFinite(revision) &&
+    typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0 &&
+    !staleDeck &&
     !generationPending &&
     !mutationActive &&
     canEdit;
 
   return (
     <>
-      {showSuggestions && (
+      {showSuggestions && !draft.trim() && (
         <WorkspaceSuggestions
-          disabled={!canMutate}
+          disabled={!canEdit || submitting}
+          wholeDeck={wholeDeck}
+          collapsed={collapseSuggestions}
           onSelect={(prompt) => {
             setDraft(prompt);
             composerRef.current?.focus();
@@ -286,7 +287,7 @@ export function WorkspaceConversationComposer({
       )}
       <WorkspaceComposer
       canEdit={canEdit}
-      canSend={canMutate && scope.kind !== "unselected" && !composerError}
+      canSend={canMutate && targetReady && !needsReview && !composerError}
       canAttach={canMutate}
       blockedReason={blockedReason}
       uploading={uploading}
@@ -316,8 +317,20 @@ export function WorkspaceConversationComposer({
           current.filter((asset, index) => (asset.id ?? `local-failed-${index}`) !== assetId),
         );
       }}
-      scope={scope.kind}
-      pinnedSlideNumber={pinnedSlide ? pinnedSlide.index + 1 : undefined}
+      scope={wholeDeck ? "presentation" : targetSlide || scope.kind === "slide" ? "slide" : "unselected"}
+      pinnedSlideNumber={targetSlide ? targetSlide.index + 1 : undefined}
+      followsCurrent={scope.kind === "unselected"}
+      currentSlideNumber={viewedSlide ? viewedSlide.index + 1 : undefined}
+      slideChoices={slideReferences}
+      reviewDeck={wholeDeck && presentation ? { presentation, presentationId, revision } : undefined}
+      onSelectSlide={(slideId) => setScope({ kind: "slide", slideId })}
+      needsReview={needsReview}
+      onConfirmReview={!generationPending && needsReview ? () => {
+        if (!canMutate || !targetReady || composerError || uploading || !draft.trim()) return;
+        confirmReview();
+        if (scope.kind === "unselected") pinViewedSlide();
+      } : undefined}
+      canConfirmReview={canMutate && targetReady && !composerError && !uploading && Boolean(draft.trim())}
       scopeError={composerError}
       onScopeChange={(nextScope) => {
         if (nextScope === "unselected") {
@@ -330,8 +343,8 @@ export function WorkspaceConversationComposer({
         }
         pinViewedSlide();
       }}
-      onSend={async (command) => {
-        if (!canMutate || scope.kind === "unselected" || composerError || uploading || !command.trim())
+      onSend={async (command, selection) => {
+        if (!canMutate || !targetReady || needsReview || composerError || uploading || !command.trim())
           throw new Error("요청의 대상과 첨부 상태를 확인해 주세요.");
         onWillSend();
         const readyAssets = pendingAssets.filter(
@@ -339,26 +352,27 @@ export function WorkspaceConversationComposer({
             typeof asset.id === "string" &&
             verifiedAssets[asset.id] === "ready",
         );
-        if (scope.kind === "slide" && !pinnedSlide)
-          throw new Error("선택한 슬라이드를 찾을 수 없습니다.");
-        const targetContext =
-          scope.kind === "slide" && pinnedSlide
-            ? {
+        const targetContext = selection && wholeDeck
+            ? { scope: "subset", slide_indices: selection.indices }
+            : wholeDeck
+            ? { scope: "all" }
+            : targetSlide ? {
                 scope: "current",
-                current_slide: pinnedSlide.index,
-                current_slide_id: pinnedSlide.id,
-                slide_id: pinnedSlide.id,
-                slide_index: pinnedSlide.index,
-                slide_indices: [pinnedSlide.index],
+                current_slide: targetSlide.index,
+                current_slide_id: targetSlide.id,
+                slide_id: targetSlide.id,
+                slide_index: targetSlide.index,
+                slide_indices: [targetSlide.index],
               }
-            : { scope: "all" };
-        await commandDispatcher(command, {
+            : null;
+        if (!targetContext) throw new Error("수정할 대상을 선택해 주세요.");
+        const instruction = selection ? `수정 범위: ${selection.normalized}쪽만\n${command}` : command;
+        await commandDispatcher(instruction, {
+          commandType: wholeDeck ? "presentation.edit" : "slide.edit",
           context: {
             ...buildConversationContext({
-              currentSlideId:
-                scope.kind === "slide" ? pinnedSlide?.id : undefined,
-              currentSlideIndex:
-                scope.kind === "slide" ? pinnedSlide?.index : undefined,
+              currentSlideId: targetSlide?.id,
+              currentSlideIndex: targetSlide?.index,
               assets: readyAssets.map((asset) => ({
                 id: asset.id!,
                 name: asset.name,

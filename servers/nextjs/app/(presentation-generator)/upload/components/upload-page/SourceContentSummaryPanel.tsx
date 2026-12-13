@@ -10,12 +10,14 @@ import type { SourceContentAnalysisSummary } from "../../../services/api/source-
 
 interface SourceContentSummaryPanelProps {
   authoredStyle: string;
+  templateName?: string;
   isSourceContentAnalyzing: boolean;
   sourceContentSummary: SourceContentAnalysisSummary | null;
 }
 
 export const SourceContentSummaryPanel = ({
   authoredStyle,
+  templateName,
   isSourceContentAnalyzing,
   sourceContentSummary,
 }: SourceContentSummaryPanelProps) => {
@@ -23,8 +25,8 @@ export const SourceContentSummaryPanel = ({
   return (
   <div className="mt-4 rounded-xl border border-[#E4E6E9] bg-[#FAFAFB] px-3 py-3 text-sm text-[#33363A]" data-testid="source-content-selection-summary">
     <p className="font-semibold">{t("sourceContentPreserved")}</p>
-    <p className="mt-1 text-[#5E626A]">{t("svgSelectedTemplate", { style: authoredStyle })}</p>
-    <p className="mt-1 text-[#5E626A]">{t("imageInputReconstructionDescription")}</p>
+    <p className="mt-1 text-[#5E626A]">{t("svgSelectedTemplate", { style: templateName ?? authoredStyle })}</p>
+    <p className="mt-1 text-[#5E626A]">{t(templateName ? "sourceTemplatePreservationDescription" : "imageInputReconstructionDescription")}</p>
     <p className="mt-1 text-[#5E626A]">{t("preserveSourcePageOrder")}</p>
     {isSourceContentAnalyzing ? <p className="mt-2 text-xs text-[#737780]">{t("analyzingSourceContentSafely")}</p> : null}
     {sourceContentSummary ? <p className="mt-2 text-xs text-[#737780]" data-testid="source-content-analysis-summary">

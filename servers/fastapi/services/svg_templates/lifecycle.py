@@ -1,6 +1,7 @@
 """Scoped catalogue metadata changes and immutable published-template revisions."""
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 import uuid
 
@@ -8,12 +9,16 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from models.sql.svg_template import SvgTemplate, SvgTemplateAssetBinding, SvgTemplateVersion
-from models.sql.workspace import WorkspaceOperation
+from models.sql.workspace import WorkspaceOperation, get_workspace_owner_scope
 from services.references import admit_reference_snapshot
 from services.svg_templates.availability import require_new_template_admission
 from services.svg_templates.catalog import get_template, principal, scoped, template_card
+from services.svg_templates.design_instructions import registration_design_instructions
+from services.svg_templates.generated_registration import is_generated_registration, verify_generated_draft
+from services.svg_templates.registration_analysis import registration_analysis
 from services.svg_templates.registration import frame_reviews_wire, new_operation, revised_registration_payload
 from services.svg_templates.storage import load_material
+from services.svg_templates.skill_extraction.improvement import AiImprove
 
 
 def _name(value: str) -> str:
@@ -42,14 +47,16 @@ async def _origin(session, template, version):
     owner, tenant = principal()
     operation = await session.scalar(select(WorkspaceOperation).where(
         WorkspaceOperation.id == operation_id, WorkspaceOperation.owner_id == owner,
-        WorkspaceOperation.kind == "svg.template.analyze",
+        WorkspaceOperation.kind == "svg.template.analyze", WorkspaceOperation.owner_scope == get_workspace_owner_scope(),
         WorkspaceOperation.request_payload["principal_tenant_id"].as_string() == tenant))
     if operation is None or operation.state != "succeeded":
         return None
     payload = operation.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
     result = operation.result or {}
+    created_source = (payload.get("generated_source") is True and "generation_prompt" in payload
+                      and "source_snapshot_id" not in payload and result.get("generated_source") is True)
     if (payload.get("template_id") != str(template.id)
-            or payload.get("source_snapshot_id") != str(version.source_snapshot_id)
+            or (not created_source and payload.get("source_snapshot_id") != str(version.source_snapshot_id))
             or result.get("source_snapshot_id") != str(version.source_snapshot_id)):
         return None
     return operation
@@ -67,15 +74,25 @@ async def published_detail(session, template_id) -> dict:
     preview_keys = frame_ids | {"frame:" + item for item in frame_ids}
     preview_keys.update(str(frame["source_page"]) for frame in package.get("frames", []))
     previews = (operation.result or {}).get("source_previews", {}) if operation else {}
+    selected_previews = {key: value for key, value in previews.items() if key in preview_keys}
+    analysis = await asyncio.to_thread(registration_analysis, {
+        "package": package, "style_projection": material["style_projection"],
+        "review_evidence": version.review_evidence, "source_previews": selected_previews,
+    })
     return {"template": template_card(template, version), "package": deepcopy(package),
+            "analysis": analysis,
             "reviewEvidence": deepcopy(version.review_evidence),
-            "source_previews": {key: value for key, value in previews.items() if key in preview_keys},
+            "source_previews": selected_previews,
             "frameReviews": frame_reviews_wire({key: value for key, value in payload.get("frame_reviews", {}).items()
                                                if key in frame_ids}),
-            "representativeFrameId": payload.get("representative_frame_id"),
+            "representativeFrameId": (version.review_evidence or {}).get("representative_frame_id")
+                                     or payload.get("representative_frame_id"),
             "fontSubstitutions": [{"sourceFamily": item["source_family"], "targetFamily": item["target_family"],
                                    "targetWeight": item["target_weight"]}
-                                  for item in payload.get("font_substitutions", [])]}
+                                  for item in payload.get("font_substitutions", [])],
+            "designInstructions": ({key: value for key, value in
+                                    material["style_projection"].get("design_instructions", {}).items()
+                                    if key != "version"} or None)}
 
 
 def _require_head(template, expected_head_revision):
@@ -100,16 +117,34 @@ async def _analysis_payload(session, source, version):
     origin = await _origin(session, source, version)
     if origin is None:
         raise HTTPException(409, "svg_template_registration_provenance_unavailable")
-    await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
     original = origin.request_payload["generation_settings"]["svg_template_registration"]
-    keys = {"registration_mode", "native_fixed_text_layout", "fixed_glyph_preview", "source_pages",
-            "font_substitutions", "frame_reviews", "representative_frame_id"}
+    if is_generated_registration(original, getattr(origin, "result", None) or {}):
+        material = await load_material(session, version)
+        if material["package"] != {} or material["style_projection"] != (origin.result or {}).get("style_projection"):
+            raise HTTPException(409, "svg_template_generated_source_mismatch")
+        return await verify_generated_draft(session, template=source, payload=original,
+                                            result=origin.result, version=version)
+    await admit_reference_snapshot(session, snapshot_id=version.source_snapshot_id)
+    keys = {"registration_mode", "native_fixed_text_layout", "fixed_glyph_preview", "source_pages", "extraction_schema",
+            "extraction_design_level",
+            "font_substitutions", "frame_reviews", "representative_frame_id", "design_instructions", "authoring_profile"}
     payload = {key: deepcopy(value) for key, value in original.items() if key in keys}
+    if original.get("extract_design_skill") or "ai_improve" in original:
+        instructions = version.style_projection.get("design_instructions")
+        if not instructions:
+            if "ai_improve" in original:
+                raise HTTPException(409, "svg_template_design_improvement_missing")
+            raise HTTPException(409, "svg_design_skill_extraction_missing")
+        payload["design_instructions"] = {
+            key: value for key, value in instructions.items() if key != "version"
+        }
     if payload.get("registration_mode") not in {"framed", "style-only"}:
         raise HTTPException(409, "svg_template_registration_provenance_unavailable")
     # A style-only publication stays a style rather than silently becoming framed.
     if version.kind == "style":
-        payload = {"registration_mode": "style-only"}
+        payload = {key: value for key, value in payload.items()
+                   if key in {"registration_mode", "design_instructions"}}
+        payload["registration_mode"] = "style-only"
     else:
         package = (await load_material(session, version))["package"]
         # Previously unselected source pages must not reappear in an edit/clone.
@@ -163,13 +198,15 @@ async def _start_analysis(session, *, source, version, target, payload, name, ex
 
 
 async def update_template(session, *, template_id, expected_head_revision, name=None,
-                          frame_reviews=None, representative_frame_id=None, font_substitutions=None):
+                          frame_reviews=None, representative_frame_id=None, font_substitutions=None,
+                          design_instructions=None):
     """Rename metadata, or admit a separately reviewed immutable next revision."""
     require_new_template_admission()
     template = await get_template(session, template_id)
     _require_head(template, expected_head_revision)
     revised_name = _name(name) if name is not None else template.name
-    has_review = frame_reviews is not None or representative_frame_id is not None or font_substitutions is not None
+    has_review = (frame_reviews is not None or representative_frame_id is not None
+                  or font_substitutions is not None or design_instructions is not None)
     if name is None and not has_review:
         raise HTTPException(422, "svg_template_update_required")
     if not has_review:
@@ -186,6 +223,9 @@ async def update_template(session, *, template_id, expected_head_revision, name=
     await _available_draft(session, template)
     version = await _head(session, template)
     payload = await _analysis_payload(session, template, version)
+    if payload.get("generated_source") and (font_substitutions or design_instructions is None
+            or registration_design_instructions(design_instructions)["source"] != "user"):
+        raise HTTPException(422, "svg_template_generated_edit_invalid")
     package = (await load_material(session, version))["package"]
     known = {frame["frame_id"] for frame in package.get("frames", [])}
     if (not set(frame_reviews or {}).issubset(known)
@@ -194,7 +234,7 @@ async def update_template(session, *, template_id, expected_head_revision, name=
         raise HTTPException(422, "svg_template_frame_selection_invalid")
     payload = revised_registration_payload(payload, frame_reviews=frame_reviews or {},
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
-        font_substitutions=font_substitutions)
+        font_substitutions=font_substitutions, design_instructions=design_instructions)
     try:
         return await _start_analysis(session, source=template, version=version, target=template,
             payload=payload, name=revised_name, expected_head_revision=expected_head_revision)
@@ -203,13 +243,34 @@ async def update_template(session, *, template_id, expected_head_revision, name=
         raise
 
 
-async def clone_template(session, *, template_id, name, expected_head_revision):
+async def clone_template(session, *, template_id, name, expected_head_revision, authoring_profile=None, ai_improve=None):
     """Reanalyse retained source under a new identity; publication needs review."""
     require_new_template_admission()
     source = await get_template(session, template_id)
     _require_head(source, expected_head_revision)
     version = await _head(session, source)
+    if ai_improve is not None and version.kind != "framed":
+        raise HTTPException(422, "svg_template_design_improvement_framed_required")
     payload = await _analysis_payload(session, source, version)
+    if authoring_profile is not None and ai_improve is not None:
+        raise HTTPException(422, "svg_template_authoring_profile_conflict")
+    if authoring_profile is not None:
+        from models.svg_template_authoring import SvgTemplateAuthoringProfile
+        payload["authoring_profile"] = SvgTemplateAuthoringProfile.model_validate(authoring_profile).model_dump()
+        payload["reuse_reviewed_version"] = {"template_id": str(source.id), "revision": version.revision,
+                                             "digest": version.digest}
+    if ai_improve is not None:
+        if payload["registration_mode"] != "framed":
+            raise HTTPException(409, "svg_template_registration_provenance_unavailable")
+        # Never replay an earlier paid operation or submit its prose as user input.
+        payload.pop("design_instructions", None)
+        payload["ai_improve"] = AiImprove.model_validate(ai_improve).model_dump(mode="json")
+        from services.svg_templates.extraction.bundle import SCHEMA
+        payload["extraction_schema"] = SCHEMA
+        payload["extraction_design_level"] = payload["ai_improve"]["level"]
+        payload["improvement_source"] = {
+            "template_id": str(source.id), "revision": version.revision, "digest": version.digest,
+        }
     owner, tenant = principal()
     target = SvgTemplate(owner_id=owner, tenant_id=tenant, name=_name(name), kind=version.kind)
     try:

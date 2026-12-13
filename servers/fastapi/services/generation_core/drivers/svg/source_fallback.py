@@ -40,7 +40,8 @@ from services.svg_contract import SVG_NS
 WHOLE_PAGE_CONTRACT = {"version": "svg-source-whole-page/v1"}
 #: v2: text ink and table fills follow the page background (v1 drew fixed dark
 #: ink and white cells). The label is only recorded in the attempt receipt.
-SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v2"
+#: v3 measures and places whole blocks with the same role-aware geometry.
+SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v3"
 
 #: Body sizes tried in order. The readable ones (at or above the deck's floor)
 #: come first; the smaller tail keeps every word on a page the flag already
@@ -306,108 +307,88 @@ def _table_font(font_px):
     return max(1, round(font_px * 0.9))
 
 
-def _measure(items, box, font_px, columns):
-    """Whether ``items`` fit ``columns`` columns of ``box`` at ``font_px``."""
+def _text_style(block, font_px):
+    if block.semantic_role in _TITLE_ROLES:
+        return round(font_px * _TITLE_SCALE), "700"
+    if block.semantic_role in {"heading", "subtitle", "subTitle"}:
+        return round(font_px * 1.2), "600"
+    return font_px, None
 
-    gap = _ITEM_GAP_EM * font_px
-    column_width = (box.width - (columns - 1) * 2 * font_px) / columns
-    used, column = 0.0, 0
-    for kind, block, _fact in items:
+
+def _layout(items, box, font_px, columns, *, compact=False, allow_overflow=False):
+    """Plan whole blocks in reading order. Reuse the exact geometry for drawing."""
+    gap = _ITEM_GAP_EM * font_px * (0.5 if compact else 1)
+    column_gap = font_px if compact else 2 * font_px
+    image_limit = box.height * _IMAGE_MAX_SHARE
+    if compact:
+        rows = (sum(kind == "image" for kind, _, _ in items) + columns - 1) // columns
+        if rows:
+            image_limit = min(image_limit, box.height / rows - gap)
+            if image_limit < 1:
+                return None
+    width = (box.width - (columns - 1) * column_gap) / columns
+    if width <= 0:
+        return None
+    placements = []
+    column, y = 0, box.top
+    for kind, block, fact in items:
+        size, weight = font_px, None
+        item_width = width
         if kind == "text":
-            size = font_px * _TITLE_SCALE if block.semantic_role in _TITLE_ROLES else font_px
-            lines = len(line_slices(block.payload["text"], max(1.0, column_width / size)))
-            remaining = lines * size * _LINE_HEIGHT
-            while remaining > 0:
-                space = box.height - used
-                if space >= remaining:
-                    used += remaining + gap
-                    remaining = 0
-                    break
-                fits = int(max(0.0, space) // (size * _LINE_HEIGHT))
-                remaining -= fits * size * _LINE_HEIGHT
-                column += 1
-                used = 0.0
-                if column >= columns:
-                    return False
-            continue
-        if kind == "table":
-            height = sum(_table_grid(block, column_width, _table_font(font_px))[1])
+            size, weight = _text_style(block, font_px)
+            height = _text_height(block.payload["text"], width, size)
+            if width < size and not allow_overflow:
+                return None
+        elif kind == "table":
+            size = _table_font(font_px)
+            widths, heights, cells = _table_grid(block, width, size)
+            if not allow_overflow and any(
+                cell["text"] and sum(widths[c:c + span]) < 2 * _CELL_PADDING_PX + size
+                for _, c, _, span, cell in cells
+            ):
+                return None
+            height = sum(heights)
         else:
-            height = _image_size(block, column_width, box.height * _IMAGE_MAX_SHARE)[1]
-        if used and used + height > box.height:
+            item_width, height = _image_size(block, width, image_limit)
+        if kind == "image":
+            y = round(y)
+        if y + height > box.bottom and not allow_overflow:
             column += 1
-            used = 0.0
-            if column >= columns:
-                return False
-        if height > box.height:
-            return False
-        used += height + gap
-    return True
+            y = round(box.top) if kind == "image" else box.top
+            if column >= columns or y + height > box.bottom:
+                return None
+        left = box.left + column * (width + column_gap)
+        placements.append((block, fact, left, y, item_width, height, size, weight))
+        y += height + gap
+    return placements
 
 
 def _choose(items, box, minimum_font_px):
     readable = [size for size in _FONT_STEPS_PX if size >= minimum_font_px]
     small = [size for size in _FONT_STEPS_PX if size < minimum_font_px]
-    configurations = [(size, columns) for size in readable + small for columns in _COLUMNS]
-    for font_px, columns in configurations:
-        if _measure(items, box, font_px, columns):
-            return font_px, columns
-    return configurations[-1]
+    # Only pages that exhaust the regular layouts get a tighter reflow.
+    for compact in (False, True):
+        for font_px in readable + small:
+            for columns in _COLUMNS:
+                placements = _layout(items, box, font_px, columns, compact=compact)
+                if placements is not None:
+                    return placements
+    # Retain the flagged review path even for an indivisible oversized block.
+    # Give it the full width instead of overflowing a narrow final column.
+    return _layout(items, box, _FONT_STEPS_PX[-1], 1, allow_overflow=True)
 
 
-def _place(root, items, box, font_px, columns, family, background):
-    gap = _ITEM_GAP_EM * font_px
-    column_gap = 2 * font_px
-    column_width = (box.width - (columns - 1) * column_gap) / columns
-    column, y = 0, box.top
-
-    def advance():
-        nonlocal column, y
-        if column + 1 < columns:
-            column += 1
-            y = box.top
-            return True
-        return False
-
-    for kind, block, fact in items:
-        left = box.left + column * (column_width + column_gap)
-        if kind == "text":
-            title = block.semantic_role in _TITLE_ROLES
-            size = round(font_px * _TITLE_SCALE) if title else font_px
-            text = block.payload["text"]
-            slices = line_slices(text, max(1.0, column_width / size))
-            line_height = size * _LINE_HEIGHT
-            node = None
-            for start, end in slices:
-                if y + line_height > box.bottom and y > box.top and advance():
-                    left = box.left + column * (column_width + column_gap)
-                if node is None:
-                    attrs = dict(id=fact["element_id"], x=left, y=y + size, font_family=family,
-                                 font_size=size, fill=_ink(background))
-                    if title:
-                        attrs["font_weight"] = "700"
-                    node = _node(root, "text", **attrs)
-                    node.text = text[start:end]
-                else:
-                    _node(node, "tspan", x=left, y=y + size).text = text[start:end]
-                y += line_height
-            y += gap
-            continue
-        if kind == "table":
-            table_font = _table_font(font_px)
-            height = sum(_table_grid(block, column_width, table_font)[1])
-            if y > box.top and y + height > box.bottom and advance():
-                left = box.left + column * (column_width + column_gap)
-            y += _table(root, fact, block, x=left, y=y, width=column_width, font_px=table_font, family=family,
-                       background=background)
-            y += gap
-            continue
-        image_width, image_height = _image_size(block, column_width, box.height * _IMAGE_MAX_SHARE)
-        if y > box.top and y + image_height > box.bottom and advance():
-            left = box.left + column * (column_width + column_gap)
-        _node(root, "image", id=fact["element_id"], x=round(left), y=round(y), width=image_width,
-              height=image_height, href=fact["slot_id"], preserveAspectRatio="xMidYMid meet")
-        y = round(y) + image_height + gap
+def _place(root, placements, family, background):
+    for block, fact, left, y, width, height, size, weight in placements:
+        if block.kind == "text":
+            _text(root, fact["element_id"], block.payload["text"], x=left, y=y, width=width,
+                  font_px=size, family=family, fill=_ink(background), weight=weight)
+        elif block.kind == "table":
+            _table(root, fact, block, x=left, y=y, width=width, font_px=size, family=family,
+                   background=background)
+        else:
+            _node(root, "image", id=fact["element_id"], x=round(left), y=y, width=width,
+                  height=height, href=fact["slot_id"], preserveAspectRatio="xMidYMid meet")
 
 
 def _draw_band(root, band, title_item, width, height, family, box):
@@ -488,8 +469,8 @@ def source_fallback_page(manifest, page_index, snapshot, *, image_slots, width, 
         box = _Box(box.left, max(box.top, band_bottom + _BAND_PADDING_PX), box.right, box.bottom)
         if box.height <= 0:
             raise ValueError("svg_source_fallback_no_body_space")
-    font_px, columns = _choose(items, box, minimum_font_px)
-    _place(root, items, box, font_px, columns, family, background)
+    placements = _choose(items, box, minimum_font_px)
+    _place(root, placements, family, background)
     svg = ET.tostring(root, encoding="unicode")
     return bind_whole_page_source_svg(svg, manifest, page_index, facts=list(facts.values()),
         width=width, height=height, style_snapshot=snapshot, minimum_font_px=minimum_font_px,

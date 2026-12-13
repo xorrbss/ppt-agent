@@ -14,7 +14,7 @@ import OutlineContent from "./OutlineContent";
 import EmptyStateView from "./EmptyStateView";
 
 import { useOutlineStreaming } from "../hooks/useOutlineStreaming";
-import { useOutlineManagement } from "../hooks/useOutlineManagement";
+import { useGenerationCopy } from "../../generation-workspace/generationCopy";
 import { usePresentationGeneration } from "../hooks/usePresentationGeneration";
 import {
   clearDurableGenerationTask,
@@ -47,8 +47,11 @@ const OutlinePage: React.FC<{
   );
   const resolvedPresentationId = presentation_id || initialPresentationId || null;
   const workspace = useGenerationWorkspace();
-  const [editingOutline, setEditingOutline] = useState(false);
-  const outlineSnapshotRef = useRef<{ content: string }[]>([]);
+  const copy = useGenerationCopy();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [storedTask, setStoredTask] = useState<DurableGenerationTask | null>(null);
+  const preserveSource = useSelector((state: RootState) =>
+    Boolean(state.pptGenUpload.sourceContentMode && state.pptGenUpload.sourceContentAdmission));
   useEffect(() => {
     if (resolvedPresentationId && workspace?.session?.presentationId === resolvedPresentationId) workspace.bindPresentation(resolvedPresentationId);
   }, [resolvedPresentationId, workspace?.bindPresentation, workspace?.session?.presentationId]);
@@ -91,13 +94,16 @@ const OutlinePage: React.FC<{
     autoIntentChecking || sourceSvgAutoReady
       ? null : resolvedPresentationId,
   );
-  const { handleDragEnd, handleAddSlide } = useOutlineManagement(outlines);
   const { loadingState, handleSubmit, startRecovery } =
     usePresentationGeneration(
       resolvedPresentationId,
       outlines,
       handleMasterRequired,
     );
+
+  useEffect(() => {
+    if (!loadingState.isLoading) setStoredTask(findDurableGenerationTask(resolvedPresentationId));
+  }, [resolvedPresentationId, loadingState.isLoading, loadingState.message]);
 
   useEffect(() => {
     if (!auto || !resolvedPresentationId) {
@@ -214,18 +220,9 @@ const OutlinePage: React.FC<{
       progress.total_slides,
       Math.max(0, progress.completed_slides)
     );
-    return {
-      // A deck with every slide persisted is still incomplete while the server
-      // is assembling/publishing the PPTX. The completed response navigates away.
-      value: Math.min(
-        99,
-        Math.floor((completed / progress.total_slides) * 100)
-      ),
-      label: progress.finalizing
-        ? `슬라이드 ${completed}/${progress.total_slides} 완료 · 최종 파일 생성 중`
-        : `슬라이드 ${completed}/${progress.total_slides} 완료`,
-    };
-  }, [loadingState.progress]);
+    const label = copy.completed(completed, progress.total_slides);
+    return progress.finalizing ? `${label} · ${copy.finalizing}` : label;
+  }, [loadingState.progress, copy]);
 
   // Auto-bridge: once the outline stream completes, submit exactly once.
   const autoSubmittedRef = useRef(false);
@@ -401,75 +398,82 @@ const OutlinePage: React.FC<{
     return <EmptyStateView />;
   }
 
-  const preparing = streamState.isStreaming || streamState.isLoading || loadingState.isLoading;
-  const streamFailed = !streamState.isStreaming && !streamState.isLoading && !outlines?.length;
+  const task = storedTask?.sourcePresentationId === resolvedPresentationId ? storedTask : null;
+  const sourceMode = task?.authoredRequest?.sourceMode;
+  const immutable = preserveSource || sourceMode === "source_content_restyle" || sourceMode === "raster_reconstruction";
+  const resume = task?.taskId && task.status === "retryable-error";
+  const streaming = streamState.isStreaming || streamState.isLoading;
+  const preparing = streaming || loadingState.isLoading;
   const awaitingAuto = auto && !loadingState.message;
-  const status = loadingState.message || (streamState.isStreaming
-    ? "자료를 분석하고 구성을 작성하고 있습니다."
-    : streamFailed
-      ? "구성을 불러오지 못했습니다. 다시 확인해 주세요."
-      : awaitingAuto
-        ? "슬라이드 제작을 준비하고 있습니다."
-        : "아래 구성으로 발표자료를 만들까요?");
-  const startOutlineEdit = () => {
-    outlineSnapshotRef.current = outlines.map((item) => ({ ...item }));
-    setEditingOutline(true);
-  };
-  const cancelOutlineEdit = () => {
-    dispatch(setOutlines(outlineSnapshotRef.current));
-    setEditingOutline(false);
-  };
+  const streamFailed = !preparing && !awaitingAuto && !outlines.length;
+  const canReview = !auto && !preparing && !startRecovery && !task?.taskId && outlines.length > 0;
+  const editing = canReview && !immutable && editingId === resolvedPresentationId;
+  const hasEmptyPage = !immutable && outlines.some((item) => !item.content?.trim());
+  const stage = editing ? copy.editingLabel
+    : startRecovery || resume ? copy.recovery
+    : streaming && !sourceSvgAutoReady ? tA2b("outlineInProgress")
+    : loadingState.isLoading || awaitingAuto || task?.taskId ? copy.admission
+    : tA2b("viewOutline");
+  const status = editing ? copy.editing : loadingState.message || (streaming && !sourceSvgAutoReady ? copy.building
+    : awaitingAuto ? copy.preparing
+    : streamFailed ? copy.failed
+    : immutable ? copy.original
+    : task?.taskId ? copy.reopen : copy.reviewing);
 
   return (
     <>
       <GenerationPreparation
         presentationId={resolvedPresentationId}
+        stage={stage}
         status={status}
         busy={preparing || awaitingAuto}
-        progressLabel={slideProgress?.label ?? (streamState.isStreaming && outlines.length > 0 ? `구성 ${outlines.length}장 작성됨` : undefined)}
-        actions={!preparing && <>
-          {streamFailed ? <Button variant="outline" onClick={streamState.retry}>{tA2b("reloadOutline")}</Button> : null}
-          {!auto && outlines.length > 0 && !editingOutline && !startRecovery && <>
-            <Button variant="outline" onClick={startOutlineEdit}>{tA2b("editOutline")}</Button>
-            <Button onClick={() => void handleSubmit()}>{tA2b("createAsShown")}</Button>
-          </>}
-          {loadingState.message && startRecovery && !auto && <Button onClick={() => void handleSubmit()}>{startRecovery === "receipt" ? tA2b("checkAdmissionForTheSameRequest") : tA2b("retryTheSameRequest")}</Button>}
-          {auto && loadingState.message && (startRecovery
-            ? <Button onClick={() => void handleSubmit()}>{startRecovery === "receipt" ? tA2b("checkAdmissionForTheSameRequest") : tA2b("retryTheSameRequest")}</Button>
-            : <Button variant="outline" onClick={() => router.replace(`/outline?id=${encodeURIComponent(resolvedPresentationId)}`)}>{tA2b("reviewRequest")}</Button>)}
-          {editingOutline && <>
-            <Button variant="outline" onClick={cancelOutlineEdit}>{tA2b("discardChanges")}</Button>
-            <Button onClick={() => setEditingOutline(false)}>{tA2b("applyChanges")}</Button>
+        progressLabel={slideProgress ?? (streaming && outlines.length ? copy.count(outlines.length) : undefined)}
+        actions={!preparing && !editing && <>
+          {startRecovery ? (
+            <Button onClick={() => void handleSubmit()}>
+              {startRecovery === "receipt" ? tA2b("checkAdmissionForTheSameRequest") : tA2b("retryTheSameRequest")}
+            </Button>
+          ) : auto && loadingState.message ? (
+            <Button variant="outline" onClick={() => router.replace(`/outline?id=${encodeURIComponent(resolvedPresentationId)}`)}>{tA2b("reviewRequest")}</Button>
+          ) : streamFailed ? (
+            <Button variant="outline" onClick={streamState.retry}>{tA2b("reloadOutline")}</Button>
+          ) : !auto && !resume && <>
+            {canReview && !immutable && <Button variant="outline" onClick={() => setEditingId(resolvedPresentationId)}>{tA2b("editOutline")}</Button>}
+            <Button disabled={canReview && hasEmptyPage} onClick={() => void handleSubmit()}>
+              {task?.taskId ? copy.reopen : tA2b("createAsShown")}
+            </Button>
           </>}
         </>}
       >
         <ResumeGenerationBanner
           presentationId={resolvedPresentationId}
-          suppressed={loadingState.isLoading || preparing}
+          suppressed={preparing || editing || Boolean(startRecovery)}
           onResume={() => void handleSubmit()}
         />
-        {!auto && masterEnabled && !preparing && !startRecovery && <MasterSelectionSummary
-          templateName="AI 저작 스타일"
+        {!auto && masterEnabled && !preparing && !startRecovery && !editing && !task?.taskId && <MasterSelectionSummary
+          templateName={tA2b("aiAuthoredStyle")}
           selection={companyStandard}
           onOpen={openMasterDesigner}
         />}
-        {editingOutline ? <div className="max-h-[48dvh] overflow-y-auto rounded-2xl border border-slate-200">
-          <OutlineContent
-            outlines={outlines}
-            isLoading={streamState.isLoading}
-            isStreaming={streamState.isStreaming}
-            activeSlideIndex={streamState.activeSlideIndex}
-            highestActiveIndex={streamState.highestActiveIndex}
-            onDragEnd={handleDragEnd}
-            onAddSlide={handleAddSlide}
-            onRetry={streamState.retry}
-          />
-        </div> : outlines.length > 0 && <details open={!auto} className="rounded-2xl border border-slate-200 px-4 py-3">
-          <summary className="cursor-pointer text-sm font-medium">{streamState.isStreaming ? tA2b("outlineInProgress") : tA2b("viewOutline")} · {outlines.length}{tA2b("slides")}</summary>
-          <ol className="mt-3 max-h-[40dvh] list-decimal space-y-3 overflow-y-auto pl-5">
-            {outlines.map((item, index) => <li key={index} className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">{item.content}</li>)}
-          </ol>
-        </details>}
+        {editing ? <OutlineContent
+          key={resolvedPresentationId}
+          outlines={outlines}
+          onCancel={() => setEditingId(null)}
+          onApply={(next) => { dispatch(setOutlines(next)); setEditingId(null); }}
+        /> : outlines.length > 0 && (
+          <details open={!auto} className="devax-panel px-4 py-3">
+            <summary className="cursor-pointer text-sm font-semibold">{copy.count(outlines.length)}</summary>
+            <ol className="mt-2 max-h-[40dvh] divide-y divide-slate-100 overflow-y-auto">
+              {outlines.map((item, index) => (
+                <li key={index} className="flex items-start gap-3 py-3 text-sm leading-6">
+                  <span className="min-w-7 rounded bg-[var(--devax-selected)] text-center font-medium tabular-nums text-[var(--devax-primary-strong)]">{index + 1}</span>
+                  <p className="min-w-0 whitespace-pre-wrap break-words text-slate-700">{item.content}</p>
+                </li>
+              ))}
+            </ol>
+            {canReview && hasEmptyPage && <p role="status" className="mt-2 text-xs text-red-700">{copy.empty}</p>}
+          </details>
+        )}
       </GenerationPreparation>
       {!auto && masterEnabled && <MasterDesignerDialog
         open={masterDesignerOpen}

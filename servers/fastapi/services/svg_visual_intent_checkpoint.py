@@ -6,6 +6,19 @@ import re
 from services.generation_core.drivers.svg.visual_intent import build_deck_visual_intents
 
 
+def uses_explicit_page_roles(snapshot) -> bool:
+    return (snapshot.get("svg_template") or {}).get("page_context_revision", 1) >= 3
+
+
+def svg_page_roles(snapshot, page_roles, *, include_title_slide):
+    """Resolve positional defaults and explicit template roles for the current order."""
+    explicit = uses_explicit_page_roles(snapshot)
+    return [
+        role if explicit and role else ("cover" if i == 0 and include_title_slide else "content")
+        for i, role in enumerate(page_roles)
+    ]
+
+
 def intent_contents(outline, *, source_units=None, raster_analysis=None, raster_pin=None):
     contents = [slide.content for slide in outline.slides]
     if source_units is not None:

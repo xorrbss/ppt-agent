@@ -104,7 +104,8 @@ export function createUploadGenerationHandlers({
         ...(sourceContent ? { instructions: sourceContentInstructions || null } : {}),
         authoredStyle,
         ...(config.svgDesignReferenceSnapshotId ? { svgDesignReferenceSnapshotId: config.svgDesignReferenceSnapshotId } : {}),
-      ...(config.svgTemplatePin ? { svgTemplatePin: config.svgTemplatePin, svgTemplateMode: config.svgTemplateMode, svgTemplateFrameMap: config.svgTemplateFrameMap } : {}),
+        ...(config.svgDesignSkillPin ? { svgDesignSkillPin: config.svgDesignSkillPin } : {}),
+        ...(config.svgTemplatePin ? { svgTemplatePin: config.svgTemplatePin, svgTemplateMode: config.svgTemplateMode, svgTemplateFrameMap: config.svgTemplateFrameMap } : {}),
         ...(sourceContentCanvas
           ? { documentCanvas: sourceContentCanvas }
           : {}),
@@ -301,8 +302,14 @@ export function createUploadGenerationHandlers({
       common_header_design: commonHeaderDesignForConfig(config),
       common_header_cover_exception: hasCommonHeader(config.commonHeaderMode) && (config.commonHeaderCoverException ?? false),
       ...(config.svgDesignReferenceSnapshotId ? { svg_design_reference_snapshot_id: config.svgDesignReferenceSnapshotId } : {}),
+      ...(config.svgDesignSkillPin ? { svgDesignSkillPin: config.svgDesignSkillPin } : {}),
       ...(config.svgTemplatePin ? { svgTemplatePin: config.svgTemplatePin, svgTemplateMode: config.svgTemplateMode, svgTemplateFrameMap: config.svgTemplateFrameMap } : {}),
       ...documentCanvasRequestForConfig(config),
+      ...(sourceContentAnalysis ? {
+        sourceMode: "source_content_restyle" as const,
+        sourceContentManifestPin: sourceContentAnalysis.manifestPin,
+        contentPolicy: SOURCE_CONTENT_POLICY,
+      } : {}),
       theme: selectedTheme,
       strategy: "svg" as const,
     } satisfies Parameters<typeof PresentationGenerationApi.createPresentation>[0];
@@ -377,6 +384,7 @@ export function createUploadGenerationHandlers({
       common_header_design: commonHeaderDesignForConfig(config),
       common_header_cover_exception: hasCommonHeader(config.commonHeaderMode) && (config.commonHeaderCoverException ?? false),
       ...(config.svgDesignReferenceSnapshotId ? { svg_design_reference_snapshot_id: config.svgDesignReferenceSnapshotId } : {}),
+      ...(config.svgDesignSkillPin ? { svgDesignSkillPin: config.svgDesignSkillPin } : {}),
       ...(config.svgTemplatePin ? { svgTemplatePin: config.svgTemplatePin, svgTemplateMode: config.svgTemplateMode, svgTemplateFrameMap: config.svgTemplateFrameMap } : {}),
       ...documentCanvasRequestForConfig(config),
       theme: selectedTheme,

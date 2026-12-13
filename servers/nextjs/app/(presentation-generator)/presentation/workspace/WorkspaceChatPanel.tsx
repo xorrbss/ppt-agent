@@ -142,6 +142,7 @@ export default function WorkspaceChatPanel({
     writesEnabled,
   } = useWorkspaceTimeline({
     presentationId,
+    presentation,
     enabled: true,
     commandsEnabled,
     onPresentationChanged: handlePresentationChanged,
@@ -186,7 +187,7 @@ export default function WorkspaceChatPanel({
   }, [agentFocus]);
 
   const sendCommandRef = useRef(sendCommand);
-  useEffect(() => {
+  useLayoutEffect(() => {
     sendCommandRef.current = sendCommand;
   }, [sendCommand]);
   // Single funnel for every command the panel can start, so the pages a request
@@ -670,6 +671,22 @@ export default function WorkspaceChatPanel({
                   className="mt-2 grid grid-cols-2 gap-2"
                   role="radiogroup"
                   aria-label={t("reviewScope")}
+                onKeyDown={(event) => {
+                  if (event.defaultPrevented || event.altKey || event.ctrlKey ||
+                      event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+                  const previous = event.key === "ArrowLeft" || event.key === "ArrowUp";
+                  if (!previous && event.key !== "ArrowRight" && event.key !== "ArrowDown") return;
+                  const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    'button[role="radio"]:enabled',
+                  ));
+                  const index = radios.findIndex((button) => button === event.target);
+                  if (index < 0) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const next = radios[(index + (previous ? -1 : 1) + radios.length) % radios.length];
+                  next.focus();
+                  next.click();
+                }}
                 >
                   <button
                     type="button"
@@ -914,7 +931,7 @@ export default function WorkspaceChatPanel({
           presentation={presentation}
           currentSlide={currentSlide}
           currentSlideId={currentSlideId}
-          generationPending={generationPending}
+          generationPending={generationPending || Boolean(generationState.status && !TERMINAL.has(generationState.status))}
           mutationActive={mutationActive}
           loading={loading || generationInfoLoading}
           submitting={submitting}
@@ -930,11 +947,11 @@ export default function WorkspaceChatPanel({
           showSuggestions={
             !loading &&
             !generationInfoLoading &&
-            timelineItems.length === 0 &&
             !qualityReviewPrompt &&
             !pageRemakePrompt &&
             !historyError
           }
+          collapseSuggestions={timelineItems.length > 0}
         />
         </div>
       ) : null}

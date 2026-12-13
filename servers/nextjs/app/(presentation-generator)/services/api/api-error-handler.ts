@@ -1,5 +1,6 @@
 import { pickBackendMessage } from "@/lib/backend-messages";
 import { translateBackendMessage } from "@/lib/backend-messages-intl";
+import { templateReason } from "./svg-template-status";
 
 // API Error Response Interface
 interface StructuredApiError {
@@ -90,7 +91,15 @@ const IDEMPOTENCY_ERROR_MESSAGES: Record<string, string> = {
     "재개 시도 횟수를 초과하여 이어서 생성할 수 없습니다. 생성을 다시 실행하면 새 작업으로 처음부터 생성됩니다.",
 };
 
-const SOURCE_SVG_ERROR_MESSAGES: Record<string, string> = {
+const SVG_GENERATION_ERROR_MESSAGES: Record<string, string> = {
+  svg_design_skill_selection_conflict:
+    "디자인 스킬 버전을 확인하고 별도 디자인 레퍼런스 또는 다른 템플릿과의 충돌을 해결해 주세요.",
+  svg_design_skill_mode_unsupported:
+    "이 생성 방식에서는 디자인 스킬을 사용할 수 없습니다. 스킬을 해제한 뒤 다시 시도해 주세요.",
+  svg_design_skill_instructions_required:
+    "선택한 버전의 디자인 스킬을 찾을 수 없습니다. 스킬을 다시 선택해 주세요.",
+  svg_design_skill_instructions_conflict:
+    "저장된 디자인 스킬 지침이 요청과 일치하지 않습니다. 스킬을 다시 선택해 주세요.",
   svg_review_remake_stale:
     "품질 검토 이후 페이지나 검토 결과가 변경되었습니다. 품질 검토를 다시 실행한 뒤 페이지를 선택해 주세요.",
   svg_review_remake_unavailable:
@@ -106,7 +115,13 @@ const SOURCE_SVG_ERROR_MESSAGES: Record<string, string> = {
   svg_common_header_source_preservation_conflict:
     "원본 페이지 보존과 상단 통일을 함께 사용할 수 없습니다. 원본 보존을 유지하려면 페이지별 자유 구성을 선택하고, 상단을 통일하려면 내용 재배치 모드를 선택하세요.",
   svg_source_chart_unsupported:
-    "차트가 포함된 페이지는 현재 원본 보존 SVG로 재배치할 수 없습니다. 차트를 이미지로 바꾼 PPTX를 사용해 주세요.",
+    "원본 차트의 유형이나 데이터 근거를 보존할 수 없어 생성을 중단했습니다. 차트 값을 생략하거나 이미지로 자동 대체하지 않습니다.",
+  svg_template_source_mode_unsupported: templateReason("svg_template_source_mode_unsupported"),
+  svg_template_canvas_locked: templateReason("svg_template_canvas_locked"),
+  source_content_preservation_policy_required:
+    "원본 텍스트·이미지·표·차트 값과 페이지 순서·수를 모두 보존하는 설정이 필요합니다. 보존 설정을 확인할 수 없어 생성을 중단했습니다.",
+  svg_source_template_binding_mismatch:
+    "저장된 원본과 선택한 템플릿의 버전 연결이 일치하지 않아 생성을 중단했습니다. 원본이나 템플릿을 자동으로 바꾸지 않습니다.",
   svg_source_image_appearance_unsupported:
     "일부 이미지의 자르기·회전 또는 표시 효과를 그대로 보존할 수 없습니다. 해당 이미지를 일반 그림으로 바꾼 뒤 다시 시도해 주세요.",
   svg_source_picture_bullet_unsupported:
@@ -203,7 +218,7 @@ export function getApiErrorDisplayMessage(
   const message =
     (apiError.code &&
       (IDEMPOTENCY_ERROR_MESSAGES[apiError.code] ||
-        SOURCE_SVG_ERROR_MESSAGES[apiError.code.split(":", 1)[0]])) ||
+        SVG_GENERATION_ERROR_MESSAGES[apiError.code.split(":", 1)[0]])) ||
     apiError.message ||
     fallbackMessage;
   const failureContext = getGenerationFailureContext(apiError);

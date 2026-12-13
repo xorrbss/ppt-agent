@@ -299,6 +299,7 @@ export const usePresentationGeneration = (
       commonHeaderDesign: commonHeaderDesignForConfig(generationConfig ?? {}),
       commonHeaderCoverException: hasCommonHeader(generationConfig?.commonHeaderMode) && (generationConfig?.commonHeaderCoverException ?? false),
       ...(generationConfig?.svgDesignReferenceSnapshotId ? { svgDesignReferenceSnapshotId: generationConfig.svgDesignReferenceSnapshotId } : {}),
+      ...(generationConfig?.svgDesignSkillPin ? { svgDesignSkillPin: generationConfig.svgDesignSkillPin } : {}),
       ...(generationConfig?.svgTemplatePin ? { svgTemplatePin: generationConfig.svgTemplatePin, svgTemplateMode: generationConfig.svgTemplateMode, svgTemplateFrameMap: generationConfig.svgTemplateFrameMap } : {}),
       authoredStyle,
       ...(isSourceContentGeneration && generationConfig?.pageSize === "A4" && generationConfig.orientation
@@ -373,6 +374,7 @@ export const usePresentationGeneration = (
         common_header_cover_exception: "commonHeaderCoverException" in authoredRequest ? authoredRequest.commonHeaderCoverException : undefined,
         ...("svgTemplatePin" in authoredRequest && authoredRequest.svgTemplatePin ? {} : { authored_style: authoredRequest.authoredStyle }),
         svg_design_reference_snapshot_id: "svgDesignReferenceSnapshotId" in authoredRequest ? authoredRequest.svgDesignReferenceSnapshotId : undefined,
+        svgDesignSkillPin: "svgDesignSkillPin" in authoredRequest ? authoredRequest.svgDesignSkillPin : undefined,
         svgTemplatePin: "svgTemplatePin" in authoredRequest ? authoredRequest.svgTemplatePin : undefined,
         svgTemplateMode: "svgTemplateMode" in authoredRequest ? authoredRequest.svgTemplateMode : undefined,
         svgTemplateFrameMap: "svgTemplateFrameMap" in authoredRequest ? authoredRequest.svgTemplateFrameMap : undefined,

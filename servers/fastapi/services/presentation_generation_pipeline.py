@@ -186,6 +186,7 @@ from services.content_brief_policy import (
 )
 from services.authored_content_brief_checkpoint import run_content_brief_with_checkpoint
 from utils.llm_calls.generate_content_brief import generate_content_brief
+from services.svg_design_skill_policy import outline_design_options
 from utils.llm_calls.generate_presentation_outlines import (
     OUTLINE_MALFORMED_JSON_DETAIL,
     generate_ppt_outline,
@@ -352,20 +353,28 @@ async def _admit_source_content_generation(
 ) -> None:
     if request.source_mode not in {SOURCE_CONTENT_RESTYLE_MODE, "raster_reconstruction"}:
         return
-    if resolve_generation_strategy(request) == "svg":
-        from utils.svg_template_rules import resolve_source_template_style
+    from models.generate_presentation_request import uses_registered_source_template
+    registered_source = uses_registered_source_template(request)
+    if resolve_generation_strategy(request) == "svg" and not registered_source:
+        from services.svg_generation_admission import source_request_style
+        from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN
 
         try:
-            request.authored_style = resolve_source_template_style(
-                (request.authored_style or "").strip()
-            ).id
+            style = source_request_style(request)
         except ValueError as error:
             raise _source_content_http_exception(
                 SourceContentError("source_content_template_required", status_code=422)
             ) from error
-    if request._authored_style_snapshot is None:
+        # The automatic base belongs only to the SVG snapshot. Keep the wire
+        # selector intact and never mint a legacy authored preset for it.
+        if style is not AUTOMATIC_SOURCE_DESIGN:
+            request.authored_style = style.id
+            if request._authored_style_snapshot is None:
+                request._authored_style_snapshot = style
+    elif not registered_source and request._authored_style_snapshot is None:
         request._authored_style_snapshot = resolve_authored_style(request.authored_style)
-    if request._authored_style_snapshot.id != (request.authored_style or "").strip():
+    if (not registered_source and request._authored_style_snapshot is not None
+            and request._authored_style_snapshot.id != (request.authored_style or "").strip()):
         raise _source_content_http_exception(
             SourceContentError("source_content_template_required", status_code=422)
         )
@@ -571,6 +580,40 @@ async def _admit_svg_design_reference(
 async def _admit_svg_template(request: GeneratePresentationRequest, sql_session: AsyncSession) -> None:
     from services.svg_templates.generation import prepare_template_request
     await prepare_template_request(request, sql_session)
+    if getattr(request, "svg_design_skill_pin", None) is not None:
+        from services.svg_design_skill_policy import prepare_skill_request
+        if request.source_mode == SOURCE_CONTENT_RESTYLE_MODE and request._svg_style_snapshot is None:
+            from services.svg_generation_admission import source_request_style
+            from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN
+
+            if source_request_style(request) is AUTOMATIC_SOURCE_DESIGN:
+                await _admit_automatic_source_design(request, sql_session)
+                return
+        await prepare_skill_request(request, sql_session)
+
+
+async def _admit_automatic_source_design(request: GeneratePresentationRequest, session: AsyncSession) -> None:
+    """Require PPTX provenance from the same verified material as the standalone brief."""
+    from services.svg_generation_admission import source_design_base
+    from services.svg_templates.availability import require_new_template_admission
+    from services.svg_templates.catalog import admitted_template_version
+    from services.svg_templates.storage import load_material
+    from utils.hashing import canonical_json_digest
+
+    request._svg_source_skill_admission = None
+    require_new_template_admission()
+    pin = request.svg_design_skill_pin.model_dump(mode="json", by_alias=True)
+    version = await admitted_template_version(session, pin)
+    profile = (await load_material(session, version))["style_projection"]
+    provenance = profile.get("provenance")
+    if (not isinstance(provenance, dict) or provenance.get("source_format") != "pptx"
+            or provenance.get("snapshot_id") != str(version.source_snapshot_id)):
+        raise HTTPException(422, "svg_template_pptx_required")
+    instructions = profile.get("design_instructions")
+    if not instructions:
+        raise HTTPException(422, "svg_design_skill_instructions_required")
+    request._svg_design_skill_instructions = instructions
+    request._svg_source_skill_admission = source_design_base(pin, canonical_json_digest(instructions))
 
 
 async def _admit_generation_references(
@@ -1122,6 +1165,7 @@ async def generate_presentation_handler(
                             parts=get_content_structure_policy_parts_env()),
                         # The count retry is its own logical provider call.
                         is_retry=outline_attempt > 0,
+                        **outline_design_options(request),
                         template_sections=template_outline_sections(request),
                     ):
 
@@ -1716,6 +1760,9 @@ async def _bootstrap_generation_workspace(
     presentation.theme = merge_presentation_canvas(
         presentation.theme, request_canvas_metadata(request)
     )
+    if getattr(request, "svg_design_skill_pin", None) is not None:
+        presentation.theme = {**(presentation.theme or {}), "svgDesignSkillPin":
+                              request.svg_design_skill_pin.model_dump(mode="json", by_alias=True)}
     sql_session.add(presentation)
     await sql_session.flush()
 

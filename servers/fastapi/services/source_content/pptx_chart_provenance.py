@@ -13,6 +13,45 @@ from services.source_content.errors import SourceContentError
 _S = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
+def _label_properties(node, reasons):
+    if node is None:
+        return {}
+    if node.find("c:tx", NS) is not None:
+        reasons.append("custom_data_label")
+    result = {}
+    for name in ("delete", "showVal", "showPercent", "showCatName", "showSerName",
+                 "showLegendKey", "showBubbleSize"):
+        child = node.find(f"c:{name}", NS)
+        if child is not None:
+            value = child.get("val", "1")
+            if value not in {"0", "1", "false", "true"}:
+                reasons.append("data_label_flags")
+            result[name] = value in {"1", "true"}
+    fmt = node.find("c:numFmt", NS)
+    if fmt is not None:
+        result["numberFormat"] = fmt.get("formatCode")
+        result["sourceLinked"] = fmt.get("sourceLinked", "1")
+    return result
+
+
+def _data_label_facts(chart, ordered_series, reasons):
+    """Seal original label inheritance; formatting is not inferred from SVG."""
+    defaults = chart.find("c:dLbls", NS)
+    if defaults is None and all(s.find("c:dLbls", NS) is None for s in ordered_series):
+        return None
+    def points(node):
+        result = []
+        if node is not None:
+            for point in node.findall("c:dLbl", NS):
+                idx = point.find("c:idx", NS)
+                result.append({"index": idx.get("val") if idx is not None else None,
+                               "properties": _label_properties(point, reasons)})
+        return result
+    return {"chart": _label_properties(defaults, reasons), "points": points(defaults),
+            "series": [{"properties": _label_properties(s.find("c:dLbls", NS), reasons),
+                        "points": points(s.find("c:dLbls", NS))} for s in ordered_series]}
+
+
 def native_chart_provenance(package, part, root, chart, series):
     """Record unsupported semantics explicitly; never infer them from labels."""
     reasons = []
@@ -79,8 +118,13 @@ def native_chart_provenance(package, part, root, chart, series):
             reasons.append("workbook_cache_mismatch")
     else:
         reasons.append("embedded_workbook_missing")
-    return {"version": "pptx-native-chart-facts/v1", "chartDigest": digest_bytes(package.read(part)),
+    label_reasons = []
+    labels = _data_label_facts(chart, ordered_series, label_reasons)
+    if any(fmt.get("formatCode", "General") != "General" for fmt in chart.findall(".//c:dLbls//c:numFmt", NS)):
+        reasons.extend(label_reasons)
+    return {"version": "pptx-native-chart-facts/v2", "chartDigest": digest_bytes(package.read(part)),
             "title": title, "grouping": grouping, "axes": axes, "seriesIdentity": source_series, "workbook": workbook,
+            "dataLabels": labels,
             "unsupported": sorted(set(reasons))}
 
 

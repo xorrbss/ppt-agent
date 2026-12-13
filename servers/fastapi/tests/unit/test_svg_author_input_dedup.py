@@ -77,6 +77,42 @@ def test_knob_v2_pins_the_revision_and_typos_fail_loudly():
             parse_input_dedup_knob(value)
 
 
+def test_font_binary_projection_preserves_source_data_and_frozen_identity():
+    from copy import deepcopy
+    from services.generation_core.authoring.author_slide_svg import svg_prompt_design
+    from utils.hashing import canonical_json_digest
+
+    binding = {
+        "version": "svg-template-glyph-fallback/v1", "digest": "binding-digest",
+        "template_pin": {"version_id": "frozen-version"}, "base_manifest_digest": "base-digest",
+        "manifest": {"digest": "font-manifest-digest", "required_families": ["Supplement"],
+                     "assets": [{"asset_id": "font-1", "family": "Supplement", "face": "Regular",
+                                 "weight": 400, "digest": "font-digest", "data_base64": "AA=="}]},
+    }
+    expected_binding = deepcopy(binding)
+    del expected_binding["manifest"]["assets"][0]["data_base64"]
+    # A similarly named source field is not a font file, even under manifest/assets.
+    source = {"manifest": {"assets": [{"data_base64": "required-source-content", "text": "125%"}]}}
+    for version in (None, 7, 9):
+        snapshot = {"digest": "frozen-style", "template_glyph_fallback": deepcopy(binding),
+                    "source_evidence": deepcopy(source),
+                    "nested": {"template_glyph_fallback": deepcopy(binding)}}
+        if version is not None:
+            snapshot["authoring_profile"] = {"id": "art-direction-v1", "version": version}
+            snapshot["digest"] = canonical_json_digest(
+                {key: value for key, value in snapshot.items() if key != "digest"}, allow_nan=True)
+        before = deepcopy(snapshot)
+        projected = svg_prompt_design(snapshot)
+        assert projected["template_glyph_fallback"] == expected_binding
+        assert projected["nested"]["template_glyph_fallback"] == expected_binding
+        assert projected["source_evidence"] == source
+        assert snapshot == before
+        if version is not None:
+            snapshot["template_glyph_fallback"]["manifest"]["assets"][0]["data_base64"] = "AQ=="
+            with pytest.raises(ValueError, match="svg_authoring_profile_snapshot_digest_mismatch"):
+                svg_prompt_design(snapshot)
+
+
 def test_admission_reads_the_knob_only_for_source_restyle(monkeypatch):
     restyle = SimpleNamespace(source_mode="source_content_restyle")
     monkeypatch.delenv("SVG_AUTHOR_INPUT_DEDUP_VERSION", raising=False)

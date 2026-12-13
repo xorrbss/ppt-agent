@@ -70,7 +70,7 @@ describe("<UploadPage /> authored-only creation", () => {
     }).as("canvasCapabilities");
   });
 
-  it("shows only authored style selection for new generation", () => {
+  it("reveals design options on demand even when no presets are registered", () => {
     mount(
       <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul">
         <AppRouterContext.Provider value={router as any}>
@@ -82,13 +82,16 @@ describe("<UploadPage /> authored-only creation", () => {
       </NextIntlClientProvider>,
     );
 
-    cy.get('[data-testid="authored-style-section"]').should("be.visible");
+    cy.get('[data-testid="authored-style-section"]').should("not.be.visible");
+    cy.get('[data-testid="change-authored-style"]').click();
+    cy.get('[data-testid="authored-style-section"]').should("be.visible")
+      .and("contain", koMessages.svgTemplatePicker.noBuiltInStyles);
     cy.contains("Template V2").should("not.exist");
     cy.contains("레이아웃 템플릿").should("not.exist");
     cy.get('[data-testid="generate-presentation-button"]').should("be.visible");
   });
 
-  it("places the template block before the generate button", () => {
+  it("keeps the design summary before generation and the reference in the expandable gallery", () => {
     mount(
       <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul">
         <AppRouterContext.Provider value={router as any}>
@@ -100,11 +103,14 @@ describe("<UploadPage /> authored-only creation", () => {
       </NextIntlClientProvider>,
     );
 
-    cy.get('[data-testid="svg-design-reference"]').then(($reference) => {
+    cy.get('[data-testid="selected-style-summary"]').then(($summary) => {
       cy.get('[data-testid="generate-presentation-button"]').then(($generate) => {
-        expect($reference[0].compareDocumentPosition($generate[0]) & Node.DOCUMENT_POSITION_FOLLOWING).to.be.greaterThan(0);
+        expect($summary[0].compareDocumentPosition($generate[0]) & Node.DOCUMENT_POSITION_FOLLOWING).to.be.greaterThan(0);
       });
     });
+    cy.get('[data-testid="svg-design-reference"]').should("not.be.visible");
+    cy.get('[data-testid="change-authored-style"]').click();
+    cy.get('[data-testid="svg-design-reference"]').should("be.visible");
   });
 
   it("keeps a newly accepted attachment available to an immediate submit", () => {
@@ -115,7 +121,7 @@ describe("<UploadPage /> authored-only creation", () => {
     cy.get('[data-testid="rendered-file-count"]').should("have.text", "1");
   });
 
-  it("enables the supported source-preserving A4 SVG flow", () => {
+  it("uses original pages and locks the header for a single source PPTX", () => {
     mount(
       <NextIntlClientProvider locale="ko" messages={koMessages} timeZone="Asia/Seoul">
         <AppRouterContext.Provider value={router as any}>
@@ -127,16 +133,19 @@ describe("<UploadPage /> authored-only creation", () => {
       </NextIntlClientProvider>,
     );
 
-    cy.get('[data-testid="file-upload-input"]').selectFile({
+    cy.get('[data-testid="compose-card"] [data-testid="file-upload-input"]').selectFile({
       contents: Cypress.Buffer.from("pptx"),
       fileName: "source.pptx",
       mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     });
     cy.get('[data-testid="generation-strategy-selector"]').should("not.exist");
 
-    cy.get('[data-testid="source-content-selection-summary"]')
-      .should("contain", "원본 화면을 편집 가능한 텍스트와 표로 A4에 재구성")
-      .and("contain", "화면 캡처만 이미지로 남습니다");
+    cy.get('[data-testid="source-content-mode-checkbox"]').should("be.checked");
+    cy.get('[data-testid="source-content-selection-summary"]').should("be.visible");
+    cy.get('[data-testid="source-page-count"]').should("be.visible");
+    cy.get('[data-testid="fixed-header-mode"]').should("exist");
+    cy.get("#svg-common-header-mode").should("not.exist");
+    cy.get('[data-testid="generate-presentation-button"]').should("be.enabled");
     cy.get('[data-testid="upload-master-selection"]').should("not.exist");
   });
 

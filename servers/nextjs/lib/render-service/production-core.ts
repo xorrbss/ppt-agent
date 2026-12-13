@@ -10,7 +10,7 @@ import {
   createRenderPresentationSnapshot,
   RenderService,
 } from "./render-service.ts";
-import { RenderPolicyError } from "./runtime-policy.ts";
+import { RenderPolicyError, visitRenderContent } from "./runtime-policy.ts";
 import { isRecord } from "../guards.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -25,16 +25,6 @@ export interface InlineSceneAssetCheck {
 const SHA256 = /^[0-9a-f]{64}$/i;
 const SCENE_DIGEST = /^sha256:([0-9a-f]{64})$/;
 const SCENE_MEDIA_TYPE = /^image\/(?:png|jpeg|svg\+xml|webp)$/;
-
-function visit(value: unknown, visitor: (record: JsonRecord) => void): void {
-  if (Array.isArray(value)) {
-    value.forEach((item) => visit(item, visitor));
-    return;
-  }
-  if (!isRecord(value)) return;
-  visitor(value);
-  Object.values(value).forEach((item) => visit(item, visitor));
-}
 
 function dependencyDigest(record: JsonRecord): string | undefined {
   const value = record.sha256 ?? record.source_sha256 ?? record.digest;
@@ -188,7 +178,7 @@ function persistedAssetDependencies(
 ): readonly RenderAssetDependency[] {
   const dependencies = new Map<string, RenderAssetDependency>();
   const sceneAssets = canonicalSceneAssets(presentation, verifyInlineAsset);
-  visit(presentation.slides, (record) => {
+  visitRenderContent(presentation.slides, (record) => {
     const assetId = record.asset_id ?? record.assetId;
     if (assetId === undefined || assetId === null) return;
     if (typeof assetId !== "string" || !assetId.trim()) {

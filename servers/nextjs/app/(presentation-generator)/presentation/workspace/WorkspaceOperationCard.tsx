@@ -1,5 +1,5 @@
 import { useApprovalExpired, editabilityReasonLabels, exportCompletionLabel, type WorkspaceOperationCardProps } from "./workspaceOperationCardHelpers";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ConversationMessageFrame } from "../conversation/ConversationPrimitives";
 import { WorkspaceGenerationProgress } from "./WorkspaceGenerationProgress";
 import { activeGenerationStep, buildGenerationProgress, latestGenerationEventEvidence } from "./generationProgressSteps";
@@ -11,10 +11,9 @@ import { finalPptxReviewArtifactId } from "./workspaceChatPanelReviewStatus";
 import { WorkspacePartialRecovery } from "./WorkspacePartialRecovery";
 
 import { translateBackendMessage } from "@/lib/backend-messages-intl";
-import {
-  downloadWorkspaceArtifact,
-  WorkspaceApiError,
-} from "../../services/api/workspace";
+import { useExportArtifactDownload, useWorkspaceExportDownloadView } from "./WorkspaceExportDownloads";
+import { workspaceExportArtifact } from "./workspaceExportArtifact";
+import { operationReviewEvidence } from "./reviewEvidence";
 import {
   KNOWN_OPERATION_STATUSES,
   isKnownWorkspaceOperationType,
@@ -48,7 +47,6 @@ import {
   stringList,
   stringValue,
   targetSummary,
-  triggerBrowserDownload,
 } from "./WorkspaceOperationResult";
 import { QualityReviewHistoryList } from "./QualityReviewHistoryList";
 import {
@@ -82,7 +80,8 @@ export function WorkspaceOperationCard({
   const tOperation = useTranslations("presentationOperationCard");
   const tFailure = useTranslations("generationFailure");
   const tProgress = useTranslations("presentationGenerationProgress");
-  const locale = useLocale();
+  const locale = useLocale().startsWith("ko") ? "ko" : "en";
+  const exportView = useWorkspaceExportDownloadView();
   const operationKnown = isKnownWorkspaceOperationType(operation.operationType);
   const statusKnown = (KNOWN_OPERATION_STATUSES as readonly string[]).includes(
     operation.status,
@@ -102,7 +101,7 @@ export function WorkspaceOperationCard({
   const historicalResolution = operation.historicalResolution;
   const resolvedByLaterSuccess = historicalResolution === "resolved";
   const progress =
-    operation.progress === undefined
+    operation.progress === undefined || !Number.isFinite(operation.progress)
       ? undefined
       : Math.max(0, Math.min(100, operation.progress));
   const capacityWaiting =
@@ -255,6 +254,7 @@ export function WorkspaceOperationCard({
     operation.operationType === "quality.review" ||
     result.kind === "quality.review";
   const isSvgReview = isQualityReview && result.source_format === "svg" && result.mode === "analyze_only";
+  const analyzeOnlyReview = isQualityReview && result.mode === "analyze_only";
   const isExport =
     operation.operationType === "export.pptx" ||
     operation.operationType === "export.pdf";
@@ -299,6 +299,9 @@ export function WorkspaceOperationCard({
           : "새 AI 저작 자료가 준비되었습니다.";
   const exportOperationType = isExport
     ? (operation.operationType as "export.pptx" | "export.pdf")
+    : undefined;
+  const exportRestriction = exportOperationType
+    ? exportView?.unavailable[exportOperationType === "export.pdf" ? "pdf" : "pptx"]
     : undefined;
   const resultSummary =
     operationKnown &&
@@ -345,14 +348,16 @@ export function WorkspaceOperationCard({
   const detectedIssueDetails = qualityReviewIssueDetails(result, "detected_issues");
   const detailedIssueCount =
     confirmedIssueCount ??
+    numberValue(result.detailed_issue_count, result.detailedIssueCount) ??
+    (detectedIssueDetails.length + resolvedIssueDetails.length + remainingIssueDetails.length > 0 ?
     Math.max(
       detectedIssueDetails.length,
       resolvedIssueDetails.length + remainingIssueDetails.length,
-    );
+    ) : undefined);
   const resolvedIssueCount = numberValue(
     result.resolved_issue_count,
     result.resolvedIssueCount,
-  ) ?? resolvedIssueDetails.length;
+  ) ?? (resolvedIssueDetails.length > 0 ? resolvedIssueDetails.length : undefined);
   const fixedCount = numberValue(result.fixed_count, result.fixedCount);
   const patternClusterCount = qualityMetric(
     result,
@@ -440,7 +445,7 @@ export function WorkspaceOperationCard({
       ? `수정된 슬라이드: ${fixedSlideNumbers.join(", ")}번`
       : fixedCount !== undefined && fixedCount > 0
         ? `${fixedCount}개 슬라이드를 수정했습니다.`
-        : "수정된 슬라이드가 없습니다.";
+        : fixedCount === 0 ? "수정된 슬라이드가 없습니다." : tOperation("unknown");
   const remainingIssues = remainingIssueList(result, remainingIssueDetails);
   const qualityHistory = qualityReviewHistory(result);
   const qualityRevision = numberValue(
@@ -460,9 +465,10 @@ export function WorkspaceOperationCard({
           ? "수정본은 저장되었지만 PowerPoint 화면을 자동 갱신하지 못했습니다."
           : presentationRefreshState === "refreshing"
             ? "수정본 저장 완료 · PowerPoint 화면을 자동 갱신하고 있습니다."
-            : "수정본 저장 완료 · PowerPoint 화면 자동 갱신을 요청했습니다.";
+        : tOperation("unknown");
   const qualityResultSaving =
     isQualityReview &&
+    !analyzeOnlyReview &&
     !TERMINAL.has(operation.status) &&
     progress !== undefined &&
     progress >= 96;
@@ -472,9 +478,11 @@ export function WorkspaceOperationCard({
       : qualityResultSaving
         ? 99
         : progress;
-  const artifactId = isExport
-    ? stringValue(result.artifact_id, result.artifactId)
-    : undefined;
+  const artifact = workspaceExportArtifact(operation);
+  if (artifact) operationMetadata.push([
+    locale.startsWith("ko") ? "산출물 ID" : "Artifact ID",
+    artifact.artifactId,
+  ]);
   const publicArtifactId = isExport ? finalPptxReviewArtifactId(result) : undefined;
   const artifactFormat = stringValue(
     result.format,
@@ -498,70 +506,18 @@ export function WorkspaceOperationCard({
     sourceRevision !== undefined &&
     currentRevision !== undefined &&
     currentRevision !== sourceRevision;
-  const [downloadExpired, setDownloadExpired] = useState(() =>
-    artifactExpired(result),
-  );
-  const [downloadError, setDownloadError] = useState<string>();
-  const [downloading, setDownloading] = useState(false);
+  const download = useExportArtifactDownload(artifact);
+  const downloadExpired = download.expired || artifactExpired(result);
   const [pendingAction, setPendingAction] = useState<string>();
   const [actionError, setActionError] = useState<string>();
 
-  useEffect(() => {
-    setDownloadExpired(artifactExpired(result));
-    setDownloadError(undefined);
-    const expiresAt = stringValue(result.expires_at, result.expiresAt);
-    const expiresAtMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
-    if (!Number.isFinite(expiresAtMs)) return;
-    let timeout: number | undefined;
-    const scheduleExpiry = () => {
-      const remaining = expiresAtMs - Date.now();
-      if (remaining <= 0) {
-        setDownloadExpired(true);
-        return;
-      }
-      timeout = window.setTimeout(
-        scheduleExpiry,
-        Math.min(remaining, 2_147_483_647),
-      );
-    };
-    scheduleExpiry();
-    return () => {
-      if (timeout !== undefined) window.clearTimeout(timeout);
-    };
-  }, [operation.operationId, operation.updatedAt, result]);
-
-  const handleArtifactDownload = async () => {
-    if (!artifactId || downloading || downloadExpired) return;
-    setDownloading(true);
-    setDownloadError(undefined);
-    try {
-      const download = await downloadWorkspaceArtifact(artifactId);
-      triggerBrowserDownload(
-        download.blob,
-        download.fileName ?? artifactFileName(result, artifactFormat),
-      );
-    } catch (error) {
-      const expired =
-        error instanceof WorkspaceApiError &&
-        (error.status === 410 ||
-          error.code === "workspace_export_expired" ||
-          error.code === "workspace_export_missing");
-      if (expired) {
-        setDownloadExpired(true);
-      } else {
-        setDownloadError(
-          safeRequestError(error, "다운로드를 시작할 수 없습니다."),
-        );
-      }
-    } finally {
-      setDownloading(false);
-    }
-  };
-
   const finalPptxReviewVisible =
     isSvgDeck && isPptxExport && operation.status === "succeeded" && Boolean(publicArtifactId);
+  const finalPptxReviewAvailable =
+    finalPptxReviewVisible && artifact !== undefined &&
+    artifact.sourceRevision === currentRevision && !downloadExpired;
   const handleFinalPptxReview = async () => {
-    if (!publicArtifactId || !onFinalPptxReview || pendingAction ||
+    if (disabled || !finalPptxReviewAvailable || !publicArtifactId || !onFinalPptxReview || pendingAction ||
       finalPptxReviewStatus === "running" || finalPptxReviewStatus === "deferred") return;
     setPendingAction("final-pptx-review");
     setActionError(undefined);
@@ -878,11 +834,13 @@ export function WorkspaceOperationCard({
               {issueSlideCount !== undefined ? tOperation("slidesCount", { count: issueSlideCount }) : "-"}
             </dd>
             <dt>{t("detailedIssues")}</dt>
-            <dd>{t("issuesCount", { count: detailedIssueCount })}</dd>
+            <dd>{detailedIssueCount === undefined ? tOperation("unknown") : t("issuesCount", { count: detailedIssueCount })}</dd>
+            {!analyzeOnlyReview && <>
             <dt>{t("fixedSlides")}</dt>
-            <dd>{t("slidesCount", { count: fixedCount ?? 0 })}</dd>
+            <dd>{fixedCount === undefined ? tOperation("unknown") : t("slidesCount", { count: fixedCount })}</dd>
             <dt>{t("resolvedIssues")}</dt>
-            <dd>{t("issuesCount", { count: resolvedIssueCount })}</dd>
+            <dd>{resolvedIssueCount === undefined ? tOperation("unknown") : t("issuesCount", { count: resolvedIssueCount })}</dd>
+            </>}
             <dt>{t("remainingIssues")}</dt>
             <dd>
               {remainingIssueCount !== undefined
@@ -902,10 +860,12 @@ export function WorkspaceOperationCard({
             )}
             <dt>{tOperation("inspectedRevision")}</dt>
             <dd>{inspectedRevision !== undefined ? inspectedRevision : "-"}</dd>
-            <dt>{tOperation("savedRevision")}</dt>
-            <dd>{qualityRevision !== undefined ? qualityRevision : "-"}</dd>
-            <dt>{tOperation("powerPointRefresh")}</dt>
-            <dd>{qualityRefreshMessage}</dd>
+            {!analyzeOnlyReview && <>
+              <dt>{tOperation("savedRevision")}</dt>
+              <dd>{qualityRevision !== undefined ? qualityRevision : "-"}</dd>
+              <dt>{tOperation("powerPointRefresh")}</dt>
+              <dd>{qualityRefreshMessage}</dd>
+            </>}
           </dl>
           {(qualityWallTime !== undefined || qualityStageAggregateTime !== undefined || qualityPipelineMetrics.length > 0 || Object.keys(qualityStageTimings).length > 0) && (
             <section
@@ -949,10 +909,10 @@ export function WorkspaceOperationCard({
               )}
             </section>
           )}
-          <p className="mt-1 font-medium text-blue-900">
+          {!analyzeOnlyReview && <p className="mt-1 font-medium text-blue-900">
             {qualityChangeSummary}
-          </p>
-          {fixedSlideIndexes.length > 0 && (
+          </p>}
+          {!analyzeOnlyReview && fixedSlideIndexes.length > 0 && (
             <div
               className="mt-2 flex flex-wrap gap-1.5"
               aria-label={tOperation("goToEditedPages")}
@@ -974,7 +934,9 @@ export function WorkspaceOperationCard({
           )}
           <QualityReviewRemainingIssues
             issues={remainingIssues}
-            totalIssueCount={remainingIssues.length}
+            totalIssueCount={Math.max(remainingIssueCount ?? 0, remainingIssues.length)}
+            evidence={operationReviewEvidence(result)}
+            pageLinksCurrent={!analyzeOnlyReview || (inspectedRevision !== undefined && inspectedRevision === currentRevision)}
             remainingSlideIndexes={slideIndexes(
               result.remaining_slide_indices,
               result.remaining_pages,
@@ -1025,23 +987,22 @@ export function WorkspaceOperationCard({
                   type="button"
                   data-testid="artifact-download"
                   disabled={
-                    downloading ||
+                    download.downloading ||
                     downloadExpired ||
-                    !artifactId ||
-                    allowedAction("download")?.enabled !== true
+                    !artifact
                   }
-                  onClick={() => void handleArtifactDownload()}
+                  onClick={() => void download.download()}
                   className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
                   aria-label={tOperation("downloadFileAria", { format: artifactFormat?.toUpperCase() ?? tOperation("exported") })}
                 >
-                  {tOperation("download")}
+                  {download.downloading ? (locale.startsWith("ko") ? "파일 확인 중" : "Verifying file") : tOperation("download")}
                 </button>
               )}
               {finalPptxReviewVisible && onFinalPptxReview && (
                 <button
                   type="button"
                   data-testid="final-pptx-review"
-                  disabled={disabled || pendingAction !== undefined || finalPptxReviewStatus === "running" || finalPptxReviewStatus === "deferred"}
+                  disabled={disabled || !finalPptxReviewAvailable || pendingAction !== undefined || finalPptxReviewStatus === "running" || finalPptxReviewStatus === "deferred"}
                   onClick={() => void handleFinalPptxReview()}
                   className="rounded-lg border border-indigo-700 bg-white px-3 py-1.5 font-semibold text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-700 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
                   aria-label={tOperation("finalPptxReviewAria")}
@@ -1064,12 +1025,12 @@ export function WorkspaceOperationCard({
               data-testid="final-pptx-review-status"
             >
               {finalPptxReviewStatus === "passed"
-                ? tOperation("finalPptxReviewPassedNotice")
+                ? finalPptxReviewAvailable ? tOperation("finalPptxReviewPassedNotice") : tOperation("finalPptxReviewPassed")
                 : finalPptxReviewStatus === "failed"
-                  ? tOperation("finalPptxReviewFailedNotice")
+                  ? tOperation("svgStatusCheckRequired")
                   : finalPptxReviewStatus === "deferred"
                     ? tOperation("finalPptxReviewDeferredNotice")
-                    : tOperation("finalPptxReviewRequiredNotice")}
+                : finalPptxReviewAvailable ? tOperation("finalPptxReviewRequiredNotice") : tOperation("unknown")}
             </p>
           )}
           {(exportEditabilitySlides.length > 0 ||
@@ -1127,7 +1088,7 @@ export function WorkspaceOperationCard({
               {tOperation("cleanupFailure", { pages: exportCleanupFailurePages.map((page) => tOperation("pageName", { page })).join(", ") })}
             </p>
           )}
-          {!artifactId && (
+          {!artifact && !downloadExpired && (
             <p
               className="mt-2 rounded-md bg-red-100 px-2 py-1.5 text-red-800"
               role="alert"
@@ -1135,12 +1096,12 @@ export function WorkspaceOperationCard({
               {tOperation("downloadInfoMissing")}
             </p>
           )}
-          {downloadError && (
+          {download.failed && (
             <p
               className="mt-2 rounded-md bg-red-100 px-2 py-1.5 text-red-800"
               role="alert"
             >
-              {downloadError}
+              {locale.startsWith("ko") ? "파일을 확인하거나 다운로드할 수 없습니다." : "The file could not be verified or downloaded."}
             </p>
           )}
           {downloadExpired && (
@@ -1150,6 +1111,7 @@ export function WorkspaceOperationCard({
             >
               <p role="status">{tOperation("exportExpired")}</p>
               {exportOperationType &&
+                !exportRestriction &&
                 onReExport &&
                 retryAction?.enabled === true && (
                   <button
@@ -1220,6 +1182,9 @@ export function WorkspaceOperationCard({
           {tOperation("retryUnavailable")}
         </p>
       )}
+        {exportRestriction && retryAction?.enabled && !resolvedByLaterSuccess && (
+          <p className="mt-2 text-sm text-slate-700">{exportRestriction}</p>
+        )}
       <div className="mt-3 flex flex-wrap gap-2">
         {actions
           .filter((action) =>
@@ -1235,7 +1200,7 @@ export function WorkspaceOperationCard({
               pendingAction !== undefined ||
               !action.enabled ||
               (action.id === "approve" && approvalExpired) ||
-              (action.id === "retry" && operation.retryable === false);
+              (action.id === "retry" && (operation.retryable === false || !!exportRestriction));
             const reasonId =
               !action.enabled && action.reason
                 ? `operation-${operation.operationId}-${action.id}-reason`.replace(

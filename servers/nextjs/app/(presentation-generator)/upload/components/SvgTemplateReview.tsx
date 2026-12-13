@@ -3,15 +3,17 @@ import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import { resolveBackendAssetUrl } from "@/utils/api";
 import { Button } from "@/components/ui/button";
-import type { SvgTemplateDraft, SvgTemplateFrameReview } from "../../services/api/svg-templates";
+import type { SvgTemplateDraft, SvgTemplateFrameReview, SvgTemplateUserDesignInstructions } from "../../services/api/svg-templates";
 import { frameElementShapeRefs, templateIssueText } from "../../services/api/svg-template-status";
+import SvgTemplateDesignInstructions from "./SvgTemplateDesignInstructions";
 import SvgTemplateHeaderField from "./SvgTemplateHeaderField";
 import SvgTemplateCleanupReview from "./SvgTemplateCleanupReview";
+import SvgTemplateRegistrationAnalysis from "./SvgTemplateRegistrationAnalysis";
 
 export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }: {
   draft: SvgTemplateDraft; busy: boolean;
   onDirtyChange: (dirty: boolean) => void;
-  onSave: (frames: SvgTemplateFrameReview[], representativeFrameId?: string) => Promise<void>;
+  onSave: (frames: SvgTemplateFrameReview[], representativeFrameId?: string, designInstructions?: SvgTemplateUserDesignInstructions) => Promise<void>;
 }) {
   const t = useTranslations("svgTemplatePicker");
   const [reviews, setReviews] = useState<SvgTemplateFrameReview[]>(() => (draft.package?.frames ?? []).map(frame => {
@@ -35,15 +37,42 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   const [representativeChanged, setRepresentativeChanged] = useState(false);
   const representativeGroup = useId();
   const [changed, setChanged] = useState(false);
+  const savedInstructions = draft.designInstructions?.text ?? "";
+  const [instructions, setInstructions] = useState(savedInstructions);
+  const [importingInstructions, setImportingInstructions] = useState(false);
+  const instructionsChanged = instructions !== savedInstructions && Boolean(instructions.trim() || savedInstructions);
+  const editingDisabled = busy || importingInstructions;
   const update = (id: string, patch: Partial<SvgTemplateFrameReview>) => { setReviews(previous => previous.map(review => review.frameId === id ? { ...review, ...patch } : review)); setChanged(true); onDirtyChange(true); };
-  if (!reviews.length) return null;
-  const invalidRegion = reviews.some(review => {
+  const styleInstructions = draft.template.kind === "style" && (!!draft.designInstructions ||
+    (!draft.package && draft.template.registrationState === "review-required"));
+  if ((!draft.package && !styleInstructions) || (draft.state && draft.state !== "succeeded")) return null;
+  const invalidRegion = changed && reviews.some(review => {
     const canvas = draft.package?.frames.find(frame => frame.frame_id === review.frameId)?.source_canvas?.logicalSize;
     const { x, y, width, height } = review.bodyRegion;
     return ![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0 || Boolean(canvas && (x + width > canvas.width || y + height > canvas.height));
   });
-  return <details className="rounded border border-slate-200 p-3"><summary className="cursor-pointer text-sm font-medium">{t("reviewSummary")}</summary>
-    <p className="mt-2 text-xs text-slate-500">{t("reviewHelp")}</p>
+  const controls = <details
+    className="rounded border border-slate-200 p-3"
+    open={styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
+  ><summary className="cursor-pointer text-sm font-medium">{t(reviews.length ? "reviewSummary" : "designInstructionsReview")}</summary>
+    <div className="mt-2 space-y-2">
+      <SvgTemplateDesignInstructions
+        text={instructions}
+        source={draft.designInstructions?.source}
+        importing={importingInstructions}
+        disabled={busy}
+        onChange={text => {
+          setInstructions(text);
+          onDirtyChange(changed || (text !== savedInstructions && Boolean(text.trim() || savedInstructions)));
+        }}
+        onImportingChange={active => {
+          setImportingInstructions(active);
+          onDirtyChange(active || changed || instructionsChanged);
+        }}
+      />
+      {savedInstructions ? <p className="text-xs text-slate-600">{t("designInstructionsClearHelp")}</p> : null}
+    </div>
+    {reviews.length ? <p className="mt-2 text-xs text-slate-500">{t("reviewHelp")}</p> : null}
     {reviews.map(review => {
       const frame = draft.package?.frames.find(item => item.frame_id === review.frameId);
       const bodyEvidence = draft.package?.body_evidence?.find(item => item.source_page === frame?.source_page);
@@ -61,7 +90,7 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
       }));
       const candidates = [...emittedCandidates, ...recoveryRefs];
       const boundsFor = (id: string) => frame?.elements?.find(item => frameElementShapeRefs(item).includes(id))?.bounds ?? bodyEvidence?.body_bounds?.[bodyIds.indexOf(id)];
-      return <fieldset key={review.frameId} disabled={busy} className="mt-3 space-y-2 rounded border p-3 disabled:opacity-60"><legend className="px-1 text-xs">{t("reviewSourceLegend", { page: (frame?.source_page ?? 0) + 1 })}</legend>
+      return <fieldset key={review.frameId} disabled={editingDisabled} className="mt-3 space-y-2 rounded border p-3 disabled:opacity-60"><legend className="px-1 text-xs">{t("reviewSourceLegend", { page: (frame?.source_page ?? 0) + 1 })}</legend>
         <label className="flex gap-2 text-xs"><input type="radio" name={representativeGroup} checked={representative === review.frameId} onChange={() => { setRepresentative(review.frameId); setRepresentativeChanged(true); setChanged(true); onDirtyChange(true); }} />{t("reviewRepresentative")}</label>
         <label className="block text-xs">{t("reviewRole")}<select className="ml-2 rounded border p-1" value={review.role} onChange={event => update(review.frameId, { role: event.target.value as SvgTemplateFrameReview["role"], sharedBodyHeader: event.target.value === "body" && review.sharedBodyHeader })}>{([['cover', 'reviewRoleCover'], ['contents', 'reviewRoleContents'], ['section', 'reviewRoleSection'], ['body', 'reviewRoleBody'], ['ending', 'reviewRoleEnding']] as const).map(([role, label]) => <option key={role} value={role}>{t(label)}</option>)}</select></label>
         {review.role === "body" ? <label className="flex gap-2 text-xs"><input type="checkbox" disabled={busy} checked={review.sharedBodyHeader ?? false} onChange={event => { const checked = event.target.checked; setReviews(previous => previous.map(item => ({ ...item, sharedBodyHeader: item.frameId === review.frameId && checked }))); setChanged(true); onDirtyChange(true); }} />{t("headerSharedBody")}</label> : null}
@@ -88,6 +117,20 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
       </fieldset>;
     })}
     {invalidRegion ? <p role="alert" className="mt-2 text-xs text-rose-700">{t("reviewRegionInvalid")}</p> : null}
-    <Button className="mt-3" type="button" size="sm" variant="outline" disabled={busy || !changed || invalidRegion} onClick={() => void onSave(reviews, representativeChanged ? representative : undefined)}>{t("reviewSaveAndReanalyze")}</Button>
+    <Button className="mt-3" type="button" size="sm" variant="outline" disabled={editingDisabled || (!changed && !instructionsChanged) || invalidRegion} onClick={() => void onSave(
+      changed ? reviews : [],
+      representativeChanged ? representative : undefined,
+      instructionsChanged ? { text: instructions.trim() ? instructions : "", source: "user" } : undefined,
+    )}>{t("reviewSaveAndReanalyze")}</Button>
   </details>;
+  return <div className="space-y-2">
+    {draft.analysis ? <SvgTemplateRegistrationAnalysis
+      analysis={draft.analysis}
+      representativeFrameId={representative}
+      previews={draft.source_previews}
+      hasUnsavedEdits={changed}
+    /> : null}
+    <p className="text-xs text-slate-600">{t("managementVersionHelp")}</p>
+    {controls}
+  </div>;
 }

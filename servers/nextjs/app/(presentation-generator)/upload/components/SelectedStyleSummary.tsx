@@ -1,40 +1,86 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { ArrowRight, Loader2 } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useSelector } from "react-redux";
 
 import AuthoredStylesApi, {
+  canonicalAuthoredStyleId,
   DEFAULT_AUTHORED_STYLE,
   type AuthoredStyleSummary,
 } from "../../services/api/authored";
-import { AuthoredStylePreview } from "../../outline/components/AuthoredStyleCard";
-import { Button } from "@/components/ui/button";
 import type { RootState } from "@/store/store";
+import type { PresentationConfig } from "../type";
 
 interface SelectedStyleSummaryProps {
   expanded: boolean;
   onChange: () => void;
+  config?: Pick<
+    PresentationConfig,
+    | "svgTemplatePin"
+    | "svgTemplateMode"
+    | "svgTemplateName"
+    | "svgTemplateKind"
+    | "svgDesignSkillPin"
+    | "svgDesignSkillName"
+    | "svgDesignReferenceSnapshotId"
+    | "svgDesignReferencePending"
+  >;
 }
 
 export default function SelectedStyleSummary({
   expanded,
   onChange,
+  config: currentConfig,
 }: SelectedStyleSummaryProps) {
   const t = useTranslations("upload");
   const tTemplate = useTranslations("svgTemplatePicker");
-  const svgTemplateSelection = useSelector((state: RootState) => state.pptGenUpload.svgTemplateSelection);
-  const selectedStyleId = useSelector(
-    (state: RootState) => state.pptGenUpload.authoredStyle,
-  );
-  const [styles, setStyles] = useState<AuthoredStyleSummary[]>([
-    DEFAULT_AUTHORED_STYLE,
-  ]);
-  const [loading, setLoading] = useState(true);
+  const tSkill = useTranslations("svgDesignSkill");
+  const tReference = useTranslations("uploadExtras");
+  const titleId = useId();
+  const {
+    authoredStyle,
+    companyStandard,
+    config: storedConfig,
+    sourceContentMode,
+    svgTemplateSelection,
+  } = useSelector((state: RootState) => state.pptGenUpload);
+  const config = currentConfig ?? storedConfig;
+  const [styles, setStyles] = useState<AuthoredStyleSummary[] | null>(null);
+  const [stylesFailed, setStylesFailed] = useState(false);
+
+  const savedTemplate = config?.svgTemplatePin && config.svgTemplateMode ? {
+    name: config.svgTemplateName ?? tTemplate("savedTemplateName"),
+    kind: config.svgTemplateKind ?? "framed",
+    mode: config.svgTemplateMode,
+  } : null;
+  const template = svgTemplateSelection ?? savedTemplate;
+  let activeDesign: { name: string; description?: string } | undefined;
+  if (config?.svgDesignSkillPin) {
+    activeDesign = {
+      name: tSkill("selected", { name: config.svgDesignSkillName ?? tSkill("fallbackName") }),
+    };
+  } else if (template) {
+    activeDesign = {
+      name: template.name,
+      description: template.kind === "framed"
+        ? tTemplate(template.mode === "template-redesign" ? "modeTemplateRedesign" : "modeFreeDesign")
+        : tTemplate("summaryKindStyle"),
+    };
+  } else if (companyStandard && !sourceContentMode) {
+    activeDesign = { name: companyStandard.name, description: t("simplify.useCompanyTemplate") };
+  } else if (config?.svgDesignReferencePending) {
+    activeDesign = { name: tReference("svgReferenceRegistrationRequired") };
+  } else if (config?.svgDesignReferenceSnapshotId) {
+    activeDesign = { name: tReference("svgReferenceRegistered") };
+  }
+  const loading = !activeDesign && styles === null;
 
   useEffect(() => {
+    if (!loading) return;
     let cancelled = false;
+    setStylesFailed(false);
 
     AuthoredStylesApi.getStyles()
       .then((nextStyles) => {
@@ -42,69 +88,62 @@ export default function SelectedStyleSummary({
         setStyles(nextStyles);
       })
       .catch(() => {
-        // The picker owns canonical validation and keeps its safe default.
-        // This summary can still render that same fallback when the request
-        // is unavailable.
-        if (!cancelled) setStyles([DEFAULT_AUTHORED_STYLE]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setStylesFailed(true);
+          setStyles([]);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loading]);
 
-  const selectedStyle =
-    styles.find((style) => style.id === selectedStyleId) ??
-    DEFAULT_AUTHORED_STYLE;
+  const styleId = canonicalAuthoredStyleId(styles ?? [], authoredStyle || DEFAULT_AUTHORED_STYLE.id);
+  const selectedStyle = styles?.find((style) => style.id === styleId) ?? (
+    styleId === DEFAULT_AUTHORED_STYLE.id ? DEFAULT_AUTHORED_STYLE : undefined
+  );
+  const design = activeDesign ?? (stylesFailed ? {
+    name: tTemplate("catalogUnavailable"),
+    description: undefined,
+  } : styles?.length === 0 ? {
+    name: tTemplate(sourceContentMode ? "selectRegisteredDesign" : "automaticDesign"),
+    description: tTemplate(sourceContentMode ? "sourceRequiresDesign" : "noBuiltInStyles"),
+  } : {
+    name: loading ? t("simplifyStyleLoading") : selectedStyle?.name ?? styleId,
+    description: loading ? undefined : selectedStyle?.description,
+  });
 
   return (
     <section
-      aria-labelledby="selected-style-summary-title"
-      className="mb-6 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_8px_24px_-18px_rgb(15_23_42_/_25%)] sm:p-5"
+      aria-labelledby={titleId}
+      className="devax-panel flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
       data-testid="selected-style-summary"
-      aria-busy={loading}
     >
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-4">
-          <div className="w-28 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 sm:w-36">
-            {svgTemplateSelection ? <span className="flex aspect-video items-center justify-center text-xs text-slate-500">{tTemplate("summaryPreviewLabel")}</span> : <AuthoredStylePreview style={selectedStyle} compact />}
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
-              {t("simplifyStyleLabel")}
-            </p>
-            <h2
-              id="selected-style-summary-title"
-              className="mt-1 truncate text-base font-semibold text-slate-950"
-            >
-              {svgTemplateSelection?.name ?? (loading ? t("simplifyStyleLoading") : selectedStyle.name)}
-            </h2>
-            <p className="mt-1 line-clamp-2 text-sm leading-5 text-slate-500">
-              {svgTemplateSelection ? (svgTemplateSelection.kind === "framed" ? tTemplate("summaryKindFramed") : tTemplate("summaryKindStyle")) : selectedStyle.description}
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={onChange}
-          aria-expanded={expanded}
-          aria-controls="authored-style-catalog"
-          className="shrink-0 border-slate-200 bg-white text-slate-700 hover:border-violet-200 hover:bg-violet-50 hover:text-violet-800"
-          data-testid="change-authored-style"
-        >
-          {loading ? (
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          ) : null}
-          {expanded ? t("simplifyStyleDone") : t("simplifyStyleChange")}
-          {!expanded && !loading ? (
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          ) : null}
-        </Button>
+      <div className="min-w-0 flex-1">
+        <h2 id={titleId} className="text-xs font-medium text-[var(--devax-muted)]">
+          {t("simplifyStyleLabel")}
+        </h2>
+        <p className="break-words text-sm font-semibold" aria-live="polite">
+          {sourceContentMode && <span>{tTemplate("sourceRedesign")} · </span>}
+          {design.name}
+        </p>
+        {design.description ? (
+          <p className="break-words text-xs text-[var(--devax-muted)]">{design.description}</p>
+        ) : null}
       </div>
+      <button
+        id="upload-design-toggle"
+        type="button"
+        onClick={onChange}
+        aria-expanded={expanded}
+        aria-controls="authored-style-catalog"
+        className="devax-btn devax-btn--sm group shrink-0"
+        data-testid="change-authored-style"
+      >
+        {expanded ? t("simplifyStyleDone") : t("simplifyStyleChange")}
+        <ChevronDown className="size-4 group-aria-expanded:rotate-180" aria-hidden="true" />
+      </button>
     </section>
   );
 }

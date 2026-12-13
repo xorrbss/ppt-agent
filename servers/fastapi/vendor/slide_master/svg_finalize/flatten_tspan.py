@@ -580,8 +580,9 @@ def flatten_text_with_tspans(
                 nx, ny = compute_line_positions(text_el, child, cur_x, cur_y)
                 cur_x, cur_y = nx, ny
             
-            # If content is not empty, add to the current line
-            if content.strip():
+            # XML tail text belongs to the parent and is painted after the
+            # tspan's positioning instruction, even when that tspan is empty.
+            if content.strip() or (child.tail and child.tail.strip()):
                 current_line_tspans.append(child)
         
         # Process the last line
@@ -663,7 +664,8 @@ def _create_text_element_from_line(
         ne.set("transform", p_tf)
 
     # Compact path: a single tspan with no nested inline runs collapses to <text>text</text>
-    if not lead_text and len(tspans) == 1 and not _has_tspan_children(tspans[0]):
+    if (not lead_text and len(tspans) == 1 and not _has_tspan_children(tspans[0])
+            and not (tspans[0].tail and tspans[0].tail.strip())):
         tspan = tspans[0]
         content = collect_text_content(tspan)
 

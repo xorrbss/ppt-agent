@@ -103,6 +103,21 @@ def test_a_tspan_follows_its_normalised_text(tmp_path):
     assert text.get("font-weight") == "700"
     assert all(span.get("font-weight") in (None, "700") for span in text)
 
+    frame = _frame(tmp_path, {400, 700})
+    body = (f'<svg xmlns="{NS}" width="1280" height="720" viewBox="0 0 1280 720">'
+            f'<text id="body-a" x="{region.x + 10}" y="{region.y + 40}"'
+            f' font-family="Pretendard" font-weight="700" font-size="20" fill="#111111">'
+            '<tspan font-weight="400"><tspan id="body-inner">중첩 글자</tspan></tspan></text></svg>')
+    root = ET.fromstring(compose_frame_svg(frame, body, dynamic_values={}, preserve_source_body=True))
+    text = next(node for node in root.iter(f"{{{NS}}}text") if node.get("id") == "body-a")
+    assert text.get("font-weight") == "700"
+    assert text[0].get("font-weight") == "400"
+    assert text[0][0].attrib == {"id": "body-inner"}
+    assert text[0][0].text == "중첩 글자"
+    with pytest.raises(ValueError, match="svg_template_font_unavailable"):
+        compose_frame_svg(frame, body.replace('font-weight="400"', 'font-weight="800"'),
+                          dynamic_values={}, preserve_source_body=True)
+
 
 # --- body paint: a whitespace text paints nothing ---------------------------------------
 

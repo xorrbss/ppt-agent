@@ -15,6 +15,7 @@ import {
   stringValue,
 } from "./WorkspaceOperationResult";
 import { WorkspaceOperationCard } from "./WorkspaceOperationCard";
+import { useWorkspaceExportDownloadView } from "./WorkspaceExportDownloads";
 import { operationProgressEvidence, type WorkspaceOperationObservation } from "./WorkspaceOperationPresentation";
 
 interface Props {
@@ -42,6 +43,7 @@ interface Props {
 export function WorkspaceTimelineOperation(props: Props) {
   const t = useTranslations("presentationTimelineOperation");
   const locale = useLocale();
+  const pptxUnavailable = useWorkspaceExportDownloadView()?.unavailable.pptx;
   const { operation } = props;
   const [exportPending, setExportPending] = useState(false);
   const [exportError, setExportError] = useState<string>();
@@ -63,7 +65,7 @@ export function WorkspaceTimelineOperation(props: Props) {
       "프레젠테이션 제작 완료");
   const history = operationProgressEvidence(operation).messages;
   const createPptx = async () => {
-    if (!props.onReExport || props.disabled || exportPending) return;
+    if (!props.onReExport || props.disabled || exportPending || pptxUnavailable) return;
     setExportPending(true);
     setExportError(undefined);
     try {
@@ -80,10 +82,11 @@ export function WorkspaceTimelineOperation(props: Props) {
       {props.onReExport && <button
         type="button"
         data-testid="generation-create-pptx"
-        disabled={props.disabled || exportPending}
+        disabled={props.disabled || exportPending || !!pptxUnavailable}
         onClick={() => void createPptx()}
         className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
       >{exportPending ? t("createPending") : t("createPptx")}</button>}
+      {props.onReExport && pptxUnavailable && <p className="text-sm text-slate-700">{pptxUnavailable}</p>}
       {exportError && <p role="alert" className="text-sm text-slate-700">{exportError}</p>}
     <details
       className="py-2 text-sm"

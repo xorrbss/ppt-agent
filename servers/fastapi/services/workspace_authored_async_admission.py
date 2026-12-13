@@ -37,7 +37,7 @@ async def admit_svg_page_preview_operation(session, *, operation, presentation) 
     index = command_context.get("slide_index")
     try:
         preview_request = AuthoredPageRemakePreviewRequest.model_validate({key: command_context[key]
-            for key in ("instruction", "mode", "source_digest", "svg_content") if key in command_context})
+            for key in ("instruction", "mode", "source_digest", "svg_content", "contextual_image") if key in command_context})
     except ValueError as error:
         raise PublicAdmissionRejected("page_remake_preview_request_invalid") from error
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
@@ -62,6 +62,16 @@ async def admit_svg_page_preview_operation(session, *, operation, presentation) 
             or operation.request_payload.get(PRINCIPAL_TENANT_PAYLOAD_KEY)
             != principal.tenant_id):
         raise PublicAdmissionRejected("public_operation_identity_conflict")
+    if preview_request.contextual_image is not None:
+        from services.svg_preview_context_image import AssetGatewayError, freeze_context_image
+        try:
+            frozen_image = await freeze_context_image(
+                session, preview_request.contextual_image, conversation_id=operation.conversation_id,
+                asset_ids=operation.request_payload.get("asset_ids", ()),
+            )
+        except (AssetGatewayError, ValueError) as exc:
+            raise PublicAdmissionRejected("page_remake_preview_request_invalid") from exc
+        operation.request_payload = {**operation.request_payload, "contextual_image_binding": frozen_image}
     job = await session.scalar(select(PresentationGenerationJob).join(
         WorkspaceOperation,
         WorkspaceOperation.id == PresentationGenerationJob.workspace_operation_id,

@@ -100,7 +100,8 @@ def _declared_font_coverage(font_manifest):
 
 def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
                  expected_image_digests=None, font_embedding=False, native_objects=None,
-                 native_coverage_sources=None, font_manifest=None, font_usage=None, system_furniture=None):
+                 native_coverage_sources=None, font_manifest=None, font_usage=None, system_furniture=None,
+                 canonical_sources=None, furniture_source_manifests=None):
     """Convert page files to an editable PPTX and read the result back.
 
     ``native_objects`` is one ``PageNativeObjects`` per page (``None``: no
@@ -110,15 +111,21 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
     converter_digest()
     capture = None
     fixed_text = None
+    if furniture_source_manifests is not None and (
+            canonical_sources is None or system_furniture is None
+            or len(canonical_sources) != len(paths) or len(furniture_source_manifests) != len(paths)):
+        raise ValueError("svg_template_native_layout_context_missing")
     if system_furniture is not None:
         from services.svg_templates.frame_native_text import NativeFixedTextExport
         from models.svg_template_frame import SvgTemplateFontManifest
         if font_manifest is None or source_preservation is not None:
             raise ValueError("svg_template_native_layout_context_missing")
         fixed_text = NativeFixedTextExport(
+            canonical_sources if canonical_sources is not None else
             native_coverage_sources if native_coverage_sources is not None else
             [path.read_text(encoding="utf-8") for path in paths], system_furniture, canvas,
-            SvgTemplateFontManifest.model_validate(font_manifest))
+            SvgTemplateFontManifest.model_validate(font_manifest),
+            source_manifests=furniture_source_manifests)
     from workers.svg_common_header_export import CommonHeaderExport
     width_emu, height_emu = canvas_physical_size(canvas)
     source_pt_per_px = (0.75 if isinstance(canvas, AuthoredCanvasMetadata)
@@ -156,7 +163,9 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
         width_emu, height_emu = canvas_physical_size(canvas)
         source_pt_per_px = (0.75 if isinstance(canvas, AuthoredCanvasMetadata)
                              else width_emu / 12700 / canvas.width_px)
-        scene = prepare_svg_pptx_inputs(paths, native_objects, width=canvas.width_px, height=canvas.height_px, pt_per_px=source_pt_per_px)
+        scene = prepare_svg_pptx_inputs(
+            paths, native_objects, width=canvas.width_px, height=canvas.height_px, pt_per_px=source_pt_per_px,
+            canonical_sources=canonical_sources if canonical_sources is not None else native_coverage_sources)
         if font_manifest is not None:
             # Source/sidecar bindings are validated above, before font projection.
             for index, path in enumerate(paths):

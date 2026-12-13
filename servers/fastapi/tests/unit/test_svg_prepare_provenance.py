@@ -51,6 +51,8 @@ def test_direct_uploaded_image_enters_strict_source_manifest_without_changing_by
         candidate = replace(candidate, source_locator={**candidate.source_locator, "extractionKind": "unknown_raster"})
     provenance = deepcopy(candidate.source_locator)
     previews = []
+    real_derivative = assets.persist_derivative_if_current
+    real_manifest = assets.persist_manifest_if_current
 
     async def persist_derivative(_session, _service, *, preview, **kwargs):
         previews.append(preview)
@@ -82,6 +84,116 @@ def test_direct_uploaded_image_enters_strict_source_manifest_without_changing_by
         persist_manifest.assert_awaited_once()
     assert previews[0].source_sha256 == sha256_hex(original)
     assert candidate.source_locator == provenance and path.read_bytes() == original
+
+    if unknown_kind:
+        return
+    # One real artifact authority seam: generation and preview share the same
+    # bytes/geometry writer, while only the live preview claim may publish.
+    async def preview_scenario():
+        from sqlalchemy import func
+        from sqlmodel import SQLModel
+        from models.sql.presentation import PresentationModel
+        from models.sql.public_artifact import PublicArtifact, PublicArtifactPublication
+        from services.artifact_store import DurableArtifactService, LocalDevelopmentArtifactObjectStore
+        from services.svg_asset_persistence import SvgPublicationContext, load_placement_manifest_pointer
+        from services import workspace_authored_preview_operation_handlers as handlers
+        from services.provider_usage_instrumentation import public_operation_scope
+        from services.workspace_operation_principal import PRINCIPAL_TENANT_PAYLOAD_KEY
+        from test_authored_checkpoint_service import _principal
+
+        monkeypatch.setenv("ENVIRONMENT", "test")
+        monkeypatch.setattr(assets, "persist_derivative_if_current", real_derivative)
+        monkeypatch.setattr(assets, "persist_manifest_if_current", real_manifest)
+        engine, maker = await _checkpoint_database(tmp_path, monkeypatch)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(SQLModel.metadata.create_all,
+                    tables=[PublicArtifact.__table__, PublicArtifactPublication.__table__])
+            owner = uuid.uuid4()
+            with _principal(owner):
+                _, job = await _running_authored_job(maker, total_slides=1)
+                operation_id, _ = await _linked_operation(maker, job, owner_id=owner, admitted=True)
+                service = DurableArtifactService(LocalDevelopmentArtifactObjectStore(tmp_path / "objects"))
+                async with maker() as session:
+                    presentation = await session.get(PresentationModel, job.presentation_id)
+                    presentation.revision = 1
+                    operation = await session.get(WorkspaceOperation, operation_id)
+                    operation.attempt_number = 1
+                    operation.expected_revision = 1
+                    operation.lease_expires_at = get_current_utc_datetime() + timedelta(minutes=5)
+                    operation.request_payload = {PRINCIPAL_TENANT_PAYLOAD_KEY: "tenant-a",
+                                                 "context": {"slide_index": 0, "mode": "author"}}
+                    await session.flush()
+                    context = SvgPublicationContext(operation_id=operation_id, owner_id=owner,
+                        tenant_id="tenant-a", attempt_number=1, attempt_token=operation.attempt_token,
+                        fencing_token=operation.fencing_token)
+                    candidates = {}
+                    for _ in range(3):
+                        item = replace(candidate, asset_id=str(uuid.uuid4()))
+                        candidates[source_slot_id_for_asset(item.asset_id)] = item
+                    source, source_pointer = await assets.prepare_source_manifest(session, service,
+                        context=context, revision=1, presentation_id=presentation.id,
+                        planned=[candidates], source_preservation_required=True)
+                    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><text x="30" y="40" font-family="Arial" font-size="24" fill="#111111">Source images</text><g transform="translate(10 20)">' + ''.join(
+                        f'<image href="{slot}" x="{30 + index * 350}" y="80" width="320" height="180" preserveAspectRatio="xMidYMid meet"/>'
+                        for index, slot in enumerate(candidates)) + '</g></svg>'
+                    generation, generation_svg = await assets.screen_placement(session, service,
+                        context=context, revision=2, manifest=source, source_pointer=source_pointer,
+                        svg=svg, page_index=0, candidates=candidates, width=1280, height=720)
+                    expected = await load_placement_manifest_pointer(session, service,
+                        pointer=generation["screenPlacement"], owner_id=owner, tenant_id="tenant-a")
+                    operation.kind = "slide.regenerate.preview"
+                    await session.flush()
+                    task = SimpleNamespace(id=f"workspace-page-preview-{operation_id}", owner_id=owner)
+                    kwargs = dict(presentation=presentation, task=task, manifest=source,
+                        source_pointer=source_pointer, svg=svg, page_index=0, width=1280, height=720)
+                    loader = AsyncMock(return_value=original)
+                    monkeypatch.setattr("services.svg_export_assets._load_original_bytes", loader)
+                    monkeypatch.setattr(handlers, "_assert_preview_not_dispatched", AsyncMock())
+                    result = []
+                    async def background(*_args):
+                        # Represents provider completion before asset placement; the
+                        # actual worker scope must remain installed across the await.
+                        await asyncio.sleep(0)
+                        result.append(await assets.preview_screen_placement(session, service, **kwargs))
+                    monkeypatch.setattr(handlers, "_run_preview_background", background)
+                    claim = SimpleNamespace(operation_id=operation_id, presentation_id=presentation.id,
+                        attempt_token=operation.attempt_token, fencing_token=operation.fencing_token)
+                    await handlers._run_fenced_svg_preview(SimpleNamespace(claim=claim),
+                        (uuid.uuid4(), job.id, None), 0, SimpleNamespace(mode="author"), task.id)
+                    envelope, materialized, actual = result[0]
+                    assert envelope["sourceManifest"] == source_pointer
+                    assert materialized == generation_svg and len(actual.placements) == 3
+                    for left, right in zip(actual.placements, expected.placements, strict=True):
+                        assert (left.x, left.y, left.width, left.height) == (right.x, right.y, right.width, right.height)
+                        assert left.derivative.sha256 == right.derivative.sha256
+                        assert left.derivative.recipe_digest == right.derivative.recipe_digest
+                    assert [(item.x, item.y) for item in actual.placements] == [(40, 100), (390, 100), (740, 100)]
+                    assert loader.await_count == 3
+                    assert all(call.kwargs["owner_id"] == owner and call.kwargs["tenant_id"] == "tenant-a"
+                               for call in loader.await_args_list)
+                    count = await session.scalar(select(func.count()).select_from(PublicArtifact))
+                    with pytest.raises(ValueError, match="svg_asset_preview_fence_required"):
+                        await assets.preview_screen_placement(session, service, **kwargs)
+                    with public_operation_scope(operation_id, attempt_token="stale", fencing_token=9):
+                        with pytest.raises(ValueError, match="svg_asset_preview_fence_lost"):
+                            await assets.preview_screen_placement(session, service, **kwargs)
+                    with public_operation_scope(operation_id, attempt_token=operation.attempt_token, fencing_token=9):
+                        with _principal(uuid.uuid4()):
+                            with pytest.raises(ValueError, match="svg_asset_preview_fence_required"):
+                                await assets.preview_screen_placement(session, service, **kwargs)
+                        with _principal(owner, "other-tenant"):
+                            with pytest.raises(ValueError, match="svg_asset_preview_fence_lost"):
+                                await assets.preview_screen_placement(session, service, **kwargs)
+                        operation.lease_expires_at = get_current_utc_datetime() - timedelta(seconds=1)
+                        await session.flush()
+                        with pytest.raises(ValueError, match="svg_asset_preview_fence_lost"):
+                            await assets.preview_screen_placement(session, service, **kwargs)
+                    assert await session.scalar(select(func.count()).select_from(PublicArtifact)) == count
+                    assert loader.await_count == 3
+        finally:
+            await engine.dispose()
+    asyncio.run(preview_scenario())
 
 
 @pytest.fixture(params=[None, "3"], ids=["default-profile", "explicit-profile"])

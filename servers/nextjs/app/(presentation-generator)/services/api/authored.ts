@@ -201,6 +201,9 @@ class AuthoredStylesApi {
         response,
         "Failed to get authored styles",
       );
+      // An explicitly empty catalogue has no selectable presets. The engine
+      // default can still generate a deck or carry a registered template.
+      if (Array.isArray(payload) && payload.length === 0) return [];
       return normalizeAuthoredStyles(payload);
     } catch (error) {
       console.error("Error getting authored styles:", error);
