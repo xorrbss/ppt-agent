@@ -50,7 +50,12 @@ async def bind_approved_design(session, selection: dict, *, frozen: dict | None 
         return
     from services.svg_templates.extraction.admission import admit_design
 
-    design = await admit_design(session, selection, allow_archived=frozen is not None)
+    # Rebuild the original projection from verified material before comparing the pin.
+    pinned = frozen.get("approved_design") if frozen is not None else None
+    if frozen is not None and not isinstance(pinned, dict):
+        raise HTTPException(409, "svg_template_design_pin_conflict")
+    design = await admit_design(session, selection, allow_archived=frozen is not None,
+                                local_style=pinned is None or "case_style_revision" in pinned)
     if frozen is not None and (design is None or design != frozen["approved_design"]):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     if design is not None:
@@ -697,6 +702,12 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             " Its proportions are suggestions. Keep the template font faces and readable sizes."
             " Recompose when needed for legibility. Never add donor facts or invent values.\n"
         )
+        if selection["approved_design"].get("case_style_revision") == 1:
+            component_rules += (
+                "Use template_design_case.local_style when present for body type hierarchy and"
+                " accents alongside brand. Preserve legibility and contrast. Treat fidelity as a"
+                " record of the selected style and replay status only.\n"
+            )
     elif free_body_style:
         component_rules += (
             "\nTEMPLATE BODY STYLE: template_style_examples describes appearance only: colours,"
