@@ -195,7 +195,8 @@ def _frame_marks(package: dict) -> list[str]:
     return sorted(marks)
 
 
-def _page_fonts(package: dict, style_projection: dict) -> dict[int, list[str]]:
+def observed_page_fonts(package: dict, style_projection: dict) -> dict[int, list[str]]:
+    """Eligible source faces for both representative selection and response validation."""
     # The identity list also includes theme-only faces. Frame manifests track
     # faces resolved for actual runs, after explicit registration substitutions.
     observed = style_projection["identity"].get("observed_fonts")
@@ -234,7 +235,8 @@ def _schema(binding: str, signals: dict, level: str | None = None) -> dict:
 
 
 def build_design_extraction_request(*, package: dict, review_evidence: dict, style_projection: dict,
-                                    ai_improve: dict | None = None, page_signals: dict | None = None) -> dict:
+                                    ai_improve: dict | None = None, page_signals: dict | None = None,
+                                    review_pages: tuple[int, ...] | None = None) -> dict:
     """Use the three corresponding fields of a completed PPTX registration operation."""
     evidence = build_design_evidence(
         package=package, review_evidence=review_evidence, style_projection=style_projection,
@@ -243,10 +245,17 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
         raise ValueError(_MISSING)
     pages = []
     refs = []
-    families = _page_fonts(package, style_projection)
+    families = observed_page_fonts(package, style_projection)
     if page_signals is not None and set(page_signals) != {p["source_page"] for p in evidence["pages"]}:
         raise ValueError(_MISMATCH)
-    for i, page in enumerate(evidence["pages"], 1):
+    reviewed = evidence["pages"]
+    if review_pages is not None:
+        chosen = set(review_pages)
+        reviewed = [page for page in reviewed if page["source_page"] in chosen]
+        if (page_signals is None or not reviewed or any(type(i) is not int for i in review_pages)
+                or tuple(p["source_page"] for p in reviewed) != review_pages):
+            raise ValueError(_MISMATCH)
+    for i, page in enumerate(reviewed, 1):
         structure = {k: page["structure"][k] for k in ("canvas", "body")}
         structure["frames"] = [{k: v for k, v in frame.items() if k != "frame_id"}
                                for frame in page["structure"]["frames"]]
@@ -259,7 +268,7 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
     # The projected heading/body fonts may be server substitutions. Likewise,
     # projection roles can contain synthetic contrast colours outside the palette.
     design = evidence["pages"][0]["structure"]["design"]
-    fonts = sorted({font for group in families.values() for font in group})
+    fonts = sorted({font for page in pages for font in page["observed_fonts"]})
     palette = list(dict.fromkeys(color.upper() for color in design["palette"]))
     if not fonts or len(palette) < 2:
         raise ValueError(_MISSING)
@@ -282,11 +291,18 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
         primary, secondary, scope = _IMPROVEMENT_LEVELS[level]
         prompt += _IMPROVEMENT.format(primary=primary, secondary=secondary, scope=scope)
         validation["ai_improve"] = options.model_dump(mode="json")
+    if review_pages is not None:
+        validation["all_images_digest"] = canonical_json_digest([p["image_ref"] for p in evidence["pages"]])
     binding = canonical_json_digest([validation, refs])
     data = {"evidence_id": binding, **signals}
     if level:
         data["ai_improve"] = validation["ai_improve"]
-    return {"model": EXTRACTION_MODEL, "effort": EXTRACTION_EFFORT,
+    # Keep all references server-side for ownership and integrity checks. Only the
+    # selected images and their contiguous indices go to the model.
+    scope = {}
+    if review_pages is not None:
+        scope["review_images"] = [(p["source_page"] in chosen, p["image_ref"]) for p in evidence["pages"]]
+    return {"model": EXTRACTION_MODEL, "effort": EXTRACTION_EFFORT, **scope,
             "prompt": prompt + canonical_json_bytes(data).decode("utf-8"),
             "image_refs": refs, "response_schema": _schema(binding, signals, level), "validation": validation}
 

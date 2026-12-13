@@ -26,6 +26,7 @@ import re
 
 SNAPSHOT_KEY = "author_input_dedup"
 INPUT_DEDUP_V2 = "svg-author-input-dedup/v2"
+INPUT_DEDUP_TEMPLATE = "svg-author-input-dedup/v2-compact-template"
 _KNOB_OFF = frozenset({"", "off", "0", "false", "no", "none", "v1"})
 _WHOLE_PAGE_CONTRACT = {"version": "svg-source-whole-page/v1"}
 _GEOMETRY_AXES = frozenset({"x", "y", "cx", "cy"})
@@ -61,18 +62,41 @@ def admission_input_dedup(request) -> str | None:
         return None
     from utils.get_env_concurrency import get_svg_author_input_dedup_version_env
 
-    return parse_input_dedup_knob(get_svg_author_input_dedup_version_env())
+    revision = parse_input_dedup_knob(get_svg_author_input_dedup_version_env())
+    if revision is None:
+        return None
+    from models.generate_presentation_request import uses_registered_source_template
+
+    # Only the ordinary registered-template page request uses this serializer.
+    # Supplied instructions and skill prompts have their own wire formats.
+    if uses_registered_source_template(request) and getattr(request, "svg_design_skill_pin", None) is None:
+        from services.svg_templates.supplied_authoring import PROFILE_KEY
+
+        selection = getattr(request, "_svg_template_selection", None)
+        if (isinstance(selection, dict) and selection.get("mode") == "template-redesign"
+                and PROFILE_KEY not in selection.get("style_projection", {})):
+            return INPUT_DEDUP_TEMPLATE
+    return revision
 
 
 def snapshot_input_dedup(snapshot) -> str | None:
     """The pinned revision of a frozen snapshot, ``None`` when unpinned; fails closed otherwise."""
     if not isinstance(snapshot, dict) or SNAPSHOT_KEY not in snapshot:
         return None
-    if snapshot[SNAPSHOT_KEY] != INPUT_DEDUP_V2:
+    revision = snapshot[SNAPSHOT_KEY]
+    if revision not in (INPUT_DEDUP_V2, INPUT_DEDUP_TEMPLATE):
         raise ValueError("svg_author_input_dedup_unsupported")
     if snapshot.get("source_authoring_contract") != _WHOLE_PAGE_CONTRACT:
         raise ValueError("svg_author_input_dedup_scope_invalid")
-    return INPUT_DEDUP_V2
+    if revision == INPUT_DEDUP_TEMPLATE:
+        selection = snapshot.get("svg_template")
+        binding = snapshot.get("source_template_binding")
+        if (not isinstance(selection, dict) or selection.get("mode") != "template-redesign"
+                or not isinstance(binding, dict) or not binding.get("selectionDigest")
+                or binding["selectionDigest"] != selection.get("digest")
+                or "design_skill_policy" in snapshot or "supplied_template_authoring" in snapshot):
+            raise ValueError("svg_author_input_dedup_scope_invalid")
+    return revision
 
 
 def _same(left, right) -> bool:

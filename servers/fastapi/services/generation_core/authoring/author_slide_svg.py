@@ -55,7 +55,7 @@ from services.generation_core.authoring.author_call_runtime import (
 from services.generation_core.authoring.reference_images import REFERENCE_IMAGE_MAX_BYTES, reference_parts
 from services.generation_core.authoring.author_input_dedup import (
     INPUT_DEDUP_RULES, SNAPSHOT_KEY as INPUT_DEDUP_SNAPSHOT_KEY, dedup_design_examples, dedup_source_content,
-    dedup_visual_intent, snapshot_input_dedup,
+    INPUT_DEDUP_TEMPLATE, dedup_visual_intent, snapshot_input_dedup,
 )
 from utils.llm_config import enforce_llm_egress_policy, get_client, get_llm_config
 from utils.llm_provider import get_llm_provider, get_model
@@ -1318,8 +1318,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             from services.generation_core.authoring.design_skill.prompt import build_design_skill_prompt
             skill_prompt = build_design_skill_prompt(style_snapshot=style_snapshot, page=page_request,
                                                      body_floor=body_floor)
+        # Only omit JSON separator whitespace. Never normalize source strings,
+        # instructions, labels, identifiers or the deck's cacheable design prefix.
+        separators = (",", ":") if input_dedup == INPUT_DEDUP_TEMPLATE else None
         prompt = design + "\n\n" + (skill_prompt.request_text if skill_prompt is not None
-                                    else json.dumps(page_request, ensure_ascii=False))
+                                    else json.dumps(page_request, ensure_ascii=False, separators=separators))
         requested_data = format_requested_native_data(content, requirements_revision(style_snapshot))
         if requested_data:
             prompt += "\n\n" + requested_data

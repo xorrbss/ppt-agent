@@ -72,7 +72,9 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
                             template_id=None, expected_head_revision=0, conversation_id=None,
                             native_fixed_text_layout=False, fixed_glyph_preview=False,
                             source_pages=None, font_substitutions=None, authoring_profile=None, design_instructions=None,
-                            extract_design_skill=False):
+                            extract_design_skill=False, optimize_design=None):
+    if optimize_design is not None and (type(optimize_design) is not bool or registration_mode != "framed"):
+        raise ValueError("svg_template_design_optimization_requires_frame")
     if type(extract_design_skill) is not bool or (extract_design_skill and (
             design_instructions is not None or registration_mode != "framed" or template_id is not None)):
         raise ValueError("svg_design_skill_registration_conflict")
@@ -150,14 +152,20 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             payload["font_substitutions"] = [dict(item) for item in font_substitutions]
         if design_instructions is not None:
             payload["design_instructions"] = design_instructions
+        # Older clients coupled the local comparison to AI skill extraction.
+        # Only explicit skill extraction authorizes the provider call.
+        compare_design = extract_design_skill if optimize_design is None else optimize_design
         if extract_design_skill:
             payload["extract_design_skill"] = True
+            if source_pages is None:
+                from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
+                payload["analyze_all_pages"] = True
+                payload["visual_review_policy"] = VISUAL_REVIEW_POLICY
+        if compare_design or extract_design_skill:
             from services.svg_templates.extraction.bundle import SCHEMA
             payload["extraction_schema"] = SCHEMA
-            # Replays keep the design level captured with the original request.
-            payload["extraction_design_level"] = "auto"
-            if source_pages is None:
-                payload["analyze_all_pages"] = True
+            if compare_design:
+                payload["extraction_design_level"] = "auto"
         conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
             name=name, conversation_id=conversation_id)
         changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,
@@ -578,6 +586,8 @@ class SvgTemplateOperationHandler:
                     session=session, operation_id=claim.operation_id, package=package,
                     review_evidence=evidence, style_projection=profile,
                     **({"extraction": extraction} if extraction is not None else {}),
+                    **({"visual_review_policy": payload["visual_review_policy"]}
+                       if "visual_review_policy" in payload else {}),
                     **({"ai_improve": payload["ai_improve"]} if improving else {}),
                 )
                 if improving and (not generated or generated.get("source") != "improved"

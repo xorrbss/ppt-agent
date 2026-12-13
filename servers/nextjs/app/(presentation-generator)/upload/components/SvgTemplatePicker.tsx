@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { FilePlus2 } from "lucide-react";
 import { templateCatalogCopy } from "./templateCatalogCopy";
 import { useLocale, useTranslations } from "next-intl";
@@ -22,7 +22,7 @@ import SvgTemplateRegistrationDesignInstructions, {
   initialSvgTemplateRegistrationDesign,
   svgTemplateRegistrationDesignPayload,
 } from "./SvgTemplateRegistrationDesignInstructions";
-import { SvgDesignSkillCardAction, SvgDesignSkillSelection } from "./SvgDesignSkillSelection";
+import { SvgDesignSkillCardAction, SvgDesignSkillSelection, validTemplateCard } from "./SvgDesignSkillSelection";
 import type { PresentationConfig } from "../type";
 import { templateSourceCanvasSelector } from "../../services/api/svg-template-canvas";
 import { beginEpochRequest } from "../utils/requestEpoch";
@@ -73,15 +73,27 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     } catch { /* This session only. */ }
   };
   const catalog = cards.filter(card => card.provider === "user" && card.registrationState !== "archived");
-  const matches = (card: SvgTemplateCard) => (!favoritesOnly || favorites.has(card.templateId)) &&
-    card.name.normalize().toLocaleLowerCase().includes(query.trim().normalize().toLocaleLowerCase());
+  const filterText = query.trim().normalize().toLocaleLowerCase();
+  const visibleCards = catalog.filter(card => (!favoritesOnly || favorites.has(card.templateId)) &&
+    card.name.normalize().toLocaleLowerCase().includes(filterText));
+  const favoritesFilter = useRef<HTMLInputElement>(null);
+  const [editingIds, setEditingIds] = useState<Set<string>>(new Set());
+  const onEditing = useCallback((id: string, editing: boolean) => {
+    setEditingIds(previous => {
+      const next = new Set(previous);
+      if (editing) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
+  const editing = editingIds.size > 0;
   const [pinnedCard, setPinnedCard] = useState<SvgTemplateCard | null>(null);
-  const [error, setError] = useState<"" | "load_failed">("");
+  const [error, setError] = useState<"" | "load_failed" | "availability_failed">("");
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [nativeFixedTextLayout, setNativeFixedTextLayout] = useState(false);
+  const [optimizeDesign, setOptimizeDesign] = useState(true);
   const [sourcePages, setSourcePages] = useState("");
   const selectedSourcePages = useMemo(() => {
     if (!sourcePages.trim()) return undefined;
@@ -91,12 +103,16 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     if (pages.some(page => !Number.isSafeInteger(page)) || new Set(pages).size !== pages.length) return null;
     return pages;
   }, [sourcePages]);
+  const [referenceOnly, setReferenceOnly] = useState(false);
   const [registrationDesign, setRegistrationDesign] = useState(initialSvgTemplateRegistrationDesign);
   const [registrationDesignImporting, setRegistrationDesignImporting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const addFormId = useId();
-  const [draft, setDraft] = useState<SvgTemplateDraft | null>(null);
+  const [rawDraft, setDraft] = useState<SvgTemplateDraft | null>(null);
+  // Generated styles return an empty package object without a frame list.
+  const draft = useMemo(() => rawDraft?.template.kind === "style" && rawDraft.package && !rawDraft.package.frames
+    ? { ...rawDraft, package: null } : rawDraft, [rawDraft]);
   const currentDraft = useRef(draft);
   useEffect(() => { currentDraft.current = draft; }, [draft]);
   const [selectedFrames, setSelectedFrames] = useState<string[]>([]);
@@ -124,7 +140,8 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     const invalidate = () => {
       ownerEpoch.current += 1; ownerAlive.current = false; capabilityEpoch.current += 1;
       setOwnerInvalidated(true); setAvailable(false); setCards([]); setPinnedCard(null); setDraft(null); setPreparation(null); setCapability(null);
-      setFile(null); setName(""); setNativeFixedTextLayout(false); setSourcePages(""); setBusy(false); setConfirmed(false); setReviewDirty(false);
+      setFile(null); setFavorites(new Set()); setQuery(""); setName(""); setNativeFixedTextLayout(false); setSourcePages(""); setBusy(false); setConfirmed(false); setReviewDirty(false);
+      setOptimizeDesign(true); setReferenceOnly(false);
       setRegistrationDesign(initialSvgTemplateRegistrationDesign); setRegistrationDesignImporting(false);
       dispatch(invalidateSvgTemplateSession());
       onConfigChange("svgTemplatePin", undefined); onConfigChange("svgTemplateMode", undefined);
@@ -151,7 +168,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     setPinnedCard(null);
     if (!selection || catalogSelection || !live(owner)) return;
     SvgTemplatesApi.version(selection.pin).then(result => {
-      if (!cancelled && live(owner) && result.template.templateId === selection.pin.templateId &&
+      if (!cancelled && live(owner) && validTemplateCard(result.template) && result.template.provider === "user" && result.template.templateId === selection.pin.templateId &&
         result.template.pin?.revision === selection.pin.revision && result.template.pin.digest === selection.pin.digest) setPinnedCard(result.template);
     }).catch(() => { /* Capability admission remains fail closed; no head substitution. */ });
     return () => { cancelled = true; };
@@ -174,20 +191,39 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   useEffect(() => {
     let cancelled = false;
     const owner = ownerEpoch.current;
-    if (!live(owner)) return;
+    // Defer catalog replacement until local version editors have saved or closed.
+    if (!live(owner) || editing) return;
     setLoading(true);
+    let checkingAvailability = true;
     SvgTemplatesApi.availability().then(async availability => {
       if (cancelled || !live(owner)) return;
+      if (typeof availability.enabled !== "boolean") throw new Error();
+      checkingAvailability = false;
       setAvailable(availability.enabled); setError("");
-      if (!availability.enabled) { setCards([]); return; }
+      if (!availability.enabled) { setCards([]); setFile(null); return; }
       const result = await SvgTemplatesApi.list();
+      if (!Array.isArray(result.templates) || !result.templates.every(card => validTemplateCard(card, true)) ||
+          new Set(result.templates.map(card => card.templateId)).size !== result.templates.length) {
+        throw new Error("invalid_template_catalog");
+      }
       if (!cancelled && live(owner)) setCards(result.templates);
     })
-      .catch(() => { if (!cancelled && live(owner)) { setAvailable(false); setCards([]); setError("load_failed"); } })
+      .catch(() => {
+        if (cancelled || !live(owner)) return;
+        setCards([]);
+        if (checkingAvailability) {
+          setAvailable(null);
+          setFile(null);
+          setError("availability_failed");
+        } else {
+          setError("load_failed");
+        }
+      })
       .finally(() => { if (!cancelled && live(owner)) setLoading(false); });
     return () => { cancelled = true; };
-  }, [refresh]);
+  }, [refresh, editing]);
 
+  const availabilityFailed = available === null && error === "availability_failed";
   useEffect(() => {
     const owner = ownerEpoch.current;
     if (!live(owner)) return;
@@ -195,6 +231,12 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     setCapability(null);
     onConfigChange("svgTemplateCapabilityReason", undefined);
     if (!selection) { onConfigChange("svgTemplateCapabilityState", undefined); return; }
+    if (availabilityFailed) {
+      setCapability({ state: "blocked", reasonCode: "capability_check_failed", nextAction: null, contractDigest: "" });
+      onConfigChange("svgTemplateCapabilityState", "blocked");
+      onConfigChange("svgTemplateCapabilityReason", "capability_check_failed");
+      return;
+    }
     onConfigChange("svgTemplateCapabilityState", "checking");
     if (available === null) return;
     SvgTemplatesApi.capability({ templatePin: selection.pin, mode: selection.mode, canvas,
@@ -214,7 +256,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     return () => { capabilityEpoch.current += 1; };
   // Configuration updates are passed by the upload form; only capability inputs invalidate a result.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection, canvasKey, sourceContentMode, hasCompanyMaster, hasCommonTitleDesign, available, refresh]);
+  }, [selection, canvasKey, sourceContentMode, hasCompanyMaster, hasCommonTitleDesign, available, availabilityFailed, refresh]);
 
   useEffect(() => {
     const owner = ownerEpoch.current;
@@ -240,11 +282,13 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     const timer = window.setTimeout(() => {
       SvgTemplatesApi.draft(analyzingTemplateId).then(result => {
         if (cancelled || !live(owner) || epoch !== draftEpoch.current
-          || result.template.templateId !== analyzingTemplateId || result.operationId !== draft?.operationId) return;
+          || !validTemplateCard(result.template) || result.template.provider !== "user"
+          || result.template.templateId !== analyzingTemplateId || result.operationId !== draft?.operationId
+          || (result.template.operationId && result.template.operationId !== result.operationId)) return;
         setDraft(result);
         if (result.template.registrationState === "analyzing") return;
         setReviewDirty(false); setConfirmed(false); setRefresh(value => value + 1);
-        setSelectedFrames(result.package?.frames.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []);
+        setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []);
       }).catch(() => { /* keep the manual "분석 상태 확인" button as the fallback */ });
     }, 3000);
     return () => { cancelled = true; window.clearTimeout(timer); };
@@ -259,7 +303,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     finally { if (live(owner)) setBusy(false); }
   };
   const choose = (card: SvgTemplateCard, published = false) => {
-    if (!ownerAlive.current || available !== true || !card.pin || card.registrationState === "archived" || (!published && card.registrationState !== "ready")) return;
+    if (!ownerAlive.current || available !== true || !validTemplateCard(card, !published) || card.provider !== "user" || !card.pin || card.registrationState === "archived" || (!published && card.registrationState !== "ready")) return;
     setPreparation(null);
     dispatch(setPptGenUploadState({ svgTemplateSelection: { pin: card.pin, mode: card.defaultMode, name: card.name, kind: card.kind } }));
     onConfigChange("svgDesignReferenceSnapshotId", undefined);
@@ -276,7 +320,19 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     if (!ownerAlive.current) return;
     const current = beginDraftRequest();
     setBusy(true);
-    try { const result = await SvgTemplatesApi.draft(id); if (!current()) return; setDraft(result); setReviewDirty(false); setSelectedFrames(result.package?.frames.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []); setConfirmed(false); }
+    try {
+      const result = await SvgTemplatesApi.draft(id);
+      if (!current()) return;
+      if (!validTemplateCard(result.template) || result.template.provider !== "user" ||
+          result.template.templateId !== id || !result.operationId ||
+          (result.template.operationId && result.template.operationId !== result.operationId)) {
+        notify.error(t("openDraftFailed")); return;
+      }
+      setDraft(result);
+      setReviewDirty(false);
+      setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []);
+      setConfirmed(false);
+    }
     catch { if (current()) notify.error(t("openDraftFailed")); }
     finally { if (current()) setBusy(false); }
   };
@@ -299,19 +355,31 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     }
   };
   const register = async () => {
-    if (!file || !name.trim() || selectedSourcePages === null || busy || reviewDirty || registrationDesignImporting || !ownerAlive.current || available !== true) return;
+    if (!file || !name.trim() || (!referenceOnly && selectedSourcePages === null) || busy || reviewDirty || registrationDesignImporting || !ownerAlive.current || available !== true) return;
     const current = beginDraftRequest();
     setBusy(true);
     try {
       const admission = await PresentationGenerationApi.uploadDoc([file], `svg-template:${crypto.randomUUID()}`);
       if (!current()) return;
-      const result = await SvgTemplatesApi.register({ name: name.trim(), referenceSnapshotId: admission.referenceSnapshotId, registrationMode: "framed",
+      const common = { name: name.trim(), referenceSnapshotId: admission.referenceSnapshotId };
+      const framedOptions = { optimizeDesign };
+      const result = await SvgTemplatesApi.register(referenceOnly ? {
+        ...common, registrationMode: "style-only",
+        ...(registrationDesign.text.trim() ? { designInstructions: { text: registrationDesign.text, source: "user" as const } } : {}),
+      } : {
+        ...common, registrationMode: "framed",
+        ...framedOptions,
         ...svgTemplateRegistrationDesignPayload(registrationDesign),
         ...(nativeFixedTextLayout ? { nativeFixedTextLayout: true } : {}),
         ...(selectedSourcePages ? { sourcePages: selectedSourcePages } : {}),
       });
       if (!current()) return;
       setReviewDirty(false);
+      if (!validTemplateCard(result.template) || result.template.provider !== "user" ||
+          result.template.kind !== (referenceOnly ? "style" : "framed") || !result.operationId ||
+          (result.template.operationId && result.template.operationId !== result.operationId)) {
+        notify.error(t("managementConflict")); return;
+      }
       setDraft({ template: result.template, operationId: result.operationId, package: null });
       setRefresh(value => value + 1); setConfirmed(false);
     } catch { if (current()) notify.error(t("registerFailed") + " " + catalogCopy.fileHelp); }
@@ -328,13 +396,33 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       {source && region ? <span aria-label={t("bodyRegionAria")} className="pointer-events-none absolute border-2 border-blue-500 bg-blue-400/10" style={{ left: `${region.x / source.width * 100}%`, top: `${region.y / source.height * 100}%`, width: `${region.width / source.width * 100}%`, height: `${region.height / source.height * 100}%` }} /> : null}
     </div></div><div><p className="mb-1 text-xs font-medium">{t("preservedFrame")}</p>{frameUrl ? <img src={resolveBackendAssetUrl(frameUrl)} alt={t("preservedFrameAlt")} className="block max-h-64 max-w-full object-contain" /> : <p className="text-xs text-amber-800">{t("framePreviewMissing")}</p>}</div></div>;
   };
-  const styleDraft = draft?.template.kind === "style" && (draft.designInstructions?.source === "generated"
-    || (!draft.package?.frames.length && (!draft.package || !!draft.designInstructions)));
-  const styleReviewable = styleDraft && draft?.template.registrationState === "review-required"
-    && (!draft.state || draft.state === "succeeded") && !!draft.designInstructions?.text.trim();
+  const styleDraft = draft?.template.kind === "style";
+  const generatedStyle = draft?.designInstructions?.source === "generated" || (styleDraft && !!rawDraft?.package && !rawDraft.package.frames);
+  const reviewed = draft && (!draft.state || draft.state === "succeeded")
+    && ["review-required", "failed"].includes(draft.template.registrationState);
+  const extraction = draft?.analysis?.designExtraction;
+  const instructionLabels = {
+    user: t("instructionsProvided"), extracted: t("instructionsExtracted"),
+    generated: t("instructionsGenerated"), improved: t("instructionsImproved"),
+  };
+  const styleReviewable = styleDraft && reviewed && draft?.template.registrationState === "review-required"
+    && (!generatedStyle || !!draft?.designInstructions?.text.trim());
+  const closeDraft = () => {
+    if (busy) return;
+    if (reviewDirty && !window.confirm(locale.startsWith("en")
+      ? "Discard your unsaved review changes?"
+      : "저장하지 않은 검토 내용을 버리시겠습니까?")) return;
+    draftEpoch.current += 1;
+    setDraft(null);
+    setReviewDirty(false);
+    setConfirmed(false);
+    setSelectedFrames([]);
+  };
   const publish = async (styleOnly = false) => {
     if (!draft || busy || !confirmed || reviewDirty || !ownerAlive.current || available !== true) return;
-    if (styleDraft && (!styleOnly || !styleReviewable)) return;
+    if (draft.state && draft.state !== "succeeded") return;
+    if (draft.template.kind === "style" && (!styleOnly || draft.template.registrationState !== "review-required"
+      || (draft.designInstructions?.source === "generated" && !draft.designInstructions.text.trim()))) return;
     if (!styleOnly && (!selectedFrames.length || selectedFrames.some(id => {
       const frame = draft.package?.frames.find(item => item.frame_id === id);
       return !frame || Boolean(frameReviewBlockReason(draft, frame));
@@ -348,27 +436,44 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       && currentDraft.current?.operationId === operationId;
     setBusy(true);
     try {
-      const result = await SvgTemplatesApi.publish(draft.template.templateId, { operationId: draft.operationId, expectedHeadRevision: draft.template.headRevision ?? draft.template.pin?.revision ?? 0, selectedFrameIds: styleDraft ? [] : selectedFrames, confirmReview: confirmed, ...(styleOnly ? { styleOnly: true } : {}) });
+      const expectedHeadRevision = draft.template.headRevision ?? draft.template.pin?.revision ?? 0;
+      const result = await SvgTemplatesApi.publish(templateId, {
+        operationId, expectedHeadRevision, selectedFrameIds: styleOnly ? [] : selectedFrames,
+        confirmReview: confirmed, ...(styleOnly ? { styleOnly: true } : {}),
+      });
       if (!current()) return;
+      const published = result.template;
+      if (!validTemplateCard(published, true) || published.provider !== "user" ||
+          published.templateId !== templateId || published.pin?.revision !== expectedHeadRevision + 1 ||
+          published.registrationState !== "ready" || published.kind !== (styleOnly ? "style" : "framed")) {
+        setBusy(false);
+        setConfirmed(false);
+        notify.error(t("managementConflict"));
+        return;
+      }
       setBusy(false);
-      setDraft(null); setRefresh(value => value + 1); if (result.template) choose(result.template);
+      setDraft(null); setRefresh(value => value + 1); choose(published);
     } catch { if (current()) { setBusy(false); notify.error(t("publishFailed")); } }
   };
 
   if (ownerInvalidated) return <p role="status" className="mt-4 text-sm text-slate-500">{t("sessionChanged")}</p>;
   if (available === false && !selection && !config.svgDesignSkillPin) return null;
   return <section className="mt-4 space-y-4 rounded-xl border border-slate-200 p-4" aria-label={t("sectionTitle")}>
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t("sectionTitle")}</h3><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setRefresh(value => value + 1)}>{t("refresh")}</Button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t("sectionTitle")}</h3><Button type="button" size="sm" variant="ghost" disabled={busy || editing || loading} onClick={() => setRefresh(value => value + 1)}>{error ? t("retryLoad") : t("refresh")}</Button></div>
     {loading ? <p role="status" className="text-xs text-slate-500">{t("loading")}</p> : null}
-    {error ? <p role="alert" className="text-sm text-rose-700">{t("loadFailed")}</p> : null}
+    {available === false && <p role="status" className="text-sm text-slate-600">{t("registrationDisabled")}</p>}
+    {error && !loading ? <p role="alert" className="text-sm text-rose-700">{error === "availability_failed" ? t("availabilityFailed") : t("loadFailed")}</p> : null}
     {catalog.length > 0 && <div className="flex flex-wrap items-center gap-3 text-sm">
-      <input type="search" className="min-w-0 flex-1 rounded-md border px-3 py-2" value={query}
+      <input type="search" disabled={busy || editing} className="min-w-0 flex-1 rounded-md border px-3 py-2" value={query}
         aria-label={catalogCopy.search} placeholder={catalogCopy.search}
         onChange={event => setQuery(event.target.value)} />
-      <label className="flex items-center gap-2"><input type="checkbox" checked={favoritesOnly}
+      <label className="flex items-center gap-2"><input type="checkbox" ref={favoritesFilter} disabled={busy || editing} checked={favoritesOnly}
         onChange={event => setFavoritesOnly(event.target.checked)} />{catalogCopy.favoritesOnly}</label>
-      <span role="status">{catalog.filter(matches).length} / {catalog.length}</span>
+      <span role="status">{visibleCards.length} / {catalog.length}</span>
     </div>}
+    {editing && <p role="status" className="text-xs text-slate-600">
+      {locale.startsWith("en") ? "Save or close the template review to change filters." : "양식 검토를 저장하거나 닫으면 필터를 변경할 수 있습니다."}
+    </p>}
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {available === true ? <div className="rounded-lg border border-dashed border-slate-300 p-3" data-testid="svg-template-add-card">
         <FilePlus2 className="mb-2 h-5 w-5 text-violet-600" aria-hidden="true" />
@@ -377,46 +482,66 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         <Button className="mt-2" type="button" variant="outline" size="sm" aria-expanded={addOpen} aria-controls={addFormId} data-testid="svg-template-add-toggle" onClick={() => setAddOpen(open => !open)}>{addOpen ? t("addTemplateHide") : t("addTemplateShow")}</Button>
         <form id={addFormId} hidden={!addOpen} aria-label={t("addTemplate")} data-testid="svg-template-add-form" onSubmit={event => { event.preventDefault(); void register(); }}>
           <p className="mt-3 text-xs text-slate-500">{t("addTemplateHint")}</p>
-          <label className="mt-3 block text-sm">{t("templateName")}<input className="mt-1 block w-full rounded border p-2" value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
-          <label className="mt-3 block text-sm">{t("pptxFile")}<input className="mt-1 block w-full text-xs" type="file" accept=".pptx" onChange={event => { const next = event.target.files?.[0] ?? null; if (next && !/\.pptx$/i.test(next.name)) { notify.error(t("pptxRequired")); return; } setFile(next); if (next && !name) setName(next.name.replace(/\.pptx$/i, "")); }} /></label>
-          <details className="mt-3 text-sm">
+          <label className="mt-3 block text-sm">{t("templateName")}<input className="mt-1 block w-full rounded border p-2" value={name} disabled={busy} onChange={event => setName(event.target.value)} maxLength={160} /></label>
+          <label className="mt-3 block text-sm">{t("pptxFile")}<input className="mt-1 block w-full text-xs" type="file" accept=".pptx" disabled={busy} onChange={event => { const next = event.target.files?.[0] ?? null; if (next && !/\.pptx$/i.test(next.name)) { event.target.value = ""; setFile(null); notify.error(t("pptxRequired")); return; } setFile(next); if (next && !name) setName(next.name.replace(/\.pptx$/i, "")); }} /></label>
+          <fieldset className="mt-3 space-y-2 text-sm" disabled={busy || registrationDesignImporting}>
+            <legend className="font-medium">{t("registrationType")}</legend>
+            <label className="flex gap-2"><input type="radio" name={addFormId} checked={!referenceOnly} onChange={() => setReferenceOnly(false)} />{t("registerLayout")}</label>
+            <label className="flex gap-2"><input type="radio" name={addFormId} checked={referenceOnly} onChange={() => setReferenceOnly(true)} />{t("registerReferenceOnly")}</label>
+            <p className="text-xs text-slate-600">{referenceOnly ? t("referenceHelp") : t("layoutHelp")}</p>
+          </fieldset>
+          {!referenceOnly && <div className="mt-3 text-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={optimizeDesign} disabled={busy}
+                aria-describedby={`${addFormId}-optimize-help`}
+                onChange={event => setOptimizeDesign(event.target.checked)} />
+              {t("optimizeDesign")}
+            </label>
+            <p id={`${addFormId}-optimize-help`} className="mt-1 text-xs text-slate-600">{t("optimizeDesignHelp")}</p>
+          </div>}
+          {!referenceOnly && <details className="mt-3 text-sm">
             <summary className="cursor-pointer">{t("analysisOptions")}</summary>
             <label className="mt-2 flex gap-2"><input type="checkbox" checked={nativeFixedTextLayout} disabled={busy} onChange={event => setNativeFixedTextLayout(event.target.checked)} />{t("preserveFixedTextLayout")}</label>
             <p className="mt-1 text-xs text-slate-500">{t("preserveFixedTextLayoutHint")}</p>
             <label className="mt-3 block">{t("analysisSourcePages")}<input className="mt-1 block w-full rounded border p-2" value={sourcePages} disabled={busy} maxLength={1000} aria-invalid={selectedSourcePages === null} aria-describedby={`${addFormId}-pages-help${selectedSourcePages === null ? ` ${addFormId}-pages-error` : ""}`} onChange={event => setSourcePages(event.target.value)} /></label>
             <p id={`${addFormId}-pages-help`} className="mt-1 text-xs text-slate-500">{t("analysisSourcePagesHint")}</p>
             {selectedSourcePages === null ? <p id={`${addFormId}-pages-error`} role="alert" className="mt-1 text-xs text-rose-700">{t("analysisSourcePagesInvalid")}</p> : null}
-          </details>
+          </details>}
           <SvgTemplateRegistrationDesignInstructions
             value={registrationDesign}
             onChange={setRegistrationDesign}
             onImportingChange={setRegistrationDesignImporting}
             importing={registrationDesignImporting}
+            referenceOnly={referenceOnly}
             canExtract={Boolean(file)}
             disabled={busy}
           />
-          <Button className="mt-3" type="submit" size="sm" disabled={busy || reviewDirty || registrationDesignImporting || selectedSourcePages === null || !file || !name.trim()}>{busy ? t("processing") : t("startAnalysis")}</Button>
+          <Button className="mt-3" type="submit" size="sm" disabled={busy || reviewDirty || registrationDesignImporting || (!referenceOnly && selectedSourcePages === null) || !file || !name.trim()}>{busy ? t("processing") : t("startAnalysis")}</Button>
         </form>
       </div> : null}
       {available === true && <SvgTemplateGenerateStyle copy={styleCopy} onGenerate={generateStyle}
         disabled={busy || reviewDirty || draft?.template.registrationState === "analyzing"}
         failedOperationId={draft?.template.registrationState === "failed" ? draft.operationId : undefined} />}
-      {catalog.map(card => <div key={card.templateId} hidden={!matches(card)} className={`min-w-0 rounded-lg border p-3 ${catalogSelection === card ? "border-violet-500 bg-violet-50" : "border-slate-200"}`}>
+      {visibleCards.map(card => <div key={card.templateId} role="group" aria-label={card.name} className={`min-w-0 rounded-lg border p-3 ${catalogSelection === card ? "border-violet-500 bg-violet-50" : "border-slate-200"}`}>
         <div className="mb-2 flex items-center justify-between text-xs">
           <span>{card.pin && `v${card.pin.revision}`}</span>
-          <button type="button" className="rounded px-2 py-1 hover:bg-slate-100" aria-pressed={favorites.has(card.templateId)}
-            onClick={() => toggleFavorite(card.templateId)}>
+          <button type="button" disabled={busy || editing} className="rounded px-2 py-1 hover:bg-slate-100" aria-pressed={favorites.has(card.templateId)}
+            onClick={() => {
+            if (favoritesOnly) favoritesFilter.current?.focus();
+            toggleFavorite(card.templateId);
+          }}>
             <span aria-hidden="true">{favorites.has(card.templateId) ? "★" : "☆"}</span> {catalogCopy.favorite}
           </button>
         </div>
-        {card.previewUrl ? <img src={resolveBackendAssetUrl(card.previewUrl)} alt={t("cardPreviewAlt", { name: card.name })} className="mb-2 aspect-video w-full rounded object-contain" /> : null}
+        {card.previewUrl ? <img loading="lazy" decoding="async" src={resolveBackendAssetUrl(card.previewUrl)} alt={t("cardPreviewAlt", { name: card.name })} className="mb-2 aspect-video w-full rounded object-contain" /> : null}
         <p className="text-sm font-medium">{card.name}</p><p className="mt-1 text-xs text-slate-500">{t("cardMeta", { kind: card.kind === "framed" ? t("kindFramed") : t("kindStyle"), state: stateLabels[card.registrationState] })}</p>
         <p className="mt-1 text-xs text-slate-500">{t("fontState", { state: templateFontText(card.fontState) })}</p>
+        {card.registrationState === "ready" && <p className="text-xs text-slate-600">{card.hasDesignSkill ? t("instructionsAvailable") : t("instructionsNone")}</p>}
         <div className="mt-2 flex flex-wrap gap-2">
           {card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" disabled={busy} aria-pressed={catalogSelection === card} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy || reviewDirty} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}
           <SvgDesignSkillCardAction card={card} config={config} onConfigChange={onConfigChange} disabled={busy} />
         </div>
-        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onChoose={version => choose(version, true)} card={card} busy={busy || reviewDirty} beginRequest={() => {
+        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onEditing={onEditing} onChoose={version => choose(version, true)} card={card} busy={busy || reviewDirty || (loading && !editing)} beginRequest={() => {
           const owner = ownerEpoch.current;
           const epoch = ++managementEpoch.current;
           const isCurrent = () => live(owner) && epoch === managementEpoch.current;
@@ -462,17 +587,22 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       {capability && capability.state !== "available" ? <p className="text-xs text-slate-600">{localReasonText(capability.reasonCode)} {capability.reasonCode === "capability_check_failed" ? null : templateActionText(capability.nextAction)}</p> : null}
     </div> : null}
     {available === true && draft ? <div className="space-y-3 rounded-lg border border-amber-200 p-3" aria-label={t("reviewAria")}>
-      {draft.template.registrationState === "failed" && <p role="alert" className="text-sm text-rose-800">
+      {draft.template.registrationState === "failed" && !reviewed && <p role="alert" className="text-sm text-rose-800">
         {styleDraft ? styleCopy.failed : catalogCopy.retry}
       </p>}
       <h4 className="text-sm font-semibold">{draft.template.name} · {stateLabels[draft.template.registrationState]}</h4><details className="text-xs text-slate-500"><summary className="cursor-pointer">{t("jobInfo")}</summary><p>{t("jobId", { id: draft.operationId })}</p></details>
+      {reviewed && <div className="space-y-1 text-xs text-slate-700" role="status">
+        {extraction && <p>{t("analysisSummary", { pages: extraction.pageCount, patterns: extraction.patternCount, verified: extraction.verifiedPageCount })}</p>}
+        <p>{draft.designInstructions?.text.trim() ? instructionLabels[draft.designInstructions.source] : t("instructionsNone")}</p>
+        <p>{styleDraft ? t("referenceHelp") : t("approvalHelp")}</p>
+      </div>}
       <p className="text-xs">{t("fontPreparation", { state: templateFontText(draft.template.fontState) })}</p>{draft.errorCode ? <p role="alert" className="text-xs text-rose-700">{templateReason(draft.errorCode)}</p> : null}
       {[...(draft.template.issues ?? []), ...(draft.package?.issues ?? [])].map((issue, index) => <p className="text-xs text-amber-800" key={index}>{templateIssueText(issue)}</p>)}
       {(draft.reviewEvidence ?? draft.review_evidence)?.renderer?.approximate ? <p role="status" className="text-xs text-amber-800">{tUpload("approximateSourcePreview")}</p> : null}
       {(draft.reviewEvidence ?? draft.review_evidence)?.status === "blocked" ? <p role="alert" className="text-xs text-amber-800">{templateReason((draft.reviewEvidence ?? draft.review_evidence)?.reason)}</p> : null}
       {draft.package?.frames.map(frame => {
         const blockedReason = frameReviewBlockReason(draft, frame);
-        return <div key={frame.frame_id} className="rounded border p-2 text-sm"><label className="flex items-center gap-2"><input type="checkbox" disabled={Boolean(blockedReason)} checked={!blockedReason && selectedFrames.includes(frame.frame_id)} onChange={event => { setConfirmed(false); setSelectedFrames(previous => event.target.checked ? [...previous, frame.frame_id] : previous.filter(id => id !== frame.frame_id)); }} /> {templateRoleText(frame.role)} · {t("sourcePage", { page: (frame.source_page ?? 0) + 1 })}</label>{framePreview(frame)}
+        return <div key={frame.frame_id} className="rounded border p-2 text-sm"><label className="flex items-center gap-2"><input type="checkbox" disabled={busy || Boolean(blockedReason)} checked={!blockedReason && selectedFrames.includes(frame.frame_id)} onChange={event => { setConfirmed(false); setSelectedFrames(previous => event.target.checked ? [...previous, frame.frame_id] : previous.filter(id => id !== frame.frame_id)); }} /> {templateRoleText(frame.role)} · {t("sourcePage", { page: (frame.source_page ?? 0) + 1 })}</label>{framePreview(frame)}
           {(frame.issues ?? []).map((issue, index) => <p className="mt-1 text-xs text-amber-800" key={index}>{templateIssueText(issue)}</p>)}
           {rasterPreservationLines(frame).map((line, index) => <p className="mt-1 text-xs text-slate-600" key={`raster-${index}`}>{line}</p>)}
           {frameHasChapterTab(frame) ? <p className="mt-1 text-xs text-slate-600">{tUpload("chapterTabFilled")}</p> : null}
@@ -510,17 +640,17 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         {styleReviewable && <>
           <p className="text-xs text-slate-500">{styleCopy.guide}</p>
           <label className="flex gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={busy || reviewDirty}
-            onChange={event => setConfirmed(event.target.checked)} />{styleCopy.confirm}</label>
+            onChange={event => setConfirmed(event.target.checked)} />{generatedStyle ? styleCopy.confirm : t("confirmReference")}</label>
         </>}
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty} onClick={() => void openDraft(draft.template.templateId)}>{t("checkStatus")}</Button>
-          {styleReviewable && <Button type="button" size="sm" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{styleCopy.publish}</Button>}
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { draftEpoch.current += 1; setDraft(null); setReviewDirty(false); }}>{t("close")}</Button>
+          {styleReviewable && <Button type="button" size="sm" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{generatedStyle ? styleCopy.publish : t("registerReferenceOnly")}</Button>}
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={closeDraft}>{t("close")}</Button>
         </div>
       </> : <>
-      <p className="text-xs text-slate-500">{t("reviewGuide")}</p>
-      <label className="flex gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={reviewDirty} onChange={event => setConfirmed(event.target.checked)} />{draft.package?.frames.some(frame => !frameReviewBlockReason(draft, frame)) ? t("confirmCompared") : t("confirmReference")}</label>
-      <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty} onClick={() => void openDraft(draft.template.templateId)}>{t("checkStatus")}</Button><Button type="button" size="sm" disabled={busy || reviewDirty || !confirmed || !selectedFrames.length || selectedFrames.some(id => { const frame = draft.package?.frames.find(item => item.frame_id === id); return !frame || Boolean(frameReviewBlockReason(draft, frame)); })} onClick={() => void publish()}>{t("registerSelected")}</Button>{draft.template.registrationState === "failed" || draft.template.registrationState === "review-required" ? <Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{t("registerReferenceOnly")}</Button> : null}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { draftEpoch.current += 1; setDraft(null); setReviewDirty(false); setBusy(false); }}>{t("close")}</Button></div>
+      {draft.package?.frames.length ? <p className="text-xs text-slate-500">{t("reviewGuide")}</p> : null}
+      <label className="flex gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={busy || reviewDirty || !reviewed} onChange={event => setConfirmed(event.target.checked)} />{draft.package?.frames.some(frame => !frameReviewBlockReason(draft, frame)) ? t("confirmCompared") : t("confirmReference")}</label>
+      <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty} onClick={() => void openDraft(draft.template.templateId)}>{t("checkStatus")}</Button><Button type="button" size="sm" disabled={busy || reviewDirty || !reviewed || !confirmed || !selectedFrames.length || selectedFrames.some(id => { const frame = draft.package?.frames.find(item => item.frame_id === id); return !frame || Boolean(frameReviewBlockReason(draft, frame)); })} onClick={() => void publish()}>{t("registerSelected")}</Button>{reviewed ? <Button type="button" size="sm" variant="outline" disabled={busy || reviewDirty || !confirmed} onClick={() => void publish(true)}>{t("registerReferenceOnly")}</Button> : null}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={closeDraft}>{t("close")}</Button></div>
       </>}
     </div> : null}
   </section>;

@@ -217,7 +217,13 @@ def summary(bundle: dict, *, include: set[int] | None = None) -> dict:
                 "longOverflow": long_case.get("overflow_risk"),
             }
     holdout = bundle["holdout"]
+    visual = bundle.get("visual_analysis") or {}
+    coverage = {}
+    if visual.get("scope") == VISUAL_REVIEW_POLICY:
+        shown = {row["sourcePage"] for row in rows}
+        coverage["visualReviewPages"] = [i for i in visual["source_pages"] if i in shown]
     return {
+        **coverage,
         "schemaVersion": SCHEMA, "pageCount": len(rows), "pages": rows,
         "objectCount": sum(r["objects"] for r in rows), "groupCount": sum(r["groups"] for r in rows),
         "representativePages": [r["sourcePage"] for r in rows if r["representative"]],
@@ -227,11 +233,62 @@ def summary(bundle: dict, *, include: set[int] | None = None) -> dict:
     }
 
 
-def bind_visual_analysis(bundle: dict, visual: dict) -> None:
+VISUAL_REVIEW_POLICY = "representative-pages/v1"
+
+
+def visual_review_pages(bundle: dict, *, page_fonts: dict[int, list[str]] | None = None) -> tuple[int, ...]:
+    """Keep bookends, constrained layouts and witnesses for eligible rendered faces."""
+    pages = bundle["pages"]
+    numbers = tuple(p["source_page"] for p in pages)
+    if (not numbers or len(set(numbers)) != len(numbers)
+            or (page_fonts is not None and set(page_fonts) != set(numbers))):
+        raise ValueError("svg_template_extraction_case_mismatch")
+    if len(pages) <= 10:
+        return numbers
+
+    families = {}
+    for page, case in zip(pages, bundle["library"]["cases"], strict=True):
+        if page["source_page"] != case["source_page"]:
+            raise ValueError("svg_template_extraction_case_mismatch")
+        key = page["role"], tuple(sorted(case["types"]))
+        checks = page["checks"]
+        counts = checks.get("replacement", {}).get("counts", {})
+        risk = (bool(page["asset"]["unsupported"]), checks["structure"]["status"] != "passed",
+                counts.get("overflow_risk", 0), counts.get("fit_unknown", 0), len(page["objects"]))
+        families.setdefault(key, []).append((risk, page["source_page"]))
+
+    # Ten is a target, never a reason to silently drop a distinct family.
+    selected = {numbers[0], numbers[-1]}
+    for examples in families.values():
+        selected.add(max(examples)[1])
+    if page_fonts is not None:
+        # A sparse middle page may carry the only usable text face. Cover the
+        # most missing faces first, breaking ties by the original package order.
+        faces = {i: set(page_fonts[i]) for i in numbers}
+        missing = set().union(*faces.values())
+        for i in selected:
+            missing.difference_update(faces[i])
+        while missing:
+            witness = max(numbers, key=lambda i: len(faces[i] & missing))
+            selected.add(witness)
+            missing.difference_update(faces[witness])
+    # Include contrasting sparse examples for the most common layouts.
+    for examples in sorted(families.values(), key=len, reverse=True):
+        if len(selected) >= 10:
+            break
+        selected.add(min(examples)[1])
+    return tuple(number for number in numbers if number in selected)
+
+
+def bind_visual_analysis(bundle: dict, visual: dict, *, representative: bool = False,
+                         page_fonts: dict[int, list[str]] | None = None) -> None:
     """Keep validated Astra observations separately from measured geometry and inferred slots."""
-    expected = [page["source_page"] for page in bundle["pages"]]
+    signals = page_signals(bundle)
+    expected = list(visual_review_pages(bundle, page_fonts=page_fonts)) if representative else list(signals)
     if (visual.get("source_digest") != bundle["source_digest"]
             or visual.get("source_pages") != expected
-            or visual.get("signals_digest") != canonical_json_digest(list(page_signals(bundle).values()))):
+            or visual.get("signals_digest") != canonical_json_digest([signals[i] for i in expected])):
         raise ValueError("svg_template_extraction_source_mismatch")
+    if representative:
+        visual = {**visual, "scope": VISUAL_REVIEW_POLICY, "available_pages": len(signals)}
     bundle["visual_analysis"] = visual

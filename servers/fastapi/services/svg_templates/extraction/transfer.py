@@ -17,7 +17,7 @@ from .direction import direction_brief
 from .transfer_data import draw_data
 from .transfer_frame import compile_frames, render_frame, select_frame
 from .transfer_layout import Painter, draw_cards, draw_flow, draw_image
-from .pattern_review import POLICY, select_body
+from .pattern_review import LEGACY_POLICY, POLICY, select_body
 from .transfer_review import POLICY as PREVIOUS_POLICY, review_body
 
 _SCHEMA = "svg-content-transfer/v2"
@@ -207,7 +207,7 @@ def render_transfer(compiled, document, *, images=None):
     legacy = compiled["schema"] == _LEGACY
     # Existing compilations keep the precise chart and body behavior they were admitted with.
     review = "design_review" in compiled
-    _require(not review or (not legacy and compiled["design_review"] in (PREVIOUS_POLICY, POLICY)), "design_review")
+    _require(not review or (not legacy and compiled["design_review"] in (PREVIOUS_POLICY, LEGACY_POLICY, POLICY)), "design_review")
     _check_document(document)
     images = images or {}
     _require({p["imageKey"] for p in document["pages"] if p["type"] == "image"} == set(images), "image_set")
@@ -278,7 +278,8 @@ def render_transfer(compiled, document, *, images=None):
                                                 repeated_cards=seen_cards)
             else:
                 painter, decision = select_body(painter, frame, style, page, detected,
-                                                repeated_cards=seen_cards, image=image)
+                                                repeated_cards=seen_cards, image=image,
+                                                policy=compiled["design_review"])
             seen_cards |= kind == "cards"
             if decision["selected"] == "paired_columns":
                 visual = "grouped_bar"

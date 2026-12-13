@@ -68,9 +68,12 @@ class RegistrationRequest(Wire):
                                                               max_length=32)
     design_instructions: SubmittedDesignInstructions | None = Field(default=None, alias="designInstructions")
     extract_design_skill: bool = Field(default=False, alias="extractDesignSkill", strict=True)
+    optimize_design: bool | None = Field(default=None, alias="optimizeDesign", strict=True)
 
     @model_validator(mode="after")
     def validate_fixed_glyph_selector(self):
+        if self.optimize_design is not None and self.registration_mode != "framed":
+            raise ValueError("svg_template_design_optimization_requires_frame")
         if self.extract_design_skill and (
             self.design_instructions is not None or self.registration_mode != "framed"
             or self.template_id is not None
@@ -209,6 +212,7 @@ async def register(request: RegistrationRequest, session=Depends(get_async_sessi
             source_pages=request.source_pages,
             design_instructions=request.design_instructions,
             **({"extract_design_skill": True} if request.extract_design_skill else {}),
+            **({"optimize_design": request.optimize_design} if request.optimize_design is not None else {}),
             font_substitutions=[item.model_dump() for item in request.font_substitutions]
                 if request.font_substitutions is not None else None)
     except (ReferenceProviderError, AssetGatewayError, WorkspaceServiceError, ValueError) as error:
