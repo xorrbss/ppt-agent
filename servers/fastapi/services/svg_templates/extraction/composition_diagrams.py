@@ -1,0 +1,133 @@
+"""Optional v6 compositions for directed dependencies and ordered milestones."""
+
+from .transfer_layout import Painter
+from .vector_graphics import _arrow, _point, _routes
+
+
+def propose(page: dict) -> str | None:
+    return {"architecture": "dependency_graph", "timeline": "milestone_strip"}.get(page.get("type"))
+
+
+def _layers(links, count):
+    # Reuse transfer's edge validation, but derive ranks independently of source order.
+    parents = [set() for _ in range(count)]
+    for a, b, _, _ in _routes(links, count):
+        parents[b].add(a)
+    pending = set(range(count))
+    groups = []
+    while pending:
+        group = sorted(i for i in pending if parents[i].isdisjoint(pending))
+        if not 1 <= len(group) <= 2:  # cycle or excessive fan-out
+            raise ValueError("v6_layout_ineligible")
+        groups.append(group)
+        pending.difference_update(group)
+
+    if len({i for edge in links for i in edge}) != count:
+        raise ValueError("v6_layout_ineligible")
+    for left, right in zip(groups, groups[1:]):
+        # Every route must fit in a single gutter. Opposing diagonals would
+        # share the same vertical segment and obscure the actual endpoints.
+        if any(not parents[i].issubset(left) for i in right):
+            raise ValueError("v6_layout_ineligible")
+        if (len(left) == len(right) == 2
+                and left[0] in parents[right[1]] and left[1] in parents[right[0]]):
+            raise ValueError("v6_layout_ineligible")
+    return groups
+
+
+def _graph(p, items, links, u):
+    groups = _layers(links, len(items))
+    x, y, w, h = p.box
+    gap = 65 * u
+    width = (w - gap * (len(groups) - 1)) / len(groups)
+    height = 242 * u
+    if width < 225 * u:
+        raise ValueError("v6_layout_ineligible")
+    centers = {}
+    for col, group in enumerate(groups):
+        for row, i in enumerate(group):
+            centers[i] = x + col * (width + gap), y + h * (row + .5) / len(group)
+
+    for a, b in sorted(links):
+        left, start = centers[a]
+        right, end = centers[b]
+        left += width
+        right -= 3 * u
+        mid = (left + right) / 2
+        # Separate upper and lower ports at both forks and joins.
+        if start != end:
+            offset = 42 * u if start < end else -42 * u
+            start += offset
+            end -= offset
+        path = f"M {_point(left, start)}"
+        if start != end:
+            path += f" L {_point(mid, start)} L {_point(mid, end)}"
+        path += f" L {_point(right, end)}"
+        _arrow(p, a, b, path, (right, end), (1, 0), u)
+
+    c = p.colors
+    for i, item in enumerate(items):
+        left, center = centers[i]
+        top = center - height / 2
+        p.rect(left, top, width, height, c["soft"])
+        p.rect(left, top, width, 5 * u, c["accent"])
+        l, inner = left + 14 * u, width - 28 * u
+        p.text(f"ordinal.{i}", f"{i + 1:02d}", [l, top + 11*u, 38*u, 36*u],
+               20*u, color=c["section"], weight=700)
+        key = f"items.{i}."
+        p.text(key + "detail", item["detail"], [l + 44*u, top + 11*u, inner - 44*u, 36*u],
+               20*u, align="right")
+        p.text(key + "title", item["title"], [l, top + 49*u, inner, 46*u],
+               27*u, color=c["ink"], weight=800)
+        p.line(l, top + 101*u, l + inner, top + 101*u, c["line"], sw=1.5*u)
+        p.text(key + "metric", item["metric"], [l, top + 107*u, inner, 40*u],
+               22*u, color=c["section"], weight=700)
+        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u)
+
+
+def _strip(p, items, u):
+    x, y, w, h = p.box
+    c = p.colors
+    pitch = w / len(items)
+    rail = y + .374 * h
+    end = x + w - 12*u
+    p.line(x + 22*u, rail, end, rail, c["section"], sw=3*u)
+    for sign in (-1, 1):
+        p.line(end - 12*u, rail + sign*8*u, end, rail, c["section"], sw=3*u)
+    for i, item in enumerate(items):
+        left, width = x + pitch*i + 7*u, pitch - 24*u
+        p.circle(left + 15*u, rail, 13*u, c["section"])
+        p.circle(left + 15*u, rail, 7*u, c["paper"])
+        p.text(f"ordinal.{i}", f"{i + 1:02d}", [left, rail - 169*u, width, 42*u],
+               23*u, color=c["section"], weight=700)
+        key = f"items.{i}."
+        p.text(key + "metric", item["metric"], [left, rail - 120*u, width, 92*u],
+               32*u, color=c["ink"], weight=800)
+        p.text(key + "title", item["title"], [left, rail + 35*u, width, 68*u],
+               29*u, color=c["ink"], weight=800)
+        p.text(key + "body", item["body"], [left, rail + 108*u, width, 112*u], 23*u)
+        p.line(left, rail + 233*u, left + width, rail + 233*u, c["line"], sw=1.5*u)
+        p.text(key + "detail", item["detail"], [left, rail + 247*u, width, 72*u],
+               22*u, color=c["section"], weight=700)
+
+
+def draw(p: Painter, page: dict, name: str) -> int:
+    if not name or name != propose(page):
+        raise ValueError("v6_layout_ineligible")
+    items = page.get("items")
+    if not isinstance(items, list) or not 2 <= len(items) <= 6:
+        raise ValueError("svg_transfer_diagram_count")
+    if any(not isinstance(item, dict) or set(item) != {"title", "metric", "body", "detail"}
+           for item in items):
+        raise ValueError("svg_transfer_diagram_fields")
+    _, _, w, h = p.box
+    u = min(w / 1193, h / 577)
+    if u < .6 or not 1 <= w / h <= 4:
+        raise ValueError("v6_layout_ineligible")
+    if name == "dependency_graph":
+        _graph(p, items, page.get("links"), u)
+    else:
+        if "links" in page:
+            raise ValueError("svg_transfer_diagram_type")
+        _strip(p, items, u)
+    return len(items)
