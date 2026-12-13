@@ -9,7 +9,7 @@ from services.source_content.errors import SourceContentError
 from services.source_content.pptx_semantics import _extract_chart
 from services.svg_templates.frame_ooxml import xml_digest
 from utils.hashing import canonical_json_digest
-from .objects import C_NS, NS, R_NS, _CHART, _target
+from .objects import A_NS, C_NS, NS, R_NS, _CHART, _target
 
 _C = f"{{{C_NS}}}"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -66,20 +66,82 @@ def _axis(plot, chart, facts, kind):
             "categoryPosition": positions[0], "valuePosition": positions[1]}
 
 
-def _paint(series, axis):
-    result = {}
-    for key, node, path in (
-        ("series", series, "c:spPr/a:solidFill"),
-        ("label", series, "c:dLbls/c:txPr/a:p/a:pPr/a:defRPr/a:solidFill"),
-        ("axis", axis, "c:txPr/a:p/a:pPr/a:defRPr/a:solidFill"),
-        ("grid", axis, "c:majorGridlines/c:spPr/a:ln/a:solidFill"),
-    ):
-        fills = node.findall(path, NS)
-        if len(fills) == 1 and len(fills[0]) == 1:
-            rgb = fills[0].find("a:srgbClr", NS)
-            if rgb is not None and not len(rgb) and re.fullmatch("[0-9a-fA-F]{6}", rgb.get("val", "")):
-                result[key] = "#" + rgb.get("val").upper()
-    return result
+def _drawing(node, children="", attrs=""):
+    """Only known DrawingML children, without alternate paints or effects."""
+    if node is None:
+        return {}
+    tags = {f"{{{A_NS}}}{name}": name for name in children.split()}
+    _require(set(node.attrib) <= set(attrs.split()) and all(e.tag in tags for e in node))
+    parts = {tags[e.tag]: e for e in node}
+    _require(len(parts) == len(node))
+    return parts
+
+
+def _rgb(fill):
+    rgb = _drawing(fill, "srgbClr")["srgbClr"]
+    _drawing(rgb, attrs="val")  # No alpha, tint or other color transforms.
+    raw = rgb.get("val", "")
+    _require(re.fullmatch("[0-9a-fA-F]{6}", raw))
+    return "#" + raw.upper()
+
+
+def _text_ink(owner):
+    props = owner.find("c:txPr", NS)
+    if props is None:
+        return None
+    body = _drawing(props, "bodyPr lstStyle p")
+    _drawing(body.get("bodyPr"), attrs="anchorCtr")
+    _drawing(body.get("lstStyle"))
+    para = _drawing(body.get("p"), "pPr endParaRPr")
+    _drawing(para.get("endParaRPr"), attrs="lang")
+    run = _drawing(para.get("pPr"), "defRPr").get("defRPr")
+    style = _drawing(run, "solidFill", "lang b sz")
+    return _rgb(style["solidFill"]) if "solidFill" in style else None
+
+
+def _line_ink(owner):
+    props = _drawing(owner.find("c:spPr", NS), "ln effectLst")
+    _drawing(props.get("effectLst"))
+    if "ln" not in props:
+        return None
+    line = props["ln"]
+    ink = _drawing(line, "solidFill prstDash", "w")
+    _require(int(line.get("w", "1")) > 0)
+    if "prstDash" in ink:
+        _drawing(ink["prstDash"], attrs="val")
+        _require(ink["prstDash"].get("val") == "solid")
+    return _rgb(ink["solidFill"]) if "solidFill" in ink else None
+
+
+def _paint(root, plot, chart, series):
+    # Empty label panels are transparent by design. A hidden series, a hidden
+    # gridline or an opaque backing that the preview cannot draw is different.
+    for panel in (root, plot, *chart.findall(".//c:dLbls", NS)):
+        parts = _drawing(panel.find("c:spPr", NS), "noFill ln effectLst")
+        _drawing(parts.get("noFill"))
+        _drawing(parts.get("effectLst"))
+        if "ln" in parts:
+            _drawing(_drawing(parts["ln"], "noFill")["noFill"])
+    _require(_text_ink(root) is None)
+    paints = {}
+    bar = _drawing(series.find("c:spPr", NS), "solidFill effectLst")
+    _drawing(bar.get("effectLst"))
+    if "solidFill" in bar:
+        paints["series"] = _rgb(bar["solidFill"])
+    for owner in (chart, series):
+        labels = owner.find("c:dLbls", NS)
+        if labels is not None and (color := _text_ink(labels)):
+            paints["label"] = color
+    for key, axis in (("category", plot.find("c:catAx", NS)), ("axis", plot.find("c:valAx", NS))):
+        if color := _text_ink(axis):
+            paints[key] = color
+        _line_ink(axis)
+    grid = plot.find("c:valAx/c:majorGridlines", NS)
+    if grid is not None:
+        _children(grid, "spPr")
+        if color := _line_ink(grid):
+            paints["grid"] = color
+    return paints
 
 
 def _labels(chart, series):
@@ -104,12 +166,14 @@ def _cache(series, field, kind, count):
     ref = node.find(_C + kind + "Ref")
     _children(ref, "f " + kind + "Cache")
     cache = ref.find(_C + kind + "Cache")
-    _children(cache, "ptCount pt formatCode", _C + "pt")
+    _children(cache, "ptCount pt formatCode" if kind == "num" else "ptCount pt", _C + "pt")
+    fmt = cache.findtext("c:formatCode", namespaces=NS)
     points = cache.findall("c:pt", NS)
     _require(len(points) == count and _val(cache, "ptCount") == str(count))
     for point in points:
         _children(point, "v")
-        _require(len(point) == 1 and not len(point[0]))
+        _require(len(point) == 1 and not len(point[0]) and not point[0].attrib)
+        _require(set(point.attrib) <= {"idx", "formatCode"} and point.get("formatCode", fmt) == fmt)
     return cache
 
 
@@ -163,7 +227,7 @@ def _project(root, data, count):
              "gridlines": value_axis.find("c:majorGridlines", NS) is not None,
              "source": {"chartDigest": facts["chartDigest"], "workbookDigest": workbook["digest"],
                         "cacheVerified": True}}
-    if paint := _paint(series, value_axis):
+    if paint := _paint(root, plot, chart, series):
         value["paint"] = paint
     return value
 
