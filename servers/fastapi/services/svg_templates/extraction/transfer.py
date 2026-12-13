@@ -17,7 +17,7 @@ from .direction import direction_brief
 from .transfer_data import draw_data
 from .transfer_frame import compile_frames, render_frame, select_frame
 from .transfer_layout import Painter, draw_cards, draw_flow, draw_image
-from .pattern_review import LEGACY_POLICY, POLICY, STRUCTURED_POLICY, select_body
+from .pattern_review import ADAPTIVE_POLICY, LEGACY_POLICY, POLICY, STRUCTURED_POLICY, select_body
 from .transfer_review import POLICY as PREVIOUS_POLICY, review_body
 
 _SCHEMA = "svg-content-transfer/v2"
@@ -196,7 +196,12 @@ def _readback(svg, painter, expected, image):
     _require(images == ([] if image is None else [image]), "image_retention")
     _require(set(nodes) == set(painter.bounds) == set(painter.bindings), "slot_coverage")
     values = {painter.bindings[k]: value for k, value in nodes.items()}
-    _require(len(values) == len(nodes) and values == expected, "content_retention")
+    _require(len(values) == len(nodes), "slot_coverage")
+    for key, source in getattr(painter, "repeats", {}).items():
+        _require(key == "repeat." + source and source.startswith("rows.") and source in expected
+                 and key not in expected and values.pop(key, None) == expected[source],
+                 "repeated_value")
+    _require(values == expected, "content_retention")
     return {"fields": len(values), "images": len(images), "reflowed": changed,
             "digest": canonical_json_digest(values), "warnings": warnings}
 
@@ -207,13 +212,14 @@ def render_transfer(compiled, document, *, images=None):
     legacy = compiled["schema"] == _LEGACY
     # Existing compilations keep the precise chart and body behavior they were admitted with.
     review = "design_review" in compiled
-    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, POLICY)
+    policies = (PREVIOUS_POLICY, LEGACY_POLICY, STRUCTURED_POLICY, ADAPTIVE_POLICY, POLICY)
     _require(not review or (not legacy and compiled["design_review"] in policies), "design_review")
     _check_document(document)
     images = images or {}
     _require({p["imageKey"] for p in document["pages"] if p["type"] == "image"} == set(images), "image_set")
     results = []
     seen_cards = False
+    previous_cards = None
     for index, page in enumerate(document["pages"]):
         kind = page["type"]
         _require(not legacy or (kind not in {"timeline", "architecture"}
@@ -280,12 +286,21 @@ def render_transfer(compiled, document, *, images=None):
             else:
                 painter, decision = select_body(painter, frame, style, page, detected,
                                                 repeated_cards=seen_cards, image=image,
-                                                policy=compiled["design_review"])
+                                                policy=compiled["design_review"], previous_cards=previous_cards)
+                if kind == "cards":
+                    previous_cards = decision["selected"]
             seen_cards |= kind == "cards"
             if decision["selected"] == "paired_columns":
                 visual = "grouped_bar"
+            if compiled["design_review"] == POLICY and kind == "chart":
+                visual = {
+                    "period_line": "line", "ranked_bars": "horizontal_bar",
+                    "paired_dumbbell": "dumbbell", "signed_focus": "diverging",
+                }.get(decision["selected"], visual)
         svg = ET.tostring(root, encoding="unicode")
         proof = _readback(svg, painter, expected, image)
+        if getattr(painter, "repeats", None):
+            proof["repeat_sources"] = dict(painter.repeats)
         if review:
             proof["design_review"] = {"policy": compiled["design_review"], **decision}
         if image is not None:

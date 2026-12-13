@@ -37,13 +37,10 @@ def _ordered(periods, baseline):
 
 
 def _classify(page):
+    """Validate the observations without requiring any particular note layout."""
     _require(isinstance(page, dict) and page.get("type") == "chart")
     _require(page.get("visual", "auto") == "auto" and "merges" not in page)
     _plain(page.get("unit"), "unit")
-    for note in _array(page.get("notes"), 1, 2, "notes"):
-        _require(isinstance(note, dict) and set(note) == {"title", "body"})
-        for key, text in note.items():
-            _plain(text, key)
     labels, values = [], []
     for row in _array(page.get("series"), 3, 16, "series"):
         _require(isinstance(row, dict) and set(row) == {"label", "value"})
@@ -58,10 +55,10 @@ def _classify(page):
     if baseline or any(periods):
         _require(_ordered(periods, baseline))
         if min(values) < 0:
-            # The previous signed renderer needs its own time proof and two notes.
+            # The previous signed renderer needs its own time proof.
             from .transfer import _chart_visual
 
-            _require(not baseline and max(values) > 0 and 0 not in values and len(page["notes"]) == 2)
+            _require(not baseline and max(values) > 0 and 0 not in values)
             _require(_chart_visual({"series": [dict(r, value=abs(r["value"])) for r in page["series"]]}) == "line")
             return "signed_focus"
         return "period_line"
@@ -76,6 +73,14 @@ def _classify(page):
             _require(a[1] == b[1] and (a[2], b[2]) == phases and values[i] != values[i + 1])
         return "paired_dumbbell"
 
+    # Numeric scenarios are discrete alternatives, never an implied time axis.
+    quantities = [re.fullmatch(r"(\d{1,9})\s*(건|명|개|대|회|kg|km|units?|orders?)", v)
+                  for v in labels]
+    if all(quantities):
+        _require(min(values) > 0 and len({m[2] for m in quantities}) == 1)
+        steps = {int(b[1]) - int(a[1]) for a, b in pairwise(quantities)}
+        _require(len(steps) == 1 and min(steps) > 0)
+        return "scenario_columns"
     # Never sort the source or promote numeric scenarios, partial periods or
     # unidentified two-series groups to a categorical ranking.
     _require(min(values) > 0 and values in (sorted(values), sorted(values, reverse=True)))
@@ -89,7 +94,16 @@ def _classify(page):
 def propose(page, *, repeated=False) -> str | None:
     """Repetition alone cannot prove a relationship."""
     try:
-        return _classify(page)
+        name = _classify(page)
+        if "notes" not in page:
+            return name
+        for note in _array(page.get("notes"), 1, 2, "notes"):
+            _require(isinstance(note, dict) and set(note) == {"title", "body"})
+            for key, text in note.items():
+                _plain(text, key)
+        if name in {"signed_focus", "scenario_columns"} and len(page["notes"]) != 2:
+            return None
+        return name
     except ValueError:
         return None
 
@@ -209,7 +223,9 @@ def _line(p, page, top, bottom, s):
     marks = []
     accent = _accent(c)
     target_y = ys[-1]
-    show_target = _target(page) and all(abs(y - target_y) >= 16 * s for y in ys[:-1])
+    show_target = _target(page) and all(
+        y == target_y or abs(y - target_y) >= 16 * s for y in ys[:-1]
+    )
     labels = []
     for i, cy in enumerate(ys):
         # A straight segment attains its highest/lowest point inside the
@@ -218,7 +234,8 @@ def _line(p, page, top, bottom, s):
               for j in (i - 1, i + 1) if 0 <= j < len(ys)]
         above, below = -min(0, *dy), max(0, *dy)
         choices = [(above, cy - above - 64 * s), (below, cy + below + 18 * s)]
-        safe = [t for offset, t in sorted(choices) if offset <= 16 * s]
+        # Prefer a common label baseline above the curve where the ink clears.
+        safe = [t for offset, t in choices if offset <= 16 * s]
         _require(safe)
         if show_target:
             clear = [t for t in safe if target_y < t - 5 * s or target_y > t + 51 * s]
@@ -230,7 +247,8 @@ def _line(p, page, top, bottom, s):
         _segment(p, x, target_y, x + w, target_y, accent, 2 * s)
         p.layer[-1].set("stroke-dasharray", f"{8*s:.3f} {6*s:.3f}")
     for i in range(1, len(values)):
-        _segment(p, xs[i - 1], ys[i - 1], xs[i], ys[i], c["section"], 4 * s)
+        plateau = values[i] == values[i - 1] == values[-1]
+        _segment(p, xs[i - 1], ys[i - 1], xs[i], ys[i], accent if plateau else c["section"], 4 * s)
     for i, (cx, cy) in enumerate(zip(xs, ys)):
         node = _point(p, cx, cy, s, accent if i == len(values) - 1 else c["section"], hollow=True)
         marks.append(float(node.get("cy")))
@@ -244,8 +262,9 @@ def _line(p, page, top, bottom, s):
 
 def draw(p, page, name) -> int:
     """Paint only a revalidated proposal on a fresh body layer."""
-    _require(name is not None and name == propose(page) and len(p.layer) == 0 and p.cells == {})
-    if name == "signed_focus":
+    _require(name is not None and name == propose(page) and "notes" in page)
+    _require(len(p.layer) == 0 and p.cells == {})
+    if name in {"signed_focus", "scenario_columns"}:
         return draw_chart_pattern(p, page, name, adaptive=True)
     x, y, w, h = p.box
     s = min(w / 1160, h / 560)

@@ -315,10 +315,13 @@ def _expand(sizes, start, length, needed):
         sizes[i] += extra
 
 
-def _table_sizes(cells, count, row_count, w, h, s):
+def _table_sizes(cells, count, row_count, w, h, s, *, emphasis=False):
     # Fit single tracks first, then charge merged content only for the space
     # still missing across its whole span. Reduce padding and type for dense grids.
-    for size, padding in ((20, 18), (18, 13), (16, 10), (14, 8)):
+    profiles = ((20, 18), (18, 13), (16, 10), (14, 8))
+    if emphasis:
+        profiles = ((26, 16), (24, 15), (22, 14), *profiles)
+    for size, padding in profiles:
         font, pad = size * s, padding * s
         floor = 3.2 * font + 2 * pad
         if count * floor > w:
@@ -342,7 +345,7 @@ def _table_sizes(cells, count, row_count, w, h, s):
     raise ValueError("Invalid or overfull transfer data: rows")
 
 
-def _table_geometry(page, x, y, w, h, s):
+def _table_geometry(page, x, y, w, h, s, *, emphasis=False):
     _require("visual" not in page, "visual")
     columns = _array(page.get("columns"), 2, 10, "columns")
     rows = _array(page.get("rows"), 1, 14, "rows")
@@ -363,21 +366,24 @@ def _table_geometry(page, x, y, w, h, s):
             if i and span[1] == 1 and not re.search(r"\d", value):
                 numeric[j] = False
 
-    widths, heights, pad, font = _table_sizes(cells, count, len(rows) + 1, w, h, s)
+    widths, heights, pad, font = _table_sizes(cells, count, len(rows) + 1, w, h, s, emphasis=emphasis)
     xs = list(accumulate(widths, initial=x))
     ys = list(accumulate(heights, initial=y))
     return cells, numeric, xs, ys, pad, font
 
 
-def _table(p, page, x, y, w, h, s, c):
-    cells, numeric, xs, ys, pad, font = _table_geometry(page, x, y, w, h, s)
+def _table(p, page, x, y, w, h, s, c, *, emphasis=False):
+    cells, numeric, xs, ys, pad, font = _table_geometry(page, x, y, w, h, s, emphasis=emphasis)
     spans = page.get("merges")
     if not hasattr(p, "cells"):
         p.cells = {}
     for i, j, nr, nc, value in cells:
         left, top = xs[j], ys[i]
         width, height = xs[j + nc] - left, ys[i + nr] - top
+        summary = emphasis and i == len(page["rows"])
         fill = c["ink"] if i == 0 else c["paper"] if i % 2 else c["soft"]
+        if summary:
+            fill = c["section"]
         p.rect(left, top, width, height, fill)
         if i == 1:
             p.rect(left, top, width, 3 * s, c["accent"])
@@ -387,11 +393,11 @@ def _table(p, page, x, y, w, h, s, c):
             p.line(left + s / 2, top, left + s / 2, top + height, c["line"], sw=s)
 
         key = f"columns.{j}" if i == 0 else f"rows.{i - 1}.{j}"
-        color = c["paper"] if i == 0 else c["section"] if j == 0 else c["text"]
+        color = c["paper"] if i == 0 or summary else c["section"] if j == 0 else c["text"]
         inset = pad / 3
         p.text(key, value, [left + pad, top + inset, width - 2 * pad, height - 2 * inset],
                font + (2 * s if i == 0 else 0), color=color,
-               weight=700 if i == 0 or j == 0 else 400,
+               weight=700 if i == 0 or j == 0 or summary else 400,
                align="right" if nc == 1 and numeric[j] else "left")
         slot = next(slot for slot, field in p.bindings.items() if field == key)
         p.cells[slot] = [left, top, width, height]

@@ -110,7 +110,8 @@ def draw_chart_pattern(p, page, pattern, *, adaptive=False):
     # Share the transfer classifier without importing the review pipeline at module load.
     from .transfer import _chart_visual
 
-    _require(pattern in ("trend_focus", "signed_focus") and page.get("type") == "chart")
+    scenario = pattern == "scenario_columns"
+    _require((scenario or pattern in ("trend_focus", "signed_focus")) and page.get("type") == "chart")
     signed = pattern == "signed_focus"
     _require(page.get("visual", "auto") in ("auto", "diverging" if signed else "bar"))
     series, notes = page["series"], page["notes"]
@@ -120,13 +121,18 @@ def draw_chart_pattern(p, page, pattern, *, adaptive=False):
     _require(min(values) < 0 < max(values) if signed else min(values) > 0)
     # Sign takes precedence in automatic detection. Check the period labels separately.
     periods = [dict(row, value=abs(row["value"])) for row in series] if signed else series
-    _require(_chart_visual({"series": periods}) == "line")
+    if scenario:
+        from .semantic_charts import propose
+
+        _require(propose(page) == pattern)
+    else:
+        _require(_chart_visual({"series": periods}) == "line")
 
     x, y, w, h = p.box
     c = p.colors
     s = min(w / 1160, h / 560)
     _require(21 * s >= 16)
-    focus = _focus(values, signed)
+    focus = None if scenario else _focus(values, signed)
     accent = _accent(c) if signed or focus else None
     quiet = _mix(c["section"], c["paper"], 0.28)
     if _contrast(quiet, c["paper"]) < 3:

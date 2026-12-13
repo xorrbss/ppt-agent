@@ -73,6 +73,10 @@ def _schedule(p, items, u):
     if min(spans) * step < 8 * u:
         raise ValueError(_INVALID)
     top, bottom = y + .025 * h, y + .975 * h
+    if sum(spans) <= 24:
+        for tick in range(1, sum(spans)):
+            position = left + step * tick
+            p.line(position, top, position, bottom, c["line"], sw=.7*u)
     p.line(left, top, left, bottom, c["line"], sw=u)
     offset = 0
     for i, (item, span) in enumerate(zip(items, spans)):
@@ -89,14 +93,20 @@ def _schedule(p, items, u):
         p.text(key + "body", item["body"], [x+.235*w, row+.04*pitch, .40*w, .56*pitch],
                20*u, anchor="bottom")
         p.text(key + "detail", item["detail"], [x+.235*w, row+.64*pitch, .40*w, .33*pitch],
-               17*u, color=c["muted"], anchor="top")
+               20*u, color=c["muted"], anchor="top")
         start = left + offset * step
         offset += span
         end = left + offset * step
         p.line(end, top, end, bottom, c["line"], sw=u)
         mid = row + pitch / 2
         p.line(left, mid, x+.99*w, mid, c["line"], sw=u)
-        p.rect(start, mid-12*u, end-start, 24*u, c["section"])
+        color = c["section"]
+        if i == len(items) - 1:
+            from .design_variants import _contrast
+
+            if _contrast(c["paper"], c["accent"]) >= 2:
+                color = c["accent"]
+        p.rect(start, mid-12*u, end-start, 24*u, color)
         bar = p.layer[-1]
         if (abs(float(bar.get("x")) - start) > .001
                 or abs(float(bar.get("width")) / step - span) > .001):
@@ -117,7 +127,7 @@ def _comparison(p, items, u, figures):
             edge = x + i * pitch
             p.line(edge, y+.06*h, edge, y+.94*h, c["line"], sw=u)
         p.text(f"ordinal.{i}", f"{i+1:02d}", [left, y+.04*h, .16*width, .09*h],
-               19*u, weight=700, color=c["section"])
+               21*u, weight=700, color=c["section"])
         p.line(left+.17*width, y+.085*h, left+width, y+.085*h, c["line"], sw=1.5*u)
         if figures:
             p.text(key+"metric", item["metric"], [left, y+.16*h, width, .16*h],
@@ -133,7 +143,7 @@ def _comparison(p, items, u, figures):
                22*u, anchor="top")
         p.line(left, y+.79*h, left+width, y+.79*h, c["line"], sw=u)
         p.text(key+"detail", item["detail"], [left, y+.82*h, width, .14*h],
-               18*u, color=c["muted"], anchor="top")
+               21*u, color=c["muted"], anchor="top")
     return 0
 
 

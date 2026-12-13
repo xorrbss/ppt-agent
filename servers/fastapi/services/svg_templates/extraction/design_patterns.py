@@ -15,6 +15,7 @@ from .table_rules import INELIGIBLE, table_measures
 REVISION = "svg-comparison-guidance/v2"
 STRUCTURE_REVISION = "svg-comparison-guidance/v3"
 LAYOUT_REVISION = "svg-comparison-guidance/v4"
+SEMANTIC_REVISION = "svg-comparison-guidance/v5"
 
 
 @dataclass(frozen=True)
@@ -189,11 +190,15 @@ _PERIOD = (
     r"(?:(?:\d{4}년?\s+)?(?:Q[1-4]|[1-4]분기|(?:0?[1-9]|1[0-2])월)"
     r"|(?:week |day )\d{1,3}|\d{4}년|\d{1,2}[주일])"
 )
-_OBSERVATION = re.compile(
+_OBSERVATION_PREFIX = (
     r"(?:[-*•]\s+)?(?:(?P<label>[^:：|]+?)\s*[:：]\s*"
     rf"|(?P<period>{_PERIOD})\s+)"
     r"(?P<value>[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
-    r"(?P<unit>[%％]|[a-zA-Z가-힣]*)", re.I,
+)
+_OBSERVATION = re.compile(_OBSERVATION_PREFIX + r"(?P<unit>[%％]|[a-zA-Z가-힣]*)", re.I)
+# Compound units are only recognized for the new admission version.
+_SEMANTIC_OBSERVATION = re.compile(
+    _OBSERVATION_PREFIX + r"(?P<unit>[%％]|[a-zA-Z가-힣]+(?:/[a-zA-Z가-힣]+)?)", re.I,
 )
 
 
@@ -239,6 +244,20 @@ def _series_pattern(content, requested):
 
 
 _LAYOUT_ADVICE = {
+    "scenario_columns": "Keep the ordered quantity scenarios as discrete columns on one zero-based "
+                        "scale. Label amounts and units directly. No time trend or inferred target.",
+    "period_line": "Plot the ordered series as a line. Preserve the baseline and all point labels. "
+                   "Only draw a target rule for an explicit target with matching unit and scale.",
+    "ranked_bars": "Use zero-based horizontal bars in source order. Align full category labels "
+                   "and direct values, with equal units on a single scale.",
+    "paired_dumbbell": "Connect each complete before/after pair on one shared scale. Label both "
+                       "endpoints by phase and value. Keep group order and avoid crossing labels.",
+    "value_bridge": "Show gross, subtract each expense once and end at net on a zero-based waterfall. "
+                    "Keep the full table. Link marks to amount cells and skip the cost subtotal as a step.",
+    "composition_bar": "Keep the complete table. Align one proportional strip with its additive "
+                       "column. Key segments to rows and exclude the total from the parts.",
+    "duration_schedule": "Map the supplied contiguous intervals to a common time axis. "
+                         "Give each step a proportional bar and keep all dates and labels.",
     "native_chart": "Keep the native chart and its type intact. Reserve room inside its bounds for the "
                     "longest labels and legend. Keep commentary clear of marks and units.",
     "native_table": "Keep the editable grid, headers and merged spans intact. Size columns to the "
@@ -268,7 +287,7 @@ _LAYOUT_ADVICE = {
 }
 
 
-def _layout_pattern(content, intent, flow):
+def _layout_pattern(content, intent, flow, *, semantic=False):
     """Choose one local arrangement. Never project source excerpts into the hint."""
     evidence = intent.get("source_evidence") or {}
     kinds = set(evidence.get("source_kinds") or ())
@@ -297,6 +316,16 @@ def _layout_pattern(content, intent, flow):
             return None
         if re.search(r"\bnative\s+table\b|네이티브\s*표", content, re.I):
             return "native_table"
+        if semantic:
+            from .relationships import renderer
+
+            if _CHART_KIND.search(content) or kinds & {"image", "diagram"}:
+                return None
+            if re.search(r"편집\s*가능|\beditable\b", content, re.I):
+                return "native_table"
+            related = renderer("table").propose({"type": "table", "columns": grid[0], "rows": grid[2:]})
+            if related:
+                return related
         return table_pattern(grid[0], grid[2:])
     if table and chart:
         return None
@@ -305,6 +334,16 @@ def _layout_pattern(content, intent, flow):
             return "native_table" if table else "native_chart"
         if chart and _CHART_KIND.search(content):
             return None
+    if semantic and not table and not kinds & {"image", "diagram"} and not _CHART_KIND.search(content):
+        from .relationships import chart as chart_pattern, schedule
+
+        if not chart:
+            timeline = schedule(content)
+            if timeline:
+                return timeline
+        related = chart_pattern(content, _SEMANTIC_OBSERVATION)
+        if related:
+            return related
     if flow == "data_relationships" and not table:
         return None
     name = _source_pattern(content, flow)
@@ -334,11 +373,19 @@ def author_pattern(content, intent, index, role, *, revision=REVISION):
         return None
     intent = intent or {}
     flow = (intent.get("reading_flow") or {}).get("intent")
-    if revision == LAYOUT_REVISION:
-        name = _layout_pattern(content, intent, flow)
+    if revision in (LAYOUT_REVISION, SEMANTIC_REVISION):
+        semantic = revision == SEMANTIC_REVISION
+        name = _layout_pattern(content, intent, flow, semantic=semantic)
         if not name:
             return None
         instruction = _LAYOUT_ADVICE.get(name) or PATTERNS[name].instruction
+        if semantic and not name.startswith("native_"):
+            repetition = intent.get("repetition") or {}
+            if repetition.get("comparable_pages"):
+                instruction += " Align comparable units, scales and reading order."
+            elif any(n.get("page_index") == index - 1 and n.get("reading_flow") == flow
+                     for n in intent.get("neighboring_intents") or () if flow):
+                instruction += " Avoid repeating the preceding page's panel layout."
         return {"pattern": name, "advice": "Follow explicit user and source constraints first. " + instruction}
     name = _source_pattern(content, flow)
     if revision == STRUCTURE_REVISION:

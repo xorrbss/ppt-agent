@@ -120,9 +120,11 @@ def draw(p, page, name):
     c = p.colors
     accent = _accent(c)
     bridge = name == "value_bridge"
-    height = (156 if bridge else 70) * s
-    offset = height + 24 * s
-    _table(p, page, x, y + offset, w, h - offset, s, c)
+    height = (104 if bridge else 76) * s
+    label_band = 70 * s if bridge else 0
+    offset = height + label_band + 18 * s
+    _table(p, page, x, y + offset, w, h - offset, s, c, emphasis=True)
+    p.repeats = {}
     slots = {field: slot for slot, field in p.bindings.items()}
     _require(all(t.get("data-fit") == "ok" for t in p.layer.iter("text")))
     # Match each mark to its original amount cell without duplicating text.
@@ -150,11 +152,33 @@ def draw(p, page, name):
             else:
                 _require(running == value)
         else:
-            color = accent if k == len(indices) - 1 else _mix(c["section"], c["paper"], .36 * (k % 2))
+            color = accent if k == len(indices) - 1 else _mix(c["section"], c["paper"], .29 * (k % 2))
             box = (x + running * scale, y, value * scale, height)
             running += value
         _require(min(box[2:]) >= 3 * s and _contrast(color, c["paper"]) >= 2)
         _mark(p, box, color, field)
+        # Every label is an exact second view of a retained, editable cell.
+        # Leave a narrow composition segment keyed by color instead of clipping.
+        left, _, width, _ = box
+        if bridge or width >= 95 * s:
+            label_x = x + pitch*k if bridge else left
+            label_w = pitch if bridge else width
+            inks = (c["paper"], c["ink"], c["text"], c["section"])
+            tone = c["ink"] if bridge else max(inks, key=lambda ink: _contrast(color, ink))
+            if not bridge:
+                _require(_contrast(color, tone) >= 4.5)
+            for line_index, column in enumerate((0, j)):
+                source = f"rows.{i}.{column}"
+                key = "repeat." + source
+                label_y = y + (height if bridge else 0) + (3 + 34 * line_index) * s
+                p.text(key, page["rows"][i][column],
+                       [label_x + 4*s, label_y, label_w - 8*s, 33*s],
+                       (19 if line_index == 0 else 22) * s,
+                       weight=700, align="center", color=tone)
+                p.repeats[key] = source
+                _require(p.layer[-1].get("data-fit") == "ok" and all(
+                    float(span.get("font-size")) >= 16*s for span in p.layer[-1].iter("tspan")
+                ))
         cx, cy, _, ch = p.cells[slots[field]]
         p.rect(cx, cy + ch * .18, 6 * s, ch * .64, color)
     _require(running == values[-1])
