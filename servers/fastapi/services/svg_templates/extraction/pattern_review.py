@@ -8,7 +8,8 @@ from .transfer_review import _text_stats, review_body
 
 
 LEGACY_POLICY = "svg-transfer-review/v2"
-POLICY = "svg-transfer-review/v3"
+STRUCTURED_POLICY = "svg-transfer-review/v3"
+POLICY = "svg-transfer-review/v4"
 _CRITICAL = ("series.", "columns.", "rows.")
 
 
@@ -45,13 +46,13 @@ def _data_geometry(p):
     return None
 
 
-def _compare(original, target, *, legacy=False):
+def _compare(original, target, *, legacy=False, strict=False):
     """Require readable fields, measuring the smallest painted span of each binding."""
     data = not legacy and (bool(original.cells) or any(
         k.startswith("series.") for k in original.bindings.values()
     ))
-    before = _text_stats(original, count_lines=data)
-    after = _text_stats(target, count_lines=data)
+    before = _text_stats(original, count_lines=data or strict)
+    after = _text_stats(target, count_lines=data or strict)
     if not before or not after:
         return "fit_unverified", {}
     if before.keys() != after.keys() or any(a[2] != after[k][2] for k, a in before.items()):
@@ -64,7 +65,7 @@ def _compare(original, target, *, legacy=False):
         raise ValueError("svg_transfer_table_cell_coverage")
 
     larger = shorter = smaller = 0
-    risk = _data_geometry(target) if data else None
+    risk = _data_geometry(target) if data or strict else None
     data_gain = False
     floor = min(v[0] for v in before.values())
     for k, (size, spans, _) in before.items():
@@ -75,7 +76,7 @@ def _compare(original, target, *, legacy=False):
         critical = k.startswith(_CRITICAL) or k == "unit" or k.endswith(".metric")
         if k.startswith(_CRITICAL) and (new >= size + 0.5 or lines < spans):
             data_gain = True
-        if critical and (new + 0.01 < size or lines > spans):
+        if (critical or strict) and (new + 0.01 < size or lines > spans):
             risk = "label_regression"
         elif new + 0.01 < max(floor, 0.95 * size):
             risk = risk or "font_regression"
@@ -85,28 +86,28 @@ def _compare(original, target, *, legacy=False):
     return risk, measures
 
 
-def _paint(frame, style, base, page, name, image, *, legacy):
+def _paint(frame, style, base, page, name, image, *, legacy, adaptive=False):
     candidate = Painter(frame, ET.Element("svg", {"viewBox": base.root.get("viewBox")}), style)
     candidate.cells = {}
     marks = None
     if page["type"] == "table":
         from .pattern_tables import draw_table_pattern
 
-        marks = draw_table_pattern(candidate, page, name, boost_numbers=not legacy)
+        marks = draw_table_pattern(candidate, page, name, boost_numbers=not legacy, adaptive=adaptive)
     elif page["type"] == "chart":
         from .pattern_charts import draw_chart_pattern
 
-        marks = draw_chart_pattern(candidate, page, name)
+        marks = draw_chart_pattern(candidate, page, name, adaptive=adaptive)
     else:
         from .pattern_body import draw_body_pattern
 
-        draw_body_pattern(candidate, page, name, image)
+        draw_body_pattern(candidate, page, name, image, adaptive=adaptive)
     return candidate, marks
 
 
 def select_body(base, frame, style, page, detected, *, repeated_cards, image, policy=POLICY):
     """Keep the original and the previous reviewed body as independent alternatives."""
-    if policy not in (LEGACY_POLICY, POLICY):
+    if policy not in (LEGACY_POLICY, STRUCTURED_POLICY, POLICY):
         raise ValueError("svg_transfer_design_review")
     legacy = policy == LEGACY_POLICY
     incumbent, previous = review_body(
@@ -144,6 +145,26 @@ def select_body(base, frame, style, page, detected, *, repeated_cards, image, po
             if not reason:
                 choice, selected = trial, name
 
+    # Challenge only the winning structured composition. Do not trade any
+    # existing field's readability or verified marks for a gain elsewhere.
+    adaptive = None
+    if policy == POLICY and selected == name and attempts[-1]["reason"] == "eligible" and name in {
+        "metric_table", "balance_table", "trend_focus", "signed_focus", "metric_rows",
+    }:
+        try:
+            trial, count = _paint(frame, style, base, page, name, image, legacy=False, adaptive=True)
+        except ValueError as exc:
+            if str(exc) not in {"svg_pattern_ineligible", "svg_transfer_outside_body"}:
+                raise
+            adaptive = {"reason": "layout_ineligible"}
+        else:
+            reason, delta = _compare(choice, trial, strict=True)
+            if count != attempts[-1].get("verified_bars"):
+                reason = "mark_regression"
+            adaptive = {"reason": reason or "selected", **delta}
+            if not reason:
+                choice = trial
+
     if choice is not incumbent:
         base.root.remove(incumbent.layer)
         base.root.append(choice.layer)
@@ -155,6 +176,8 @@ def select_body(base, frame, style, page, detected, *, repeated_cards, image, po
         if selected != "original"
         else (attempts[-1]["reason"] if attempts else "no_candidate"),
     }
+    if adaptive is not None:
+        decision["adaptive"] = adaptive
     if selected in PATTERNS:
         decision["purpose"] = PATTERNS[selected].purpose
     return choice, decision

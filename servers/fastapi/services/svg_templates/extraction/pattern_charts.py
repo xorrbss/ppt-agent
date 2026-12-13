@@ -51,18 +51,26 @@ def _field(p, key, text, box, size, color, weight, *, center=False, multiline=Fa
     _require(multiline or len({span.get("y") for span in spans}) == 1)
 
 
-def _notes(p, notes, top, width, body_h, s):
+def _notes(p, notes, top, width, body_h, s, *, adaptive=False):
     """Align both headings and both paragraphs even when their lengths differ."""
     c = p.colors
+    split = 0
+    if adaptive:
+        # Retain a full em of separation. Distribute the remaining gutter
+        # according to demand without narrowing either original note.
+        needs = [max(_width(n["title"]) * 26, _width(n["body"]) * 21) for n in notes]
+        width += 12 * s
+        split = 12 * s * (needs[0] - needs[1]) / sum(needs)
     for i, note in enumerate(notes):
-        left = p.box[0] + i * (p.box[2] - width)
-        p.line(left, top, left + width, top, c["line"], sw=1.5 * s)
+        left = p.box[0] + i * (p.box[2] - width + split)
+        span = width - split if i else width + split
+        p.line(left, top, left + span, top, c["line"], sw=1.5 * s)
         p.rect(left, top - 2 * s, 48 * s, 4 * s, c["section"])
         _field(
             p,
             f"notes.{i}.title",
             note["title"],
-            [left, top + 10 * s, width, 40 * s],
+            [left, top + 10 * s, span, 40 * s],
             26 * s,
             c["section"],
             700,
@@ -71,7 +79,7 @@ def _notes(p, notes, top, width, body_h, s):
             p,
             f"notes.{i}.body",
             note["body"],
-            [left, top + 60 * s, width, body_h],
+            [left, top + 60 * s, span, body_h],
             21 * s,
             c["text"],
             400,
@@ -97,7 +105,7 @@ def _connector(p, left, right, a, b, zero, signed, accent, s):
             p.circle(x, y, 5 * s, color)
 
 
-def draw_chart_pattern(p, page, pattern):
+def draw_chart_pattern(p, page, pattern, *, adaptive=False):
     """Paint one ordered series and two notes on a fresh candidate painter."""
     # Share the transfer classifier without importing the review pipeline at module load.
     from .transfer import _chart_visual
@@ -170,6 +178,10 @@ def draw_chart_pattern(p, page, pattern):
             s,
         )
 
+    label_size = 22 * s
+    if adaptive:
+        longest = max(_width(row["label"]) for row in series)
+        label_size = max(label_size, min(25 * s, (pitch - 12 * s) / (1.12 * longest)))
     for i, (row, cx, tip) in enumerate(zip(series, centers, tips)):
         value_y = tip + (9 if values[i] < 0 else -55) * s
         _field(
@@ -186,8 +198,8 @@ def draw_chart_pattern(p, page, pattern):
             p,
             f"series.{i}.label",
             row["label"],
-            [cx - pitch / 2 + 4 * s, label_y, pitch - 8 * s, 36 * s],
-            22 * s,
+            [cx - pitch / 2 + 4 * s, label_y, pitch - 8 * s, (40 if adaptive else 36) * s],
+            label_size,
             c["text"],
             500,
             center=True,
@@ -202,7 +214,7 @@ def draw_chart_pattern(p, page, pattern):
         600,
         center=True,
     )
-    _notes(p, notes, note_y, note_w, body_h, s)
+    _notes(p, notes, note_y, note_w, body_h, s, adaptive=adaptive)
     # Read the emitted coordinates, including serialization rounding, against
     # the source ratios and the value slots, independent of label ordering.
     slots = {field: p.bounds[key] for key, field in p.bindings.items()}
