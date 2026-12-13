@@ -184,11 +184,28 @@ _CHART_KIND = re.compile(
     r"|막대|열\s*차트|꺾은선|선\s*그래프|선형|원형|도넛|영역형|산점|분산형|폭포|방사형|버블|누적|혼합형",
     re.I,
 )
-_OBSERVATION = re.compile(
-    r"(?:[-*•]\s+)?(?P<label>[^:：|]+?)\s*[:：]\s*"
-    r"(?P<value>[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
-    r"(?P<unit>[%％]|[a-zA-Z가-힣]*)"
+_PERIOD = (
+    r"(?:(?:\d{4}년?\s+)?(?:Q[1-4]|[1-4]분기|(?:0?[1-9]|1[0-2])월)"
+    r"|(?:week |day )\d{1,3}|\d{4}년|\d{1,2}[주일])"
 )
+_OBSERVATION = re.compile(
+    r"(?:[-*•]\s+)?(?:(?P<label>[^:：|]+?)\s*[:：]\s*"
+    rf"|(?P<period>{_PERIOD})\s+)"
+    r"(?P<value>[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
+    r"(?P<unit>[%％]|[a-zA-Z가-힣]*)", re.I,
+)
+
+
+def _period_key(label):
+    if not re.fullmatch(_PERIOD, label, re.I):
+        return None
+    year, _, period = label.casefold().rpartition(" ")
+    year = year.strip()
+    if year in ("week", "day"):
+        return year, 0, int(period)
+    kind = "분기" if period.startswith("q") or period.endswith("분기") else period[-1]
+    number = period.removeprefix("q").removesuffix(kind)
+    return kind, int(year.rstrip("년") or 0), int(number)
 
 
 def _series_pattern(content, requested):
@@ -197,7 +214,11 @@ def _series_pattern(content, requested):
     for line in content.splitlines():
         match = _OBSERVATION.fullmatch(line.strip())
         if match:
-            rows.append(match.groupdict())
+            row = match.groupdict()
+            if row["unit"] in {"년", "월", "일", "주", "분기"}:
+                return None
+            row["label"] = row["label"] or row["period"]
+            rows.append(row)
         elif re.search(r"\d", line):
             return None
     if (len(rows) < 2 or len({r["unit"] for r in rows}) != 1
@@ -206,14 +227,12 @@ def _series_pattern(content, requested):
     signs = {r["value"][0] in "−-" for r in rows if re.search(r"[1-9]", r["value"])}
     if len(signs) == 2:
         return "signed_focus"
-    periods = [re.fullmatch(r"(Q|week |day )?(\d{1,6})(년|분기|월|주|일)?", r["label"], re.I)
-               for r in rows]
+    periods = [_period_key(r["label"]) for r in rows]
     if len(rows) >= 3 and all(periods):
-        units = {(p[1], p[3]) for p in periods}
-        if (len(units) == 1 and (periods[0][1] or periods[0][3])
-                and all(int(a[2]) < int(b[2]) for a, b in zip(periods, periods[1:]))):
+        units = {(kind, bool(year)) for kind, year, _ in periods}
+        if len(units) == 1 and all(a < b for a, b in zip(periods, periods[1:])):
             return "trend_focus"
-    if requested == "trend_focus" or any(periods):
+    if requested == "trend_focus" or any(periods) or any(r["label"].isdecimal() for r in rows):
         return None
     return "category_comparison"
 
