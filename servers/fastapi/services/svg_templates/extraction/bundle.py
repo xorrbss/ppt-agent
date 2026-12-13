@@ -236,11 +236,12 @@ def summary(bundle: dict, *, include: set[int] | None = None) -> dict:
 VISUAL_REVIEW_POLICY = "representative-pages/v1"
 
 
-def visual_review_pages(bundle: dict) -> tuple[int, ...]:
-    """Keep bookends and the most constrained example of each role and layout family."""
+def visual_review_pages(bundle: dict, *, page_fonts: dict[int, list[str]] | None = None) -> tuple[int, ...]:
+    """Keep bookends, constrained layouts and witnesses for eligible rendered faces."""
     pages = bundle["pages"]
     numbers = tuple(p["source_page"] for p in pages)
-    if not numbers or len(set(numbers)) != len(numbers):
+    if (not numbers or len(set(numbers)) != len(numbers)
+            or (page_fonts is not None and set(page_fonts) != set(numbers))):
         raise ValueError("svg_template_extraction_case_mismatch")
     if len(pages) <= 10:
         return numbers
@@ -260,6 +261,17 @@ def visual_review_pages(bundle: dict) -> tuple[int, ...]:
     selected = {numbers[0], numbers[-1]}
     for examples in families.values():
         selected.add(max(examples)[1])
+    if page_fonts is not None:
+        # A sparse middle page may carry the only usable text face. Cover the
+        # most missing faces first, breaking ties by the original package order.
+        faces = {i: set(page_fonts[i]) for i in numbers}
+        missing = set().union(*faces.values())
+        for i in selected:
+            missing.difference_update(faces[i])
+        while missing:
+            witness = max(numbers, key=lambda i: len(faces[i] & missing))
+            selected.add(witness)
+            missing.difference_update(faces[witness])
     # Include contrasting sparse examples for the most common layouts.
     for examples in sorted(families.values(), key=len, reverse=True):
         if len(selected) >= 10:
@@ -268,10 +280,11 @@ def visual_review_pages(bundle: dict) -> tuple[int, ...]:
     return tuple(number for number in numbers if number in selected)
 
 
-def bind_visual_analysis(bundle: dict, visual: dict, *, representative: bool = False) -> None:
+def bind_visual_analysis(bundle: dict, visual: dict, *, representative: bool = False,
+                         page_fonts: dict[int, list[str]] | None = None) -> None:
     """Keep validated Astra observations separately from measured geometry and inferred slots."""
     signals = page_signals(bundle)
-    expected = list(visual_review_pages(bundle)) if representative else list(signals)
+    expected = list(visual_review_pages(bundle, page_fonts=page_fonts)) if representative else list(signals)
     if (visual.get("source_digest") != bundle["source_digest"]
             or visual.get("source_pages") != expected
             or visual.get("signals_digest") != canonical_json_digest([signals[i] for i in expected])):

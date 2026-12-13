@@ -34,7 +34,7 @@ from services.references import admit_reference_snapshot
 from services.svg_templates.catalog import analysis_scope, get_template, principal
 from services.svg_templates.skill_extraction.request import (
     EXTRACTION_EFFORT as _EFFORT, EXTRACTION_MODEL as _MODEL,
-    build_design_extraction_request, parse_design_extraction_response,
+    build_design_extraction_request, observed_page_fonts, parse_design_extraction_response,
 )
 from services.svg_templates.source_review import verify_source_review_assets
 from services.workspace_service import append_workspace_operation_event
@@ -82,6 +82,12 @@ def _fence(row, provenance):
         raise ValueError(_SCOPE)
     identity = (row.attempt_token, row.fencing_token, row.request_hash, payload["template_id"])
     improving = "ai_improve" in payload or "improvement_source" in payload
+    policy = payload.get("visual_review_policy")
+    if "visual_review_policy" in payload:
+        from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
+        if (policy != VISUAL_REVIEW_POLICY or improving or payload.get("extract_design_skill") is not True
+                or payload.get("analyze_all_pages") is not True or payload.get("source_pages") is not None):
+            raise ValueError(_SCOPE)
     if "generation_prompt_digest" in provenance:
         prompt = payload.get("generation_prompt")
         if (payload.get("generated_source") is not True or type(prompt) is not str or not prompt.strip()
@@ -101,7 +107,7 @@ def _fence(row, provenance):
     elif payload.get("extract_design_skill") is not True:
         raise ValueError(_SCOPE)
     return (*identity, canonical_json_digest(payload.get("ai_improve")),
-            canonical_json_digest(payload.get("improvement_source")))
+            canonical_json_digest(payload.get("improvement_source")), policy)
 
 
 async def _source_images(session, operation_id, request, review_evidence):
@@ -330,24 +336,26 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
                                       extraction: dict | None = None, visual_review_policy: str | None = None) -> dict:
     """Dispatch a single, bound registration request. Never commit the caller's session."""
     try:
+        provenance = style_projection["provenance"]
+        row = await _operation(session, operation_id)
+        fence = _fence(row, provenance)
+        if fence[4] != canonical_json_digest(ai_improve) or fence[-1] != visual_review_policy:
+            raise ValueError(_SCOPE)
         extra = {}
+        page_fonts = None
         if extraction is not None:
             from services.svg_templates.extraction.bundle import page_signals
             extra["page_signals"] = page_signals(extraction)
         if visual_review_policy is not None:
-            from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY, visual_review_pages
-            if visual_review_policy != VISUAL_REVIEW_POLICY or extraction is None or ai_improve is not None:
+            from services.svg_templates.extraction.bundle import visual_review_pages
+            if extraction is None:
                 raise ValueError(_SCOPE)
-            extra["review_pages"] = visual_review_pages(extraction)
+            page_fonts = observed_page_fonts(package, style_projection)
+            extra["review_pages"] = visual_review_pages(extraction, page_fonts=page_fonts)
         request = build_design_extraction_request(
             package=package, review_evidence=review_evidence, style_projection=style_projection, ai_improve=ai_improve,
             **extra,
         )
-        provenance = style_projection["provenance"]
-        row = await _operation(session, operation_id)
-        fence = _fence(row, provenance)
-        if fence[4] != canonical_json_digest(ai_improve):
-            raise ValueError(_SCOPE)
         snapshot = await admit_reference_snapshot(session, snapshot_id=UUID(provenance["snapshot_id"]))
         if (snapshot.provider_id != "uploaded_document" or len(snapshot.asset_bindings) != 1
                 or snapshot.content_sha256 != provenance["snapshot_content_sha256"]
@@ -365,7 +373,8 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
             from services.svg_templates.extraction.bundle import bind_visual_analysis
             visual = {}
             result = await _dispatch(*args, visual_analysis=visual)
-            bind_visual_analysis(extraction, visual, representative=visual_review_policy is not None)
+            bind_visual_analysis(extraction, visual, representative=visual_review_policy is not None,
+                                 page_fonts=page_fonts)
             return result
     except Exception as error:
         # Registration exposes the reason code. Never expose SDK text, paths, or inputs.
