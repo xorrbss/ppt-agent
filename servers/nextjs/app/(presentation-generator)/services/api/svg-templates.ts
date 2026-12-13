@@ -108,6 +108,14 @@ export interface SvgTemplateDesignExtraction {
   holdout: { trainCount: number; testCount: number };
   pages: Array<{
     qualitySelection?: {
+      scope?: {
+        totalText: number;
+        improvedText: number;
+        protectedText: number;
+        /** Distinct replacement slots at risk across all stress cases. */
+        stressRisk: number;
+        preservedImages: number;
+      };
       limits?: Array<"structure" | "image_crop" | "replacement" | "replacement_overflow" | "source_fit" | "text_measurement">;
       selected: "source" | "tidy" | "enhance";
       reason: "strict_gain" | "no_safe_gain" | "tie" | "source_unverified" | "missing_replay";
