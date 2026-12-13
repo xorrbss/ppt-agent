@@ -1,7 +1,7 @@
 "use client";
 import { useTranslations as useA2bTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useDispatch, useSelector } from "react-redux";
 import {
   LanguageType,
@@ -137,6 +137,9 @@ export const useUploadPageState = ({
     useState<UploadMasterAdmissionError | null>(null);
   const [isMasterResolving, setIsMasterResolving] = useState(false);
 
+  const sampleMode = useSearchParams().get("samples") === "1";
+  const samplePreset = process.env.NODE_ENV === "development" && sampleMode &&
+    process.env.NEXT_PUBLIC_LOCAL_CODEX_PRESET === "astra63-low";
   const [draftConfig, setConfig] = useState<PresentationConfig>({
     slides: "8",
     language: LanguageType.Korean,
@@ -152,7 +155,7 @@ export const useUploadPageState = ({
     pageSize: "A4",
     orientation: "landscape",
     aspectRatio: "16:9",
-    codexGenerationPreset: ["codex", "chatgpt"].includes(llmConfig.LLM || "")
+    codexGenerationPreset: samplePreset ? "astra63-low" : ["codex", "chatgpt"].includes(llmConfig.LLM || "")
       ? "sol6-medium"
       : null,
   });

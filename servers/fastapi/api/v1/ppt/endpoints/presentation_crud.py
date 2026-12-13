@@ -276,6 +276,17 @@ async def get_presentation(
     return presentation
 
 
+@PRESENTATION_CRUD_ROUTER.get("/{id}/generation-metrics")
+async def get_presentation_generation_metrics(
+    id: uuid.UUID, sql_session: AsyncSession = Depends(get_async_session)
+):
+    """Return only measured generation data for this owner's presentation."""
+    from services.presentation_generation_metrics import generation_metrics
+
+    await require_supported_live_presentation(sql_session, id)
+    return await generation_metrics(sql_session, id, get_workspace_owner_scope())
+
+
 @PRESENTATION_CRUD_ROUTER.get(
     "/{id}/generation-info",
     response_model=PresentationGenerationInfo,

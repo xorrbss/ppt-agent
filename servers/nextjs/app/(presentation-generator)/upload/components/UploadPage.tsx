@@ -400,7 +400,12 @@ const UploadComposer = ({
             data-testid="compose-card"
           >
             {isNewRequest && (
-              <LocalPromptSamples prompt={config.prompt} onApply={changePrompt} />
+              <LocalPromptSamples prompt={config.prompt} onApply={(text, count) => {
+                  changePrompt(text);
+                  handleConfigChange("slides", String(count));
+                  handleConfigChange("includeTitleSlide", false);
+                  handleConfigChange("includeTableOfContents", false);
+                }} />
             )}
             <PromptInput
               value={config.prompt}

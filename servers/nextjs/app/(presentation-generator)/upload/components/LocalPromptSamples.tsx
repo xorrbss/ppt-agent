@@ -23,7 +23,7 @@ export function LocalPromptSamples({
   prompt, onApply,
 }: {
   prompt: string;
-  onApply: (prompt: string) => void;
+  onApply: (prompt: string, count: number) => void;
 }) {
   const enabled = useSearchParams()?.get("samples") === "1";
   const [local, setLocal] = useState(false);
@@ -58,11 +58,11 @@ export function LocalPromptSamples({
     onApply([
       `아래 자료를 순서대로 자료당 한 장씩 총 ${selected.length}장의 슬라이드로 만들어 주세요. 표지와 목차는 제외하고 원문의 문구, 수치, 단위, 표와 항목 간 관계를 유지해 주세요.`,
       ...selected.map(({ data }, i) => `슬라이드 ${i + 1}\n${data}`),
-    ].join("\n\n"));
+    ].join("\n\n"), selected.length);
   }
 
   return (
-    <details className="mb-3 rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
+    <details open className="mb-3 rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
       <summary className="cursor-pointer font-medium">로컬 샘플 불러오기</summary>
       <input
         className="my-2 block w-full text-xs"
