@@ -35,8 +35,8 @@ export async function restoreSvgDesignSkillSelection(
     throw new Error("svg_design_skill_pin_mismatch");
   }
   const pin = { templateId, revision, digest };
-  const card = template && sameSvgTemplatePin(template.pin, pin) ? template : (await SvgTemplatesApi.version(pin)).template;
-  if (!sameSvgTemplatePin(card.pin, pin) || card.hasDesignSkill !== true) {
+  const card = template && sameSvgTemplatePin(template.pin ?? undefined, pin) ? template : (await SvgTemplatesApi.version(pin)).template;
+  if (!sameSvgTemplatePin(card.pin ?? undefined, pin) || card.hasDesignSkill !== true) {
     throw new Error("svg_design_skill_pin_mismatch");
   }
   return { svgDesignSkillPin: pin, svgDesignSkillName: card.name };

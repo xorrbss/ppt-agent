@@ -16,7 +16,6 @@ import {
   registerSvgPreviewFontCacheInvalidation,
   type SvgPreviewFontFace,
 } from "@/lib/svg-preview-fonts";
-import { buildSvgPreviewSrcDoc } from "@/lib/svg-preview-fonts";
 import { EditorContext } from "./svg-direct-edit/SvgEditorHost";
 import { SvgDirectEditor } from "./svg-direct-edit/SvgDirectEditor";
 import { AUTH_SESSION_EXPIRED_EVENT } from "../services/api/api-error-handler";
