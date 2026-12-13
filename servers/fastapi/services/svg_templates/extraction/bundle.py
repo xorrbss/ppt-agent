@@ -10,7 +10,7 @@ from .holdout import validate_holdout
 from .library import build_library
 from .relations import infer_relations
 from .tables import table_svg
-from .verification import verify_asset, verify_variants
+from .verification import ReplacementEvidence, verify_asset, verify_variants
 
 SCHEMA = "svg-design-extraction/v1"
 MAX_BYTES = 64 * 1024 * 1024
@@ -40,7 +40,8 @@ def _validate_pages(pages: list[dict], package) -> None:
             raise ValueError("svg_template_extraction_object_mismatch")
 
 
-def design_case(page: dict, level: str, *, direction: dict | None = None, source_values=None) -> dict:
+def design_case(page: dict, level: str, *, direction: dict | None = None, source_values=None,
+                editable_ids: set[str] | None = None) -> dict:
     """Derive a separate case, retaining the original and its immutable source bindings."""
     from .design_variants import design_variant
 
@@ -55,7 +56,7 @@ def design_case(page: dict, level: str, *, direction: dict | None = None, source
         validate_direction(source, direction)
         target = apply_direction(source, direction, source_values=source_values)
     else:
-        target = design_variant(source, level)
+        target = design_variant(source, level, editable_ids=editable_ids)
     for before, after in zip(page["objects"], target["objects"], strict=True):
         for key in ("id", "kind", "source_xml_digest", "text_hash", "asset_hash", "rows", "cols", "merged"):
             if before.get(key) != after.get(key):
@@ -103,9 +104,10 @@ def build_bundle(pages: list[dict], package, *, source_values=None, design_level
             for obj in objects if obj.get("grid", {}).get("valid")
             and min(obj["box"][2:]) > 0
         }
+        proof = ReplacementEvidence() if design_level == "auto" else None
         page["checks"] = {
             "structure": verify_asset(page, page["asset"]),
-            "replacement": verify_variants(page, page["asset"]),
+            "replacement": verify_variants(page, page["asset"], proof=proof),
         }
         values = source_values.pages.get(page["source_page"], {}) if source_values is not None else None
         if values is not None and design_level != "auto":
@@ -115,11 +117,13 @@ def build_bundle(pages: list[dict], package, *, source_values=None, design_level
             if level == "auto":
                 from .quality_selection import select_design
 
-                level, candidate, review, replay = select_design(page, values)
+                level, candidate, review, replay = select_design(page, values, proof=proof)
                 # All check records must expose coverage, including a retained
                 # original for which the comparison could not be completed.
-                review["status"] = ("partial" if review["reason"] in
-                                    {"missing_replay", "source_unverified"} else "passed")
+                incomplete = bool(review.get("limits")) or review["reason"] in {
+                    "missing_replay", "source_unverified",
+                }
+                review["status"] = "partial" if incomplete else "passed"
                 page["checks"]["quality_selection"] = review
                 page["checks"].update(replay)
             else:

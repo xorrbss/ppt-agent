@@ -135,8 +135,11 @@ def _layout_profile(page: dict, region: FrameRect, body_ids: set) -> dict:
         tokens = dict(_style_tokens(obj["style"]))
         if tokens.get("font_size"):
             fonts[key] = (tokens["font_size"], tokens.get("font_weight") or 0)
-    titles, heads = _headings([objects[key] for key in fonts], slots, page)
-    headings = titles | heads
+    # Infer roles with the original frame still visible. Filtering the title
+    # first could promote the uppermost body paragraph to a heading.
+    texts = [o for o in page["objects"] if _is_text(o) and o.get("style", {}).get("font_size", 0) > 0]
+    titles, heads = _headings(texts, slots, page)
+    headings = (titles | heads) & fonts.keys()
     body = fonts.keys() - headings
     profile = {}
     for name, keys in (("body", body), ("heading", headings)):

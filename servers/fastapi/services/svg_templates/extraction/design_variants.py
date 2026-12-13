@@ -551,6 +551,40 @@ def _layout(objects, movable, titles, links, canvas, changes):
         return
 
 
+def _visible_stroke(obj):
+    style = obj.get("style", {})
+    if style.get("stroke") in (None, "none") or style.get("stroke_opacity") == 0:
+        return 0
+    width = style.get("stroke_width", 1)
+    return width / 2 if isinstance(width, (int, float)) and math.isfinite(width) and width >= 0 else math.inf
+
+
+def _safe_panel(obj, support, margin):
+    """A backdrop must cover the whole padded text box, excluding painted edges."""
+    if support is None:
+        return False
+    if not support:
+        return True
+    if (support.get("geometry", "") not in _RECT | {"roundRect"}
+            or support.get("effects") or support.get("clipped") or support.get("parent_id")
+            or (support is not obj and _is_text(support))):
+        return False
+    if support is obj:
+        return support.get("geometry", "") in _RECT
+    x, y, w, h = obj["box"]
+    bx, by, bw, bh = support["box"]
+    edge = margin + _visible_stroke(support)
+    if not _inside([x - edge, y - edge, w + 2*edge, h + 2*edge], support["box"]):
+        return False
+    if support.get("geometry") == "roundRect":
+        from .assets import round_rect_radius
+        radius = round_rect_radius(bw, bh, support.get("adjustments", {}))
+        # Only use the two unconditionally filled strips inside the curved edge.
+        return (min(x-bx, bx+bw-x-w) >= radius + edge
+                or min(y-by, by+bh-y-h) >= radius + edge)
+    return True
+
+
 def _local_text(variant, level, editable_ids, slots, permissions):
     """Limit automatic proposals to individually authorized source object IDs."""
     if level == "redesign" or isinstance(editable_ids, (str, bytes)):
@@ -584,29 +618,40 @@ def _local_text(variant, level, editable_ids, slots, permissions):
                 or any("runs" not in p for p in obj.get("typography", {}).get("paragraphs", ()))
                 or not backdrops.get(key)):
             continue
-        # A solid rectangular support is safe. Overprints, clipped corners,
-        # nearby marks and unknown backgrounds cannot prove clear space.
+        # Rounded corners and borders must stay outside the padded text box.
         support = _backing(obj, objects[:index])
-        if support and (support.get("geometry", "") not in _RECT
-                        or (_is_text(support) and support is not obj)):
+        if not _safe_panel(obj, support, 1):
             continue
-        margin = obj["style"]["font_size"] * 0.12
-        if support and support is not obj:
-            x, y, w, h = obj["box"]
-            if not _inside([x - margin, y - margin, w + 2 * margin, h + 2 * margin], support["box"]):
-                continue
-        if any(other is not obj and other is not support
-               and _intersects(obj["box"], other["box"], margin)
-               for other in objects):
+        # Opaque backplates shield lower decoration. Never recolor text
+        # under a later overlay, or resize near neighbouring marks.
+        if any(_intersects(obj["box"], other["box"], 1 + _visible_stroke(other))
+               for other in objects[index+1:]):
             continue
-        if not _fits(obj, 1, False) or not all(_color(s.get("text_color")) for s in _text_styles(obj)):
+        # A thick line can reach into the text box even if its path lies
+        # outside it. Earlier strokes below an opaque support are occluded.
+        blocked = False
+        for other in reversed(objects[:index]):
+            if other is support:
+                break
+            stroke = _visible_stroke(other)
+            if stroke and _intersects(obj["box"], other["box"], 1 + stroke):
+                blocked = True
+                break
+        if blocked:
+            continue
+        if not all(_color(s.get("text_color")) for s in _text_styles(obj)):
             continue
 
         # Separate each candidate even when the source shares style dictionaries.
         candidate = deepcopy(obj)
         _style_text(candidate, 0, 0, backdrops[key], (), changes, can_resize=False)
         rank = 2 if key in titles else int(key in heads)
-        if level == "enhance" and rank and key in permissions["size"]:
+        margin = max(1, obj["style"]["font_size"] * 0.12)
+        if (level == "enhance" and rank and key in permissions["size"]
+                and _safe_panel(obj, support, margin)
+                and not any(other is not obj and other is not support
+                            and _intersects(obj["box"], other["box"], margin + _visible_stroke(other))
+                            for other in objects)):
             styles = _text_styles(candidate)
             size = obj["style"]["font_size"]
             larger = [o["style"]["font_size"] for o in texts if o["style"]["font_size"] > size]

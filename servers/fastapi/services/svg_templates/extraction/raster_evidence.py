@@ -129,6 +129,19 @@ def _readback(page, svg, changed_text):
             raw = b64decode(value.split(",", 1)[1], validate=True)
             if sha256(raw).hexdigest() != obj["asset_hash"]:
                 raise ValueError(_UNPROVEN)
+        elif kind == "table" and node.tag == _SVG + "svg" and obj["grid"]["valid"]:
+            # Use the same merged-cell anchors as source capture. Compare the
+            # frozen content hash before reconstructing the complete SVG below.
+            value = {}
+            for cell in obj["grid"]["cells"]:
+                if cell["covered_by"]:
+                    continue
+                anchor = nodes[binding["slot_id"] + "-" + cell["id"]]
+                copy = "".join(anchor.itertext())
+                if (sha256(copy.encode()).hexdigest() if copy else "") != cell["text_hash"]:
+                    raise ValueError(_UNPROVEN)
+                if copy:
+                    value[cell["id"]] = copy
         elif kind == "text" and node.tag == _SVG + "text":
             value = "".join(node.itertext())
             if (sha256(value.encode()).hexdigest() != obj["text_hash"]
