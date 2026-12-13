@@ -24,17 +24,17 @@ _GROUPS = ("row", "column", "container", "icon_label", "source_group")
 _COLORS = ("fill", "stroke", "text_color")
 
 
-def _approved_tokens(page: dict) -> dict:
-    """Derive paint hints from a proven auto choice without mutating source evidence."""
+def _approved_page(page: dict) -> tuple[str, dict]:
+    """Use the same proven paint for deck and body hints, retaining source geometry."""
     decision = page["checks"].get("quality_selection")
     if not decision:
-        return page["tokens"]
+        return "source", page
     design = page["design"]
     level = decision["selected"]
     if level != design["level"] or level not in {"source", "tidy", "enhance"}:
         raise ValueError("inconsistent design selection")
     if level == "source":
-        return page["tokens"]
+        return level, page
     if (decision["reason"] != "strict_gain" or
             decision["candidates"][level]["status"] != "improved" or
             page["checks"]["design_replay"]["status"] != "passed"):
@@ -46,18 +46,18 @@ def _approved_tokens(page: dict) -> dict:
            for patch in changes.values()):
         raise ValueError("invalid design fields")
     from .bundle import _tokens
-    return _tokens([{**obj, **changes.get(obj["id"], {})} for obj in page["objects"]])
+    objects = [{**obj, **changes.get(obj["id"], {})} for obj in page["objects"]]
+    return level, {**page, "objects": objects, "tokens": _tokens(objects)}
 
 
 def _brand(pages: list[dict]) -> dict:
     # Rank by page support first, so one intricate page cannot dominate the deck.
     result = {}
-    approved = [_approved_tokens(page) for page in pages]
     for key in (*_COLORS, "font_size", "font_weight", "stroke_width"):
         support, frequency = Counter(), Counter()
-        for tokens in approved:
+        for page in pages:
             values = Counter()
-            for token in tokens.get(key, ()):
+            for token in page["tokens"].get(key, ()):
                 value = token["value"]
                 if key in _COLORS:
                     if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
@@ -75,6 +75,35 @@ def _brand(pages: list[dict]) -> dict:
     return result
 
 
+def _local_style(page: dict, body_ids: set, brand: dict) -> dict:
+    """Keep a local dominant and reserve space for an accent outside the deck palette."""
+    from .library import _style_tokens
+
+    observed = {key: Counter() for key in ("text_color", "font_size", "font_weight", "fill", "stroke")}
+    for obj in page["objects"]:
+        if obj["id"] not in body_ids:
+            continue
+        # The object samples only the first text run. Include inline emphasis,
+        # counting a value once per object regardless of how runs were split.
+        values = set(_style_tokens(obj.get("style") or {}))
+        for paragraph in obj.get("typography", {}).get("paragraphs", ()):
+            for run in paragraph["runs"]:
+                if run["length"]:
+                    values.update(_style_tokens(run))
+        for key, value in values:
+            if key in observed and value:
+                observed[key][value] += 1
+    result = {}
+    for key, counts in observed.items():
+        if not counts:
+            continue
+        ranked = sorted(counts, key=lambda v: (-counts[v], v))
+        result[key] = ranked[:2]
+        if len(ranked) > 1 and ranked[0] in brand.get(key, ()):
+            result[key][1] = next((v for v in ranked if v not in brand[key]), ranked[1])
+    return result
+
+
 def _body_box(box, region: FrameRect) -> list[float] | None:
     x, y, w, h = box
     if not all(type(n) in (int, float) and isfinite(n) for n in box):
@@ -88,7 +117,7 @@ def _body_box(box, region: FrameRect) -> list[float] | None:
     return None
 
 
-def _case(frame: SvgTemplateFrame, page: dict, case: dict) -> dict:
+def _case(frame: SvgTemplateFrame, page: dict, case: dict, *, level: str, brand: dict | None) -> dict:
     if (type(page["source_page"]) is not int or page["source_page"] != frame.source_page
             or type(case["source_page"]) is not int
             or page["role"] != frame.role or case["role"] != frame.role
@@ -155,15 +184,25 @@ def _case(frame: SvgTemplateFrame, page: dict, case: dict) -> dict:
         if item not in chosen:
             chosen.append(item)
     chosen.sort(key=lambda item: (item[1][1], item[1][0]))
-    return {
+    result = {
         "source_page": frame.source_page, "role": frame.role, "families": families,
         "structure": structure,
         "density": {"objects": len(body_ids), "text_objects": text_objects, "text_chars": chars},
         "areas": [{"family": family, "box": box} for family, box in chosen],
     }
+    if brand is not None:
+        check = "source_replay" if level == "source" else "design_replay"
+        replay = page["checks"].get(check, {}).get("status", "unverified")
+        if replay not in {"passed", "partial", "failed", "unverified"}:
+            raise ValueError("invalid replay status")
+        result["fidelity"] = {"level": level, "replay": replay}
+        style = _local_style(page, body_ids, brand)
+        if style:
+            result["local_style"] = style
+    return result
 
 
-def _project(package: SvgTemplatePackage, bundle: dict, digest: str) -> dict:
+def _project(package: SvgTemplatePackage, bundle: dict, digest: str, *, local_style: bool = True) -> dict:
     from services.svg_templates.frame import MAX_TEMPLATE_PAGES
 
     cases = bundle["library"]["cases"]
@@ -172,12 +211,32 @@ def _project(package: SvgTemplatePackage, bundle: dict, digest: str) -> dict:
     if (not 1 <= len(approved) <= MAX_TEMPLATE_PAGES or len(approved) != len(package.frames)
             or len(cases) != len(approved) or by_page.keys() != approved):
         raise ValueError("case mismatch")
-    pages = bundle["pages"]
+    pages = [_approved_page(page) for page in bundle["pages"]]
+    brand = _brand([page for _, page in pages])
     design = {
-        "schema_version": SCHEMA, "artifact_sha256": digest, "brand": _brand(pages),
-        "cases": [_case(frame, page, by_page[frame.source_page])
-                  for frame, page in zip(package.frames, pages, strict=True)],
+        "schema_version": SCHEMA, "artifact_sha256": digest, "brand": brand,
+        "cases": [_case(frame, page, by_page[frame.source_page], level=level,
+                        brand=brand if local_style else None)
+                  for frame, (level, page) in zip(package.frames, pages, strict=True)],
     }
+    if local_style:
+        design["case_style_revision"] = 1
+    if len(canonical_json_bytes(design)) <= _MAX_BYTES:
+        return design
+    # Large decks share the remaining bytes equally. Preserve geometry first,
+    # then one distinctive value per field, without favoring the earliest pages.
+    styles = [(case, case.pop("local_style")) for case in design["cases"] if "local_style" in case]
+    if styles:
+        budget = (_MAX_BYTES - len(canonical_json_bytes(design))) // len(styles)
+        for case, style in styles:
+            limit = len(canonical_json_bytes(case)) + budget
+            for key, values in style.items():
+                accent = next((v for v in values if v not in brand.get(key, ())), None)
+                if accent is None:
+                    continue
+                candidate = {**case.get("local_style", {}), key: [accent]}
+                if len(canonical_json_bytes({**case, "local_style": candidate})) <= limit:
+                    case["local_style"] = candidate
     if len(canonical_json_bytes(design)) > _MAX_BYTES:
         raise ValueError("projection too large")
     return design
@@ -190,7 +249,8 @@ def _approved_package(selection: dict, evidence: dict) -> SvgTemplatePackage:
     return package
 
 
-async def admit_design(session, selection: dict, *, allow_archived: bool = False) -> dict | None:
+async def admit_design(session, selection: dict, *, allow_archived: bool = False,
+                       local_style: bool = True) -> dict | None:
     """Resolve only a pinned framed redesign. Legacy versions have no extraction key."""
     if selection.get("mode") != "template-redesign":
         return None
@@ -214,7 +274,7 @@ async def admit_design(session, selection: dict, *, allow_archived: bool = False
         material = ArtifactRef.model_validate(version.package["artifact_ref"])
         bundle = await load_analysis(session, record, package, operation_id=material.created_by_operation_id)
         ref = ArtifactRef.model_validate(record["artifact"])
-        return await asyncio.to_thread(_project, package, bundle, ref.sha256)
+        return await asyncio.to_thread(_project, package, bundle, ref.sha256, local_style=local_style)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError, RecursionError) as exc:
         raise HTTPException(409, "svg_template_extraction_material_mismatch") from exc
 
