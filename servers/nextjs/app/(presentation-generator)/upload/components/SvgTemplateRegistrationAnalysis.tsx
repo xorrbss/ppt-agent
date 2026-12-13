@@ -183,7 +183,8 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
     types: "Types", warnings: "Warnings", review: "Review needed", unknown: "Unmapped",
     fit: "Original text · overflow", fonts: "Original text · unverified", long: "150% sample · overflow risk",
     adjusted: "Text elements changed / total", protected: "Protected from edits",
-    images: "Images kept", risk: "At-risk slots",
+    images: "Images verified unchanged", risk: "At-risk slots",
+    held: "Automatic edits paused. Original layout retained.",
     note: "The original text columns estimate fit in the selected layout. The 150% sample tests longer text in the original layout. A dash means no measurement.",
     scopeNote: "A slot that may overflow with sample text counts once, even if several tests flag it. The original text may still fit. Check cropping separately for preserved images.",
   } : {
@@ -193,7 +194,8 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
     types: "유형 수", warnings: "경고", review: "검토 필요", unknown: "미분류",
     fit: "원문 넘침 추정", fonts: "원문 배치 미확인", long: "150% 문구 넘침 위험",
     adjusted: "보정한 글자 영역 / 전체", protected: "수정 제한",
-    images: "유지한 이미지", risk: "교체 위험 영역",
+    images: "보정 전후 동일한 이미지", risk: "교체 위험 영역",
+    held: "자동 보정을 보류하고 원본 배치를 유지했습니다.",
     note: "원문 넘침은 선택한 배치에서 추정합니다. 150% 검사는 원본 배치에 긴 시험 문구를 넣은 결과입니다. 대시는 측정값이 없다는 뜻입니다.",
     scopeNote: "원문이 들어맞아도 시험 문구는 넘칠 수 있습니다. 여러 검사에서 같은 영역에 위험이 나타나면 한 번만 셉니다. 유지한 이미지도 잘림 여부를 따로 확인하세요.",
   };
@@ -202,8 +204,10 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
     if (!roles.has(key)) roles.set(key, t(message));
   }
   const showScope = extraction.pages.some(page => page.qualitySelection?.scope);
+  const hasUnverifiedObjects = (page: SvgTemplateDesignExtraction["pages"][number]) =>
+    page.qualitySelection?.limits?.some(limit => limit === "chart_data" || limit === "table_cells");
   const needsReview = (page: SvgTemplateDesignExtraction["pages"][number]) =>
-    page.unsupported > 0 || page.warnings.length > 0 || !roles.has(page.role) || !page.types.length ||
+    hasUnverifiedObjects(page) || page.unsupported > 0 || page.warnings.length > 0 || !roles.has(page.role) || !page.types.length ||
     (page.qualitySelection?.scope?.stressRisk ?? 0) > 0 || (page.layout?.overflow ?? 0) > 0 ||
     (page.layout?.unverified ?? 0) > 0 || (page.layout?.longOverflow ?? 0) > 0;
   const review = extraction.unsupportedCount > 0 || extraction.verifiedPageCount < extraction.pageCount ||
@@ -222,8 +226,12 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
   const showSelection = extraction.pages.some(page => page.qualitySelection);
   const limits = english
     ? { structure: "Check object mapping", image_crop: "Check image cropping", replacement: "Check replacement text",
+        chart_data: "Chart source data or rendering could not be verified.",
+        table_cells: "Table cells or the starting cells of merged ranges could not be verified.",
         replacement_overflow: "Sample text may overflow", source_fit: "Check original text fit", text_measurement: "Check text size and contrast" }
     : { structure: "개체 연결 확인", image_crop: "이미지 자르기 확인", replacement: "교체 문구 확인",
+        chart_data: "차트 원본 데이터 또는 차트 표시 결과를 확인할 수 없습니다.",
+        table_cells: "표의 셀 또는 병합 영역의 기준 셀을 확인할 수 없습니다.",
         replacement_overflow: "시험 문구 넘침 위험", source_fit: "원문 배치 확인", text_measurement: "글자 크기와 대비 확인" };
   const selection = english
     ? { source: "Original", tidy: "Tidied", enhance: "Enhanced", missing_replay: "No replay",
@@ -282,8 +290,11 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
                           {selection[page.qualitySelection.selected]}
                           <span className="ml-2 text-muted-foreground">{selection[page.qualitySelection.reason]}</span>
                           {page.qualitySelection.limits?.map(limit => (
-                            <span key={limit} className="block text-xs text-amber-800">{limits[limit]}</span>
+                            <span key={limit} className="block max-w-64 whitespace-normal text-xs text-amber-800 dark:text-amber-300">{limits[limit]}</span>
                           ))}
+                          {hasUnverifiedObjects(page) && page.qualitySelection.selected === "source" && (
+                            <span className="block max-w-64 whitespace-normal font-medium">{labels.held}</span>
+                          )}
                         </>
                       ) : "—"}
                     </td>
@@ -296,7 +307,7 @@ function DesignExtractionReview({ extraction }: { extraction: SvgTemplateDesignE
                           <span className="block text-muted-foreground">{labels.protected} {format(scope.protectedText)}</span>
                         </> : "—"}
                       </td>
-                      <td className="px-2 py-1">{scope ? format(scope.preservedImages) : "—"}</td>
+                      <td className="px-2 py-1">{scope && scope.improvedText > 0 ? format(scope.preservedImages) : "—"}</td>
                     </>
                   )}
                   {[page.layout?.overflow, page.layout?.unverified, ...(showScope ? [scope?.stressRisk] : []), page.layout?.longOverflow].map((count, i) => (
