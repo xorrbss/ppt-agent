@@ -28,6 +28,7 @@ export default function SvgTemplateRegistrationDesignInstructions({
   onImportingChange,
   importing,
   canExtract,
+  referenceOnly,
   disabled,
 }: {
   value: SvgTemplateRegistrationDesignValue;
@@ -35,24 +36,30 @@ export default function SvgTemplateRegistrationDesignInstructions({
   onImportingChange: (importing: boolean) => void;
   importing: boolean;
   canExtract: boolean;
+  referenceOnly?: boolean;
   disabled: boolean;
 }) {
   const t = useTranslations("svgTemplatePicker");
   const extractionHelpId = useId();
 
   return <div className="mt-3 space-y-2">
+    {!referenceOnly && <>
     <label className="flex gap-2 text-xs">
-      <input
-        type="checkbox"
-        checked={value.extract}
-        disabled={disabled || importing || (!canExtract && !value.extract)}
-        aria-describedby={extractionHelpId}
-        onChange={event => onChange({ ...value, extract: event.target.checked })}
-      />
-      {t("designInstructionsExtract")}
-    </label>
-    <p id={extractionHelpId} className="text-xs text-slate-600">{t("designInstructionsExtractHelp")}</p>
-    {!value.extract ? <SvgTemplateDesignInstructions
+        <input
+          type="checkbox"
+          checked={value.extract}
+          disabled={disabled || importing || (!canExtract && !value.extract)}
+          aria-describedby={extractionHelpId}
+          onChange={event => onChange({ ...value, extract: event.target.checked })}
+        />
+        {t("designInstructionsExtract")}
+      </label>
+      <p id={extractionHelpId} className="text-xs text-slate-600">{t("designInstructionsExtractHelp")}</p>
+    </>}
+      <p role="status" className="text-xs text-slate-600">
+      {!referenceOnly && value.extract ? t("extractRequested") : value.text.trim() ? t("instructionsProvided") : t("instructionsOptional")}
+      </p>
+    {(referenceOnly || !value.extract) ? <SvgTemplateDesignInstructions
       text={value.text}
       disabled={disabled}
       importing={importing}
