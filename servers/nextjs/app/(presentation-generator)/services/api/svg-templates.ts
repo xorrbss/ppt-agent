@@ -116,7 +116,7 @@ export interface SvgTemplateDesignExtraction {
         stressRisk: number;
         preservedImages: number;
       };
-      limits?: Array<"structure" | "image_crop" | "replacement" | "replacement_overflow" | "source_fit" | "text_measurement">;
+      limits?: Array<"structure" | "image_crop" | "chart_data" | "table_cells" | "replacement" | "replacement_overflow" | "source_fit" | "text_measurement">;
       selected: "source" | "tidy" | "enhance";
       reason: "strict_gain" | "no_safe_gain" | "tie" | "source_unverified" | "missing_replay";
     };
