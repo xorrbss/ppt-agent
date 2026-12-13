@@ -1127,6 +1127,34 @@ def preflight_template_outline(snapshot: dict, outline, *, include_title_slide: 
                               chapter=getattr(slide, "chapter", None))
 
 
+def _template_render_evidence(snapshot: dict, payload: dict) -> dict:
+    """Project only the measured provider attempt before publication strips attempts.
+
+    The pin records selection, not execution. A repair, a local rescue or a page
+    without an offered slot must not inherit an earlier component outcome.
+    """
+    proof = payload["quality"]["template_preservation"]
+    evidence = {"comparison_guidance": INTEGRATED_REVISION,
+                "page_context_digest": proof["page_context_digest"], "svg_digest": proof["svg_digest"]}
+    attempts = payload.get("attempts")
+    last = attempts[-1] if isinstance(attempts, list) and attempts else None
+    if not isinstance(last, dict) or last.get("kind") != "provider" or last.get("validation_error"):
+        return evidence
+    receipt, measured = last.get("receipt"), last.get("quality")
+    if (not isinstance(receipt, dict) or receipt.get("validation_error")
+            or not snapshot.get("digest") or receipt.get("style_digest") != snapshot["digest"]
+            or not isinstance(measured, dict) or measured.get("template_preservation") != proof):
+        return evidence
+    component = receipt.get("template_component")
+    if not isinstance(component, dict):
+        return evidence
+    from .extraction.composition import ADVICE
+    pattern, outcome = component.get("pattern"), component.get("outcome")
+    if isinstance(pattern, str) and pattern in ADVICE and outcome in ("expanded", "author_fallback"):
+        evidence["template_component"] = {"pattern": pattern, "outcome": outcome}
+    return evidence
+
+
 def validate_template_publication(snapshot: dict, pages, outline) -> None:
     selection = template_selection(snapshot)
     if not selection or selection["mode"] != "template-redesign":
@@ -1144,6 +1172,11 @@ def validate_template_publication(snapshot: dict, pages, outline) -> None:
             png = _png if _png is not None else _read_png(payload)
             if not isinstance(png, bytes) or bytes_digest(png) != payload["fixedGlyphPreview"]["pngDigest"]:
                 raise ValueError("svg_template_glyph_publication_png_mismatch")
+    if (selection.get("comparison_guidance") == INTEGRATED_REVISION and selection.get("approved_design")
+            and not snapshot.get("source_template_binding") and not snapshot.get("source_authoring_contract")):
+        for payload, _png in pages:
+            if "attempts" in payload and not payload.get("source_preservation"):
+                payload["template_render"] = _template_render_evidence(snapshot, payload)
 
 
 def validate_template_publication_page(snapshot: dict, payload: dict, *, index: int, count: int,
