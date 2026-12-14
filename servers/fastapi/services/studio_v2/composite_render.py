@@ -219,13 +219,16 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
     binding = design.get("registered_binding")
     if binding is not None:
         from services.svg_templates.frame_fonts import font_validation_scope
-        from .registered_body import BodyCanvas, project_body
+        from .registered_body import BodyCanvas, _region, project_body
 
         with font_validation_scope():
-            body, layers, region = project_body(page, binding, backdrops)
-            c = BodyCanvas(body, binding, region)
+            c = BodyCanvas(page, binding, _region(page, binding))
             try:
+                body, layers, region, pictures = project_body(page, binding, backdrops, c, palette)
                 placements, _ = paint_backdrops(c, layers)
+                # Backdrop receipts index images by paint order.
+                for image, slot in pictures:
+                    _picture(c, image, slot)
                 return _paint_body(c, body, palette, design, body.elements, placements,
                                    lambda s: (s["x"], s["y"], s["w"], s["h"]),
                                    region[1], region[3], region=region)

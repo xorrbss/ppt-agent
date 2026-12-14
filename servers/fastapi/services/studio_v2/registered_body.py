@@ -14,28 +14,8 @@ from .composite_layout import infer_heading
 from .composite_objects import _plain
 from .composition import LayoutError
 from .design import _Canvas, _NoRoom
-
-
-def _fields(page):
-    fields = {}
-    if page.heading:
-        title = max(page.heading, key=lambda s: (s["w"], s["y"]))
-        fields["title"] = (title,)
-        fields["subtitle"] = tuple(s for s in page.heading if s is not title)
-    if page.lead:
-        fields["lead"] = (page.lead,)
-    notes = [s for s in page.elements if s["kind"] == "text"
-             and s.get("role") != "footer" and (s.get("role") == "takeaway"
-             or (s["y"] > page.height * .86 and s["w"] > page.width * .6))]
-    if len(notes) == 1:
-        fields["takeaway"] = tuple(notes)
-    return fields
-
-
-def source_fields(page):
-    """Use the same source occurrences when proposing and consuming template fields."""
-    return {key: "   ".join(_plain(s["text"]) for s in items)
-            for key, items in _fields(infer_heading(page)).items() if items}
+from .registered_bands import reserve_bands
+from .registered_fields import fields as _fields, source_fields
 
 
 def _footer_ids(page, binding):
@@ -70,45 +50,58 @@ def _region(page, binding):
     return ceil(box.x) + 1, ceil(box.y) + 1, floor(box.x + box.width) - 1, floor(box.y + box.height) - 1
 
 
-def project_body(page, binding, backdrops):
+def project_body(page, binding, backdrops, canvas, palette):
+    """Reserve measured bands, then project every remaining object into their inner rectangle."""
     page = infer_heading(page)
     fields = _fields(page)
     omitted = _footer_ids(page, binding)
     omitted.update(s["id"] for key, items in fields.items() if key in binding.bound_fields for s in items)
-    items = [*page.heading, *([page.lead] if page.lead else []), *page.elements]
-    # Unbound header and footer objects participate in the same packing as ordinary content.
-    items = [dict(s, role="body") if s.get("role") == "footer" else s
-             for s in items if s["id"] not in omitted]
-    left, top, right, end = _region(page, binding)
-    # Inherited picture layers may contain art as well as full-bleed backgrounds.
-    # Ordinary slide images are always in items, even when they cover the canvas.
+    items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette)
+    left, top, right, end = region
+    canvas.region = region
+
+    # Only foreground objects and required source layers determine diagram extents.
+    # An inherited illustration may extend beyond those bounds; keep its pixels
+    # inside the usable area without making the diagram pay for those margins.
     layers = [s for s in backdrops if s.get("required") or s.get("role") == "content"
               or (s.get("role") not in {"background", "decorative"}
                   and not (s["x"] <= 0 and s["y"] <= 0 and s["x"]+s["w"] >= page.width
                            and s["y"]+s["h"] >= page.height))]
-    # Do not reserve the original header/footer space a second time.
     boxes = [(s["x"], s["y"], s["w"], s["h"]) for s in items]
     boxes.extend((g.x, g.y, g.w, g.h) for g in page.grids)
-    boxes.extend((s["x"], s["y"], s["w"], s["h"]) for s in layers)
+    boxes.extend((s["x"], s["y"], s["w"], s["h"]) for s in layers
+                 if s.get("required") or s.get("role") == "content")
     if not boxes:
-        return replace(page, elements=(), heading=(), lead=None), (), (left, top, right, end)
+        boxes.append((0, 0, page.width, page.height))
     x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
-    dx = max(x+w for x, y, w, h in boxes) - x0
-    dy = max(y+h for x, y, w, h in boxes) - y0
-    sx, sy = min(1., (right-left)/max(dx, 1)), min(1., (end-top)/max(dy, 1))
-    x0 = left + (right-left-dx*sx)/2 - x0*sx
-    y0 = top + (end-top-dy*sy)/2 - y0*sy
+    x1 = max(x+w for x, y, w, h in boxes)
+    y1 = max(y+h for x, y, w, h in boxes)
 
-    def project(s):
-        value = dict(s, x=x0+s["x"]*sx, y=y0+s["y"]*sy, w=s["w"]*sx, h=s["h"]*sy)
+    def transform(x, y, far_x, far_y):
+        dx, dy = far_x-x, far_y-y
+        sx = min(1.35, (right-left)/max(dx, 1))
+        sy = min(1.35, (end-top)/max(dy, 1))
+        return left + (right-left-dx*sx)/2 - x*sx, top + (end-top-dy*sy)/2 - y*sy, sx, sy
+
+    def project(s, mapping):
+        x, y, sx, sy = mapping
+        value = dict(s, x=x+s["x"]*sx, y=y+s["y"]*sy, w=s["w"]*sx, h=s["h"]*sy)
         if s.get("overlays"):
-            value["overlays"] = [project(v) for v in s["overlays"]]
+            value["overlays"] = [project(v, mapping) for v in s["overlays"]]
         return value
 
-    grids = tuple(replace(g, x=x0+g.x*sx, y=y0+g.y*sy, w=g.w*sx, h=g.h*sy)
+    mapping = transform(x0, y0, x1, y1)
+    x, y, sx, sy = mapping
+    grids = tuple(replace(g, x=x+g.x*sx, y=y+g.y*sy, w=g.w*sx, h=g.h*sy)
                   for g in page.grids)
-    body = replace(page, heading=(), lead=None, grids=grids, elements=tuple(map(project, items)))
-    return body, tuple(map(project, layers)), (left, top, right, end)
+    body = replace(page, heading=(), lead=None, grids=grids,
+                   elements=tuple(project(s, mapping) for s in items))
+    projected = []
+    for layer in layers:
+        limits = transform(min(x0, layer["x"]), min(y0, layer["y"]),
+                           max(x1, layer["x"]+layer["w"]), max(y1, layer["y"]+layer["h"]))
+        projected.append(project(layer, limits))
+    return body, projected, region, pictures
 
 
 class BodyCanvas(_Canvas):
