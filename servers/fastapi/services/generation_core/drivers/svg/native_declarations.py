@@ -148,6 +148,10 @@ def native_author_rules(*, source_grounded: bool = False, requirements_revision:
     return table_rule + (_native_chart_rules(requirements_revision) if NATIVE_CHARTS_OFFERED else "")
 
 
+class NativeDecline(str):
+    """Transient server-only refusal. Parsed SVG attributes are always plain strings."""
+
+
 def _drop(dropped: list, node, kind: str, reason: str) -> None:
     dropped.append({"id": node.get("id") or "", "kind": kind, "reason": reason})
 
@@ -199,6 +203,9 @@ def extract_native_declarations(root: ET.Element, *, chart_literals: dict | None
             _drop(dropped, node, kind, "native_chart_not_offered")
             continue
         raw_text = raws[attributes[0]]
+        if isinstance(raw_text, NativeDecline):
+            _drop(dropped, node, kind, str(raw_text))
+            continue
         if len(raw_text) > _MAX_JSON_CHARS:
             _drop(dropped, node, kind, "native_declaration_too_large")
             continue

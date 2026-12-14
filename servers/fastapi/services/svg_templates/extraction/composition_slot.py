@@ -1,7 +1,7 @@
 """Materialize an optional, server-owned data component in an authored SVG.
 
 Only an exact, empty, direct-child placeholder may be expanded. Source-preserving
-pages and native objects never participate. No provider-generated SVG is parsed
+pages never participate. V8 may bind a verified data subgroup. No provider-generated SVG is parsed
 as data and no template source content is added to the model request.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import math
 import re
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 from models.canvas_defaults import DEFAULT_CANVAS_SIZE_PX
@@ -21,6 +22,9 @@ from .composition_input import Proposal, proposal
 from .design_patterns import ADAPTIVE_REVISION, COMPONENT_REVISIONS, INTEGRATED_REVISIONS
 from .composition_palette import role_colors
 from .design_variants import _contrast, _mix
+
+if TYPE_CHECKING:
+    from .composition_native import NativePlan
 
 _NS = "{" + SVG_NS + "}"
 _PREFIX = "body-composition-"
@@ -72,6 +76,7 @@ class Component:
     fields: tuple[str, ...]
     canvas: tuple[int, int]
     layout: dict | None = None
+    native: NativePlan | None = None
 
     def brief(self):
         if self.layout is not None or "takeaway" in self.fields:
@@ -121,7 +126,12 @@ class Component:
         except (ValueError, TypeError, RecursionError) as exc:
             raise ValueError(_INVALID) from exc
         placeholder[:] = []
-        _check_clear(scratch, self.box)
+        # The clearance probe replaces IDs. Keep the original IDs for collision checks.
+        _check_clear(deepcopy(scratch) if self.native is not None else scratch, self.box)
+        if self.native is not None:
+            from .composition_native import attach_native
+            if attach_native(self.native, scratch, placeholder, marker, self.canvas):
+                return True
         marker.extend(deepcopy(list(self.layer)))
         return True
 
@@ -283,7 +293,7 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
     if "content_digest" in context and context["content_digest"] != canonical_json_digest({"content": content}):
         return None
     if choice is None:
-        choice = proposal(content, intent, context.get("role"))
+        choice = proposal(content, intent, context.get("role"), adaptive=revision == ADAPTIVE_REVISION)
     if not isinstance(choice, Proposal) or choice.paintable is not True or choice.name != hint:
         return None
     try:
@@ -344,6 +354,14 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
                 if narrative:
                     expected.update(narrative)
                     box = candidate.box
+        native = None
+        if (revision == ADAPTIVE_REVISION and choice.page["type"] in ("chart", "table")
+                and not snapshot.get("source_template_binding")
+                and not snapshot.get("source_authoring_contract") and not snapshot.get("source_preservation")):
+            from .composition_native import capture_native
+            if choice != proposal(content, intent, context.get("role"), adaptive=True):
+                return None
+            native = capture_native(candidate, choice, content, context)
         _project(candidate, expected, style, floor)
         probe = ET.Element(_NS + "svg", width=str(canvas[0]), height=str(canvas[1]), viewBox=view_box)
         probe.extend(candidate.layer)
@@ -362,4 +380,4 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
                                         "contract": case.get("layout_contract")})
     fields = tuple(dict.fromkeys(k.partition(".")[0] for k in expected if not k.startswith(("ordinal.", "derived."))))
     return Component(_PREFIX + digest.removeprefix("sha256:")[:16], box, candidate.layer, hint, fields, canvas,
-                     decision)
+                     decision, native)
