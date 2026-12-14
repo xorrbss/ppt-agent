@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.v1.ppt.endpoints.workspace import (
     download_workspace_export_artifact, post_presentation_workspace_command,
 )
-from models.sql.workspace import WorkspaceArtifact, WorkspaceOperation
+from models.sql.workspace import WorkspaceArtifact, WorkspaceOperation, get_workspace_owner_scope
 from models.workspace import WorkspaceCommandRequest
 from services.database import get_async_session
 from services.studio_v2 import jobs
@@ -136,19 +136,24 @@ async def render_source_studio(
     return result
 
 
-async def _admit(item, scope, session: AsyncSession, request: Request):
+async def _admit(item, scope, session: AsyncSession, request: Request, export_format: str) -> UUID:
     await publish_for_export(session, item, scope)
     # Recover the same operation if the admission acknowledgement was lost.
     command = WorkspaceCommandRequest(
-        command_type="export.pptx", command="PPTX 내보내기",
-        idempotency_key=f"studio-v2-{item.id}", expected_revision=0,
+        command_type=f"export.{export_format}", command=f"{export_format.upper()} 내보내기",
+        idempotency_key=(f"studio-v2-{item.id}" if export_format == "pptx"
+                         else f"studio-v2-{item.id}-pdf-v1"),
+        expected_revision=0,
         context={"quality_policy": "interactive-v1"},
     )
     receipt = await post_presentation_workspace_command(
         presentation_id=item.id, request=command, http_request=request, session=session,
     )
-    item.export_id = receipt.operation_id
+    # The persisted ID belongs exclusively to legacy PPTX requests.
+    if export_format == "pptx":
+        item.export_id = receipt.operation_id
     await session.commit()
+    return receipt.operation_id
 
 
 @STUDIO_V2_ROUTER.post("/export")
@@ -159,30 +164,33 @@ async def export_studio(payload: ExportRequest, request: Request, session: Async
         raise HTTPException(404, "저장된 문서를 찾을 수 없습니다.")
     if item.state != "ready":
         raise HTTPException(409, "모든 페이지가 완료된 후 내보낼 수 있습니다.")
-    if not item.export_id:
-        await _admit(item, scope, session, request)
-    else:
+    kind = f"export.{payload.format}"
+    if payload.format == "pptx" and item.export_id:
+        operation_id = item.export_id
         await session.commit()
+    else:
+        operation_id = await _admit(item, scope, session, request, payload.format)
     op = await session.scalar(select(WorkspaceOperation).where(
-        WorkspaceOperation.id == item.export_id, WorkspaceOperation.owner_id == scope[0],
-        WorkspaceOperation.presentation_id == item.id, WorkspaceOperation.kind == "export.pptx",
+        WorkspaceOperation.id == operation_id, WorkspaceOperation.owner_id == scope[0],
+        WorkspaceOperation.presentation_id == item.id, WorkspaceOperation.kind == kind,
+        WorkspaceOperation.owner_scope == get_workspace_owner_scope(), WorkspaceOperation.expected_revision == 0,
     ))
     if op is None:
         raise HTTPException(404, "내보내기 작업을 확인할 수 없습니다.")
     if op.state in jobs.TERMINAL_FAILURES:
-        raise HTTPException(409, "PPTX 내보내기가 완료되지 않았습니다. 저장된 문서의 작업 내역을 확인하세요.")
+        raise HTTPException(409, f"{payload.format.upper()} 내보내기가 완료되지 않았습니다. 저장된 문서의 작업 내역을 확인하세요.")
     if op.state != "succeeded":
         return JSONResponse({"operation_id": str(op.id), "state": op.state}, status_code=202,
                             headers={**_NO_STORE, "Retry-After": "2"})
-    artifact = await session.scalar(select(WorkspaceArtifact).where(
+    artifact_ids = (await session.scalars(select(WorkspaceArtifact.id).where(
         WorkspaceArtifact.operation_id == op.id, WorkspaceArtifact.presentation_id == item.id,
-        WorkspaceArtifact.owner_id == scope[0], WorkspaceArtifact.kind == "export.pptx",
-        WorkspaceArtifact.source_revision == op.expected_revision,
-    ))
-    if artifact is None:
+        WorkspaceArtifact.owner_id == scope[0], WorkspaceArtifact.kind == kind,
+        WorkspaceArtifact.source_revision == op.expected_revision, WorkspaceArtifact.status == "ready",
+    ).limit(2))).all()
+    if len(artifact_ids) != 1:
         raise HTTPException(409, "해당 버전의 파일을 찾지 못했습니다.")
-    response = await download_workspace_export_artifact(artifact.id, session=session, request=request)
+    response = await download_workspace_export_artifact(artifact_ids[0], session=session, request=request)
     response.headers.update(_NO_STORE)
     response.headers["X-Studio-Operation"] = str(op.id)
-    response.headers["X-Studio-Artifact"] = str(artifact.id)
+    response.headers["X-Studio-Artifact"] = str(artifact_ids[0])
     return response
