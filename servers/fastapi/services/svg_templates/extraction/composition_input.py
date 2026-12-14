@@ -80,12 +80,14 @@ def _structured(content):
     return page
 
 
-def _table(lines):
+def _table(lines, *, adaptive=False):
     indices = [i for i, s in enumerate(lines) if "|" in s]
-    if len(indices) < 5 or len(indices) > 16 or indices[-1] - indices[0] + 1 != len(indices):
+    if len(indices) < (3 if adaptive else 5) or len(indices) > 16 or indices[-1] - indices[0] + 1 != len(indices):
         return None
     grid = [[field.strip() for field in lines[i].removeprefix("|").removesuffix("|").split("|")]
             for i in indices]
+    if adaptive and (len(grid[0]) < 2 or any(not all(row) for row in grid)):
+        return None
     if not all(re.fullmatch(r":?-{3,}:?", c) for c in grid[1]):
         return None
     if any(len(row) != len(grid[0]) for row in grid):
@@ -128,7 +130,7 @@ def _series(lines, data):
     return {"type": "chart", "series": series, "unit": lines[start-1]}
 
 
-def _markdown(value):
+def _markdown(value, *, adaptive=False):
     lines = [s.strip() for s in value.splitlines() if s.strip()]
     if any(s.startswith(("{", "[", "~~~", "```")) or "\\|" in s for s in lines):
         return None
@@ -141,7 +143,7 @@ def _markdown(value):
     if relationships and any("→" in s and " · " in s for s in lines):
         return None
     if table:
-        return _table(lines)
+        return _table(lines, adaptive=adaptive)
     if relationships:
         return _relationships(lines)
     if any(re.search(r"\s[+−-]?[0-9][\d.,eE+%-]*$", s) and not _POINT.fullmatch(s)
@@ -178,7 +180,64 @@ def _strings(value):
             yield from _strings(child)
 
 
-def proposal(content, intent, role):
+def markdown_structure(value):
+    """Return a type and count only. Uncertain numbers stay narrative text."""
+    if len(value) > 65536 or _restricted(value):
+        return None, 0
+    try:
+        page = _markdown(value, adaptive=True)
+        if page:
+            kind = page["type"]
+            if kind == "chart" and not _is_unit(page["unit"]):
+                return None, 0
+            return kind, len(page[{"table": "rows", "chart": "series"}.get(kind, "items")])
+    except (ValueError, OverflowError):
+        return None, 0
+    lines = [s.strip() for s in value.splitlines() if s.strip() and not s.lstrip().startswith("#")]
+    if len(lines) < 2 or any("|" in line or line.startswith(("```", "~~~")) for line in lines):
+        return None, 0
+    if all(re.match(r"[-*+]\s+\S", line) for line in lines):
+        return "cards", len(lines)
+    if all(re.match(r"\d+[.)]\s+\S", line) for line in lines):
+        return "ordered_list", len(lines)
+    return None, 0
+
+
+def adaptive_hint(content, intent, role):
+    """Advisory layouts for non-paintable inputs. Never reinterpret a numeric literal."""
+    if (role != "body" or not isinstance(content, str) or len(content) > 65536
+            or _restricted(content) or not isinstance(intent, dict)):
+        return None
+    evidence = intent.get("source_evidence", {})
+    if (not isinstance(evidence, dict) or evidence.get("source_kinds")
+            or evidence.get("authoring_context") or evidence.get("evidence_context")
+            or evidence.get("visual_semantic_context")
+            or evidence.get("basis") not in (None, "source_lines", "unclassified_json")):
+        return None
+    if not content.lstrip().startswith(("{", "[")):
+        kind, _ = markdown_structure(content)
+        return {"cards": "metric_rows", "ordered_list": "ordered_list"}.get(kind)
+    try:
+        from .transfer import _FIELDS, _OPTIONS
+        page = json.loads(content, object_pairs_hook=_unique, parse_int=_exact_number,
+                          parse_float=_exact_number, parse_constant=_exact_number)
+        if not isinstance(page, dict):
+            return None
+        kind = page.get("type")
+        if (not isinstance(kind, str) or kind not in _FIELDS
+                or set(page) - _OPTIONS.get(kind, set()) != _FIELDS[kind]
+                or any(_restricted(value) for value in _strings(page))):
+            return None
+        if kind == "table" and isinstance(page["columns"], list) and isinstance(page["rows"], list):
+            return "native_table" if "merges" in page else "ruled_totals"
+        if kind in ("cards", "flow", "image") and isinstance(page["items"], list) and page["items"]:
+            return {"cards": "metric_rows", "flow": "decision_steps", "image": "map_notes"}[kind]
+    except (ValueError, RecursionError, OverflowError):
+        return None
+    return None
+
+
+def proposal(content, intent, role, *, adaptive=False):
     if not isinstance(content, str) or not content or len(content) > 65536:
         return None
     if role in ("cover", "section", "contents", "ending"):
@@ -201,8 +260,12 @@ def proposal(content, intent, role):
         elif value.startswith("[") or evidence.get("basis") == "unclassified_json" or _restricted(value):
             return None
         else:
-            page = _markdown(value)
+            page = _markdown(value, adaptive=adaptive)
         if not page:
+            return None
+        if adaptive and page["type"] == "chart" and (
+                not isinstance(page.get("unit"), str) or not page["unit"].strip()
+                or not structured and not _is_unit(page["unit"])):
             return None
         if page["type"] in ("architecture", "timeline") and not _diagram(page):
             return None

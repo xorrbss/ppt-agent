@@ -388,7 +388,20 @@ def author_plan(content, intent, index, role, *, revision):
     if revision in COMPONENT_REVISIONS:
         from .composition_input import proposal
 
-        choice = proposal(content, intent, role)
+        if revision == ADAPTIVE_REVISION:
+            from .composition_input import adaptive_hint
+
+            choice = proposal(content, intent, role, adaptive=True)
+            if choice is None:
+                name = adaptive_hint(content, intent or {}, role)
+                if name:
+                    advice = ("Keep numbered items in source order with their original labels. "
+                              "Do not infer dependencies or proportional durations."
+                              if name == "ordered_list" else
+                              _LAYOUT_ADVICE.get(name) or PATTERNS[name].instruction)
+                    return {"pattern": name, "advice": advice}, None
+        else:
+            choice = proposal(content, intent, role)
         if choice is not None:
             return choice.guidance(intent or {}, index), choice
         revision = SEMANTIC_REVISION

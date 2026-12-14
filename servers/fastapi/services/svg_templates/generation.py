@@ -66,7 +66,8 @@ async def bind_approved_design(session, selection: dict, *, frozen: dict | None 
     design = await admit_design(session, selection, allow_archived=frozen is not None,
                                 local_style=pinned is None or "case_style_revision" in pinned,
                                 layout_profile=pinned is None or "layout_profile_revision" in pinned,
-                                include_accent=revision in INTEGRATED_REVISIONS)
+                                include_accent=revision in INTEGRATED_REVISIONS,
+                                **({"adaptive": True} if revision == ADAPTIVE_REVISION else {}))
     if frozen is not None and (design is None or design != frozen["approved_design"]):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     if design is not None:

@@ -353,7 +353,8 @@ def _approved_package(selection: dict, evidence: dict) -> SvgTemplatePackage:
 
 
 async def admit_design(session, selection: dict, *, allow_archived: bool = False,
-                       local_style: bool = True, layout_profile: bool = False, include_accent: bool = False) -> dict | None:
+                       local_style: bool = True, layout_profile: bool = False, include_accent: bool = False,
+                       adaptive: bool = False) -> dict | None:
     """Resolve only a pinned framed redesign. Legacy versions have no extraction key."""
     if selection.get("mode") != "template-redesign":
         return None
@@ -369,9 +370,25 @@ async def admit_design(session, selection: dict, *, allow_archived: bool = False
             or selection.get("source_snapshot_id") != str(version.source_snapshot_id)):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     evidence = version.review_evidence
-    if isinstance(evidence, dict) and "design_extraction" not in evidence:
+    no_analysis = isinstance(evidence, dict) and "design_extraction" not in evidence
+    if no_analysis and not adaptive:
         return None
     try:
+        if no_analysis:
+            from services.svg_templates.storage import load_material
+            from .design_cases import registered_design
+
+            # A brand is not an approval. Re-read the scoped, digest-checked material
+            # and require the exact reviewed package before projecting its profile.
+            material = await load_material(session, version)
+            if any(canonical_json_bytes(material[key]) != canonical_json_bytes(selection[key])
+                   for key in ("package", "style_projection")):
+                raise ValueError("registration material mismatch")
+            package = await asyncio.to_thread(_approved_package, selection, evidence)
+            design = registered_design(package, material["style_projection"], SCHEMA)
+            if len(canonical_json_bytes(design)) > _MAX_BYTES:
+                raise ValueError("projection too large")
+            return design
         record = evidence["design_extraction"]
         package = await asyncio.to_thread(_approved_package, selection, evidence)
         material = ArtifactRef.model_validate(version.package["artifact_ref"])
@@ -428,7 +445,7 @@ def design_guidance(design: dict, *, role: str, content: str, index: int, count:
 
     if adaptive:
         from .design_cases import select_case
-        return _guidance(select_case(candidates, active, role, content, _CUES), design)
+        return _guidance(select_case(candidates, active, role, content, _CUES, index=index), design)
 
     cues = {key for key, pattern in _CUES.items() if re.search(pattern, content, re.IGNORECASE)}
     wanted = cues - {"flow"}
