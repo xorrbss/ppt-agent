@@ -18,7 +18,7 @@ def row_floor(size=14):
 @dataclass(frozen=True)
 class ReadingGrid(Grid):
     """Extra horizontal breathing room requested by the registered layout."""
-    extra_gutter: float
+    extra_gutter: float = 12.0
 
 
 @dataclass(frozen=True)

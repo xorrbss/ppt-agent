@@ -143,6 +143,7 @@ async def history(scope):
             .where(WorkspaceOperation.id.in_([d.operation_id for d in docs]),
                    WorkspaceOperation.owner_id == scope[0], WorkspaceOperation.kind == KIND))).all())
         return [{"ticket": d.ticket, "title": d.title, "state": await _state(session, d, states.get(d.operation_id)),
+                 "edited_page": d.settings.get("edited_page"),
                  "count": counts[d.id][0], "ready": counts[d.id][1], "updated_at": d.updated_at}
                 for d in docs if d.id in counts]
 
@@ -166,6 +167,7 @@ async def status(scope, ticket):
             StudioPage.error).where(StudioPage.document_id == doc.id).order_by(StudioPage.position))
         return dict(ticket=ticket, title=doc.title, state=state,
                     template_pin=doc.settings.get("template_pin"), variant=doc.settings.get("variant", "legacy"),
+                    edited_page=doc.settings.get("edited_page"),
                     frame_policy=(doc.settings.get("theme") or {}).get("frame_policy", "theme"),
                     body_layout=(doc.settings.get("theme") or {}).get("body_layout"),
                     usage=doc.usage,

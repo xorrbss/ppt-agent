@@ -80,7 +80,7 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
                                              "parent_revision": revision, "edited_page": number})
         child.ticket, child.source_ref = child_ticket, doc.source_ref
         bound = source_revision(child.id, sha256(data).hexdigest(), [p.number for p in pages])
-        child.settings = {**child.settings, "source_edits":
+        child.settings = {**child.settings, "reviews": {}, "source_edits":
                           {k: {**v, "revision": bound} for k, v in result.items()}}
         await _enqueue(session, child)
         # Only copy references to immutable, scope-checked records. Rerender the edit without AI.

@@ -197,7 +197,7 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
   role?: keyof typeof roleLabels | null;
   route?: string | null; headline?: string | null; error?: string | null;
 };
-type DocumentSummary = { ticket: string; title: string; state: DocumentState };
+type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
 const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
 type BodyLayout = keyof typeof layoutNames;
@@ -308,7 +308,7 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
           event.currentTarget.closest("details")?.removeAttribute("open");
           resume(item.ticket);
         }}>
-          <strong>{item.title}</strong>
+          <strong>{item.title}{item.edited_page && ` · ${item.edited_page}쪽 수정본`}</strong>
           <span>{documentLabels[item.state]} · {item.ready}/{item.count}장</span>
           <small>{new Date(item.updated_at).toLocaleString("ko-KR")}</small>
         </button>)}</div>}
@@ -445,6 +445,59 @@ const ActivePage = memo(function ActivePage({ ticket, number, headline }: { tick
     </dialog>
   </>;
 });
+
+type Review = {
+  status: "local" | "reserved" | "completed" | "unavailable" | "invalid_response" | "unverified";
+  metrics: { text_elements: number; min_font_px: number | null; low_contrast: number };
+  usage: Usage; reused?: boolean;
+  issues: { code: string; message: string; suggestion: string; origin: string }[];
+  limitations: string[];
+};
+
+function PageReview({ ticket, number }: { ticket: string; number: number }) {
+  const [review, setReview] = useState<Review>();
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function inspect(ai: boolean) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setWaiting(true);
+    setError("");
+    try {
+      const detail = await documents<Review>(documentPath(ticket) + "/pages/" + number + "/review",
+        controller.signal, { method: ai ? "POST" : "GET" });
+      if (!controller.signal.aborted) setReview(detail);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "검수 결과를 가져오지 못했습니다.");
+    } finally {
+      if (!controller.signal.aborted) setWaiting(false);
+      active.current = null;
+    }
+  }
+  return <details className={css.usage} onToggle={event => {
+    if (event.currentTarget.open && !review && !error) void inspect(false);
+  }}>
+    <summary>원본 {number}쪽 배치 검사 및 AI 검수</summary>
+    {waiting && <p role="status">이 페이지의 배치를 확인하고 있습니다.</p>}
+    {error && <p className={css.error} role="alert">{error}</p>}
+    {review && <>
+      <p>텍스트 {review.metrics.text_elements}개 · 최소 {review.metrics.min_font_px ?? "—"}px · 낮은 대비 {review.metrics.low_contrast}개</p>
+      {review.issues.map((issue, i) => <p key={i}><strong>{issue.origin === "ai" ? "AI" : "자동 검사"}</strong> {issue.message} {issue.suggestion}</p>)}
+      {review.limitations.map((text, i) => <p key={i}>{text}</p>)}
+      {review.status === "reserved" && <p>검수를 접수했습니다. 중복 호출을 막기 위해 새 요청은 보내지 않습니다.</p>}
+      {(review.status === "reserved" || error) && <button disabled={waiting} onClick={() => void inspect(false)}>저장된 결과 확인</button>}
+      {review.status === "local" && !error && <>
+        <p>이 페이지에서 최대 64개 텍스트의 위치와 크기, 글자 수만 전송합니다. AI 사용량이 발생하며 원문과 디자인은 유지됩니다.</p>
+        <button type="button" disabled={waiting} onClick={() => void inspect(true)}>이 페이지만 AI 검수</button>
+      </>}
+      {review.status === "completed" && <p>AI 검수 완료 · {review.reused ? "저장된 결과" : "새 결과"} · 입력 {review.usage.input_tokens ?? "—"} · 출력 {review.usage.output_tokens ?? "—"} 토큰</p>}
+      {review.status === "invalid_response" && <p>AI 응답 형식을 확인할 수 없어 자동 검사만 표시합니다.</p>}
+    </>}
+  </details>;
+}
 
 function SourceWorkspace() {
   const [file, setFile] = useState<File>();
@@ -664,7 +717,7 @@ function SourceWorkspace() {
       </div> : result && current ? <>
         <div className={css.progress}>
           <div className={css.toolbar}>
-            <strong>{result.title}</strong>
+            <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}</strong>
             <span role="status">{documentLabels[result.state]} · 완료 {ready}/{result.slides.length}장{failed > 0 && ` · 실패 ${failed}장`}</span>
           </div>
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
@@ -698,7 +751,10 @@ function SourceWorkspace() {
           </button>)}
         </div>
         {current.state === "ready" ?
-          <ActivePage key={result.ticket + ":" + current.number} ticket={result.ticket} number={current.number} headline={current.headline} />
+          <>
+            <ActivePage key={result.ticket + ":" + current.number} ticket={result.ticket} number={current.number} headline={current.headline} />
+            {result.state === "ready" && <PageReview key={result.ticket + ":" + current.number} ticket={result.ticket} number={current.number} />}
+          </>
           : <div className={css.emptyPreview} role="status">
             <Layers aria-hidden="true" />
             <strong>원본 {current.number}쪽 · {pageLabels[current.state]}</strong>
