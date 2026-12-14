@@ -42,6 +42,10 @@ async def render_studio(payload: PreviewRequest, response: Response):
         return await preview(payload, scope)
     except ValueError as exc:
         code = str(exc)
+        if code.startswith("studio_creative_rejected:"):
+            _, page_id, reason, calls = code.split(":", 3)
+            index = next(i for i, p in enumerate(payload.slides, 1) if p.id == page_id)
+            raise HTTPException(422, f"Creative {index}쪽 검증 실패 ({reason}). AI {calls}회 호출 후 중단했습니다.") from None
         if code == "studio_creative_expired":
             raise HTTPException(409, "원래의 Creative 시안을 찾을 수 없습니다. 다시 생성하거나 기본 배치를 선택하세요.") from None
         if code.startswith(("studio_model", "studio_astra")):
