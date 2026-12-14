@@ -1617,12 +1617,14 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     _apply_anthropic_authoring_reasoning(kwargs, reasoning_effort or effort, model=model)
     # The deck's prompt-cache lane, when the SVG page loop bound one; the
     # receipt below hashes the request as actually sent, key included.
-    apply_prompt_cache_key(kwargs)
     if author_pin is not None:
         from utils.stage_model_tiers import tiered_generate_kwargs
         effective = tiered_generate_kwargs(provider, kwargs)
         if effective.get("model") != pinned_model or effective.get("extra_body") != expected:
             raise ValueError("svg_design_skill_dispatch_conflict")
+    # The deck key is transport metadata, independent of the sealed reasoning
+    # policy. Add it only after checking the final stage override.
+    apply_prompt_cache_key(kwargs)
     input_receipt = svg_author_input_receipt(style_snapshot, messages, provider=provider,
                                              model=str(model), budget=budget, kwargs=kwargs)
     if supplied_policy is not None and preview_amendment and preview_amendment.strip():
