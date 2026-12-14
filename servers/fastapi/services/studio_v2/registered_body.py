@@ -143,10 +143,18 @@ class BodyCanvas(_Canvas):
                         hi = mid
                 if not lo:
                     return None
-                cut = "".join(chunks[:lo])
-                space = cut.rfind(" ") + 1
-                if space > len(cut) // 2:
-                    cut = cut[:space]
+                # Keep balanced qualifiers, unit labels and closing punctuation
+                # with their preceding words. Work on grapheme boundaries.
+                stops = [i for i in range(1, lo + 1) if chunks[i-1].isspace()]
+                cut_at = stops[-1] if stops and stops[-1] > lo // 2 else lo
+                paired = [i for i in range(1, cut_at) if chunks[i] in "([（［"
+                          and self.advance("".join(chunks[i:]), px, bold) <= width]
+                if paired:
+                    cut_at = paired[-1]
+                while cut_at > 1 and (chunks[cut_at] in ")]）］,.;:!?·、。%"
+                                      or chunks[cut_at-1] in "([（［"):
+                    cut_at -= 1
+                cut = "".join(chunks[:cut_at])
                 result.append(cut)
                 line = line[len(cut):]
             result.append(line)

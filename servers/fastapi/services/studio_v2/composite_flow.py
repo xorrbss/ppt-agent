@@ -39,14 +39,14 @@ def _matrix(items, kind, w, h):
         return rows
 
 
-def _stack(c, texts, box, color, size, *, anchor="middle", bold=False):
+def _stack(c, texts, box, color, size, *, anchor="middle", bold=False, secondary=None):
     """Lay out a whole stack using measured line counts, sharing spare height."""
     x, y, w, h = box
     for px in range(size, 13, -1):
         heights = []
         for i, text in enumerate(texts):
             font = max(14, px - 2) if i else px
-            chunks = _wrap(text, font, bold or i == 0, w, int(h / (1.32 * font)))
+            chunks = getattr(c, "wrap", _wrap)(text, font, bold or i == 0, w, int(h / (1.32 * font)))
             if not chunks:
                 break
             heights.append((font, len(chunks) * 1.32 * font + .1, len(chunks)))
@@ -58,7 +58,8 @@ def _stack(c, texts, box, color, size, *, anchor="middle", bold=False):
             used += gap * (len(texts) - 1)
             top = y + (h - used) / 2
             for i, (text, (font, height, lines)) in enumerate(zip(texts, heights)):
-                c.text(text, x, top, w, height, font, color, bold or i == 0, anchor,
+                ink = secondary if i and secondary else color
+                c.text(text, x, top, w, height, font, ink, bold or i == 0, anchor,
                        lines=lines, minimum=font)
                 top += height + gap
             return
@@ -84,7 +85,13 @@ def _lanes(contents):
     return [sorted(lane, key=lambda s: s["y"]) for lane in lanes], captions
 
 
-def _panels(c, p, rows, content, bounds, focus, flow):
+def _panel_box(c, x, y, w, h, fill, edge=None, *, radius=5):
+    stroke = f' stroke="{edge}" stroke-width="1"' if edge else ''
+    c.parts.append(f'<rect x="{x+.5:.2f}" y="{y+.5:.2f}" width="{w-1:.2f}" '
+                   f'height="{h-1:.2f}" rx="{radius}" fill="{fill}"{stroke}/>')
+
+
+def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
     # A short header band above similarly sized multi-object panels.
     if rows[0][0]["h"] > median(row[0]["h"] for row in rows[1:]) * .65:
         return set()
@@ -102,6 +109,14 @@ def _panels(c, p, rows, content, bounds, focus, flow):
     assignments = [s["id"] for _, _, _, members, _, _ in cells for s in members]
     if len(set(assignments)) != len(assignments):
         return set()
+    registered = emphasized is not None
+    if registered:
+        from .source_theme import _mix
+
+        if set(assignments) != {s["id"] for s in content}:
+            return set()
+        edge = _mix(p.blue, "#FFFFFF", .82)
+        light = _mix(p.blue, "#FFFFFF", .55)
     consumed = set()
     for i, j, box, members, lanes, captions in cells:
         x, y, w, h = bounds(box)
@@ -109,19 +124,35 @@ def _panels(c, p, rows, content, bounds, focus, flow):
         selected = any(s["id"] == focus for s in [box, *members])
         fill = p.navy if last or (not i and not j) else p.blue if not i else (
             p.highlight if selected else p.stripe if i % 2 else p.tint)
-        c.rect(x, y, w, h, fill)
+        if registered:
+            warm = i in emphasized or selected
+            if not i:
+                fill = p.navy
+            elif last:
+                fill = p.highlight if warm else p.navy
+            else:
+                fill = p.stripe if captions else "#FFFFFF"
+            outline = p.accent if warm else edge
+            _panel_box(c, x, y, w, h, fill, outline if i and (not last or warm) else None)
+            if i and not j:
+                c.rect(x, y + 1, 4, h - 2, p.accent if warm else p.blue)
+        else:
+            c.rect(x, y, w, h, fill)
         consumed.update(s["id"] for s in members)
         if not i:
             if selected:
                 c.rect(x, y + h - 3, w, 3, p.accent)
             _stack(c, [_plain(members[0]["text"])], (x + 8, y, w - 16, h), "#FFFFFF", 18)
             continue
-        if selected:
+        if selected and not registered:
             c.rect(x, y, 5, h, p.accent)
         if not last and flow:
-            gap = rows[i][j + 1]["x"] - _right(box)
+            gap = (bounds(rows[i][j + 1])[0] - x - w if registered
+                   else rows[i][j + 1]["x"] - _right(box))
             _arrow(c, x + w + gap / 2, y + h / 2, min(8, gap * .36), p.blue)
         color = "#FFFFFF" if last else p.ink
+        if registered and last and warm:
+            color = p.strong
         if captions:
             ch = h * .21
             _stack(c, [_plain(s["text"]) for s in captions], (x+6, y+h-ch, w-12, ch),
@@ -136,36 +167,60 @@ def _panels(c, p, rows, content, bounds, focus, flow):
             labels = [_plain(s["text"]) for s in lane if s["kind"] == "text"]
             top, room = y + 1, h - 2
             badge = images and lane[0]["kind"] == "text"
+            if registered and captions:
+                _panel_box(c, cursor, top + 3, span, room - 4, "#FFFFFF", edge, radius=4)
+                top, room = top + 5, room - 7
+            if registered and last and k:
+                c.line(cursor-gap/2, top+room*.19, cursor-gap/2, top+room*.81,
+                       p.accent if warm else light, 1)
             if images:
                 # Reserve real line heights first. Keep the picture fully inside its lane.
                 needed = 0
                 for index, label in enumerate(labels):
-                    lines = _wrap(label, 14, index == 0, span, int(room / 18.48))
+                    lines = getattr(c, "wrap", _wrap)(label, 14, index == 0, span, int(room / 18.48))
                     if not lines:
                         raise _NoRoom
                     needed += 18.48 * len(lines) + .2
                 side = min(span * .83, room * (.52 if badge else .37), room - needed - 4)
                 if side < 8:
                     raise _NoRoom
-                if badge:
+                if badge and registered:
+                    fill = p.strong if warm else p.blue
+                    face = min(span - 4, room - needed - 10)
+                    if face < 12:
+                        raise _NoRoom
+                    diameter = min(face, room * .5)
+                    badge_height = min(room - diameter - 6, max(26, needed + 4))
+                    by = top + (room - badge_height - diameter - 6) / 2
+                    _panel_box(c, cursor, by, span, badge_height, fill, radius=badge_height/2)
+                    cx, cy = cursor + span/2, by + badge_height + 6 + diameter/2
+                    c.parts.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{diameter/2:.2f}" fill="{fill}"/>')
+                    side = diameter * .64
+                    iy = cy - side/2
+                    top, room = by, badge_height
+                elif badge:
                     c.rect(cursor, y + 1, span, h - 2, p.strong if selected else p.blue)
                     iy = top + room - side - 2
                     room = iy - top - 2
                 else:
                     iy = top + 2
                     top = iy + side + 2
-                    room = y + h - top - 1
+                    room = y + h - top - (3 if registered and captions else 1)
                 _picture(c, images[0], (cursor + (span-side)/2, iy, side, side))
             if labels:
-                metric = last and len(labels[0]) <= 5 and any(t.isdigit() for t in labels[0])
+                metric = last and len(labels[0]) <= 5 and (any(t.isdigit() for t in labels[0])
+                                                          or (registered and k and len(labels) > 1))
                 if metric:
-                    c.text(labels[0], cursor, top, span, room * .48, 32, p.accent, True,
+                    metric_ink = (p.strong if warm else light) if registered else p.accent
+                    c.text(labels[0], cursor, top, span, room * .48, 32, metric_ink, True,
                            "middle", minimum=14)
                     top, room, labels = top + room * .48, room * .52, labels[1:]
                 if labels:
                     _stack(c, labels, (cursor, top, span, room),
                            "#FFFFFF" if images and badge else color, 16 if images else 18,
-                           anchor="start" if not images and not last and len(labels) > 1 else "middle")
+                       anchor="start" if not images and (not last or (registered and not k))
+                       and len(labels) > 1 else "middle",
+                       secondary=light if registered and last and not warm and not k else None)
             if captions and flow and k < len(lanes) - 1:
                 _arrow(c, cursor + span + gap / 2, y + h / 2, gap * .34, p.blue)
             cursor += span + gap
@@ -231,8 +286,12 @@ def _layers(c, p, rows, items, body, focus, flow, body_top):
     def labels_of(group):
         return [_plain(s["text"]) for s in sorted(group, key=lambda s: s["y"])]
 
-    x, y = c.width * .035, body_top
-    width, height = c.width - 2*x, c.height * .94 - y
+    if hasattr(c, "region"):
+        x, y, right_edge, end = c.region
+        width, height = right_edge - x, end - y
+    else:
+        x, y = c.width * .035, body_top
+        width, height = c.width - 2*x, c.height * .94 - y
     gap = height * .018
     card_h, ribbon_h, label_h = height * .125, height * .145, height * .06
     card_w = (width + gap) / len(cards) - gap
@@ -287,12 +346,34 @@ def _layers(c, p, rows, items, body, focus, flow, body_top):
     return True
 
 
+def _panel_bounds(region, rows):
+    """Share the safe frame area across all columns and rows, including connectors."""
+    left, top, right, bottom = region
+    gx = min((right - left) * .017, 20)
+    gy = min((bottom - top) * .014, 9)
+    header = min(40, (bottom - top) * .085)
+    height = (bottom - top - header) / (len(rows)-1) - gy
+    width = right - left - gx * (len(rows[0])-1)
+    scale = width / sum(cell["w"] for cell in rows[0])
+    positions = {}
+    y = top
+    for i, row in enumerate(rows):
+        x = left
+        h = height if i else header
+        for ref, cell in zip(rows[0], row, strict=True):
+            w = ref["w"] * scale
+            positions[cell["id"]] = (x, y, w, h)
+            x += w + gx
+        y += h + gy
+    return lambda cell: positions[cell["id"]]
+
+
 def paint_diagram(c, page, p, bounds, focus, flow, *, body_top=None):
     if page.grids or any(s["kind"] == "chart" for s in page.elements):
         return set()
     body = [s for s in page.elements if s["kind"] in {"text", "image"}
             and s.get("role") != "footer"]
-    if page.heading and not page.lead:
+    if (page.heading and not page.lead) or hasattr(c, "region"):
         rows = _matrix(body, "text", c.width, c.height)
         if rows and _layers(c, p, rows, page.elements, body, focus, flow,
                             body_top if body_top is not None else c.height * .16):
@@ -308,5 +389,11 @@ def paint_diagram(c, page, p, bounds, focus, flow, *, body_top=None):
     linked = all(any(s["kind"] == "shape" and _right(a) <= s["x"] and _right(s) <= b["x"]
                      and a["y"] < s["y"] and _bottom(s) < _bottom(a) for s in page.elements)
                  for row in rows[1:] for a, b in zip(row, row[1:]))
-    used = _panels(c, p, rows, body, bounds, focus, flow or linked)
+    emphasized = None
+    if hasattr(c, "region"):
+        emphasized = {i for i, row in enumerate(rows) if i and any(
+            _color(s.get("fill"), p) == p.strong and any(_center_in(s, box) for box in row)
+            for s in page.elements if s["kind"] == "shape")}
+        bounds = _panel_bounds(c.region, rows)
+    used = _panels(c, p, rows, body, bounds, focus, flow or linked, emphasized=emphasized)
     return used | decorations if used else set()

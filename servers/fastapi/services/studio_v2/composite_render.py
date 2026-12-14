@@ -229,9 +229,21 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
                 # Backdrop receipts index images by paint order.
                 for image, slot in pictures:
                     _picture(c, image, slot)
+                def bounds(item):
+                    return item["x"], item["y"], item["w"], item["h"]
+
+                # Reflow only recognized matrices. Native tables, charts and
+                # authored paths stay on the original geometry-preserving path.
+                if not any(s.get("geometry") for s in body.elements):
+                    used = paint_diagram(c, body, palette, bounds, design.get("focus"),
+                                         design.get("flow", False), body_top=region[1])
+                    if used:
+                        if any(s["id"] not in used for s in body.elements
+                               if s["kind"] not in {"shape", "line"}):
+                            raise LayoutError("Unassigned registered diagram content")
+                        return _finish(c, body.number, 0, placements, registered=True)
                 return _paint_body(c, body, palette, design, body.elements, placements,
-                                   lambda s: (s["x"], s["y"], s["w"], s["h"]),
-                                   region[1], region[3], region=region)
+                                   bounds, region[1], region[3], region=region)
             except _NoRoom as exc:
                 raise LayoutError("Registered body cannot fit at readable size") from exc
 
