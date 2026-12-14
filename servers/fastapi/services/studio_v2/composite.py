@@ -12,6 +12,7 @@ from services.generation_core.native_objects import NativeObjects
 from workers.public_svg_pptx_convert import convert_pptx
 
 from .composition import LayoutError, compose
+from .art_direction import finish_plan, page_role
 from .composite_objects import Palette
 from .composite_render import render_composition
 from .source_reader import read_pages
@@ -27,7 +28,11 @@ def source_canvas(inputs):
 def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None):
     """One layout, SVG and native admission path for both Studio and the local CLI."""
     page = compose(raw)
-    slide = render_composition(page, brand=brand, palette=palette, design=design)
+    design = design or {}
+    projection = finish_plan(design, raw.get("role") or page_role(raw, page),
+                             design.get("variant", "editorial"))
+    slide = render_composition(page, brand=brand, palette=palette, design=projection,
+                               backdrops=raw.get("backdrops", ()))
     wire, summary = page_native_objects(slide, pt_per_px=canvas_point_per_px(canvas))
     count = slide["expected_objects"]
     if ((summary or {}).get("accepted", 0) != count or (summary or {}).get("dropped")

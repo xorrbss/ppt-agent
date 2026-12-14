@@ -8,19 +8,31 @@ import unicodedata
 from utils.owner_context import get_current_owner_id, get_request_scope_active
 
 from . import author
+from .composite_layout import infer_heading
 from .composition import Composition, compose
 
 
 _SYSTEM = author._SYSTEM + (
-    "Return only a JSON object with exactly the input page keys. Each value must "
-    'be {"headline":string,"focus":string|null}. Write a concise, specific Korean '
-    "takeaway headline (one line, 12 to 40 characters, maximum 48) for each page. "
-    "Base the claim solely on its governing statement. Keep the subject, action, "
-    "qualification and intent. Never convert plans into results or invent benefits. "
-    "Copy proper names exactly or omit them. Never shorten or combine team names. "
-    "Use the title and short labels only for context. Avoid generic slogans, "
-    "numbers, markup and URLs. For focus select one exact key from that page's "
-    "labels that supports the takeaway, or null if none. Never output source bodies."
+    "Return JSON only, exactly the input page keys, each with headline, focus, "
+    "emphasis and density. Choose emphasis=evidence for key tables/charts, "
+    "structure for sequences or grouped relationships, balanced otherwise. "
+    "Use compact density for crowded content, airy for sparse, regular otherwise. "
+    "Focus one exact labels key supporting the main idea, else null. "
+    "Headline: one specific Korean takeaway (12–40 chars, max 48) from governing, "
+    "keeping a distinctive source term, subject, action, qualifications and intent. "
+    "When a complete numeric_quote directly supports the point, prefer it. "
+    "Preserve names exactly. No generic title repetition, invented benefits, "
+    "plans as results, markup or URLs. For numbers copy one numeric_quotes entry "
+    "verbatim. Without governing use only such a quote. If no clear supported "
+    "takeaway or no title, use null. Never infer units from raw chart values."
+)
+_EMPHASIS = ("evidence", "structure", "balanced")
+_DENSITY = ("airy", "compact", "regular")
+_MEASURE = re.compile(
+    r"(?<![\w.,/+\-])[-+−]?\d+(?:,\d{3})*(?:\.\d+)?\s*"
+    r"(?:%p?|％|퍼센트|배|개|건|명|회|대|시간|분|초|일|개월|년|"
+    r"(?:천|만|백만|억|조)?\s*원|[KMGT]?B(?:/s)?|[KMGT]?bps|ms)"
+    r"(?=$|[\s.,()·]|(?:이상|이하|미만|초과|까지|에서|으로|로|의|을|를|가|이|는|은|씩|당|입니다)\b)", re.IGNORECASE,
 )
 _STEP = re.compile(
     r"^(?:(?:step|단계)\s*[-.:#]?\s*0*(\d{1,2})(?!\d)|"
@@ -51,29 +63,104 @@ def _has_flow(texts: list[dict], page: Composition) -> bool:
     )
 
 
+def _numeric_quote(text: str) -> bool:
+    """Only whole, labelled measurements. Reject IDs, ordinals and bare numbers."""
+    if not 4 <= len(text) <= 48 or not text.isprintable() or re.search(r"://|[<>]", text):
+        return False
+    remainder, count = _MEASURE.subn(" ", text)
+    return (count > 0 and not any(c.isnumeric() for c in remainder)
+            and bool(re.search(r"[가-힣]{2,}", remainder)))
+
+
+def _evidence(page: Composition, charts: list[dict], governing: str) -> dict:
+    # Do not manufacture units, convert chart floats to percentages, or turn
+    # truncated samples into assertions. Keep table cells in their original row.
+    sentences = re.split(r"(?<=[.!?])\s+", governing)
+    quotes = [line for line in sentences if _numeric_quote(line)]
+    # Preserve physical statements before whitespace folding loses their boundaries.
+    if page.lead and governing:
+        for text in page.lead["text"].splitlines():
+            line = " ".join(text.split())
+            if (_numeric_quote(line) and line in governing and line not in quotes
+                    and line.endswith(("다", ".", "요", "임", "함", "됨"))):
+                quotes.append(line)
+    tables = []
+    for grid in page.grids[:2]:
+        rows = [[" ".join(cell.split()) for cell in row[:5]] for row in grid.rows[:4]]
+        tables.append({"size": [len(grid.rows), len(grid.rows[0])],
+                       "sample": [[cell[:32] for cell in row] for row in rows]})
+        if grid.merges or len(grid.rows[0]) != 2:
+            continue
+        for row in rows[1:]:
+            line = " ".join(row)
+            if (all(row) and not any(c.isnumeric() for c in row[0])
+                    and re.search(r"[가-힣]{2,}", row[0]) and _numeric_quote(line)):
+                quotes.append(line)
+    plots = []
+    for chart in charts[:2]:
+        plots.append({
+            "type": chart["chart_type"], "title": (chart.get("title") or "")[:60],
+            "series": (chart.get("series_name") or "")[:40], "count": len(chart["values"]),
+            "points": [[str(label)[:32], value] for label, value in
+                       zip(chart["labels"][:5], chart["values"][:5])],
+        })
+    return {"tables": tables, "charts": plots, "numeric_quotes": quotes[:4]}
+
+
 def _cues(page: Composition, plan: dict) -> dict | None:
-    # compose already separates native and drawn tables, header and lead.
+    page = infer_heading(page)
     body = [s for s in page.elements if s.get("role") != "footer"]
     texts = [s for s in body if s["kind"] == "text" and s["text"].strip()]
-    if _has_flow(texts, page):
-        plan.update(flow=True, route="creative")
-    mixed = page.grids or any(s["kind"] in ("image", "chart") for s in body)
-    if not page.heading or not page.lead or not (mixed or plan["flow"] or len(texts) >= 4):
+    plan["flow"] = _has_flow(texts, page)
+    charts = [s for s in body if s["kind"] == "chart"]
+    images = sum(s["kind"] == "image" for s in body)
+    if not (page.grids or charts or plan["flow"] or len(texts) >= 4
+            or (images and (texts or page.lead))):
         return None
-    governing = " ".join(page.lead["text"].split())
-    if not re.search(r"[가-힣a-zA-Z]", governing):
-        return None
-    title = max(page.heading, key=lambda s: s["w"])
+    title = max(page.heading, key=lambda s: s["w"], default=None)
+    governing = " ".join(page.lead["text"].split()) if page.lead else ""
+    if not re.search(r"[가-힣a-zA-Z]", governing) or len(governing) > 280:
+        governing = ""
     labels = {}
     for item in sorted(texts, key=lambda s: (s["y"], s["x"])):
-        label = item["text"].strip()
-        if (0 < len(item["id"]) <= 80 and len(label) <= 36 and label.isprintable()
+        label = " ".join(item["text"].split())
+        if (0 < len(item["id"]) <= 80 and len(label) <= 48 and label.isprintable()
                 and re.search(r"[가-힣a-zA-Z]", label)):
             labels[item["id"]] = label
-            if len(labels) == 6:
+            if len(labels) == 8:
                 break
-    return {"title": " ".join(title["text"].split())[:80],
-            "governing": governing[:280], "labels": labels}
+    if not (labels or governing or page.grids or charts):
+        return None
+    return {
+        "title": " ".join(title["text"].split())[:80] if title else "",
+        "governing": governing, "labels": labels,
+        "structure": {"flow": plan["flow"], "texts": len(texts), "images": images,
+                      "characters": sum(len(s["text"]) for s in texts),
+                      "tables": len(page.grids), "charts": len(charts),
+                      "groups": len({s["group_id"] for s in body if s.get("group_id")}),
+                      "connectors": sum(bool(s.get("connector")) for s in body)},
+        **_evidence(page, charts, governing),
+    }
+
+
+def _valid_headline(headline: str, cues: dict) -> bool:
+    if (not isinstance(headline, str) or not headline.isprintable()
+            or not 4 <= len(headline.strip()) <= 48 or not re.search(r"[가-힣]", headline)
+            or re.search(r"://|[<>]", headline) or not cues["title"]):
+        return False
+    text = headline.strip()
+    if "".join(text.split()) == "".join(cues["title"].split()):
+        return False
+    if any(c.isnumeric() for c in text):
+        return text in cues.get("numeric_quotes", ())
+    # Require a shared source term even when Korean particles change.
+    terms = re.findall(r"[가-힣]{2,}|[a-zA-Z]{2,}", cues["governing"])
+    for term in terms:
+        if len(term) >= 3 and term[-1] in "을를이가은는의":
+            term = term[:-1]
+        if term in text:
+            return True
+    return False
 
 
 def _unique_object(pairs):
@@ -92,19 +179,19 @@ def _apply(plans: list[dict], inputs: dict, raw: str) -> None:
         raise ValueError("studio_director_pages_invalid")
     for key, cues in inputs.items():
         choice = choices[key]
-        if not isinstance(choice, dict) or choice.keys() != {"headline", "focus"}:
+        if (not isinstance(choice, dict) or not {"headline", "focus"} <= choice.keys()
+                or choice.keys() - {"headline", "focus", "emphasis", "density"}):
             raise ValueError(f"studio_director_choice_invalid:{key}")
         headline, focus = choice["headline"], choice["focus"]
-        # Match Studio's conservative numeric policy. All numbers remain in the
-        # original lead and objects, never in a newly generated assertion.
-        if (not isinstance(headline, str) or not 4 <= len(headline.strip()) <= 48
-                or not headline.isprintable() or not re.search(r"[가-힣]", headline)
-                or any(c.isnumeric() for c in headline) or re.search(r"://|[<>]", headline)):
+        if headline is not None and not _valid_headline(headline, cues):
             raise ValueError(f"studio_director_headline_invalid:{key}")
         if focus is not None and (not isinstance(focus, str) or focus not in cues["labels"]):
             raise ValueError(f"studio_director_focus_invalid:{key}")
+        for field, options in (("emphasis", _EMPHASIS), ("density", _DENSITY)):
+            if field in choice and choice[field] not in options:
+                raise ValueError(f"studio_director_{field}_invalid:{key}")
         plan = plans[int(key) - 1]
-        plan.update(headline=headline.strip(), focus=focus,
+        plan.update(choice, headline=headline.strip() if headline else None,
                     route="creative" if plan["flow"] else "hybrid")
 
 

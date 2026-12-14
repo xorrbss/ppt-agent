@@ -177,13 +177,20 @@ type SourceSlide = {
 type DesignPin = { templateId: string; revision: number; digest: string };
 type SourceDesign = { name: string; pin: DesignPin; supportedModes: string[] };
 type DocumentState = "queued" | "running" | "partial" | "failed" | "ready";
+const directions = { editorial: "콘텐츠 강조", preserve: "원본 중심", template: "템플릿 중심" };
+type Variant = keyof typeof directions;
+const appliedDirections = { ...directions, legacy: "기존 방식" };
+const roleLabels = {
+  cover: "표지", contents: "목차", section: "간지", data: "데이터", flow: "흐름도", mixed: "복합 구성", body: "본문",
+};
 type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
   state: "pending" | "failed" | "ready";
+  role?: keyof typeof roleLabels | null;
   route?: string | null; headline?: string | null; error?: string | null;
 };
 type DocumentSummary = { ticket: string; title: string; state: DocumentState };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
-type SourceResult = DocumentSummary & { template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
+type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
 
 const documentLabels = { queued: "대기 중", running: "생성 중", partial: "일부 실패", failed: "생성 실패", ready: "생성 완료" };
 const pageLabels = { pending: "준비 중", failed: "실패", ready: "완료" };
@@ -343,6 +350,7 @@ function SourceWorkspace() {
   const [designId, setDesignId] = useState("");
   const [catalogError, setCatalogError] = useState(false);
   const pin = designs.find(item => item.pin.templateId === designId)?.pin;
+  const [variant, setVariant] = useState<Variant>("editorial");
   const [mode, setMode] = useState<"auto" | "engine">("auto");
   const [result, setResult] = useState<SourceResult>();
   const [active, setActive] = useState<number>();
@@ -363,6 +371,10 @@ function SourceWorkspace() {
   const usage = result?.usage;
   const ready = result?.slides.filter(s => s.state === "ready").length ?? 0;
   const failed = result?.slides.filter(s => s.state === "failed").length ?? 0;
+  const applied = ready > 0 && result?.variant && Object.hasOwn(appliedDirections, result.variant)
+    ? appliedDirections[result.variant] : null;
+  const pageRole = current?.state === "ready" && current.role && Object.hasOwn(roleLabels, current.role)
+    ? roleLabels[current.role] : null;
   const usedPin = result?.template_pin;
   const usedDesign = usedPin && designs.find(item => samePin(item.pin, usedPin));
 
@@ -424,6 +436,7 @@ function SourceWorkspace() {
       data.append("brand", brand.trim());
       if (pin) data.append("template_pin", JSON.stringify(pin));
       data.append("mode", mode);
+      data.append("variant", variant);
       options = { method: "POST", body: data };
     } else if (!ticket) return;
     else if (action === "retry") {
@@ -478,7 +491,18 @@ function SourceWorkspace() {
         <p id="page-hint" className={selection && typeof pages === "string" ? css.warning : undefined}>
           {typeof pages === "string" ? pages : pages.count ? `입력 순서대로 ${pages.count}장 생성` : "비워 두거나 ‘전체’를 입력하면 모든 페이지를 만듭니다."}
         </p>
-        <label htmlFor="source-design">디자인 <span>등록 템플릿 스타일</span></label>
+        <label htmlFor="source-variant">디자인 방향</label>
+        <select id="source-variant" name="variant" value={variant} aria-describedby="variant-hint"
+          onChange={event => setVariant(event.target.value as Variant)}>
+          {Object.entries(directions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <p id="variant-hint" className={css.variantHint} aria-live="polite">
+          {variant === "preserve" ? "원본 제목과 요소의 비율을 우선하며 배치는 달라질 수 있습니다."
+            : variant === "template" ? "선택한 템플릿이나 Studio 기본 스타일의 여백과 정렬 기준을 따릅니다."
+            : mode === "auto" ? "표와 차트를 강조하고, 원문에 근거가 있으면 AI가 핵심 제목을 제안할 수 있습니다."
+            : "원본 제목을 유지하고 표와 차트가 돋보이도록 배치합니다."}
+        </p>
+        <label htmlFor="source-design">테마 <span>등록 템플릿 스타일</span></label>
         <select id="source-design" value={designId} onChange={event => setDesignId(event.target.value)}>
           <option value="">Studio 기본</option>
           {designs.map(({ name, pin: item }) =>
@@ -516,6 +540,10 @@ function SourceWorkspace() {
           </div>
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
+          {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
+            {applied && <span>적용 방향 · {applied}</span>}
+            {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
+          </p>}
           {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}
           {syncError && <p className={css.error} role="alert">{syncError}</p>}
           {!running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>

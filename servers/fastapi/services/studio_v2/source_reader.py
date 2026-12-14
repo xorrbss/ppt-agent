@@ -9,11 +9,16 @@ from pptx import Presentation
 from pptx.oxml.ns import qn
 
 from services.document_canvas import document_canvas_from_source_slide_size
+from services.source_content.errors import SourceContentError
 from services.source_content.pptx_geometry import (
     _apply_affine,
     _compose_affine,
     _group_child_transform,
 )
+from services.source_content.pptx_picture_inheritance import shape_hidden
+
+from .inherited_fills import rectangle_fill
+from .source_inheritance import SlideInheritance, overridden, picture_data
 
 
 def _bounds(shape, transform) -> dict:
@@ -73,7 +78,7 @@ def _table(table, width: float, height: float) -> dict:
     for r, row in enumerate(table.rows):
         texts = []
         for c, cell in enumerate(row.cells):
-            texts.append(cell.text)
+            texts.append(cell.text if cell._tc.find(qn("a:txBody")) is not None else "")
             if cell.is_merge_origin:
                 merges.append([r, c, cell.span_height, cell.span_width])
         rows.append(texts)
@@ -96,7 +101,7 @@ def _content(shape, width: float, height: float) -> dict:
         return {"kind": "line"}
     if element.tag not in (qn("p:sp"), qn("p:pic")):
         raise ValueError("Unsupported slide object")
-    text = shape.text if shape.has_text_frame else ""
+    text = shape.text if shape.has_text_frame and element.find(qn("p:txBody")) is not None else ""
     blips = element.xpath("./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip")
     if blips:
         rid = blips[0].get(qn("r:embed"))
@@ -121,25 +126,36 @@ def _content(shape, width: float, height: float) -> dict:
     return item
 
 
-def _leaves(shapes, transform, prefix, footer_height=None, group_id=None):
+def _leaves(shapes, transform, prefix, inheritance, layer=None, group_id=None):
     for index, shape in enumerate(shapes):
+        if layer is not None and shape_hidden(shape.element):
+            continue
         key = f"{prefix}-{shape.shape_id}-{index}"
         if shape.element.tag == qn("p:grpSp"):
             child = _compose_affine(transform, _group_child_transform(shape.element))
-            yield from _leaves(shape.shapes, child, key, footer_height, group_id=key)
+            yield from _leaves(shape.shapes, child, key, inheritance, layer, group_id=key)
             continue
-        if footer_height is not None and not shape.element.xpath(
-            "./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip"
-        ):
-            continue
+        if layer is not None:
+            blips = shape.element.xpath("./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip")
+            if overridden(layer, shape.element):
+                continue
+            if not blips:
+                fill = rectangle_fill(shape)
+                if fill:
+                    yield {"kind": "overlay", "id": key, **_bounds(shape, transform), **fill}
+                continue
+            if shape.element.xpath("./p:nvPicPr/p:nvPr/a:videoFile | ./p:nvPicPr/p:nvPr/a:audioFile"):
+                continue
         try:
             item = {"id": key, **_bounds(shape, transform)}
-            if footer_height is not None:
-                # Layout artwork is inherited only for images centered in the bottom 15%.
-                if item["y"] + item["h"] / 2 < 0.85 * footer_height:
+            if layer is not None:
+                item.update(picture_data(shape.part, blips[0]))
+                if not item["opacity"]:
                     continue
-                item["role"] = "footer"
-            item.update(_content(shape, item["w"], item["h"]))
+            else:
+                item.update(_content(shape, item["w"], item["h"]))
+                if item["kind"] == "text":
+                    item.update(inheritance.text_style(shape.element))
             if group_id is not None:
                 item["group_id"] = group_id
             if item["kind"] in {"shape", "text", "line", "image"}:
@@ -168,15 +184,38 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
     canvas = document_canvas_from_source_slide_size(width_emu=width, height_emu=height)
     w, h = canvas.width_px, canvas.height_px
     transform = (w / width, 0.0, 0.0, h / height, 0.0, 0.0)
+    # Presentation.slides can rename the caller's slide parts.
+    slide_ids = deck._element.sldIdLst
     result = []
     for number in pages:
-        if type(number) is not int or not 1 <= number <= len(deck.slides):
+        if type(number) is not int or slide_ids is None or not 1 <= number <= len(slide_ids):
             raise ValueError(f"Invalid 1-based slide number: {number!r}")
-        slide = deck.slides[number - 1]
-        items = []
-        if slide._element.get("showMasterSp", "1") not in ("0", "false"):
-            items.extend(_leaves(slide.slide_layout.shapes, transform, f"p{number}-layout", h))
-        items.extend(_leaves(slide.shapes, transform, f"p{number}"))
+        slide = deck.part.related_slide(slide_ids[number - 1].rId)
+        inheritance = SlideInheritance(deck, slide, 12_700 * h / height)
+        items, backdrops = [], []
+        try:
+            background = inheritance.background()
+            if background and background["opacity"]:
+                backdrops.append({"id": f"p{number}-background", "x": 0, "y": 0, "w": w, "h": h,
+                                  **background})
+            for shapes, layer in inheritance.picture_layers():
+                prefix = f"p{number}-{layer.kind}"
+                for image in _leaves(shapes, transform, prefix, inheritance, layer):
+                    x, y, iw, ih = (image[k] for k in ("x", "y", "w", "h"))
+                    if iw <= 0 or ih <= 0 or x >= w or y >= h or x + iw <= 0 or y + ih <= 0:
+                        continue
+                    if image["kind"] == "overlay":
+                        if backdrops and backdrops[-1]["w"] >= .9*w and backdrops[-1]["h"] >= .85*h:
+                            backdrops[-1].setdefault("overlays", []).append(image)
+                        continue
+                    if y + ih / 2 >= 0.85 * h:
+                        image["role"] = "footer"
+                        items.append(image)
+                    else:
+                        backdrops.append(image)
+            items.extend(_leaves(slide.shapes, transform, f"p{number}", inheritance))
+        except SourceContentError as exc:
+            raise ValueError(f"Cannot resolve PPTX inheritance on slide {number}") from exc
         result.append({"number": number, "width": w, "height": h, "items": items,
-                       "width_emu": width, "height_emu": height})
+                       "backdrops": backdrops, "width_emu": width, "height_emu": height})
     return result

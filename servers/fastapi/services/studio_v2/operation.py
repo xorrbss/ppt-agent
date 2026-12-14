@@ -16,6 +16,7 @@ from services.workspace_operation_handler_registry import (
 from utils.datetime_utils import get_current_utc_datetime
 from utils.owner_context import get_current_tenant_id
 
+from .art_direction import FEATURES, finish_plan, page_role
 from .assets import pack_record, read_source
 from .composite_objects import Palette
 from .composition import compose
@@ -66,7 +67,7 @@ def _read_window(presentation, rows):
         try:
             raw = read_deck_pages(presentation, [number])[0]
             # Reject malformed layouts before a shared planning request can fail its peers.
-            compose(raw)
+            raw["role"] = page_role(raw, compose(raw))
             inputs[pos] = raw
         except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, NotImplementedError):
             failures[pos] = "원본의 구성 요소를 읽을 수 없습니다."
@@ -83,8 +84,9 @@ async def _compose_page(raw, plan, settings, theme, canvas):
         # Content now contains verified native declarations. Do not persist
         # a second full SVG or a mutable copy of the converter input.
         bound = record.pop("bound")
-        if bound.get("image_derivatives"):
-            record["image_derivatives"] = bound["image_derivatives"]
+        for key in ("image_derivatives", "backdrop_placements"):
+            if bound.get(key):
+                record[key] = bound[key]
         return record, None
     except (ValueError, TypeError, IndexError, KeyError, ArithmeticError) as error:
         message = {
@@ -116,7 +118,8 @@ class StudioCompositionHandler:
         done = total - len(todo)
         theme = settings.get("theme")
         if theme:
-            theme = SourceTheme(Palette(**theme["palette"]), theme["light_header"], theme["title_size"])
+            theme = SourceTheme(Palette(**theme["palette"]), theme["light_header"], theme["title_size"],
+                                theme.get("table"))
         async with async_session_maker() as session:
             source = await read_source(session, scope, ref)
         presentation = await asyncio.to_thread(Presentation, BytesIO(source))
@@ -133,8 +136,13 @@ class StudioCompositionHandler:
             pending = [p for p in inputs if p not in plans]
             if pending:
                 try:
-                    generated, delta = await direct_pages(
-                        [inputs[p] for p in pending], settings["mode"], user_id=str(scope[0]))
+                    variant = settings.get("variant", "template")
+                    active = [p for p in pending if inputs[p]["role"] not in FEATURES]
+                    generated, delta = [], None
+                    if active:
+                        generated, delta = await direct_pages(
+                            [inputs[p] for p in active], settings["mode"], user_id=str(scope[0]))
+                    choices = dict(zip(active, generated, strict=True))
                 except ValueError as error:
                     # Never silently replace a requested AI plan with engine output.
                     # Stop additional provider calls after an unavailable response.
@@ -142,7 +150,9 @@ class StudioCompositionHandler:
                         raise NonRetryableWorkspaceOperationError("studio_astra_low_unavailable") from error
                     errors.update({p: "자동 디자인 설계를 확인하지 못했습니다." for p in pending})
                 else:
-                    plans.update(zip(pending, generated, strict=True))
+                    for p in pending:
+                        plan = choices.get(p, dict(headline=None, focus=None, flow=False, route="engine"))
+                        plans[p] = finish_plan(plan, inputs[p]["role"], variant)
                     async with async_session_maker.begin() as session:
                         doc = await _fenced_document(session, claim, scope)
                         for pos in pending:

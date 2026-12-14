@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image
 
+from utils.renderer_css_admission import MAX_HTML_BYTES
 from utils.svg_validation import validate_raster_data_url
 from .composition import LayoutError
 
@@ -16,10 +17,21 @@ _SVG_BYTES = 2 * 1024 * 1024
 _PNG = "data:image/png;base64,"
 
 
+def _over_budget(tree, svg):
+    # The browser adds measurement IDs to every node. Budget the actual preview
+    # envelope too, otherwise a valid SVG can still fail at publication.
+    size = len(svg.encode("utf-8"))
+    if size > _SVG_BYTES:
+        return size - _SVG_BYTES
+    from services.svg_renderer import svg_preview_html
+    html = svg_preview_html(svg, width=int(tree.get("width")), height=int(tree.get("height")))
+    return len(html.encode("utf-8")) - MAX_HTML_BYTES
+
+
 def encode_slide(tree):
     """Keep original bytes wherever possible and bind each derivative by paint order."""
     svg = ET.tostring(tree, encoding="unicode")
-    excess = len(svg.encode("utf-8")) - _SVG_BYTES
+    excess = _over_budget(tree, svg)
     if excess <= 0:
         return svg, []
 
@@ -61,5 +73,8 @@ def encode_slide(tree):
             }
             excess -= saved
             if excess <= 0:
-                return ET.tostring(tree, encoding="unicode"), list(receipts.values())
-    raise LayoutError("SVG exceeds the byte limit at the minimum image resolution")
+                candidate = ET.tostring(tree, encoding="unicode")
+                excess = _over_budget(tree, candidate)
+                if excess <= 0:
+                    return candidate, list(receipts.values())
+    raise LayoutError("SVG or preview exceeds the byte limit at the minimum image resolution")

@@ -12,6 +12,7 @@ class SourceTheme:
     palette: Palette
     light_header: bool
     title_size: int
+    table: dict[str, str] | None = None
 
 
 def _rgb(color):
@@ -72,7 +73,18 @@ def project_theme(style: dict) -> SourceTheme:
     body = next((t["body_text"]["size_px"] for t in tables
                  if (t.get("body_text") or {}).get("size_px")), None)
     size = round(20 * max(sizes) / body) if sizes and body else 34
-    return SourceTheme(palette, bool(panel and _luminance(panel) > .65), max(28, min(size, 38)))
+    # Freeze the observed table cadence separately from the title palette.
+    # A table header is one visual row, regardless of which body metric is in focus.
+    table = None
+    if tables:
+        sample = tables[0]
+        table = {
+            "header": _tone(_first(sample.get("header_fill"), navy), dark=True),
+            "body": _tone(_first(sample.get("body_fill"), "#FFFFFF"), dark=False),
+            "band": _tone(_first(sample.get("band_fill"), muted), dark=False),
+            "stub": _tone(_first(sample.get("row_header_fill"), tint), dark=False),
+        }
+    return SourceTheme(palette, bool(panel and _luminance(panel) > .65), max(28, min(size, 38)), table)
 
 
 async def registered_theme(pin: dict) -> SourceTheme:

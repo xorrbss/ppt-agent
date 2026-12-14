@@ -150,7 +150,7 @@ def _summary(number, state, plan, error, canvas, *, interrupted=False):
     if interrupted and state == "pending":
         state = "failed"
         error = "생성이 중단됐습니다. 완료된 페이지를 유지한 채 다시 시도할 수 있습니다."
-    return dict(number=number, state=state, route=(plan or {}).get("route"),
+    return dict(number=number, state=state, role=(plan or {}).get("role"), route=(plan or {}).get("route"),
                 headline=(plan or {}).get("headline"), error=error,
                 width=canvas.width_px, height=canvas.height_px)
 
@@ -164,7 +164,8 @@ async def status(scope, ticket):
         pages = await session.execute(select(StudioPage.number, StudioPage.state, StudioPage.plan,
             StudioPage.error).where(StudioPage.document_id == doc.id).order_by(StudioPage.position))
         return dict(ticket=ticket, title=doc.title, state=state,
-                    template_pin=doc.settings.get("template_pin"), usage=doc.usage,
+                    template_pin=doc.settings.get("template_pin"), variant=doc.settings.get("variant", "legacy"),
+                    usage=doc.usage,
                     slides=[_summary(*row, cv, interrupted=state == "failed") for row in pages])
 
 
