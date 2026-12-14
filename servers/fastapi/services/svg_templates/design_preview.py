@@ -21,6 +21,7 @@ from utils.svg_validation import SVG_NS
 
 
 def _body_candidate(snapshot, content, result):
+    from services.generation_core.drivers.svg.native_declarations import extract_native_declarations
     from services.generation_core.drivers.svg.visual_intent import build_deck_visual_intents
     from services.svg_authoring_profile import read_quality_recovery_policy
     from services.svg_master_furniture import master_furniture_receipt
@@ -47,6 +48,11 @@ def _body_candidate(snapshot, content, result):
                       viewBox=f"0 0 {width} {height}")
     ET.SubElement(root, f"{{{SVG_NS}}}g", id=component.marker)
     if not component.materialize(root):
+        return None
+    # Use the same paint-only tree as generation. Native declarations are
+    # export metadata and cannot enter the validated SVG or its frame receipt.
+    declarations = extract_native_declarations(root)
+    if declarations and declarations.get("dropped"):
         return None
     final = compose_template_page(snapshot, ET.tostring(root, encoding="unicode"), context)
     receipt = master_furniture_receipt(final, snapshot, index=0, n=1, width=width,
@@ -85,9 +91,8 @@ async def design_preview(session, *, pin: dict, content: str) -> dict:
     canonical = {"templateId": str(version.template_id), "revision": version.revision,
                  "digest": version.digest}
     result = {"templatePin": canonical, "state": "review", "scope": "none"}
-    if isinstance(version.review_evidence, dict) and "design_extraction" not in version.review_evidence:
-        return dict(result, reasonCode="svg_template_design_review_required")
-
+    # Registration-only versions also carry reviewed frames. Resolve the same
+    # owner-scoped pin and validate material via prepare_template_request.
     size = DocumentCanvasMetadata.model_validate(version.package["source_canvas"]).physical_size
     request = GeneratePresentationRequest(
         content=content, slides_markdown=[content], strategy="svg", common_header_mode="free",
@@ -97,8 +102,10 @@ async def design_preview(session, *, pin: dict, content: str) -> dict:
     await prepare_template_request(request, session)
     snapshot = await asyncio.to_thread(pin_svg_style, request)
     selection = template_selection(snapshot)
-    if not selection or not selection.get("approved_design") or selection["template_pin"] != canonical:
+    if not selection or selection["template_pin"] != canonical:
         raise HTTPException(409, "svg_template_design_pin_conflict")
+    if not selection.get("approved_design"):
+        return dict(result, reasonCode="svg_template_design_review_required")
     result.update(selectionDigest=selection["digest"], guidanceRevision=selection["comparison_guidance"])
     try:
         candidate = await asyncio.to_thread(_body_candidate, snapshot, content, result)
