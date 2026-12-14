@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
+from string import Formatter
 
 from models.document_canvas import DocumentCanvasMetadata
 from models.svg_template_frame import (
@@ -21,6 +21,7 @@ from services.svg_templates.header_fields import field_dependencies
 from .art_direction import page_role
 from .composite_layout import infer_heading
 from .composition import Composition
+from .registered_fields import field_text, fields, split_number
 
 
 @dataclass(frozen=True)
@@ -133,29 +134,67 @@ def _body_region(frame: SvgTemplateFrame) -> FrameRect:
     return region
 
 
-def _fit_fields(frame: SvgTemplateFrame, page: Composition, index: int, brand: str):
-    """Never remove a source field merely because a slot was requested."""
-    from .registered_body import source_fields
+def _source_values(page: Composition, planned, footer: bool):
+    """Each source group is consumed as a whole, even across reviewed runs."""
+    groups = fields(page)
+    dependencies = {name for _, required in planned for name in required}
+    sources = {}
+    owners = {}
 
-    fields = source_fields(page)
-    if page.heading:
-        rank = [(s["w"], s["y"]) for s in page.heading]
-        if rank.count(max(rank)) != 1:
-            raise ValueError("studio_frame_title_ambiguous")
-    # A reviewed governing slot below the body represents the concluding note.
-    # The compositor takes one value per key, so two distinct slots cannot share it.
+    def assign(key, owner, text):
+        if text:
+            sources[key] = " ".join(text.splitlines())
+            owners[key] = owner
+
+    def numbered(key, number_key, owner, text):
+        if key in dependencies and number_key in dependencies and number_key not in owners:
+            number, text = split_number(text)
+            assign(number_key, owner, number)
+        assign(key, owner, text)
+
+    title = groups.get("title", ())
+    context = groups.get("subtitle", ())
+    # A reviewed title may explicitly name the ordinal in the same pattern.
+    ordinal = "section_number"
+    for element, required in planned:
+        if element.dynamic_key == "title" and "title" in required:
+            numbers = required & {"section_number", "chapter_number", "breadcrumb_number"}
+            if len(numbers) > 1:
+                raise ValueError("studio_frame_title_ambiguous")
+            if numbers:
+                ordinal = next(iter(numbers))
+    numbered("title", ordinal, "title", field_text(title, " "))
+
+    # A reviewed path may consume both the chapter label above the title and
+    # the more specific route below it. Never subtract a repeated title string.
+    if "chapter_title" in dependencies and "breadcrumb" in dependencies:
+        chapter = tuple(s for s in context if s["y"] + s["h"] <= title[0]["y"])
+        path = tuple(s for s in context if s["y"] >= title[0]["y"] + title[0]["h"])
+        if len(chapter) + len(path) != len(context):
+            raise ValueError("studio_frame_context_ambiguous")
+        numbered("chapter_title", "chapter_number", "subtitle", field_text(chapter))
+        numbered("breadcrumb", "breadcrumb_number", "subtitle", field_text(path))
+    elif "breadcrumb" in dependencies:
+        numbered("breadcrumb", "breadcrumb_number", "subtitle", field_text(context))
+    elif "chapter_title" in dependencies:
+        numbered("chapter_title", "chapter_number", "subtitle", field_text(context))
+
+    note = "takeaway" if footer else "lead"
+    assign("governing", note, field_text(groups.get(note, ())))
+    assign("page_number", "page_number", str(page.number))
+    values = {name: sources.get(name, "") for name in dependencies}
+    for element, _ in planned:
+        values.setdefault(element.dynamic_key, "")
+    return values, owners
+
+
+def _fit_fields(frame: SvgTemplateFrame, page: Composition, brand: str):
+    """Never remove a source field merely because a slot was requested."""
     slots = [e for e in frame.elements if e.dynamic_key == "governing"]
     if len(slots) > 1:
         raise ValueError("studio_frame_governing_ambiguous")
-    footer = slots and slots[0].bounds.y >= frame.body_region.y + frame.body_region.height
-    source_keys = {"title": "title", "breadcrumb": "subtitle",
-                   "governing": "takeaway" if footer else "lead"}
-    source = {key: " ".join(fields.get(name, "").splitlines()) for key, name in source_keys.items()}
-    section = re.match(r"^\s*(\d+(?:\.\d+)*)[.)\s]", source["title"])
-    source.update(page_number=str(index + 1), section_number=section.group(1) if section else "")
-
-    active = []
-    values = {}
+    footer = bool(slots and slots[0].bounds.y >= frame.body_region.y + frame.body_region.height)
+    planned = []
     for element in frame.elements:
         key, field = element.dynamic_key, element.header_field
         if not key:
@@ -164,21 +203,22 @@ def _fit_fields(frame: SvgTemplateFrame, page: Composition, index: int, brand: s
             continue
         if element.kind != "text" or element.layer != "foreground" or (field and field.key != key):
             raise ValueError("studio_frame_field_invalid")
-        required = field_dependencies(field) if field else {key}
-        for name in required | {key}:
-            values[name] = source.get(name, "")
+        planned.append((element, field_dependencies(field) if field else {key}))
+
+    values, owners = _source_values(page, planned, footer)
+    active = []
+    for element, required in planned:
+        key, field = element.dynamic_key, element.header_field
         if not all(values[name] for name in required):
-            # Legacy path/requirement slots can be omitted by the compositor.
-            # Chapter tabs still require explicit authorization to hide.
             optional = (field.hide_when_missing if field else
                         key in OPTIONAL_HEADER_KEYS and key not in {"chapter_number", "chapter_title"})
             if not optional:
                 raise ValueError("studio_frame_required_value_missing")
             continue
-        active.append((element, required))
+        active.append(element)
 
-    # This is the same registered text fitter used by compose_frame_svg. Some legacy
-    # slots can truncate, so a successful fit alone is not a source-text witness.
+    # Use the registered fitter. Legacy slots can truncate, so success alone
+    # does not establish that every source occurrence is present exactly once.
     groups = render_frame_groups(frame, dynamic_values=values)
     visible = {node.get("id"): "".join(node.itertext()) for group in groups for node in group}
     if brand and not any(
@@ -187,40 +227,42 @@ def _fit_fields(frame: SvgTemplateFrame, page: Composition, index: int, brand: s
     ):
         raise ValueError("studio_frame_brand_conflict")
     bound = set()
-    for element, required in active:
+    seen = set()
+    for element in active:
         field = element.header_field
         patterns = field.run_templates if field else None
         if field and field.text_template is not None:
             patterns = (field.text_template,)
-        if patterns:
-            # The field schema permits integer formatting only for page_number.
-            args = {**values, "page_number": index + 1}
-            expected = "".join(pattern.format_map(args) for pattern in patterns)
-        else:
-            expected = values[element.dynamic_key]
+        patterns = patterns or ("{" + element.dynamic_key + "}",)
+        args = {**values, "page_number": page.number}
+        expected = "".join(pattern.format_map(args) for pattern in patterns)
         drawn = visible.get(element.element_id)
         if not drawn or drawn != expected:
             raise ValueError("studio_frame_source_text_mismatch")
-        for key in required:
-            if key == "page_number":
-                # Do not suppress a different literal source folio on reordered pages.
-                if page.number == index + 1 and drawn == str(page.number):
-                    bound.add("page_number")
-            elif key in source_keys:
-                name = source_keys[key]
-                if name in bound or drawn.count(values[key]) != 1:
+        # Count placeholders, not substrings. Distinct shapes may have the
+        # same text, and a path can legitimately contain the main title.
+        for pattern in patterns:
+            for _, key, _, _ in Formatter().parse(pattern):
+                if key is None:
+                    continue
+                if key in seen:
                     raise ValueError("studio_frame_source_text_mismatch")
-                bound.add(name)
+                seen.add(key)
+                bound.add(owners[key])
+    if any(owner in bound and key not in seen for key, owner in owners.items()):
+        raise ValueError("studio_frame_partial_binding")
     return values, frozenset(bound)
 
 
 @font_validation_scope()
 def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, page: Composition,
                *, brand: str, index: int, total: int) -> FrameBinding:
-    """index is zero-based output order. The original slide number only identifies input."""
+    """Validate output order separately. Sampling retains the original source folio."""
     if type(index) is not int or type(total) is not int or not 0 <= index < total:
         raise ValueError("studio_frame_position_invalid")
     canvas = DocumentCanvasMetadata.model_validate(canvas)
+    if type(page.number) is not int or page.number < 1:
+        raise ValueError("studio_frame_position_invalid")
     if (page.number != raw["number"] or (raw["width"], raw["height"]) != (page.width, page.height)
             or (page.width, page.height) != (canvas.width_px, canvas.height_px)
             or canvas != options.adaptations[0].target_canvas):
@@ -235,14 +277,14 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
         "elements": {"__all__": {"dynamic_key", "header_field"}},
     }) for a in options.adaptations]
     selected = automatic_frame_id(
-        candidates, index, role="body", shared_body_frame_id=options.shared_body_frame_id,
+        candidates, page.number - 1, role="body", shared_body_frame_id=options.shared_body_frame_id,
         content="\n".join(item["text"] for item in page.elements if item["kind"] == "text"),
         body_size=options.body_size,
     )
     adaptation = next(a for a in options.adaptations if a.frame.frame_id == selected)
     frame = adaptation.frame
     family = _body_font(frame, options.preferred_font)
-    values, bound = _fit_fields(frame, page, index, brand)
+    values, bound = _fit_fields(frame, page, brand)
     return FrameBinding(adaptation, _body_region(frame), family, bound, tuple(sorted(values.items())))
 
 
