@@ -235,7 +235,9 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
                 # Reflow only recognized matrices. Native tables, charts and
                 # authored paths stay on the original geometry-preserving path.
-                if not any(s.get("geometry") for s in body.elements):
+                if binding.origin.body_layout == "adaptive-v1" and not any(
+                    s.get("geometry") for s in body.elements
+                ):
                     used = paint_diagram(c, body, palette, bounds, design.get("focus"),
                                          design.get("flow", False), body_top=region[1])
                     if used:

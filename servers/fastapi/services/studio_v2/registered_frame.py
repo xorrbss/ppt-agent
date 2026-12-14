@@ -32,6 +32,9 @@ class FrameSet:
     shared_body_frame_id: str | None
     preferred_font: str | None
     body_size: float
+    numbers: tuple[int, ...] = ()
+    theme_digest: str | None = None
+    body_layout: str = "adaptive-v1"
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ class FrameBinding:
     body_font: str
     bound_fields: frozenset[str]
     _values: tuple[tuple[str, str], ...]
+    origin: FrameSet
+    page_index: int
 
     @property
     def frame(self) -> SvgTemplateFrame:
@@ -260,6 +265,8 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     """Validate output order separately. Sampling retains the original source folio."""
     if type(index) is not int or type(total) is not int or not 0 <= index < total:
         raise ValueError("studio_frame_position_invalid")
+    if options.numbers and (len(options.numbers) != total or options.numbers[index] != page.number):
+        raise ValueError("studio_frame_selection_changed")
     canvas = DocumentCanvasMetadata.model_validate(canvas)
     if type(page.number) is not int or page.number < 1:
         raise ValueError("studio_frame_position_invalid")
@@ -285,7 +292,8 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     frame = adaptation.frame
     family = _body_font(frame, options.preferred_font)
     values, bound = _fit_fields(frame, page, brand)
-    return FrameBinding(adaptation, _body_region(frame), family, bound, tuple(sorted(values.items())))
+    return FrameBinding(adaptation, _body_region(frame), family, bound,
+                        tuple(sorted(values.items())), options, index)
 
 
 def compose_registered_svg(binding: FrameBinding, body_svg: str) -> str:

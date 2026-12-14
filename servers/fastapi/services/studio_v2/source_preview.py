@@ -115,7 +115,8 @@ def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
 
 
 async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *,
-                        pin=None, variant: Variant = "editorial", frame_policy: str = "theme"):
+                        pin=None, variant: Variant = "editorial", frame_policy: str = "theme",
+                        body_layout: str | None = None):
     from .jobs import create_source
     from .source_theme import registered_frame_theme, registered_theme
 
@@ -130,8 +131,12 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
             if frame_policy not in ("registered", "theme") or (
                     frame_policy == "registered" and (pin is None or choice.variant != "template")):
                 raise ValueError("studio_frame_selection_required")
+            if body_layout is not None and (frame_policy != "registered" or
+                                            body_layout not in {"source-v1", "adaptive-v1"}):
+                raise ValueError("studio_body_layout_invalid")
             if frame_policy == "registered":
-                theme, canvas = await registered_frame_theme(pin, choice.pages, canvas, choice.brand)
+                theme, canvas = await registered_frame_theme(
+                    pin, choice.pages, canvas, choice.brand, body_layout=body_layout or "adaptive-v1")
             else:
                 theme = await registered_theme(pin) if pin is not None else None
             settings = {"mode": choice.mode, "variant": choice.variant, "brand": choice.brand, "template_pin": pin,

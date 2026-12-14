@@ -1,7 +1,7 @@
 """Project a published component style onto the source deck's own canvas."""
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 import re
 from typing import Annotated, Literal
 
@@ -74,6 +74,16 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
+BodyLayout = Literal["source-v1", "adaptive-v1"]
+
+
+class RegisteredLayout(FramedTheme):
+    """Freeze a body algorithm independently of material and template revision."""
+
+    schema_version: Literal["studio-source-design/v3"]
+    body_layout: BodyLayout
+
+
 def selection_digest(numbers, canvas, brand: str) -> str:
     return canonical_json_sha256([list(numbers), canvas, brand])
 
@@ -90,7 +100,8 @@ def restore_theme(settings: dict) -> SourceTheme | None:
     TemplatePin.model_validate(pin, strict=True)
     if "schema_version" not in data:
         return SourceTheme.model_validate(data)
-    model = FramedTheme if data["schema_version"] == "studio-source-design/v2" else RegisteredTheme
+    model = {"studio-source-design/v2": FramedTheme, "studio-source-design/v3": RegisteredLayout}.get(
+        data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
@@ -192,7 +203,7 @@ async def registered_theme(pin: dict) -> RegisteredTheme:
     return RegisteredTheme.bind(pin, digest, projection)
 
 
-async def registered_frame_theme(pin, numbers, source_canvas, brand):
+async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_layout: BodyLayout):
     from .registered_frame import prepare_frame_set
 
     projection, digest, material = await _load_theme(pin)
@@ -201,10 +212,11 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand):
     # Native frames own their physical dimensions. Never silently stretch another grid.
     if source_canvas["logicalSize"] != canvas["logicalSize"]:
         raise ValueError("studio_frame_canvas_mismatch")
-    data = {**projection.model_dump(mode="json"), "schema_version": "studio-source-design/v2",
+    data = {**projection.model_dump(mode="json"), "schema_version": "studio-source-design/v3",
+            "body_layout": body_layout,
             "material_sha256": digest, "frame_policy": "registered",
             "selection_sha256": selection_digest(numbers, canvas, brand)}
-    return FramedTheme(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
+    return RegisteredLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
 
 
 async def restore_frames(session, settings, theme, *, numbers, canvas):
@@ -214,7 +226,6 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
     from .registered_frame import prepare_frame_set
-    from .registered_publication import start_measurement
 
     if (settings.get("variant") != "template" or
             selection_digest(numbers, canvas, settings["brand"]) != theme.selection_sha256):
@@ -223,6 +234,7 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
     if version.package["artifact_ref"]["sha256"] != theme.material_sha256:
         raise ValueError("studio_frame_material_changed")
     material = await load_material(session, version)
-    frames = prepare_frame_set(material)
-    start_measurement(theme, numbers, frames)
-    return frames
+    if len(set(numbers)) != len(numbers):
+        raise ValueError("studio_frame_selection_changed")
+    return replace(prepare_frame_set(material), numbers=tuple(numbers), theme_digest=theme.binding_sha256,
+                   body_layout=theme.body_layout if isinstance(theme, RegisteredLayout) else "adaptive-v1")

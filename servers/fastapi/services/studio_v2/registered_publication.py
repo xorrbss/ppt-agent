@@ -1,10 +1,5 @@
 """Freeze the measured Studio frame without retaining any hydrated template assets."""
-from contextvars import ContextVar
-from dataclasses import dataclass
 from math import isfinite
-from types import MappingProxyType
-from typing import Mapping
-from weakref import ReferenceType, ref
 
 from lxml import etree
 
@@ -63,25 +58,6 @@ def measured_frame(root, frame, quality):
     return {**proof, "font_manifest_digest": frame.font_manifest.digest}
 
 
-@dataclass(frozen=True)
-class MeasurementPlan:
-    theme_digest: str
-    pages: Mapping[str, tuple[int, int]]
-    frame_set: ReferenceType
-
-
-# restore_frames runs once in the composition task. Its page tasks inherit just
-# these immutable identities, never a package, session, or unscoped font cache.
-_plan: ContextVar[MeasurementPlan | None] = ContextVar("studio_measurement_plan", default=None)
-
-
-def start_measurement(theme, numbers, frames):
-    pages = {f"source-{number}": (index, number) for index, number in enumerate(numbers)}
-    if len(pages) != len(numbers):
-        raise ValueError("studio_frame_selection_changed")
-    _plan.set(MeasurementPlan(theme.binding_sha256, MappingProxyType(pages), ref(frames)))
-
-
 def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, number, index, count):
     keys = set(frame.dynamic_fields)
     for element in frame.elements:
@@ -106,20 +82,17 @@ def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, num
 
 def measured_binding(record, canvas, quality):
     binding = record["registered_binding"]
-    plan = _plan.get()
-    # A previous task using even the same approved digest cannot authorize this page.
-    frames = plan.frame_set() if plan is not None else None
-    if (frames is None or not any(binding.adaptation is a for a in frames.adaptations)
+    frames, index = binding.origin, binding.page_index
+    if (not frames.theme_digest or not 0 <= index < len(frames.numbers)
+            or not any(binding.adaptation is a for a in frames.adaptations)
             or canvas != binding.adaptation.target_canvas):
         raise ValueError("studio_frame_measurement_unbound")
-    # This is the source record ID produced by source_preview, not a slide index.
-    page = plan.pages.get(record["page"]["id"])
-    if page is None:
+    number = frames.numbers[index]
+    if record["page"]["id"] != f"source-{number}":
         raise ValueError("studio_frame_page_unbound")
-    index, number = page
     return frame_evidence(
         record["svg"], quality, binding.frame,
         {"adaptation_id": binding.adaptation.adaptation_id, "digest": binding.adaptation.digest},
-        binding.dynamic_values, theme_digest=plan.theme_digest, number=number,
-        index=index, count=len(plan.pages),
+        binding.dynamic_values, theme_digest=frames.theme_digest, number=number,
+        index=index, count=len(frames.numbers),
     )

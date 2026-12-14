@@ -65,6 +65,7 @@ async def start_document(
     template_pin: str | None = Form(None, max_length=1024),
     variant: Variant = Form("editorial"),
     frame_policy: str = Form("theme", max_length=16),
+    body_layout: str | None = Form(None, max_length=32),
 ):
     from models.svg_template_pin import TemplatePin
     from services.studio_v2.source_preview import submit_source
@@ -74,7 +75,8 @@ async def start_document(
     try:
         pin = TemplatePin.model_validate_json(template_pin, strict=True) if template_pin is not None else None
         ticket = await submit_source(file, pages, mode, brand, scope, variant=variant,
-                                     pin=pin.model_dump(by_alias=True) if pin else None, frame_policy=frame_policy)
+                                     pin=pin.model_dump(by_alias=True) if pin else None, frame_policy=frame_policy,
+                                     body_layout=body_layout)
     except ValueError as exc:
         if str(exc) == "studio_frame_selection_required":
             raise HTTPException(422, "등록된 프레임을 사용하려면 템플릿과 적용 방식을 확인해 주세요.") from None
@@ -120,7 +122,7 @@ async def render_source_studio(
     frame_policy: str = Form("theme", max_length=16),
 ):
     """Legacy callers still get a synchronous preview for short requests."""
-    result = await start_document(response, file, pages, mode, brand, template_pin, variant, frame_policy)
+    result = await start_document(response, file, pages, mode, brand, template_pin, variant, frame_policy, None)
     scope, ticket = _scope(), result["ticket"]
     for _ in range(40):
         if result["state"] == "ready":
