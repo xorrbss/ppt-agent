@@ -25,20 +25,33 @@ def source_canvas(inputs):
     )
 
 
-def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None):
+def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None,
+                      frames=None, index=0, total=1):
     """One layout, SVG and native admission path for both Studio and the local CLI."""
     page = compose(raw)
     design = design or {}
     projection = finish_plan(design, raw.get("role") or page_role(raw, page),
                              design.get("variant", "editorial"))
+    if frames is not None:
+        from .registered_frame import bind_frame, compose_registered_svg
+        binding = bind_frame(frames, canvas, raw, page, brand=brand, index=index, total=total)
+        projection["registered_binding"] = binding
+        projection["inherited_text"] = raw.get("inherited_text", ())
     slide = render_composition(page, brand=brand, palette=palette, design=projection,
                                backdrops=raw.get("backdrops", ()))
+    if frames is not None:
+        from services.generation_core.drivers.svg.native_declarations import bind_native_declarations
+
+        slide["svg_content"] = compose_registered_svg(binding, slide["svg_content"])
+        bind_native_declarations(slide, slide["svg_content"], slide.pop("native_declarations"))
     wire, summary = page_native_objects(slide, pt_per_px=canvas_point_per_px(canvas))
     count = slide["expected_objects"]
     if ((summary or {}).get("accepted", 0) != count or (summary or {}).get("dropped")
             or bool(wire) != bool(count)):
         reasons = [d["reason"] for d in (summary or {}).get("dropped", [])]
         raise LayoutError(f"Page {page.number}: native object mismatch {reasons}")
+    if frames is not None:
+        slide["registered_binding"] = binding
     return page, slide, wire
 
 

@@ -239,6 +239,15 @@ TEMPLATE_FONT_PROFILE = "svg-user-template-fonts/v1"
 
 
 def _template_manifest_materials(font_manifest, svg: str):
+    from services.svg_templates.frame_fonts import font_validation_scope
+
+    # A manifest is immutable for this traversal. Verify its bytes and cmap
+    # once per face while still checking every text span and tail.
+    with font_validation_scope():
+        return _verified_manifest_materials(font_manifest, svg)
+
+
+def _verified_manifest_materials(font_manifest, svg: str):
     from models.svg_template_frame import SvgTemplateFontManifest
     from services.svg_templates.frame_fonts import resolve_font_manifest, verify_font_text
 
@@ -563,9 +572,21 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
                                   timeline_ink_probe: bool | None = None,
                                   font_manifest: dict | None = None,
                                   fixed_glyph_preview: dict | None = None,
+                                  inline_template: tuple[object, dict] | None = None,
                                   chart_witness_manifest: dict | None = None) -> SvgRenderResult:
     from utils.authored_font_policy import requested_font_floor_px
     from utils.slide_capture import render_html_to_png_with_metrics
+    fixed_text_qids = set()
+    if inline_template is not None:
+        from services.svg_templates.frame_composition import verified_fixed_text
+
+        frame, values = inline_template
+        if (system_furniture is not None or materialized_svg is not None
+                or physical_canvas is None or font_manifest != frame.font_manifest
+                or (width, height) != (physical_canvas.width_px, physical_canvas.height_px)):
+            raise ValueError("svg_template_inline_frame_mismatch")
+        fixed_text_qids = verified_fixed_text(svg, physical_canvas, frame, values)
+
     if readability_policy is not None and physical_canvas is not None:
         from services.document_canvas import canvas_physical_size
         from services.document_canvas_generation import validate_svg_readability_policy
@@ -651,7 +672,7 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
         floor = max(floor, svg_readability_font_floor(readability_policy))
     root = ET.fromstring(svg)
     footer_qid = next((f"svg-{i}" for i, node in enumerate(root.iter()) if node.get("id") == PAGE_NUMBER_ID), None)
-    furniture_qids = set()
+    furniture_qids = fixed_text_qids
     if system_furniture:
         from services.svg_master_furniture import attested_svg_furniture
         source_contract = {node.get("href"): {"required": True} for node in root.iter()

@@ -490,6 +490,45 @@ def render_frame_groups(frame: SvgTemplateFrame, *, dynamic_values: dict | None 
 
 
 @font_validation_scope()
+def verified_fixed_text(svg, canvas, frame: SvgTemplateFrame, dynamic_values: dict) -> set[str]:
+    """Compare both layers and the unmodified root of compose_frame_svg."""
+    from services.document_canvas import canvas_digest
+
+    if canvas is None or canvas_digest(frame.source_canvas) != canvas_digest(canvas) or any(
+        issue.severity == "blocked" for issue in frame.issues
+    ):
+        raise ValueError("svg_template_inline_frame_incompatible")
+    if frame.fixed_glyph_preview is not None:
+        # The inline renderer cannot authorize a fixed-glyph screen projection.
+        raise ValueError("svg_template_inline_fixed_glyph_preview_unsupported")
+    root = secure_xml(svg.encode(), part_name="studio.svg")
+    expected = svg_node("svg", width=canvas.width_px, height=canvas.height_px,
+                        viewBox=f"0 0 {canvas.width_px} {canvas.height_px}")
+    body = svg_node("g", id=BODY_ID)
+    if (root.tag != expected.tag or root.attrib != expected.attrib or len(root) != 3
+            or root[1].tag != body.tag or root[1].attrib != body.attrib):
+        raise ValueError("svg_template_inline_frame_structure_changed")
+    layers = render_frame_groups(frame, dynamic_values=dynamic_values)
+    # Serialize both layers standalone. Inclusive C14N introduces a spurious
+    # empty default namespace on descendants when only one layer has a parent.
+    if root.text or any(etree.tostring(actual) != etree.tostring(wanted)
+                        for actual, wanted in zip((root[0], root[2]), layers, strict=True)):
+        raise ValueError("svg_template_inline_frame_changed")
+    # Only immutable frame text has its own approved typography. Do not
+    # infer ownership from IDs or CSS supplied by the generated body.
+    fixed = set()
+    for layer, group in (("background", root[0]), ("foreground", root[2])):
+        elements = (item for item in frame.elements if item.layer == layer)
+        for item, node in zip(elements, group, strict=True):
+            if item.dynamic_key is None:
+                fixed.update(child for child in node.iter()
+                             if child.tag in {f"{{{SVG_NS}}}text", f"{{{SVG_NS}}}tspan"})
+    if any(not isinstance(node.tag, str) for node in root.iter()):
+        raise ValueError("svg_template_frame_structure_changed")
+    return {f"svg-{i}" for i, node in enumerate(root.iter()) if node in fixed}
+
+
+@font_validation_scope()
 def render_frame_svg(frame: SvgTemplateFrame, *, dynamic_values: dict | None = None) -> str:
     """Review candidate with original fixed text; no body or fidelity claim."""
     _verify_frame(frame)

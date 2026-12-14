@@ -84,7 +84,7 @@ class _Slot:
         return self.x >= other.right - 1 or other.x >= self.right - 1
 
 
-def _separate(a, b):
+def _separate(a, b, advance=_width):
     """Reserve inline icons and split overlapping label slots at their shared edge."""
     if a.item["kind"] == "image" and b.item["kind"] == "text" and a.w < b.w / 2:
         b.w, b.x = b.right - a.right - 5, a.right + 5
@@ -101,28 +101,58 @@ def _separate(a, b):
             return
         split = b.x
         if b.right <= a.right + 2:
-            split = max(b.x, a.x + min(a.w / 2, _width(_plain(a.item["text"]), 16, True) + 8))
+            split = max(b.x, a.x + min(a.w / 2, advance(_plain(a.item["text"]), 16, True) + 8))
         a.w = split - a.x
         b.w, b.x = b.right - split, split
 
 
-def _demand(slot):
+def _demand(slot, wrap=_wrap):
     item = slot.item
     if item["kind"] == "table":
-        return max(slot.h * .90, len(item["grid"].rows) * 18.5)
+        from .table_layout import row_floor
+
+        return max(slot.h * .90, len(item["grid"].rows) * row_floor() + .1)
     if item["kind"] == "image":
         return max(1, slot.h * .72)
     if item["kind"] == "chart":
         return slot.h
     text = _plain(item["text"])
-    lines = _wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
+    lines = wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
     if not lines:
         raise LayoutError(f"Too narrow for text {item['id']}")
     return 18.48 * len(lines) + .2
 
 
-def arrange(page, remaining, bounds, top, end):
+def _share_caption_space(slots, table, advance):
+    """Fit a heading with a shorter trailing source note on the same line."""
+    prior = [slot for slot in slots if slot.item["kind"] == "text" and slot.bottom <= table.y
+             and slot.x >= table.x and slot.right <= table.right]
+    if not prior:
+        return
+    baseline = max(s.bottom for s in prior)
+    labels = sorted((s for s in prior if s.y < baseline and abs(s.bottom - baseline) < 5),
+                    key=lambda s: s.x)
+    if len(labels) < 2:
+        return
+    title, note = labels[-2:]
+    if title.w < table.w * .45 or note.x < title.right or note.w > table.w * .3:
+        return
+    a, b = (_plain(s.item["text"]) for s in (title, note))
+    if "\n" in a or "\n" in b:
+        return
+    needed = advance(b, 15, True) + 10
+    free = title.w - advance(a, 20, True) - 14
+    change = min(free, needed - note.w)
+    if change > 0:
+        title.w -= change
+        note.x -= change
+        note.w += change
+
+
+def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
+            adaptive=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
+    min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
     slots = [_Slot(s, *bounds(s)) for s in [*remaining, *tables]
              if s["kind"] in {"text", "image", "chart", "table"} and s.get("role") != "footer"]
@@ -130,11 +160,15 @@ def arrange(page, remaining, bounds, top, end):
         if slot.item["kind"] == "text":
             # PPTX boxes can extend beyond the slide even when their glyphs
             # are visible. Reflow the complete text in the visible interval.
-            right = min(page.width, slot.right)
-            slot.x = max(0, slot.x)
+            right = min(max_x, slot.right)
+            slot.x = max(min_x, slot.x)
             slot.w = right - slot.x
             if slot.w <= 0:
                 raise LayoutError(f"Text outside canvas {slot.item['id']}")
+    if adaptive:
+        for table in slots:
+            if table.item["kind"] == "table" and table.w >= .7 * (max_x - min_x):
+                _share_caption_space(slots, table, advance)
     inline = sorted((s for s in slots if s.item["kind"] in {"text", "image"}),
                     key=lambda s: (s.x, s.w))
     for chart in (s for s in slots if s.item["kind"] == "chart"):
@@ -149,10 +183,10 @@ def arrange(page, remaining, bounds, top, end):
                 break
             if (min(a.bottom, b.bottom) - max(a.y, b.y) > min(a.h, b.h) * .65
                     and abs(a.y + a.h / 2 - b.y - b.h / 2) < max(a.h, b.h) * .35):
-                _separate(a, b)
+                _separate(a, b, advance)
     rows = []
     for s in sorted(slots, key=lambda s: (s.y, s.x)):
-        s.need = _demand(s)
+        s.need = _demand(s, wrap)
         if (not rows or abs(rows[-1][0].y - s.y) > 2 or abs(rows[-1][0].h - s.h) > 2
                 or any(not s.beside(a) for a in rows[-1])):
             rows.append([])
@@ -200,6 +234,8 @@ def arrange(page, remaining, bounds, top, end):
                 left = max(left, (b.right + s.x) / 2 + 2)
             elif b.x >= s.right:
                 right = min(right, (b.x + s.right) / 2 - 2)
+        if region:
+            left, right = max(min_x, left), min(max_x, right)
         grid = replace(table["grid"], x=left, w=right - left)
         grids.append((grid, above, below - above))
 
@@ -209,6 +245,23 @@ def arrange(page, remaining, bounds, top, end):
         tuple(round(a.item[k]) for k in ("x", "y", "w", "h")): (a.item["x"], a.y, a.item["w"], a.h)
         for a in slots if a.item["kind"] == "text"
     }
+
+    if adaptive:
+        # A summary tile can own a number and an explanation in separate
+        # text boxes. Keep the common fill on their *final* row height.
+        for shape in remaining:
+            if shape["kind"] != "shape" or shape.get("primitive") not in {"rect", "roundRect"}:
+                continue
+            x, y, width, height = bounds(shape)
+            if width >= (max_x - min_x) * .5 or height < 30:
+                continue
+            owners = [a for a in slots if a.item["kind"] == "text"
+                      and abs(a.item["y"]-y) < 1 and abs(a.item["h"]-height) < 1
+                      and x <= a.item["x"] and a.item["x"]+a.item["w"] <= x+width+1]
+            if len(owners) > 1:
+                start = min(a.y for a in owners)
+                stop = max(a.bottom for a in owners)
+                backplates[tuple(round(v) for v in (x, y, width, height))] = (x, start, width, stop-start)
 
     def placed(s):
         if s["kind"] == "shape":

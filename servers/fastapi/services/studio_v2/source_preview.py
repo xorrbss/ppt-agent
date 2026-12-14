@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -18,6 +17,7 @@ from utils.upload_limits import get_single_upload_limit_bytes, stream_upload_to_
 from services.document_canvas import document_canvas_from_source_slide_size
 
 from .art_direction import Variant
+from .source_theme import SourceTheme
 
 
 class SourceSelection(BaseModel):
@@ -85,32 +85,40 @@ def _inspect_upload(path: Path):
     return total, canvas.model_dump(mode="json", by_alias=True)
 
 
-def _render(inputs, plans, brand, theme=None):
+def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
+            frames=None, start_index=0, total=None):
     from .composite import prepare_composite, source_canvas
     from .composite_objects import Palette
 
-    canvas = source_canvas(inputs)
+    canvas = source_canvas(inputs) if frames is None else frames.adaptations[0].target_canvas
     records, views = [], []
     palette = theme.palette if theme else Palette()
-    for raw, plan in zip(inputs, plans, strict=True):
-        if theme:
-            plan = {**plan, "light_header": theme.light_header, "title_size": theme.title_size,
-                    "table_style": theme.table}
-        page, payload, _ = prepare_composite(raw, canvas, brand=brand, design=plan, palette=palette)
+    for index, (raw, plan) in enumerate(zip(inputs, plans, strict=True), start_index):
+        if theme is not None:
+            plan = theme.apply(plan)
+        page, payload, _ = prepare_composite(
+            raw, canvas, brand=brand, design=plan, palette=palette,
+            frames=frames, index=index, total=total if total is not None else len(inputs),
+        )
         title = plan.get("headline") or (max(page.heading, key=lambda el: el["w"])["text"]
                                          if page.heading else f"{page.number}쪽")
         svg = payload["svg_content"]
         route = plan["route"]
-        records.append({"page": {"id": f"source-{page.number}", "title": title},
-                        "svg": svg, "selected": route, "bound": payload})
+        record = {"page": {"id": f"source-{page.number}", "title": title},
+                  "svg": svg, "selected": route, "bound": payload}
+        if "registered_binding" in payload:
+            record["registered_binding"] = payload.pop("registered_binding")
+        records.append(record)
         views.append({"number": page.number, "svg": svg, "width": page.width,
                       "height": page.height, "route": route, "headline": plan.get("headline")})
     return records, views, canvas.model_dump(mode="json", by_alias=True)
 
 
-async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *, pin=None, variant: Variant = "editorial"):
+async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *,
+                        pin=None, variant: Variant = "editorial", frame_policy: str = "theme",
+                        body_layout: str | None = None):
     from .jobs import create_source
-    from .source_theme import registered_theme
+    from .source_theme import registered_frame_theme, registered_theme
 
     try:
         if not (upload.filename or "").lower().endswith(".pptx"):
@@ -120,9 +128,19 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
             await stream_upload_to_file(upload, path, limit_bytes=get_single_upload_limit_bytes(), label="PPTX")
             total, canvas = await asyncio.to_thread(_inspect_upload, path)
             choice = SourceSelection(pages=selected_numbers(pages, total), mode=mode, brand=brand, variant=variant)
-            theme = await registered_theme(pin) if pin is not None else None
+            if frame_policy not in ("registered", "theme") or (
+                    frame_policy == "registered" and (pin is None or choice.variant != "template")):
+                raise ValueError("studio_frame_selection_required")
+            if body_layout is not None and (frame_policy != "registered" or
+                                            body_layout not in {"source-v1", "adaptive-v1"}):
+                raise ValueError("studio_body_layout_invalid")
+            if frame_policy == "registered":
+                theme, canvas = await registered_frame_theme(
+                    pin, choice.pages, canvas, choice.brand, body_layout=body_layout or "adaptive-v1")
+            else:
+                theme = await registered_theme(pin) if pin is not None else None
             settings = {"mode": choice.mode, "variant": choice.variant, "brand": choice.brand, "template_pin": pin,
-                        "theme": asdict(theme) if theme else None}
+                        "theme": theme.model_dump(mode="json") if theme is not None else None}
             title = Path(upload.filename.replace("\\", "/")).stem.strip()[:160] or "Studio V2"
             return await create_source(scope, path, title, canvas, settings, choice.pages)
     finally:
