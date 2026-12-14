@@ -1,19 +1,20 @@
 """Bind already admitted registered furniture to a Studio body, without source-restyle claims."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from string import Formatter
 
 from models.document_canvas import DocumentCanvasMetadata
 from models.svg_template_frame import (
-    OPTIONAL_HEADER_KEYS, FrameRect, SvgTemplateFrame, SvgTemplateFrameAdaptation, SvgTemplatePackage,
+    OPTIONAL_HEADER_KEYS, FrameRect, SvgTemplateFontManifest, SvgTemplateFrame,
+    SvgTemplateFrameAdaptation, SvgTemplatePackage,
 )
 from services.svg_templates.font_admission import validate_template_export_fonts
 from services.svg_templates.frame_composition import (
     adapt_frame, compose_frame_svg, render_frame_groups,
 )
 from services.svg_templates.frame_fonts import (
-    artifact_digest, font_validation_scope, matched_font_asset,
+    artifact_digest, font_validation_scope, matched_font_asset, resolve_font_manifest,
 )
 from services.svg_templates.generation import automatic_frame_id, template_page_role
 from services.svg_templates.header_fields import field_dependencies
@@ -40,6 +41,15 @@ class FrameSet:
     # Populated by DesignPackage only. Never let a feature frame participate
     # in the legacy automatic body ranking, even on the first selected page.
     roles: tuple[SvgTemplateFrameAdaptation, ...] = ()
+    body_font_manifest: SvgTemplateFontManifest | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        # Verify frozen bytes once here. The compositor checks the superset
+        # against the selected frame without changing its own font manifest.
+        if self.body_font_manifest is not None:
+            if not isinstance(self.body_font_manifest, SvgTemplateFontManifest):
+                raise ValueError("studio_frame_body_font_manifest_invalid")
+            resolve_font_manifest(self.body_font_manifest)
 
     def includes(self, adaptation: SvgTemplateFrameAdaptation) -> bool:
         if adaptation.frame.role == "body":
@@ -386,4 +396,6 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
 
 def compose_registered_svg(binding: FrameBinding, body_svg: str) -> str:
     """Compose once. The caller must measure body paint and rebind native declarations."""
-    return compose_frame_svg(binding.adaptation, body_svg, dynamic_values=binding.dynamic_values)
+    manifest = binding.origin.body_font_manifest
+    return compose_frame_svg(binding.adaptation, body_svg, dynamic_values=binding.dynamic_values,
+                             **({"body_font_manifest": manifest} if manifest is not None else {}))
