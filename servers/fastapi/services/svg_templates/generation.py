@@ -974,6 +974,10 @@ def template_authoring_inputs(
             if revision in _DESIGN_REVISIONS:
                 hint, choice = author_plan(content, visual_intent, context["page_index"],
                                            case_args["role"], revision=revision)
+                if revision == ADAPTIVE_REVISION and case.get("registration"):
+                    from .extraction.composition_palette import registered_colors
+                    registered_colors(case, template_package(selection).get("component_style"),
+                                      table=bool(choice and choice.page.get("type") == "table"))
                 if hint:
                     case["composition"] = hint
             elif revision == _PREVIOUS_GUIDANCE:

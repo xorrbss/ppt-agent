@@ -28,6 +28,26 @@ def accent_sample(brand, observations):
     return max(candidates, key=lambda v: (_distance(v, anchor), observations[v], v), default=None)
 
 
+def registered_colors(case, style, *, table):
+    """Prefer reviewed component roles to an unranked theme swatch list."""
+    if not style or not case.get("registration"):
+        return
+    components = sorted(style.get("components", ()), key=lambda item: -item["count"])
+    headers = sorted(style.get("tables", ()), key=lambda item: -item["count"])
+    panels = [item.get("fill") for item in components if item["kind"] == "panel"]
+    fills = [item["header_fill"] for item in headers]
+    emphasis = [item.get("fill") for item in components
+                if item["kind"] in ("number_chip", "accent_bar")]
+    detail = [item.get("fill") for item in components if item["kind"] in ("tile", "label", "bar")]
+    brand = dict(case.get("brand") or {})
+    primary = (fills + panels if table else panels + fills) + detail
+    for key, values in (("fill", primary), ("accent", emphasis)):
+        colors = [_color(value) for value in values]
+        if any(colors):
+            brand[key] = list(dict.fromkeys(c for c in (*colors, *brand.get(key, ())) if c))[:8]
+    case["brand"] = brand
+
+
 def _adaptive_roles(palette, candidates):
     paper = palette["paper"]
     pole = max(("#000000", "#FFFFFF"), key=lambda c: _contrast(c, paper))
@@ -104,5 +124,7 @@ def role_colors(base, case=None, *, adaptive=False):
         muted=_readable(palette["muted"], ink, paper, palette["soft"]),
     )
     if adaptive:
+        if case is not None and case.get("registration"):
+            candidates = dict.fromkeys((*brand.get("accent", ()), *brand.get("fill", ()), *candidates))
         _adaptive_roles(palette, candidates if case is not None else [accent])
     return palette

@@ -51,9 +51,9 @@ def _body_candidate(snapshot, content, result):
         return None
     # Use the same paint-only tree as generation. Native declarations are
     # export metadata and cannot enter the validated SVG or its frame receipt.
-    declarations = extract_native_declarations(root)
-    if declarations and declarations.get("dropped"):
-        return None
+    # An unsupported native chart still has its original validated SVG marks.
+    # The preview makes no claim about PowerPoint editability.
+    extract_native_declarations(root)
     final = compose_template_page(snapshot, ET.tostring(root, encoding="unicode"), context)
     receipt = master_furniture_receipt(final, snapshot, index=0, n=1, width=width,
                                        height=height, template_page_context=context)
