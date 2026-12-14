@@ -1,0 +1,113 @@
+.studio {
+  --line: #dfe5ee;
+  --accent: #5245cd;
+  --muted: #55647b;
+  --soft: #efedff;
+  min-height: 100dvh;
+  background: #f4f6fa;
+  color: #182640;
+  font-size: 14px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.studio :is(button,input,textarea) {
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #cfd7e4;
+  border-radius: 9px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+.studio button, .brand, .row, .toolbar, .header, .modes, .studio h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio button {
+  font-size: 13px;
+  font-weight: 600;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.studio button:hover:enabled { background: #f6f5ff; border-color: #8c81f3; color: #4335b2 }
+.studio button:disabled { opacity: .5; cursor: default }
+.studio :is(button,input,textarea,summary):focus-visible { outline: 3px solid #b5adff; outline-offset: 1px }
+.studio button.primary { color: white; background: var(--accent); border-color: transparent; padding-inline: 17px }
+.studio button.primary:hover:enabled { background: #4338ae; color: white }
+.studio svg { width: 16px; height: 16px; flex-shrink: 0 }
+.header, .toolbar, .studio h2 { justify-content: space-between; flex-wrap: wrap }
+.header { min-height: 68px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: white }
+.brand { font-size: 19px; font-weight: 800; letter-spacing: -.6px }
+.brand span { display: grid; place-items: center; background: var(--accent); color: white; width: 34px; height: 34px; border-radius: 10px }
+.brand svg { width: 20px; height: 20px }
+.studio small { background: var(--soft); color: #4936ba; font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 7px }
+.editor { display: grid; grid-template-columns: clamp(164px,15%,224px) minmax(0,1fr) clamp(308px,24%,380px); min-height: calc(100dvh - 68px) }
+.rail, .panel { padding: 20px; background: white; min-width: 0 }
+.rail { border-right: 1px solid var(--line); padding-inline: 15px }
+.studio h2 { font-size: 16px; font-weight: 700; letter-spacing: -.4px }
+.rail h2 { margin-bottom: 14px }
+.thumbs, .add, .panel, .canvas, .grid { display: grid; gap: 10px; align-content: start; grid-template-columns: minmax(0,1fr) }
+.thumbs { margin-bottom: 26px }
+.thumbs button, .options button { display: grid; grid-template-columns: minmax(0,1fr); text-align: left; padding: 6px; border-color: var(--line) }
+.thumbs button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 3px 2px; font-size: 12px }
+.studio button[aria-pressed=true] { color: var(--accent); background: var(--soft); border-color: var(--accent); opacity: 1 }
+.add button { justify-content: flex-start }
+.add svg:last-child { margin-left: auto }
+.workspace { padding: 22px clamp(16px,2.3vw,42px); min-width: 0 }
+.modes { padding: 4px; border-radius: 11px; background: #e7ebf3; gap: 2px }
+.modes button { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 11px }
+.modes button[aria-pressed=true] { background: white; border-color: transparent; box-shadow: 0 2px 5px #16254a12 }
+.studio p, .canvas span, .usage { color: var(--muted); font-size: 13px }
+.workspace p { margin-top: 10px }
+.canvas { margin: clamp(18px,4vh,48px) auto 22px; max-width: 1200px; gap: 14px }
+.canvas span[role=status] { color: #356055 }
+.slide, .placeholder { width: 100%; aspect-ratio: 16/9; display: block; object-fit: contain; background: white; border-radius: 5px }
+.canvas > .slide, .canvas > .placeholder { box-shadow: 0 10px 32px #21356214, 0 0 0 1px var(--line) }
+.placeholder { display: grid; place-items: center; color: var(--muted) }
+.options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,200px),1fr)); gap: 12px }
+.options button { padding: 10px; font-weight: 400; align-content: start }
+.options strong { color: var(--accent) }
+.usage { border-top: 1px solid var(--line); padding-block: 15px; max-width: 1200px; margin: auto }
+.usage summary { cursor: pointer; font-weight: 700 }
+.usage div { display: flex; flex-wrap: wrap; gap: 5px 18px; margin-top: 9px; font-variant-numeric: tabular-nums }
+.error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: #fff2e7; color: #924409; padding: 12px; border-radius: 10px; margin-top: 12px }
+.panel { border: 0; border-left: 1px solid var(--line); gap: 14px }
+.panel h2:nth-of-type(2) { margin-top: 3px; border-top: 1px solid var(--line); padding-top: 18px }
+.panel label { display: grid; gap: 6px; color: #41526e; font-weight: 600; font-size: 13px; min-width: 0; flex: 1 }
+.panel input, .panel textarea { width: 100%; color: #182640; font-size: 14px; font-weight: 400 }
+.panel textarea { resize: vertical }
+.row button { flex-shrink: 0 }
+.panel .row { gap: 6px }
+.panel .row strong { color: var(--accent); min-width: 19px }
+.grid { overflow-x: auto; display: block; padding: 4px 4px 10px }
+.grid .row { width: max-content; margin-bottom: 5px }
+.grid .row input { width: 78px; padding: 8px }
+.grid .row:first-child input { background: #f0f4fb; font-weight: 700 }
+.panel .lock { display: flex; flex-direction: row; align-items: center; cursor: pointer; padding: 13px; background: #f4f6fa; border-radius: 9px }
+.lock input { width: 16px; height: 16px; accent-color: var(--accent) }
+.panel > button:last-child { color: #924044; border-color: var(--line); margin-top: 5px }
+@media (max-width: 1020px) {
+  .editor { grid-template-columns: 154px minmax(0,1fr) }
+  .rail { grid-row: span 2 }
+  .panel { grid-column: 2; border-top: 1px solid var(--line) }
+  .workspace { padding-bottom: 5px }
+}
+@media (max-width: 720px) {
+  .header { padding: 12px 14px }
+  .editor { display: flex; flex-direction: column }
+  .rail { display: flex; flex-direction: column; padding: 12px 14px; border: none }
+  .rail h2 { display: none }
+  .thumbs, .add { display: flex; gap: 7px }
+  .thumbs { overflow-x: auto; margin-bottom: 9px; padding-bottom: 3px }
+  .thumbs button { flex: 0 0 112px; gap: 3px; padding: 3px }
+  .add button { flex: 1; padding: 7px 3px; justify-content: center }
+  .add svg:last-child { display: none }
+  .workspace { padding: 14px 14px 0 }
+  .modes button { padding-inline: 7px }
+  .canvas { margin: 15px 0; gap: 10px }
+  .panel { padding: 16px; border-left: none }
+  .studio button.primary { padding-inline: 11px }
+}
