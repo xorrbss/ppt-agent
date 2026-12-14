@@ -10,12 +10,14 @@ from services.svg_templates.catalog import (
 )
 from services.svg_templates.frame_attestation import template_furniture_receipt
 from services.svg_templates.frame_composition import verified_fixed_text
+from services.svg_templates.frame_review import validate_frame_review
 from services.svg_templates.generation import context_frame
 from services.svg_templates.selection_material import compact_selection, template_adaptations
 from utils.hashing import canonical_json_digest
 
 from .documents import StudioPage
 from .registered_publication import frame_evidence
+from .registered_roles import NATIVE_ROLES
 from .source_theme import FramedTheme, restore_theme, selection_digest
 
 
@@ -24,6 +26,27 @@ class RegisteredExport:
     snapshot: dict
     canvas: DocumentCanvasMetadata
     numbers: tuple[int, ...]
+    role_frames: tuple[tuple[str, str] | None, ...] = ()
+
+
+def _role_frames(roles, full, evidence):
+    """Bind each requested opening to its sole approved frame, never by position."""
+    if any(role in {"section", "ending"} for role in roles):
+        raise ValueError("studio_frame_role_unsupported")
+    if not any(role in NATIVE_ROLES for role in roles):
+        return ()
+    approved = full["package"]["frames"]
+    validate_frame_review(full["package"], evidence,
+                          selected_frame_ids=tuple(item["frame_id"] for item in approved))
+    by_role = {}
+    for role in set(roles) & NATIVE_ROLES:
+        candidates = [item["frame_id"] for item in approved if item["role"] == role]
+        if not candidates:
+            raise ValueError("studio_frame_role_unavailable")
+        if len(candidates) != 1:
+            raise ValueError("studio_frame_role_ambiguous")
+        by_role[role] = (role, candidates[0])
+    return tuple(by_role.get(role) for role in roles)
 
 
 async def registered_export(session, doc, deck, scope) -> RegisteredExport:
@@ -35,12 +58,15 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             or not deck.theme.get("documentCanvas") or presentation_canvas_metadata(deck.theme) != doc.canvas):
         raise ValueError("studio_registered_deck_mismatch")
     canvas = DocumentCanvasMetadata.model_validate(doc.canvas)
-    rows = (await session.execute(select(StudioPage.position, StudioPage.number)
-            .where(StudioPage.document_id == doc.id).order_by(StudioPage.position))).all()
-    numbers = tuple(number for _, number in rows)
+    rows = (await session.execute(
+        select(StudioPage.position, StudioPage.number, StudioPage.plan["role"].as_string())
+        .where(StudioPage.document_id == doc.id).order_by(StudioPage.position)
+    )).all()
+    numbers = tuple(number for _, number, _ in rows)
+    roles = tuple(role for _, _, role in rows)
     if (not numbers or len(rows) != deck.n_slides or len(set(numbers)) != len(rows)
             or any(position != i or type(number) is not int or number < 1
-                   for i, (position, number) in enumerate(rows))
+                   for i, (position, number, _) in enumerate(rows))
             or selection_digest(numbers, doc.canvas, doc.settings["brand"]) != theme.selection_sha256):
         raise ValueError("studio_frame_selection_changed")
 
@@ -55,6 +81,9 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
     if (full["version_id"] != str(version.id) or full["template_pin"] != pin
             or not full["adaptations"] or not full["package"]["font_manifest"]["digest"]):
         raise ValueError("studio_frame_selection_changed")
+    role_frames = ()
+    if getattr(theme, "body_layout", None) == "adaptive-v2":
+        role_frames = _role_frames(roles, full, version.review_evidence)
     # The measured context names each selected frame. There is no authoring
     # outline, synthetic source-content binding, or mutable frame override.
     selection = compact_selection({**full, "canvas": doc.canvas, "frame_map": {}})
@@ -71,7 +100,7 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
     saved = deck.theme["svg"].get("styleSnapshot")
     if (deck.lifecycle_status == "published" or saved is not None) and saved != snapshot:
         raise ValueError("studio_registered_snapshot_mismatch")
-    return RegisteredExport(snapshot, canvas, numbers)
+    return RegisteredExport(snapshot, canvas, numbers, role_frames)
 
 
 def registered_content(export: RegisteredExport, record, page, index: int):
@@ -94,10 +123,16 @@ def registered_content(export: RegisteredExport, record, page, index: int):
         "measurement_digest": proof["digest"], "selection_digest": snapshot["svg_template"]["digest"],
         "studio_binding_digest": canonical_json_digest(snapshot["studio_registered_export"]),
     }
+    assigned = export.role_frames[index] if export.role_frames else None
+    if assigned:
+        role, frame_id = assigned
+        if proof["frame_id"] != frame_id or page.plan.get("role") != role:
+            raise ValueError("studio_frame_role_mismatch")
+        context["role"] = role
     context["digest"] = canonical_json_digest(context)
     frame = context_frame(snapshot, context)
     adaptation = template_adaptations(snapshot["svg_template"])[frame.frame_id]
-    if (frame.role != "body" or frame.source_canvas != canvas
+    if (frame.role != context.get("role", "body") or frame.source_canvas != canvas
             or DocumentCanvasMetadata.model_validate(adaptation["target_canvas"]) != canvas):
         raise ValueError("studio_frame_canvas_mismatch")
     verified_fixed_text(svg, canvas, frame, context["dynamic_values"])

@@ -22,6 +22,7 @@ from .art_direction import page_role
 from .composite_layout import infer_heading
 from .composition import Composition
 from .registered_fields import field_text, fields, split_number
+from .registered_roles import NATIVE_ROLES, role_page
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,16 @@ class FrameSet:
     theme_digest: str | None = None
     body_layout: str = "adaptive-v1"
 
+    # Populated by DesignPackage only. Never let a feature frame participate
+    # in the legacy automatic body ranking, even on the first selected page.
+    roles: tuple[SvgTemplateFrameAdaptation, ...] = ()
+
+    def includes(self, adaptation: SvgTemplateFrameAdaptation) -> bool:
+        if adaptation.frame.role == "body":
+            return any(adaptation is a for a in self.adaptations)
+        return (self.body_layout == "adaptive-v2" and adaptation.frame.role in NATIVE_ROLES
+                and any(adaptation is a for a in self.roles))
+
 
 @dataclass(frozen=True)
 class FrameBinding:
@@ -46,10 +57,17 @@ class FrameBinding:
     _values: tuple[tuple[str, str], ...]
     origin: FrameSet
     page_index: int
+    source_title: str | None = None
 
     @property
     def frame(self) -> SvgTemplateFrame:
         return self.adaptation.frame
+
+    def body_page(self, page: Composition) -> Composition:
+        """Use the same source occurrences in the frame fitter and the body."""
+        if self.origin.numbers and self.origin.numbers[self.page_index] != page.number:
+            raise ValueError("studio_frame_selection_changed")
+        return role_page(page, self.frame.role)
 
     @property
     def dynamic_values(self) -> dict[str, str]:
@@ -312,6 +330,21 @@ def _fit_fields(frame: SvgTemplateFrame, page: Composition, brand: str):
     return values, frozenset(bound)
 
 
+def _select_body(options: FrameSet, page: Composition) -> SvgTemplateFrameAdaptation:
+    # Only selector inputs cross this boundary, never image/font bytes.
+    candidates = [a.frame.model_dump(mode="json", include={
+        "frame_id": True, "role": True, "dynamic_fields": True,
+        "body_region": True, "forbidden_regions": True,
+        "elements": {"__all__": {"dynamic_key", "header_field"}},
+    }) for a in options.adaptations]
+    selected = automatic_frame_id(
+        candidates, page.number - 1, role="body", shared_body_frame_id=options.shared_body_frame_id,
+        content="\n".join(item["text"] for item in page.elements if item["kind"] == "text"),
+        body_size=options.body_size,
+    )
+    return next(a for a in options.adaptations if a.frame.frame_id == selected)
+
+
 @font_validation_scope()
 def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, page: Composition,
                *, brand: str, index: int, total: int) -> FrameBinding:
@@ -327,26 +360,28 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
             or (page.width, page.height) != (canvas.width_px, canvas.height_px)
             or canvas != options.adaptations[0].target_canvas):
         raise ValueError("studio_frame_canvas_mismatch")
-    if (raw.get("role") or page_role(raw, page)) not in {"body", "data", "mixed", "flow"}:
-        raise ValueError("studio_frame_role_unsupported")
-    page = infer_heading(page)
-    # Only selector inputs cross this boundary, never image/font bytes.
-    candidates = [a.frame.model_dump(mode="json", include={
-        "frame_id": True, "role": True, "dynamic_fields": True,
-        "body_region": True, "forbidden_regions": True,
-        "elements": {"__all__": {"dynamic_key", "header_field"}},
-    }) for a in options.adaptations]
-    selected = automatic_frame_id(
-        candidates, page.number - 1, role="body", shared_body_frame_id=options.shared_body_frame_id,
-        content="\n".join(item["text"] for item in page.elements if item["kind"] == "text"),
-        body_size=options.body_size,
-    )
-    adaptation = next(a for a in options.adaptations if a.frame.frame_id == selected)
+    role = raw.get("role") or page_role(raw, page)
+    source_title = None
+    if role in {"body", "data", "mixed", "flow"}:
+        page = infer_heading(page)
+        adaptation = _select_body(options, page)
+    else:
+        if options.body_layout != "adaptive-v2":
+            raise ValueError("studio_frame_role_unsupported")
+        adaptation = _lookup_role(options.roles, role)
+        if role != adaptation.frame.role:
+            raise ValueError("studio_frame_role_mismatch")
+        if not options.includes(adaptation):
+            raise ValueError("studio_frame_role_unsupported")
+        page = infer_heading(role_page(page, adaptation.frame.role))
+        source_title = field_text(fields(page).get("title", ()), " ") or None
+    if adaptation.target_canvas != canvas or adaptation.frame.source_canvas != canvas:
+        raise ValueError("studio_frame_canvas_mismatch")
     frame = adaptation.frame
     family = _body_font(frame, options.preferred_font)
     values, bound = _fit_fields(frame, page, brand)
     return FrameBinding(adaptation, _body_region(frame), family, bound,
-                        tuple(sorted(values.items())), options, index)
+                        tuple(sorted(values.items())), options, index, source_title)
 
 
 def compose_registered_svg(binding: FrameBinding, body_svg: str) -> str:

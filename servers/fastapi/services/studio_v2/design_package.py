@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 
 from models.document_canvas import DocumentCanvasMetadata
@@ -25,6 +25,7 @@ from .registered_frame import (
     FrameSet, _body_font, _body_region, _lookup_role, body_frame_set, dynamic_plan, optional_field,
     preferred_body_font, validated_package, verified_adaptation,
 )
+from .registered_roles import NATIVE_ROLES
 
 SCHEMA = "studio-registered-design/v1"
 _ROLES = ("cover", "contents", "section", "body", "ending")
@@ -36,6 +37,7 @@ class DesignPackage:
     _description: bytes = field(repr=False)
     _frames: tuple[SvgTemplateFrameAdaptation, ...] = field(repr=False)
     _body: FrameSet | None = field(repr=False)
+    _legacy: bool = False
 
     def describe(self) -> dict:
         """Private, byte-free evidence and constraints. Return a fresh projection."""
@@ -56,7 +58,11 @@ class DesignPackage:
         """Reuse the verified original candidates before binding a document and layout policy."""
         if self._body is None:
             raise ValueError("studio_body_frame_missing")
-        return self._body
+        if self._legacy:
+            return self._body
+        # Keep the original body sequence intact. Role-aware binding is a
+        # separate opt-in by the document's frozen layout policy.
+        return replace(self._body, roles=tuple(a for a in self._frames if a.frame.role != "body"))
 
     def lookup(self, role: str, *, frame_id: str | None = None,
                canvas: DocumentCanvasMetadata | dict | None = None) -> SvgTemplateFrameAdaptation:
@@ -78,8 +84,7 @@ def _constraints(adaptation, preferred):
     available = {asset.asset_id for asset in frame.font_manifest.assets}
     if any(not set(element.font_asset_ids) <= available for element in frame.elements):
         raise ValueError("studio_frame_font_reference_missing")
-    # Inventory and authoring support are distinct: an approved native cover is
-    # addressable, but the existing body composer/exporter cannot publish it.
+    # Native inventory is independent of page-level field and layout checks.
     reason = None
     region = family = None
     faces = {}
@@ -177,7 +182,7 @@ def _body_rules(design, frames):
             "cases": rules}
 
 
-def _roles(frames, shared):
+def _roles(frames, shared, *, native=True):
     result = {}
     for role in _ROLES:
         candidates = [item for item in frames if item["role"] == role]
@@ -185,8 +190,10 @@ def _roles(frames, shared):
                   if role == "body" and shared else candidates)
         if not candidates:
             reason = "approval_missing"
-        elif role != "body":
+        elif role != "body" and (not native or role not in NATIVE_ROLES):
             reason = "studio_role_not_enabled"
+        elif role in NATIVE_ROLES and len(active) != 1:
+            reason = "explicit_frame_required"
         elif not any(item["unavailable_reason"] is None for item in active):
             reason = "no_usable_body"
         else:
@@ -263,7 +270,14 @@ async def build_design_package(session, pin: dict, version, material: dict, *,
             raise ValueError("studio_design_analysis_missing")
     result = await asyncio.to_thread(_compile, material, identity, evidence, design)
     if expected_fingerprint is not None and result.fingerprint != expected_fingerprint:
-        raise ValueError("studio_design_fingerprint_mismatch")
+        # Earlier packages described opening roles as inventory only. Admit
+        # that exact projection for replay, never an arbitrary changed package.
+        previous = result.describe()
+        previous["roles"] = _roles(previous["frames"], previous["shared_body_frame_id"], native=False)
+        encoded = canonical_json_bytes(previous)
+        if bytes_digest(encoded) != expected_fingerprint:
+            raise ValueError("studio_design_fingerprint_mismatch")
+        return replace(result, fingerprint=expected_fingerprint, _description=encoded, _legacy=True)
     return result
 
 
