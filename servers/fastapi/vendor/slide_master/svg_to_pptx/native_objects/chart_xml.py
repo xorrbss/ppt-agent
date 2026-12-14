@@ -1169,9 +1169,18 @@ def _chart_plot_xml(
             f"{axes_xml}"
         )
     if chart_type == "doughnut":
+        # Without a plot-level policy PowerPoint can introduce automatic
+        # labels over companion text. Requested labels live on the series.
+        hidden_labels = ""
+        if chart_data.get("data_labels") is None:
+            hidden_labels = (
+                "<c:dLbls>"
+                + _data_label_flags_xml({"show_value": False})
+                + '<c:showLeaderLines val="0"/></c:dLbls>'
+            )
         return (
             '<c:doughnutChart><c:varyColors val="1"/>'
-            f"{ser_xml}"
+            f"{ser_xml}{hidden_labels}"
             f'<c:firstSliceAng val="0"/><c:holeSize val="{chart_data.get("hole_size", 75)}"/>'
             "</c:doughnutChart>"
         )
