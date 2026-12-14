@@ -139,6 +139,17 @@ def _leaves(shapes, transform, prefix, inheritance, layer=None, group_id=None):
             blips = shape.element.xpath("./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip")
             if overridden(layer, shape.element):
                 continue
+            # Non-placeholder text on a visible layout/master remains source
+            # content. Slide numbers are live fields, not their cached sample.
+            if (shape.has_text_frame and not shape.is_placeholder and shape.text.strip()
+                    and shape.element.find(qn("p:txBody")) is not None):
+                fields = shape.element.xpath("./p:txBody/a:p/a:fld")
+                if fields and (any(field.get("type") != "slidenum" for field in fields)
+                               or shape.element.xpath("./p:txBody/a:p/a:r/a:t[normalize-space()]")):
+                    kind = "unsupported_field"
+                else:
+                    kind = "folio" if fields else "running_text"
+                yield {"kind": kind, "id": key, "text": shape.text, **_bounds(shape, transform)}
             if not blips:
                 fill = rectangle_fill(shape)
                 if fill:
@@ -192,7 +203,7 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
             raise ValueError(f"Invalid 1-based slide number: {number!r}")
         slide = deck.part.related_slide(slide_ids[number - 1].rId)
         inheritance = SlideInheritance(deck, slide, 12_700 * h / height)
-        items, backdrops = [], []
+        items, backdrops, inherited_text = [], [], []
         try:
             background = inheritance.background()
             if background and background["opacity"]:
@@ -203,6 +214,9 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
                 for image in _leaves(shapes, transform, prefix, inheritance, layer):
                     x, y, iw, ih = (image[k] for k in ("x", "y", "w", "h"))
                     if iw <= 0 or ih <= 0 or x >= w or y >= h or x + iw <= 0 or y + ih <= 0:
+                        continue
+                    if image["kind"] in {"running_text", "folio", "unsupported_field"}:
+                        inherited_text.append(image)
                         continue
                     if image["kind"] == "overlay":
                         if backdrops and backdrops[-1]["w"] >= .9*w and backdrops[-1]["h"] >= .85*h:
@@ -217,5 +231,6 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
         except SourceContentError as exc:
             raise ValueError(f"Cannot resolve PPTX inheritance on slide {number}") from exc
         result.append({"number": number, "width": w, "height": h, "items": items,
+                       "inherited_text": inherited_text,
                        "backdrops": backdrops, "width_emu": width, "height_emu": height})
     return result

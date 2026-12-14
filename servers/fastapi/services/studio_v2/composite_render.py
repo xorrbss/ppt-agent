@@ -224,7 +224,8 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         with font_validation_scope():
             c = BodyCanvas(page, binding, _region(page, binding))
             try:
-                body, layers, region, pictures = project_body(page, binding, backdrops, c, palette)
+                body, layers, region, pictures = project_body(
+                    page, binding, backdrops, c, palette, inherited=design.get("inherited_text", ()))
                 placements, _ = paint_backdrops(c, layers)
                 # Backdrop receipts index images by paint order.
                 for image, slot in pictures:

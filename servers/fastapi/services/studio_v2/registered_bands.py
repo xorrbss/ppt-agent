@@ -110,7 +110,7 @@ def _footer(canvas, items, page, region, palette, gap):
     return end-height-gap, pictures
 
 
-def reserve_bands(canvas, page, fields, omitted, palette):
+def reserve_bands(canvas, page, fields, omitted, palette, *, running=()):
     left, top, right, end = canvas.region
     width = right-left
     gap = max(4, round((end-top)*.009))
@@ -136,8 +136,27 @@ def reserve_bands(canvas, page, fields, omitted, palette):
     for key, items in groups.items():
         groups[key] = [s for s in items if s["id"] not in omitted]
     end, pictures = _footer(canvas, footers, page, canvas.region, palette, gap)
-    if groups["subtitle"]:
-        top = _context(canvas, groups["subtitle"], left+gap, top, width-2*gap, palette, unit, gap) + gap
+    if groups["subtitle"] or running:
+        content_width = width - 2*gap
+        identity = "   ".join(_plain(s["text"]) for s in running)
+        title_width = content_width
+        bottom = top
+        if identity:
+            size = max(14, unit - 2)
+            available = min(content_width * (.43 if groups["subtitle"] else 1),
+                            ceil(canvas.advance(identity, size, False)) + 1)
+            lines = canvas.wrap(identity, size, False, available, 100)
+            if not lines:
+                raise LayoutError("Inherited header cannot fit the registered band")
+            h = ceil(len(lines) * size * 1.32)
+            canvas.text(identity, right-gap-available, top, available, h, size, palette.blue,
+                        False, "end", lines=len(lines), minimum=size)
+            title_width -= available + 2*gap
+            bottom = top + h
+        if groups["subtitle"]:
+            bottom = max(bottom, _context(canvas, groups["subtitle"], left+gap, top,
+                                          title_width, palette, unit, gap))
+        top = bottom + gap
     top = _strip(canvas, groups["title"], left+gap, top, width-2*gap, unit+7, gap, palette.navy)
     top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap, palette.ink, palette.tint)
     end = _strip(canvas, groups["takeaway"], left, end, width, unit+2, gap, "#FFFFFF",

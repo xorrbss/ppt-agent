@@ -50,13 +50,28 @@ def _region(page, binding):
     return ceil(box.x) + 1, ceil(box.y) + 1, floor(box.x + box.width) - 1, floor(box.y + box.height) - 1
 
 
-def project_body(page, binding, backdrops, canvas, palette):
+def project_body(page, binding, backdrops, canvas, palette, *, inherited=()):
     """Reserve measured bands, then project every remaining object into their inner rectangle."""
     page = infer_heading(page)
     fields = _fields(page)
+    running = []
+    others = []
+    for item in inherited:
+        if item["kind"] == "unsupported_field":
+            raise LayoutError("Inherited live field requires an explicit source binding")
+        if item["kind"] == "folio":
+            others.append(dict(item, kind="text", role="footer", text=str(page.number)))
+        elif item["y"] + item["h"] / 2 < page.height * .15:
+            running.append(item)
+        elif item["y"] + item["h"] / 2 > page.height * .85:
+            others.append(dict(item, kind="text", role="footer"))
+        else:
+            others.append(dict(item, kind="text"))
+    if others:
+        page = replace(page, elements=(*others, *page.elements))
     omitted = _footer_ids(page, binding)
     omitted.update(s["id"] for key, items in fields.items() if key in binding.bound_fields for s in items)
-    items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette)
+    items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette, running=running)
     left, top, right, end = region
     canvas.region = region
 
