@@ -512,6 +512,14 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
                 # can wrap the last digit and expand every subsequent row.
                 if len(text.points) == 1 and "\n" not in cells[row][column]:
                     padding.setdefault("right" if side == "left" else "left", 0.0)
+        elif (text.anchor == "middle" and len(text.points) == 1
+              and "\n" not in cells[row][column]
+              and abs(text.points[0][0] - (xs[column] + right) / 2) <= 0.1):
+            # A centered SVG line already fits the full cell. Office's default
+            # margins can force a second line and expand the entire table.
+            padding = cell.setdefault("padding", {})
+            padding.setdefault("left", 0.0)
+            padding.setdefault("right", 0.0)
         bottom_row = min(row + blocks.get((row, column), (1, 1))[0], len(ys) - 1)
         # A multi-paragraph cell keeps its own hard paragraph breaks: the drawn lines of
         # one declared paragraph stay one paragraph whose drawn wraps are soft line

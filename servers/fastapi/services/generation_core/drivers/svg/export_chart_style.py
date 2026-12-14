@@ -650,7 +650,7 @@ def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underla
         if layout is not None:
             projected["title"]["layout"] = layout
             projected["title_reserve_space"] = False
-    if value_labels and "data_labels" in projected:
+    if value_labels and isinstance(projected.get("data_labels"), dict):
         labels = projected["data_labels"]
         colours = [text.fill for text in value_labels if text.fill]
         if colours:
@@ -658,6 +658,13 @@ def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underla
         labels["font_size"] = Counter(text.size for text in value_labels).most_common(1)[0][0]
         labels["bold"] = all(is_bold(text.weight) for text in value_labels)
     if projected["type"] in {"pie", "doughnut"}:
+        # With point labels hidden, retain the categories seen in the source.
+        if (projected["type"] == "doughnut" and projected.get("data_labels") is False
+                and category_names and category_names <= {normalize_text(t.text) for t in semantic}):
+            style.setdefault("show_legend", True)
+            style.setdefault("legend_position", "right")
+            style.setdefault("legend_font_size", min(t.size for t in semantic
+                                                     if normalize_text(t.text) in category_names))
         return _automatic_plot_furniture(projected, None)
     legend = [text for text in prims.texts if normalize_text(text.text) in names
               and normalize_text(text.text) not in category_names | {title}]

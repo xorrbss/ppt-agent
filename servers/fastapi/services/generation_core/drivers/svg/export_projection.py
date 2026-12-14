@@ -187,7 +187,11 @@ def _chart(chart: dict, appearance: dict | None = None, *, pt_per_px: float = _P
             projected["title_reserve_space"] = True
         if chart_type == "bar" and appearance["categoryOrder"] == "topToBottom":
             projected["axes"] = {"category": {"position": "left", "reverse": True}}
-        if chart_type in {"pie", "doughnut"}:
+        if chart_type == "doughnut" and not appearance["valueLabels"]["shown"]:
+            # Do not synthesize bestFit for a plot whose labels are disabled.
+            # Its category legend is projected independently of point labels.
+            projected["data_labels"] = False
+        elif chart_type in {"pie", "doughnut"}:
             projected["data_labels"] = {
                 "position": appearance["valueLabels"]["position"] or "bestFit",
                 "show_value": appearance["valueLabels"]["shown"], "show_category": True,

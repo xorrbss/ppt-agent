@@ -129,5 +129,6 @@ def read_pages(path: str | Path, pages: list[int]) -> list[dict]:
         if slide._element.get("showMasterSp", "1") not in ("0", "false"):
             items.extend(_leaves(slide.slide_layout.shapes, transform, f"p{number}-layout", h))
         items.extend(_leaves(slide.shapes, transform, f"p{number}"))
-        result.append({"number": number, "width": w, "height": h, "items": items})
+        result.append({"number": number, "width": w, "height": h, "items": items,
+                       "width_emu": width, "height_emu": height})
     return result
