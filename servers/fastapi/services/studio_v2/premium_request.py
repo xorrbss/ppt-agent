@@ -17,6 +17,18 @@ from .registered_body import _region
 from .source_preview import _render
 
 
+def _text_owners(items):
+    """Only attribute an exact, unambiguous source label to a measured box."""
+    owners = {}
+    for item in items:
+        if item.get("kind") != "text" or not item.get("id"):
+            continue
+        key = " ".join(item.get("text", "").split())
+        if key:
+            owners[key] = None if key in owners else item
+    return owners
+
+
 def _scene_data(raw, plan, record, settings, theme, frames, position):
     receipt = record["content"]["svgReceipt"]
     quality = receipt["quality"]
@@ -35,6 +47,7 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
     boxes = []
+    owners = _text_owners(raw["items"])
     left, top, right, bottom = region
     for node in root[1]:
         tag = etree.QName(node).localname
@@ -48,7 +61,14 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
             continue
         if x >= right or y >= bottom or x+w <= left or y+h <= top:
             continue
-        boxes.append(dict(kind=tag, x=x, y=y, w=max(w, 1), h=max(h, 1)))
+        box = dict(kind=tag, x=x, y=y, w=max(w, 1), h=max(h, 1))
+        if tag == "text":
+            source = owners.get(" ".join("".join(node.itertext()).split()))
+            if source:
+                box["source_id"] = source["id"]
+                if source.get("role"):
+                    box["role"] = source["role"]
+        boxes.append(box)
     return dict(base=digest, region=list(region), boxes=boxes)
 
 
