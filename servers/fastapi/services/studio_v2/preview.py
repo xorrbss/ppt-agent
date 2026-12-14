@@ -5,6 +5,7 @@ import asyncio
 import secrets
 import time
 from collections import OrderedDict
+from decimal import Decimal
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ class Page(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     title: str = Field(min_length=1, max_length=160)
     message: str = Field(max_length=400)
+    message_binding: Literal["last_vs_target"] | None = None
     kind: Literal["trend", "table", "steps"]
     labels: list[Short] = Field(max_length=24)
     values: list[Number] = Field(max_length=24)
@@ -48,6 +50,16 @@ class Page(BaseModel):
                 raise ValueError("studio_table_shape")
         elif not self.steps or not all(self.steps):
             raise ValueError("studio_steps_shape")
+        if self.message_binding:
+            if self.kind != "trend" or self.target is None:
+                raise ValueError("studio_target_required")
+            value = Decimal(str(self.values[-1]))
+            delta = value - Decimal(str(self.target))
+            unit = "%p" if self.unit == "%" else self.unit
+            amount = format(abs(delta), "f").removesuffix(".0")
+            diff = f"목표 대비 {'+' if delta > 0 else '-'}{amount}{unit}" if delta else "목표 달성"
+            actual = format(value, "f").removesuffix(".0")
+            self.message = f"{self.labels[-1]} 실적 {actual}{self.unit} · {diff}"
         return self
 
 

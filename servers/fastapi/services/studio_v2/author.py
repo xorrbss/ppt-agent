@@ -30,7 +30,9 @@ _CREATIVE = _SYSTEM + (
     'polygon and text. Solid hex colors, absolute numeric coordinates without units. '
     'No CSS, transforms, images, links, scripts or external resources. Use the text_runs list '
     'as the entire exact text inventory, one visible text element per entry including repeats. '
-    'XML-escape text. Each text must have x, y, font-family="Arial", font-size and fill. '
+XML-escape text. Each text must have x y font-family="Pretendard" font-size (>=16) and fill.
+Use a single visible text tag per value. No xml:space, stroke-dasharray, style, tspan, rx on text, or id.
+Use explicit font-weight 400 or 700. Prefer left aligned text with generous right margins.
     'Keep everything within the canvas, legible and non-overlapping. Never add text or numbers.'
 )
 
@@ -66,13 +68,15 @@ def _generate(system, payload, budget):
 
 
 def _text_runs(page):
+    from services.studio_v2.design import _number
+
     runs = [page["title"], page["message"]]
     if page["kind"] == "trend":
         runs.append(page["unit"])
         for label, value in zip(page["labels"], page["values"], strict=True):
-            runs.extend([label, str(value)])
+            runs.extend([label, _number(value)])
         if page["target"] is not None:
-            runs.append(str(page["target"]))
+            runs.append(_number(page["target"]))
     elif page["kind"] == "table":
         runs.extend(page["columns"])
         runs.extend(cell for row in page["rows"] for cell in row)
@@ -86,8 +90,9 @@ def _text_runs(page):
 def _check_svg(svg, runs):
     try:
         validate_svg(svg, width=1280, height=720, allow_system_page_number=False)
-    except ValueError:
-        raise ValueError("studio_svg_invalid") from None
+    except ValueError as exc:
+        kind = str(exc).partition(":")[0]
+        raise ValueError(kind if kind.startswith("svg_contract_") else "studio_svg_invalid") from None
     texts = []
     for node in ET.fromstring(svg).iter():
         if node.tag not in _ELEMENTS:
@@ -187,7 +192,11 @@ async def author_pages(
         for page in result:
             runs = _text_runs(page)
             svg = await request(_CREATIVE, {"page": page, "text_runs": runs}, 12000)
-            _check_svg(svg, runs)
+            try:
+                _check_svg(svg, runs)
+            except ValueError as exc:
+                reason = str(exc) if str(exc).startswith(("studio_svg_", "svg_contract_")) else "studio_svg_invalid"
+                raise ValueError(f"studio_creative_rejected:{page['id']}:{reason}:{usage['calls']}") from None
             svgs[page["id"]] = svg
     else:
         inputs = _hybrid_inputs(result, layout_options)

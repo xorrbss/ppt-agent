@@ -7,7 +7,7 @@ import css from "./studio.module.css";
 type Mode = "engine" | "hybrid" | "creative";
 type Kind = "trend" | "table" | "steps";
 type Page = {
-  id: string; title: string; message: string; kind: Kind;
+  id: string; title: string; message: string; message_binding?: "last_vs_target" | null; kind: Kind;
   labels: string[]; values: number[]; unit: string; target: number | null;
   columns: string[]; rows: string[][]; steps: string[];
   layout: string | null; locked: boolean;
@@ -25,7 +25,7 @@ const icons = { trend: ChartLine, table: Table2, steps: ListOrdered };
 const modes = { engine: "Engine", hybrid: "Hybrid", creative: "Creative" };
 const empty = { labels: [], values: [], unit: "", target: "", columns: [], rows: [], steps: [], layout: null, locked: false };
 const example: Draft[] = [
-  { ...empty, id: "s1", title: "1분기 고객 유지율", message: "3월 유지율은 97%로 목표를 1%p 넘어섰습니다.", kind: "trend",
+  { ...empty, id: "s1", title: "1분기 고객 유지율", message: "3월 실적 97% · 목표 대비 +1%p", message_binding: "last_vs_target", kind: "trend",
     labels: ["1월", "2월", "3월"], values: ["91", "94", "97"], unit: "%", target: "96" },
   { ...empty, id: "s2", title: "권역별 상담 현황", message: "상담 86건 중 수도권이 42건으로 가장 많았습니다.", kind: "table",
     columns: ["권역", "상담", "완료", "진행 중"], rows: [["수도권", "42", "39", "3"], ["중부권", "26", "24", "2"], ["남부권", "18", "17", "1"]] },
@@ -312,7 +312,12 @@ export default function StudioV2() {
         </div>}
         <fieldset className={css.fields} disabled={creative}>
           <label>제목<input value={page.title} onChange={e => edit({ title: e.target.value })} /></label>
-          <label>핵심 메시지<textarea rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
+          {page.kind === "trend" && <label className={css.lock}>
+            <input type="checkbox" checked={!!page.message_binding} disabled={!page.target && !page.message_binding}
+              onChange={e => edit({ message_binding: e.target.checked ? "last_vs_target" : null })} />
+            마지막 실적과 목표 차이를 핵심 문장에 연결
+          </label>
+          <label>핵심 메시지<textarea readOnly={!!page.message_binding} rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
           <h2>{kinds[page.kind]} 데이터</h2>
           <DataEditor page={page} edit={edit} />
         </fieldset>
