@@ -170,7 +170,9 @@ type SourceSlide = {
   number: number; svg: string; width: number; height: number;
   route: "engine" | "hybrid" | "creative"; headline: string | null;
 };
-type SourceResult = { ticket: string; slides: SourceSlide[]; usage: Usage };
+type DesignPin = { templateId: string; revision: number; digest: string };
+type SourceDesign = { name: string; pin: DesignPin; supportedModes: string[] };
+type SourceResult = { template_pin?: DesignPin | null; ticket: string; slides: SourceSlide[]; usage: Usage };
 const routeLabels = { engine: "엔진", hybrid: "하이브리드", creative: "크리에이티브" };
 
 function parseSelection(value: string) {
@@ -195,6 +197,10 @@ function SourceWorkspace() {
   const [file, setFile] = useState<File>();
   const [selection, setSelection] = useState("");
   const [brand, setBrand] = useState("");
+  const [designs, setDesigns] = useState<SourceDesign[]>([]);
+  const [designId, setDesignId] = useState("");
+  const [catalogError, setCatalogError] = useState(false);
+  const pin = designs.find(item => item.pin.templateId === designId)?.pin;
   const [mode, setMode] = useState<"auto" | "engine">("auto");
   const [result, setResult] = useState<SourceResult>();
   const [index, setIndex] = useState(0);
@@ -212,6 +218,25 @@ function SourceWorkspace() {
 
   useEffect(() => () => request.current?.abort(), []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadDesigns() {
+      try {
+        const response = await fetch("/api/v1/ppt/svg-templates/v1", {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        const { templates } = await response.json();
+        if (!controller.signal.aborted) setDesigns(templates.filter((t: SourceDesign) =>
+          t.pin?.templateId && !t.pin.templateId.startsWith("builtin:") && t.supportedModes.includes("free-design")));
+      } catch {
+        if (!controller.signal.aborted) setCatalogError(true);
+      }
+    }
+    void loadDesigns();
+    return () => controller.abort();
+  }, []);
+
   function invalidate() {
     setResult(undefined);
     setIndex(0);
@@ -225,6 +250,7 @@ function SourceWorkspace() {
     data.append("file", file);
     data.append("pages", JSON.stringify(pages));
     data.append("brand", brand.trim());
+    if (pin) data.append("template_pin", JSON.stringify(pin));
     data.append("mode", mode);
     const controller = new AbortController();
     request.current = controller;
@@ -233,6 +259,10 @@ function SourceWorkspace() {
     try {
       const response = await post("render/source", data, controller.signal);
       const next: SourceResult = await response.json();
+      if (next.template_pin?.templateId !== pin?.templateId || next.template_pin?.revision !== pin?.revision ||
+          next.template_pin?.digest !== pin?.digest) {
+        throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
+      }
       if (!next.ticket || !next.usage || !Array.isArray(next.slides) || next.slides.length !== pages.length ||
         next.slides.some((slide, i) => slide?.number !== pages[i] || typeof slide.svg !== "string" || !slide.svg.trim() ||
           !Number.isFinite(slide.width) || !Number.isFinite(slide.height) || slide.width <= 0 || slide.height <= 0 ||
@@ -268,8 +298,16 @@ function SourceWorkspace() {
           {!selection ? "쉼표로 구분하거나 하이픈으로 범위를 지정하세요. 입력 순서대로 최대 10장까지 만듭니다."
             : typeof pages === "string" ? pages : `${pages.length} / 10장 · ${pages.join(" → ")}`}
         </p>
+        <label htmlFor="source-design">디자인 <span>등록 템플릿 스타일</span></label>
+        <select id="source-design" value={designId} onChange={event => setDesignId(event.target.value)}>
+          <option value="">Studio 기본</option>
+          {designs.map(({ name, pin: item }) =>
+            <option key={item.templateId} value={item.templateId}>{name} · v{item.revision}</option>)}
+        </select>
+        {catalogError && <small role="status">등록 디자인 목록을 불러오지 못했습니다.</small>}
+        {pin && <small>원본 비율을 유지하고 제목 배치와 표·강조 색상을 적용합니다.</small>}
         <label htmlFor="source-brand">브랜드 <span>선택 사항</span></label>
-        <input id="source-brand" value={brand} placeholder="브랜드 이름" onChange={event => setBrand(event.target.value)} />
+        <input id="source-brand" maxLength={48} value={brand} placeholder="브랜드 이름" onChange={event => setBrand(event.target.value)} />
         <fieldset className={css.choice}>
           <legend>생성 방식</legend>
           <label><input type="radio" name="source-mode" checked={mode === "auto"} onChange={() => setMode("auto")} />자동 <small>추천</small></label>

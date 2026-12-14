@@ -12,7 +12,8 @@ from utils.svg_validation import validate_svg
 from .composition import Composition, LayoutError
 from .composite_flow import paint_diagram
 from .composite_objects import Palette, _color, _picture, _plain, paint_ring, paint_table
-from .design import _Canvas, _NoRoom, _width
+from .composite_layout import arrange, body_bounds, infer_heading
+from .design import _Canvas, _NoRoom, _width, _wrap
 
 
 def _inside(s, box):
@@ -20,40 +21,95 @@ def _inside(s, box):
             and box.y - 1 <= s["y"] and s["y"] + s["h"] <= box.y + box.h + 1)
 
 
-def _draw_header(c, page, p, brand, headline, focus):
+def _draw_header(c, page, p, brand, headline, focus, design):
     w, h = page.width, page.height
-    margin, bar = w * .035, h * .13
-    c.rect(0, 0, w, bar, p.navy)
-    c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
-    title = max(page.heading, key=lambda s: s["w"])
+    margin = w * .035
+    title = max(page.heading, key=lambda s: (s["w"], s["y"]))
     source = _plain(title["text"])
     subtitle = "   ".join(_plain(s["text"]) for s in page.heading if s is not title)
     if headline and headline != source:
         subtitle = "   ".join(filter(None, (subtitle, source)))
     usable = w * .74
-    c.text(subtitle, margin, bar * .04, usable, bar * .31, 16,
-           p.accent if any(s["id"] == focus for s in page.heading) else p.tint,
-           lines=2, minimum=11)
-    c.text(headline or source, margin, bar * .35, usable, bar * .62, 36,
-           "#FFFFFF", lines=2, minimum=17)
+    # Budget the original heading separately when the director adds a headline.
+    sub_lines = _wrap(subtitle, 16, True, usable, 5) if subtitle else []
+    sub_h = 22 * len(sub_lines) if sub_lines is not None else 110
+    main = headline or source
+    main_h = 50 if _width(main, 27, True) <= usable and "\n" not in main else 72
+    bar = max(h * .093, sub_h + main_h + 12)
+    if design.get("light_header"):
+        # Reserve the same body origin for light, rule-led template headers.
+        c.rect(margin, bar - 3, w - 2 * margin, 3, p.navy)
+        c.rect(margin, bar - 3, w * .115, 3, p.accent)
+        title_color, sub_color = p.navy, p.strong
+    else:
+        c.rect(0, 0, w, bar, p.navy)
+        c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
+        title_color = "#FFFFFF"
+        sub_color = p.accent if any(s["id"] == focus for s in page.heading) else p.tint
+    if subtitle:
+        c.text(subtitle, margin, 6, usable, sub_h, 16, sub_color, lines=5, minimum=14)
+    c.text(main, margin, 6 + sub_h, usable, bar - sub_h - 12, design.get("title_size", 36),
+           title_color, lines=2, minimum=17)
     label = brand or f"{page.number:02d}"
-    c.text(label, w * .84, 0, w * .125, bar, 24, "#FFFFFF", True, "end", lines=2, minimum=12)
+    c.text(label, w * .84, 0, w * .125, bar, 24, title_color, True, "end", lines=3, minimum=14)
     if page.lead:
-        y, height = h * .145, h * .085
-        c.rect(margin, y, w - 2 * margin, height, p.stripe)
+        lead = _plain(page.lead["text"])
+        y, width = bar + 10, w - 2 * margin
+        lines = _wrap(lead, 18, True, width - 36, 6)
+        height = max(h * .073, 12 + 24 * (len(lines) if lines else 6))
+        c.rect(margin, y, width, height, p.stripe)
         c.rect(margin, y, 5, height, p.accent if page.lead["id"] == focus else p.blue)
-        c.text(_plain(page.lead["text"]), margin + 18, y, w - 2 * margin - 36, height, 20,
-               p.ink, True, "start", lines=3, minimum=13)
+        c.text(lead, margin + 18, y + 4, width - 36, height - 8, 20,
+               p.ink, True, "start", lines=6, minimum=14)
+        return y + height + 12
+    return bar + 12
 
 
-def _foreground(c, page, p, item, bounds, backgrounds, pictures, focus):
+def _sparse(c, page, p, focus):
+    """Give a short, single-column text slide a typographic hierarchy."""
+    body = [s for s in page.elements if s.get("role") != "footer"]
+    texts = sorted((s for s in body if s["kind"] == "text"), key=lambda s: s["y"])
+    if (page.heading or page.grids or not 1 <= len(texts) <= 4
+            or any(s["kind"] in {"chart", "image"} or s.get("connector") for s in body)
+            or any(s["w"] < page.width * .4 or s.get("fill") for s in texts)
+            or any(a["y"] + a["h"] > b["y"] + 1 for a, b in zip(texts, texts[1:]))):
+        return set()
+    x, width = page.width * .095, page.width * .81
+    area = page.height * .76
+    for scale in range(100, 34, -5):
+        blocks = []
+        for i, s in enumerate(texts):
+            value = _plain(s["text"])
+            emphasis = not i or s["id"] == focus or (i == 1 and len(value) < 32)
+            size = max(14, round((44 if not i else 32 if emphasis else 22) * scale / 100))
+            lines = _wrap(value, size, emphasis, width, int(area / (size * 1.32)))
+            if not lines:
+                break
+            blocks.append((value, size, emphasis, len(lines) * size * 1.32 + 1, len(lines)))
+        else:
+            gap = page.height * .032
+            height = sum(b[3] for b in blocks) + gap * (len(blocks) - 1)
+            if height <= area:
+                y = (page.height - height) / 2
+                c.rect(0, 0, page.width, page.height, p.tint)
+                c.rect(x, y - gap, width * .12, 6, p.blue)
+                for i, (value, size, emphasis, h, lines) in enumerate(blocks):
+                    ink = p.navy if not i else p.strong if emphasis else p.ink
+                    c.text(value, x, y, width, h, size, ink, emphasis, lines=lines, minimum=14)
+                    y += h + gap
+                return {s["id"] for s in body}
+    return set()
+
+
+def _foreground(c, page, p, item, bounds, backgrounds, focus):
     x, y, w, h = bounds
     text = _plain(item["text"])
     if not text:
         return
     cx, cy = x + w / 2, y + h / 2
     boxes = [b for b in backgrounds if b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]]
-    bg = min(boxes, key=lambda b: b[2] * b[3])[-1] if boxes else "#FFFFFF"
+    backdrop = min(boxes, key=lambda b: b[2] * b[3]) if boxes else None
+    bg = backdrop[-1] if backdrop else "#FFFFFF"
     section = w > page.width * .25 and any(
         0 <= x - bx - bw < 14 and by <= cy <= by + bh and bw < page.width * .05
         and shade in (p.navy, p.blue) for bx, by, bw, bh, shade in backgrounds)
@@ -64,23 +120,31 @@ def _foreground(c, page, p, item, bounds, backgrounds, pictures, focus):
     if selected:
         color = p.accent if dark else p.strong
     strong = selected or section or dark or bg == p.highlight or metric or h >= page.height * .065
-    if y > page.height * .86 and w > page.width * .6:
-        c.rect(page.width * .035, y, page.width * .93, h, p.navy)
+    if y > page.height * .86 and w > page.width * .6 and not dark:
+        c.rect(x, y, w, h, p.navy)
         color, strong = "#FFFFFF", True
-    # Reserve the left icon gutter before computing text fit.
-    inset = max((ix + iw + 6 - x for ix, iy, iw, ih in pictures
-                 if x - 1 <= ix < x + w * .32 and ix + iw < x + w / 2 and iy <= cy <= iy + ih),
-                default=0)
-    x, w = x + inset, w - inset - (6 if inset else 0)
     anchor = "start" if section or (w > page.width * .39 and len(text) <= 36 and not dark and y < page.height * .86) else "middle"
-    if w < 6 or h < 12:
+    if w < 6 or h < 18.48:
         raise LayoutError("Text slot smaller than readable size")
-    lines = max(1, min(5, int(h / 13.2)))
+    lines = max(1, int(h / 18.48))
     px = 30 if metric else 20 if section else 18 if strong else 16
     if "\n" not in text and len(text) <= 14 and _width(text, 14, strong) <= w - 4:
         lines = 1
+    inset = 2
+    if dark and backdrop and anchor == "middle" and w >= 64 and "\n" not in text:
+        # Keep side bearings inside the actual fill after icon separation.
+        left = max(x, backdrop[0])
+        right = min(x + w, backdrop[0] + backdrop[2])
+        if _width(text, 14, strong) <= right - left - 12:
+            x, w, inset = left, right - left, 6
+            lines = 1
+    # Preserve deliberate line breaks when a second wrap would orphan the
+    # last glyph. The measured width already includes a 5% safety margin.
+    parts = text.split("\n")
+    if 1 < len(parts) <= lines and all(_width(t, 14, strong) <= w for t in parts):
+        inset, lines = 0, len(parts)
     try:
-        c.text(text, x + 2, y, w - 4, h, px, color, strong, anchor, lines=lines, minimum=10)
+        c.text(text, x + inset, y, w - 2 * inset, h, px, color, strong, anchor, lines=lines, minimum=14)
     except _NoRoom as exc:
         raise LayoutError(f"Insufficient text space for {item['id']}") from exc
 
@@ -90,29 +154,17 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
     design = design or {}
     headline = _plain(design.get("headline") or "")
     focus = design.get("focus")
+    page = infer_heading(page)
     c = _Canvas(page.width, page.height)
     w, h = page.width, page.height
     c.rect(0, 0, w, h, "#FFFFFF")
-    if page.heading:
-        _draw_header(c, page, palette, brand, headline, focus)
-
-    def vertical(y):
-        if not page.lead:
-            return y
-        start = page.lead["y"] + page.lead["h"]
-        end = h * .90
-        # Allocate the space saved by the new header to the dense body only.
-        if not start <= y < end:
-            return y
-        return end - (end - y) * (end - .235 * h) / (end - start)
-
-    def bounds(s):
-        y = vertical(s["y"])
-        return s["x"], y, s["w"], vertical(s["y"] + s["h"]) - y
-
-    used = paint_diagram(c, page, palette, bounds, focus, design.get("flow", False))
+    top = _draw_header(c, page, palette, brand, headline, focus, design) if page.heading else 0
+    bounds, top, end = body_bounds(page, top)
+    used = _sparse(c, page, palette, focus)
+    if not used:
+        used = paint_diagram(c, page, palette, bounds, focus, design.get("flow", False), body_top=top)
     remaining = [s for s in page.elements if s["id"] not in used]
-    pictures = [bounds(s) for s in remaining if s["kind"] == "image"]
+    bounds, grids = arrange(page, remaining, bounds, top, end)
     backgrounds = []
     for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
@@ -120,66 +172,72 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         if any(_inside(item, grid) for grid in page.grids):
             continue
         x, y, width, height = bounds(item)
-        if item["kind"] == "line" or min(width, height) < 1:
-            c.line(x, y, x + width, y + height, "#7194B8", 1.6)
+        if item["kind"] == "line" or item.get("connector") or min(width, height) < 1:
+            if y >= top - 1 and y + height <= h:
+                c.line(x, y, x + width, y + height, "#7194B8", 1.6)
             continue
-        if not item.get("fill"):
+        if y + height <= top or y >= h or x >= w or x + width <= 0:
             continue
-        if page.heading and y < h * (.235 if page.lead else .13):
+        width, height = min(w, x + width) - max(0, x), min(h, y + height) - max(top, y)
+        x, y = max(0, x), max(top, y)
+        primitive = item.get("primitive")
+        outlined = (not item.get("fill") and item.get("group_id")
+                    and primitive in {"rect", "roundRect", "ellipse"})
+        if not item.get("fill") and not outlined:
             continue
-        fill = _color(item["fill"], palette)
-        if fill == "#FFFFFF":
+        fill = _color(item.get("fill"), palette)
+        if fill == "#FFFFFF" and not outlined:
             if width * height >= w * h * .06:
                 continue
             fill = palette.stripe
-        c.rect(x, y, width, height, fill)
+        if primitive == "custom" and item.get("geometry"):
+            from services.source_content.pptx_custom_geometry import flatten_custom_geometry
+            geometry = item["geometry"]
+            path = flatten_custom_geometry(geometry, x=x, y=y, width=width, height=height)
+            if geometry["fill"] != "norm":
+                raise LayoutError("Unsupported custom path fill")
+            c.parts.append(f'<path d="{path}" fill="{fill}"/>')
+            continue
+        if primitive in {"rightArrow", "leftArrow", "chevron"}:
+            tip = min(width * .32, height * .5)
+            inset = tip if primitive == "chevron" else 0
+            left, right = x, x + width
+            if primitive == "leftArrow":
+                left, right, tip = right, left, -tip
+            c.parts.append(f'<path d="M {left} {y} L {right-tip} {y} '
+                           f'L {right} {y+height/2} L {right-tip} {y+height} '
+                           f'L {left} {y+height} L {left+inset} {y+height/2} Z" fill="{fill}"/>')
+        elif primitive == "ellipse" or outlined:
+            attr = f'fill="{fill}"' if not outlined else f'fill="none" stroke="{palette.blue}"'
+            if primitive == "ellipse":
+                c.parts.append(f'<ellipse cx="{x+width/2}" cy="{y+height/2}" '
+                               f'rx="{width/2}" ry="{height/2}" {attr}/>')
+            else:
+                c.parts.append(f'<rect x="{x}" y="{y}" width="{width}" height="{height}" {attr}/>')
+            if outlined:
+                continue
+        else:
+            c.rect(x, y, width, height, fill)
         backgrounds.append((x, y, width, height, fill))
 
     for s in remaining:
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
         elif s["kind"] == "text":
-            _foreground(c, page, palette, s, bounds(s), backgrounds, pictures, focus)
+            _foreground(c, page, palette, s, bounds(s), backgrounds, focus)
 
-    for i, g in enumerate(page.grids):
-        top = vertical(g.y)
-        bottom = vertical(g.y + g.h)
-        # Reclaim only the free gap between a dense grid and its neighbours.
-        desired = len(g.rows) * 14 * 1.33
-        if bottom - top < desired:
-            adjacent = [s for s in page.elements if s["kind"] in {"text", "image", "chart"}
-                        and s["x"] < g.x + g.w and s["x"] + s["w"] > g.x]
-            above = max((vertical(s["y"] + s["h"]) for s in adjacent
-                         if s["y"] + s["h"] <= g.y), default=top)
-            below = min((vertical(s["y"]) for s in adjacent
-                         if s["y"] >= g.y + g.h), default=bottom)
-            for other in page.grids:
-                if other is g or other.x >= g.x + g.w or other.x + other.w <= g.x:
-                    continue
-                if other.y + other.h <= g.y:
-                    above = max(above, (vertical(other.y + other.h) + top) / 2)
-                elif other.y >= g.y + g.h:
-                    below = min(below, (bottom + vertical(other.y)) / 2)
-            room_up = max(0, top - above - 4)
-            room_down = max(0, below - 4 - bottom)
-            extra = desired - (bottom - top)
-            up = min(room_up, max(extra / 2, extra - room_down))
-            top -= up
-            bottom += min(room_down, extra - up)
-        paint_table(c, palette, g, i, top, bottom - top)
+    for i, (grid, y, height) in enumerate(grids):
+        paint_table(c, palette, grid, i, y, height)
     charts = [s for s in page.elements if s["kind"] == "chart"]
     for i, s in enumerate(charts):
         x, y, width, height = bounds(s)
-        right = min((z["x"] for z in page.elements if z["kind"] == "text"
-                     and z["x"] > x + width / 2 and y < vertical(z["y"]) < y + height),
-                    default=w)
-        pad = min(width * .06, 18)
-        paint_ring(c, palette, s, i, (x + pad, y, min(width, right - x - 8) - pad, height))
+        paint_ring(c, palette, s, i, (x, y, width, height))
 
-    if not any(s["kind"] == "text" and s["y"] >= h * .95 for s in page.elements):
+    if (brand or not page.heading) and not any(
+            s["y"] + s["h"] >= h * .96 and s["x"] <= w * .55 and s["x"] + s["w"] >= w * .45
+            for s in page.elements if s["kind"] in {"text", "image"}):
         c.text(str(page.number), w * .45, h * .965, w * .10, h * .03, 14,
-               palette.ink, True, "middle", minimum=10)
-    # Extract the native evidence from the exact same tree as the SVG preview.
+               palette.ink, True, "middle", minimum=14)
     tree = ET.fromstring("".join(c.parts) + "</svg>")
     declarations = extract_native_declarations(tree)
     for el in tree.iter():

@@ -608,6 +608,25 @@ def retain_server_chart_categories(projected, item, root, *, source_underlays):
     return _retained_chart_parts(found[0], text_values=expected)
 
 
+def _right_legend_ring_layout(projected, item, plots, legend, title_text):
+    """Keep a proven circular plot clear of the native title and right legend."""
+    categories = item.payload["categories"]
+    if (len(plots) != len(categories) or not plots or len(legend) != len(categories)
+            or not projected["style"].get("show_legend")
+            or projected["style"].get("legend_position") != "right"):
+        return
+    plot = plots[0].box
+    for arc in plots[1:]:
+        plot = plot.union(arc.box)
+    if abs(plot.width - plot.height) > 1 or any(t.box().x0 <= plot.x1 for t in legend):
+        return
+    if title_text and (title_text.box().y1 > plot.y0 or "layout" not in projected["title"]):
+        return
+    layout = _relative_layout(plot, item.anchor)
+    if layout is not None:
+        projected["plot_layout"] = layout
+
+
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:
     """Preserve visible labels without trusting a frozen chart-wide text colour."""
     if item.svg_appearance is None:
@@ -663,8 +682,9 @@ def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underla
                 and category_names and category_names <= {normalize_text(t.text) for t in semantic}):
             style.setdefault("show_legend", True)
             style.setdefault("legend_position", "right")
-            style.setdefault("legend_font_size", min(t.size for t in semantic
-                                                     if normalize_text(t.text) in category_names))
+            labels = [t for t in semantic if normalize_text(t.text) in category_names]
+            style.setdefault("legend_font_size", min(t.size for t in labels))
+            _right_legend_ring_layout(projected, item, plots, labels, title_text)
         return _automatic_plot_furniture(projected, None)
     legend = [text for text in prims.texts if normalize_text(text.text) in names
               and normalize_text(text.text) not in category_names | {title}]

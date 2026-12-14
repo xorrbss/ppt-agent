@@ -6,10 +6,12 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
 from .composition import Grid, LayoutError
-from .design import _Canvas, _width
+from .design import _Canvas, _width, _wrap
+from .table_layout import table_layout
 
 
 @dataclass(frozen=True)
@@ -89,48 +91,56 @@ def _highlight(rows):
     return None
 
 
-def _column_layout(g: Grid, rows, row_height, highlight):
-    # Reserve enough width for every unbroken cell, then distribute slack by
-    # original column width. A narrow cell never unilaterally shrinks the row.
-    start = min(16, math.floor(row_height / 1.33 + 1e-7))
-    for size in range(start, 9, -1):
-        needs = [max(_width(s, size, i == 0 or j in (0, highlight))
-                     for i, s in enumerate(col)) + 10
-                 for j, col in enumerate(zip(*rows))]
-        slack = g.w - sum(needs)
-        if slack >= 0:
-            return size, [n + slack * w / sum(g.widths) for n, w in zip(needs, g.widths)]
-    raise LayoutError("Insufficient space for readable table cells")
+def _cell_text(c, cell, x, y, w, h, px, color, anchor):
+    start = len(c.parts)
+    limit = int(h / (1.32 * px))
+    # A near-full first line and a short tail can wrap again when Office
+    # substitutes glyph metrics. Balance soft wraps without adding lines,
+    # changing the source, or moving the alignment anchor.
+    if limit >= 2 and "\n" not in cell.text and _width(cell.text, px, cell.bold) > w:
+        drawn = _wrap(cell.text, px, cell.bold, w, limit)
+        if drawn:
+            for factor in (.70, .80, .90):
+                if _wrap(cell.text, px, cell.bold, w * factor, len(drawn)):
+                    x += w * (1 - factor) * {"middle": .5, "start": 0, "end": 1}[anchor]
+                    w *= factor
+                    break
+    c.text(cell.text, x, y, w, h, px, color, cell.bold, anchor,
+           lines=limit, minimum=px)
+    if len(c.parts) <= start + 1:
+        return
+    # Keep one editable text per cell. Explicit paragraphs stay in the
+    # declaration, while measured wraps exist only in the SVG line positions.
+    first = ET.fromstring(c.parts[start])
+    for part in c.parts[start + 1:]:
+        line = ET.fromstring(part)
+        ET.SubElement(first, "tspan", x=line.get("x"), y=line.get("y")).text = line.text
+    c.parts[start:] = [ET.tostring(first, encoding="unicode")]
 
 
 def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, height: float):
-    # A source label may wrap across a vertically merged span. Our output
-    # anchors it in one row, so measure its actual single-line projection.
-    rows = tuple(tuple(re.sub(r"[\r\n\v\t]+", " ", v) for v in row) for row in grid.rows)
-    row_h = height / len(rows)
-    emphasis = _highlight(rows)
-    px, widths = _column_layout(grid, rows, row_h, emphasis)
+    rows = tuple(tuple(re.sub(r"\r\n?|\v", "\n", v).replace("\t", "    ") for v in row)
+                 for row in grid.rows)
+    cells, sizes, xs, ys, pad = table_layout(grid, rows, _highlight(rows), y, height)
     _begin(c, "table", index, {"rows": rows, "headerRows": 1})
-    for i, row in enumerate(rows):
-        left = grid.x
-        for j, (value, width) in enumerate(zip(row, widths)):
-            active = i > 0 and j == emphasis and bool(re.search(r"\d", value))
-            fill = palette.navy if not i else (
-                palette.highlight if active else palette.tint if j == 0
-                else "#FFFFFF" if i % 2 else palette.stripe
-            )
-            color = "#FFFFFF" if not i else palette.strong if active else palette.ink
-            top = y + i * row_h
-            c.rect(left, top, width, row_h, fill)
-            if value:
-                anchor = "middle"
-                if i and width > grid.w * .24 and len(row) >= 4:
-                    anchor = "start"
-                elif i and re.fullmatch(r"[+-]?\d[\d,.]+%?", value) and len(value) >= 5:
-                    anchor = "end"
-                c.text(value, left + 4, top, width - 8, row_h, px, color,
-                       not i or j == 0 or active, anchor, minimum=px)
-            left += width
+    for cell in cells:
+        i, j = cell.row, cell.col
+        width = xs[j + cell.colspan] - xs[j]
+        row_h = ys[i + cell.rowspan] - ys[i]
+        fill = palette.navy if not i else (
+            palette.highlight if cell.active else palette.tint if j == 0
+            else "#FFFFFF" if i % 2 else palette.stripe
+        )
+        color = "#FFFFFF" if not i else palette.strong if cell.active else palette.ink
+        c.rect(xs[j], ys[i], width, row_h, fill)
+        if cell.text:
+            anchor = "middle"
+            if i and re.fullmatch(r"[+-]?\d[\d,.]+%?", cell.text) and len(cell.text) >= 5:
+                anchor = "end"
+            elif i and width > grid.w * .24 and cell.rowspan == 1:
+                anchor = "start"
+            _cell_text(c, cell, xs[j] + pad, ys[i], width - 2 * pad, row_h,
+                       sizes[i], color, anchor)
     c.parts.append("</g>")
 
 
@@ -147,38 +157,47 @@ def paint_ring(c, palette, item, index, bounds):
     # Keep values outside the chart bounds: PowerPoint would otherwise
     # reposition labels inside small slices and collide with the legend.
     total = sum(values)
+    if not math.isfinite(total):
+        raise LayoutError("Invalid ring total")
     data = dict(chartType="donut", categories=labels, title=item["title"],
                 categoryOrder="clockwise", markers=False,
                 valueLabels={"shown": False, "position": None},
                 series=[dict(name=item["title"], values=values, pointColors=colors[:len(values)])])
-    gap, heading = 8, 25
-    diameter = min(w * .52, h - heading - 45)
-    if diameter < 60:
+    # Office reserves a title and a right legend. Measure the actual legend
+    # instead of reserving half of every plot, even for short categories.
+    gap, heading, strip = 24, 39, 36
+    legend = 17 + max(_width(label, 14, False) for label in labels)
+    diameter = min(w - legend - gap, h - heading - strip)
+    if diameter < max(60, len(labels) * 1.32 * 14):
         raise LayoutError("Ring plot too small")
+    group_w = diameter + gap + legend
+    left = x + (w - group_w) / 2
+    top = y + (h - strip - diameter - heading) / 2
     radius = diameter / 2
-    cx, cy = x + radius, y + heading + radius
+    cx, cy = left + radius, top + heading + radius
+    pitch = min(26, diameter / len(labels))
+    legend_left = left + diameter + gap
     _begin(c, "chart", index, data)
-    c.text(item["title"], x, y, w, heading, 16, palette.ink, True, "middle", minimum=11)
+    c.text(item["title"], x, top, w, heading - 12, 16, palette.ink, True, "middle", minimum=14)
     angle = -math.pi / 2
     for j, (label, value) in enumerate(zip(labels, values)):
         end = angle + math.tau * value / total
         samples = [angle + (end - angle) * k / 60 for k in range(61)]
+        # Match the native default when the exporter has no proved hole ratio.
         points = [(cx + r * math.cos(t), cy + r * math.sin(t))
-                  for r, angles in ((radius, samples), (radius * .59, reversed(samples)))
+                  for r, angles in ((radius, samples), (radius * .75, reversed(samples)))
                   for t in angles]
         path = "M " + " L ".join(f"{a:.4f} {b:.4f}" for a, b in points) + " Z"
         c.parts.append(f'<path d="{path}" fill="{colors[j]}"/>')
-        line = diameter / len(values)
-        top = y + heading + j * line
-        c.rect(x + diameter + gap, top + line / 2 - 5, 10, 10, colors[j])
-        c.text(label, x + diameter + gap + 16, top, w - diameter - gap - 16, line,
-               14, palette.ink, False, minimum=10)
+        row_y = cy + (j - len(labels) / 2) * pitch
+        c.rect(legend_left, row_y + pitch / 2 - 5, 10, 10, colors[j])
+        c.text(label, legend_left + 16, row_y, legend - 16, pitch,
+               14, palette.ink, False, minimum=14)
         angle = end
     c.parts.append("</g>")
-    for j, (label, value) in enumerate(zip(labels, values)):
+    for j, value in enumerate(values):
         span = w / len(values)
         left = x + span * j
-        c.rect(left, y + h - 44, span - 2, 3, colors[j])
-        c.text(label, left, y + h - 41, span - 2, 20, 14, palette.ink, True, "middle", minimum=14)
-        c.text(f"{value / total:.1%}", left, y + h - 21, span - 2, 21,
-               15, palette.ink, False, "middle", minimum=14)
+        c.rect(left, y + h - strip + 3, span - 2, 3, colors[j])
+        c.text(f"{value / total:.1%}", left, y + h - strip + 6, span - 2, strip - 6,
+               15, palette.ink, True, "middle", minimum=14)

@@ -61,11 +61,35 @@ def _chart(chart) -> dict:
     }
 
 
-def _content(shape) -> dict:
+def _scaled_sizes(sizes: list[int], extent: float) -> list[float]:
+    total = sum(sizes)
+    if total <= 0 or any(size < 0 for size in sizes):
+        raise ValueError("Invalid table grid dimensions")
+    return [extent * size / total for size in sizes]
+
+
+def _table(table, width: float, height: float) -> dict:
+    rows, merges = [], []
+    for r, row in enumerate(table.rows):
+        texts = []
+        for c, cell in enumerate(row.cells):
+            texts.append(cell.text)
+            if cell.is_merge_origin:
+                merges.append([r, c, cell.span_height, cell.span_width])
+        rows.append(texts)
+    return {
+        "kind": "table",
+        "rows": rows,
+        "widths": _scaled_sizes([col.width for col in table.columns], width),
+        "heights": _scaled_sizes([row.height for row in table.rows], height),
+        "merges": merges,
+    }
+
+
+def _content(shape, width: float, height: float) -> dict:
     element = shape.element
     if shape.has_table:
-        rows = [[cell.text for cell in row.cells] for row in shape.table.rows]
-        return {"kind": "table", "rows": rows}
+        return _table(shape.table, width, height)
     if shape.has_chart:
         return _chart(shape.chart)
     if element.tag == qn("p:cxnSp"):
@@ -84,17 +108,25 @@ def _content(shape) -> dict:
         raise ValueError("Missing picture data")
     item = {"kind": "text", "text": text} if text else {"kind": "shape"}
     colors = element.xpath("./p:spPr/a:solidFill/a:srgbClr/@val")
+    if not colors and element.xpath("./p:spPr/a:grpFill"):
+        # A custom icon may inherit a solid paint from the nearest group.
+        parent = element.getparent()
+        while parent is not None and parent.tag == qn("p:grpSp"):
+            colors = parent.xpath("./p:grpSpPr/a:solidFill/a:srgbClr/@val")
+            if colors or not parent.xpath("./p:grpSpPr/a:grpFill"):
+                break
+            parent = parent.getparent()
     if colors:
         item["fill"] = "#" + colors[0]
     return item
 
 
-def _leaves(shapes, transform, prefix, footer_height=None):
+def _leaves(shapes, transform, prefix, footer_height=None, group_id=None):
     for index, shape in enumerate(shapes):
         key = f"{prefix}-{shape.shape_id}-{index}"
         if shape.element.tag == qn("p:grpSp"):
             child = _compose_affine(transform, _group_child_transform(shape.element))
-            yield from _leaves(shape.shapes, child, key, footer_height)
+            yield from _leaves(shape.shapes, child, key, footer_height, group_id=key)
             continue
         if footer_height is not None and not shape.element.xpath(
             "./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip"
@@ -107,7 +139,19 @@ def _leaves(shapes, transform, prefix, footer_height=None):
                 if item["y"] + item["h"] / 2 < 0.85 * footer_height:
                     continue
                 item["role"] = "footer"
-            item.update(_content(shape))
+            item.update(_content(shape, item["w"], item["h"]))
+            if group_id is not None:
+                item["group_id"] = group_id
+            if item["kind"] in {"shape", "text", "line", "image"}:
+                item["connector"] = shape.element.tag == qn("p:cxnSp")
+                presets = shape.element.xpath("./p:spPr/a:prstGeom/@prst")
+                if presets:
+                    item["primitive"] = presets[0]
+                elif shape.element.xpath("./p:spPr/a:custGeom"):
+                    item["primitive"] = "custom"
+                    if item["kind"] == "shape" and item.get("fill"):
+                        from services.source_content.pptx_custom_geometry import extract_custom_geometry
+                        item["geometry"] = extract_custom_geometry(shape.element)
         except (ValueError, KeyError, AttributeError, NotImplementedError) as exc:
             raise ValueError(f"Cannot read PPTX object {key}: {exc}") from exc
         yield item

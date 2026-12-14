@@ -20,6 +20,31 @@ class Grid:
     y: float
     w: float
     h: float
+    heights: tuple[float, ...] = ()
+    merges: tuple[tuple[int, int, int, int], ...] = ()
+
+    def __post_init__(self):
+        if not self.rows or not self.rows[0] or any(len(r) != len(self.rows[0]) for r in self.rows):
+            raise LayoutError("Non-rectangular source table")
+        for tracks, count in ((self.widths, len(self.rows[0])), (self.heights, len(self.rows))):
+            if tracks and (len(tracks) != count or any(
+                    type(v) not in (float, int) or not isfinite(v) or v <= 0 for v in tracks)):
+                raise LayoutError("Invalid table dimensions")
+        occupied = set()
+        for span in self.merges:
+            if len(span) != 4 or any(type(i) is not int for i in span):
+                raise LayoutError("Invalid table span")
+            r, c, nr, nc = span
+            if (min(r, c) < 0 or min(nr, nc) < 1 or nr * nc == 1
+                    or r + nr > len(self.rows) or c + nc > len(self.rows[0])):
+                raise LayoutError("Invalid table span")
+            if not self.rows[r][c].strip():
+                raise LayoutError("Merged table cell has no origin text")
+            for i in range(r, r + nr):
+                for j in range(c, c + nc):
+                    if (i, j) in occupied or ((i, j) != (r, c) and self.rows[i][j].strip()):
+                        raise LayoutError("Conflicting table span")
+                    occupied.add((i, j))
 
 
 @dataclass(frozen=True)
@@ -104,10 +129,19 @@ def _drawn_grids(items, width, height):
         ids = tuple(c["id"] for r in rows for c in r if c)
         if consumed.intersection(ids):
             continue
+        # A missing first cell is a continuation only if its actual origin
+        # reaches the bottom of the final covered row.
+        boundaries = [top] + [median(_bottom(s) for s in row[1:]) for row in rows]
+        heights = tuple(b - a for a, b in zip(boundaries, boundaries[1:]))
+        origins = [i for i, row in enumerate(rows) if row[0]] + [len(rows)]
+        if min(heights) <= 0 or any(abs(_bottom(rows[i][0]) - boundaries[end]) > tolerance
+                                    for i, end in zip(origins, origins[1:]) if end > i + 1):
+            continue
+        merges = tuple((i, 0, end - i, 1) for i, end in zip(origins, origins[1:]) if end > i + 1)
         consumed.update(ids)
         yield Grid(ids, tuple(tuple(s["text"] if s else "" for s in r) for r in rows),
                    tuple(s["w"] for s in band), band[0]["x"], top,
-                   edges[-1] - band[0]["x"], bottom - top)
+                   edges[-1] - band[0]["x"], bottom - top, heights, merges)
 
 
 def compose(page: dict) -> Composition:
@@ -125,10 +159,18 @@ def compose(page: dict) -> Composition:
         if s["kind"] != "table":
             continue
         rows = tuple(tuple(r) for r in s["rows"])
-        if not rows or not rows[0] or any(len(r) != len(rows[0]) for r in rows):
-            raise LayoutError("Non-rectangular source table")
-        grids.append(Grid((s["id"],), rows, (s["w"] / len(rows[0]),) * len(rows[0]),
-                          s["x"], s["y"], s["w"], s["h"]))
+        try:
+            widths = tuple(s.get("widths", ()))
+            heights = tuple(s.get("heights", ()))
+            merges = tuple(tuple(span) for span in s.get("merges", ()))
+        except TypeError as exc:
+            raise LayoutError("Invalid table geometry") from exc
+        if ("widths" in s and not widths) or ("heights" in s and not heights):
+            raise LayoutError("Missing table dimensions")
+        if not widths and rows and rows[0]:
+            widths = (s["w"] / len(rows[0]),) * len(rows[0])
+        grids.append(Grid((s["id"],), rows, widths, s["x"], s["y"], s["w"], s["h"],
+                          heights, merges))
     grouped = {key for grid in grids for key in grid.ids}
     texts = [s for s in items if s["id"] not in grouped and s["kind"] == "text"]
     # A full-width statement followed by the body is a useful reflow boundary.

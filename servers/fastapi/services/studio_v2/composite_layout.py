@@ -1,0 +1,206 @@
+"""Measure the occupied slide area and share vertical space between adjacent rows."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from .composition import LayoutError, _bands, _bottom
+from .composite_objects import _plain
+from .design import _width, _wrap
+
+
+def infer_heading(page):
+    """Recognize a separated title block even when a table follows immediately."""
+    if page.heading or page.lead:
+        return page
+    body = [s for s in page.elements if s.get("role") != "footer"]
+    texts = [s for s in body if s["kind"] == "text"]
+    bands = _bands(texts, page.height * .008)
+    if not bands or bands[0][0]["y"] > page.height * .09:
+        return page
+    edge = min([g.y for g in page.grids] + [
+        s["y"] for s in body if s["kind"] in {"image", "chart"}
+        or (s["kind"] == "shape" and s["w"] > page.width * .4 and s["h"] > page.height * .15)
+    ] + [page.height])
+    rows = []
+    for band in bands:
+        if (len(band) > 3 or any(s.get("fill") for s in band)
+                or min(s["x"] for s in band) > page.width * .15
+                or max(map(_bottom, band)) > min(edge + 1, page.height * .24)):
+            break
+        rows.append(band)
+    if not rows or (len(rows) == 1 and rows[0][0]["w"] < page.width * .5):
+        return page
+    heading = tuple(s for row in rows for s in row)
+    rest = tuple(s for s in page.elements if s not in heading)
+    if not page.grids and not any(s["kind"] in {"text", "chart", "image"}
+                                  and s.get("role") != "footer" for s in rest):
+        return page
+    return replace(page, heading=heading, elements=rest)
+
+
+def body_bounds(page, top):
+    """Map the whole body continuously. Leave master/footer pictures in place."""
+    footer = min([s["y"] for s in page.elements if s.get("role") == "footer"]
+                 + [page.height * .965])
+    end = footer - 6
+    contents = [s for s in page.elements if s["kind"] in {"text", "image", "chart"}
+                and s.get("role") != "footer"]
+    start = min([s["y"] for s in contents] + [g.y for g in page.grids] + [end])
+    last = max([_bottom(s) for s in contents] + [g.y + g.h for g in page.grids] + [start])
+    if not page.heading:
+        top = min(start, page.height * .035)
+    if last <= start:
+        return lambda s: (s["x"], s["y"], s["w"], s["h"]), top, end
+    scale = min(1.35 if page.heading else 1., (end - top) / (last - start))
+    offset = top + min(max(0, start - top), max(0, end - top - scale * (last - start)) / 2)
+
+    def bounds(s):
+        if s.get("role") == "footer":
+            return s["x"], s["y"], s["w"], s["h"]
+        y = offset + (s["y"] - start) * scale
+        return s["x"], y, s["w"], s["h"] * scale
+
+    return bounds, top, end
+
+
+@dataclass
+class _Slot:
+    item: dict
+    x: float
+    y: float
+    w: float
+    h: float
+    need: float = 0
+
+    @property
+    def right(self):
+        return self.x + self.w
+
+    @property
+    def bottom(self):
+        return self.y + self.h
+
+    def beside(self, other):
+        return self.x >= other.right - 1 or other.x >= self.right - 1
+
+
+def _separate(a, b):
+    """Reserve inline icons and split overlapping label slots at their shared edge."""
+    if a.item["kind"] == "image" and b.item["kind"] == "text" and a.w < b.w / 2:
+        b.w, b.x = b.right - a.right - 5, a.right + 5
+    elif a.item["kind"] == "text" and b.item["kind"] == "image" and b.w < a.w / 2:
+        if b.right <= a.x + a.w / 2:
+            a.w, a.x = a.right - b.right - 5, b.right + 5
+        else:
+            a.w = b.x - a.x - 5
+    elif a.item["kind"] == b.item["kind"] == "text":
+        split = b.x
+        if b.right <= a.right + 2:
+            split = max(b.x, a.x + min(a.w / 2, _width(_plain(a.item["text"]), 16, True) + 8))
+        a.w = split - a.x
+        b.w, b.x = b.right - split, split
+
+
+def _demand(slot):
+    item = slot.item
+    if item["kind"] == "table":
+        return max(slot.h * .90, len(item["grid"].rows) * 18.5)
+    if item["kind"] == "image":
+        return max(1, slot.h * .72)
+    if item["kind"] == "chart":
+        return slot.h
+    text = _plain(item["text"])
+    lines = _wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
+    if not lines:
+        raise LayoutError(f"Too narrow for text {item['id']}")
+    return 18.48 * len(lines) + .2
+
+
+def arrange(page, remaining, bounds, top, end):
+    """Fit equal-height peers together, constraining only rows sharing a column."""
+    tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
+    slots = [_Slot(s, *bounds(s)) for s in [*remaining, *tables]
+             if s["kind"] in {"text", "image", "chart", "table"} and s.get("role") != "footer"]
+    inline = sorted((s for s in slots if s.item["kind"] in {"text", "image"}),
+                    key=lambda s: (s.x, s.w))
+    for chart in (s for s in slots if s.item["kind"] == "chart"):
+        # Source charts often include a wide, empty legend margin beside live labels.
+        right = min((b.x for b in inline if b.item["kind"] == "text"
+                     and b.x > chart.x + chart.w / 2 and chart.y < b.y < chart.bottom),
+                    default=chart.right + 6)
+        chart.w = min(chart.w, right - chart.x - 6)
+    for i, a in enumerate(inline):
+        for b in inline[i + 1:]:
+            if b.x >= a.right:
+                break
+            if (min(a.bottom, b.bottom) - max(a.y, b.y) > min(a.h, b.h) * .65
+                    and abs(a.y + a.h / 2 - b.y - b.h / 2) < max(a.h, b.h) * .35):
+                _separate(a, b)
+    rows = []
+    for s in sorted(slots, key=lambda s: (s.y, s.x)):
+        s.need = _demand(s)
+        if (not rows or abs(rows[-1][0].y - s.y) > 2 or abs(rows[-1][0].h - s.h) > 2
+                or any(not s.beside(a) for a in rows[-1])):
+            rows.append([])
+        rows[-1].append(s)
+    before = [[j for j, prev in enumerate(rows[:i])
+               if any(not a.beside(b) for a in row for b in prev)]
+              for i, row in enumerate(rows)]
+    required = [max(a.need for a in row) for row in rows]
+    latest = [end] * len(rows)
+    for i in reversed(range(len(rows))):
+        for j in before[i]:
+            latest[j] = min(latest[j], latest[i] - required[i] - 1)
+    used = []
+    for i, row in enumerate(rows):
+        lo = max([used[j] + 1 for j in before[i]] + [top])
+        room = latest[i] - lo
+        if room < required[i] - .01:
+            raise LayoutError("Content cannot fit at the export text floor")
+        h = min(room, max(required[i], row[0].h))
+        y = min(latest[i] - h, max(lo, row[0].y + (row[0].h - h) / 2))
+        for s in row:
+            s.y, s.h = y, h
+        used.append(y + h)
+
+    adjusted = {a.item["id"]: (a.x, a.y, a.w, a.h) for a in slots if "id" in a.item}
+    grids = []
+    for table in tables:
+        s = next(a for a in slots if a.item is table)
+        above, below = top, end
+        for b in slots:
+            if s is b or s.beside(b):
+                continue
+            if b.bottom <= s.y:
+                edge = (s.y + b.bottom) / 2 if b.item["kind"] == "table" else b.bottom
+                above = max(above, edge + 1)
+            elif b.y >= s.bottom:
+                edge = (s.bottom + b.y) / 2 if b.item["kind"] == "table" else b.y
+                below = min(below, edge - 1)
+        left = min(page.width * .035, s.x)
+        right = max(page.width * .965, s.right)
+        for b in slots:
+            if s is b or (b.item["kind"] != "table" and (b.bottom <= above or b.y >= below)):
+                continue
+            if b.right <= s.x:
+                left = max(left, (b.right + s.x) / 2 + 2)
+            elif b.x >= s.right:
+                right = min(right, (b.x + s.right) / 2 - 2)
+        grid = replace(table["grid"], x=left, w=right - left)
+        grids.append((grid, above, below - above))
+
+    # Track the new row height but keep the entire horizontal backplate.
+    # A text slot may have been narrowed to make room for a white icon.
+    backplates = {
+        tuple(round(a.item[k]) for k in ("x", "y", "w", "h")): (a.item["x"], a.y, a.item["w"], a.h)
+        for a in slots if a.item["kind"] == "text"
+    }
+
+    def placed(s):
+        if s["kind"] == "shape":
+            key = tuple(round(s[k]) for k in ("x", "y", "w", "h"))
+            if key in backplates:
+                return backplates[key]
+        return adjusted[s["id"]] if s["id"] in adjusted else bounds(s)
+
+    return placed, grids
