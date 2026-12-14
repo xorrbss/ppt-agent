@@ -61,7 +61,7 @@ def _wrap(s, size, bold, w, limit):
 class _Canvas:
     def __init__(self):
         self.parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" '
-                      'viewBox="0 0 1280 720" xml:space="preserve">']
+                      'viewBox="0 0 1280 720">']
         self.min_size = 32
         self.wraps = 0
         self.pressure = 0.
