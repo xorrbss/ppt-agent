@@ -100,9 +100,9 @@ async def studio_document(ticket: Ticket, response: Response):
 
 
 @STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}")
-async def studio_page(ticket: Ticket, number: int, response: Response):
+async def studio_page(ticket: Ticket, number: int, response: Response, preview: bool = False):
     response.headers.update(_NO_STORE)
-    return await jobs.slide_view(_scope(), ticket, number)
+    return await jobs.slide_view(_scope(), ticket, number, preview=preview)
 
 
 @STUDIO_V2_ROUTER.post("/documents/{ticket}/retry", status_code=202)

@@ -117,6 +117,15 @@ async def pack_record(session, scope, operation_id, record: dict) -> dict:
     svg = packed.pop("svg", None)
     if not isinstance(svg, str) or "_assets" in packed or "_checksum" in packed:
         raise ValueError(_INVALID)
+    preview = packed.pop("_preview_png", None)
+    if "_preview_ref" in packed:
+        raise ValueError(_INVALID)
+    if preview is not None:
+        receipt = packed["content"]["svgReceipt"]
+        if (_image_format(preview) != _PNG or sha256_hex(preview) != receipt.get("png_sha256")
+                or "studio_frame" not in receipt):
+            raise ValueError(_INVALID)
+        packed["_preview_ref"] = await _save(session, scope, operation_id, preview, _PNG)
     bound = packed.get("bound")
     if bound is not None and (not isinstance(bound, dict) or bound.pop("svg_content", None) != svg):
         raise ValueError(_INVALID)
@@ -144,11 +153,27 @@ async def pack_record(session, scope, operation_id, record: dict) -> dict:
     return packed
 
 
-async def unpack_record(session, scope, packed: dict) -> dict:
+def _verified_record(scope, packed):
     record = deepcopy(packed)
     checksum = record.pop("_checksum", None)
     if checksum != _checksum(scope, record) or "svg" in record:
         raise ValueError(_INVALID)
+    return record
+
+
+async def preview_png(session, scope, packed: dict) -> bytes | None:
+    record = _verified_record(scope, packed)
+    if "_preview_ref" not in record:
+        return None
+    data = await _load(session, scope, record["_preview_ref"], {_PNG})
+    if sha256_hex(data) != record["content"]["svgReceipt"].get("png_sha256"):
+        raise ValueError(_INVALID)
+    return data
+
+
+async def unpack_record(session, scope, packed: dict) -> dict:
+    record = _verified_record(scope, packed)
+    record.pop("_preview_ref", None)
     assets = record.pop("_assets", None)
     if not isinstance(assets, dict) or set(assets) != {"parts", "images", "svg_sha256"}:
         raise ValueError(_INVALID)

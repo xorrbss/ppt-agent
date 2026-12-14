@@ -147,9 +147,10 @@ class BodyCanvas(_Canvas):
             self.widths[key] = measure_text(self.face(bold), value, px)[0] * 1.05
         return self.widths[key]
 
-    def wrap(self, value, px, bold, width, limit):
+    def wrap(self, value, px, bold, width, limit, *, balance=False):
         result = []
         for line in value.split("\n"):
+            first = len(result)
             while self.advance(line, px, bold) > width:
                 if len(result) + 1 >= limit:
                     return None
@@ -178,6 +179,8 @@ class BodyCanvas(_Canvas):
                 result.append(cut)
                 line = line[len(cut):]
             result.append(line)
+            if balance and len(result) - first > 1:
+                self._balance_tail(result, px, bold, width)
         return result if len(result) <= limit else None
 
     def _balance_tail(self, chunks, px, bold, width):
@@ -229,14 +232,11 @@ class BodyCanvas(_Canvas):
             raise LayoutError("Text outside registered body region")
         for px in range(size, max(14, minimum)-1, -1):
             pitch = 1.32 * px
-            chunks = self.wrap(s, px, bold, w, min(lines, int(h/pitch)))
+            chunks = self.wrap(s, px, bold, w, min(lines, int(h/pitch)), balance=self.balance_tail)
             if chunks:
                 break
         else:
             raise _NoRoom("Registered body text cannot fit")
-        # Leave layout probes, one-line labels and explicit paragraph breaks alone.
-        if self.balance_tail and len(chunks) >= 2 and s.endswith(chunks[-2] + chunks[-1]):
-            self._balance_tail(chunks, px, bold, w)
         if px < size:
             self.fits.append({"requested_px": size, "rendered_px": px})
         self.min_size = min(self.min_size, px)
