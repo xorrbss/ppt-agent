@@ -21,7 +21,7 @@ def _inside(s, box):
             and box.y - 1 <= s["y"] and s["y"] + s["h"] <= box.y + box.h + 1)
 
 
-def _draw_header(c, page, p, brand, headline, focus):
+def _draw_header(c, page, p, brand, headline, focus, design):
     w, h = page.width, page.height
     margin = w * .035
     title = max(page.heading, key=lambda s: (s["w"], s["y"]))
@@ -36,16 +36,22 @@ def _draw_header(c, page, p, brand, headline, focus):
     main = headline or source
     main_h = 50 if _width(main, 27, True) <= usable and "\n" not in main else 72
     bar = max(h * .093, sub_h + main_h + 12)
-    c.rect(0, 0, w, bar, p.navy)
-    c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
+    if design.get("light_header"):
+        # Reserve the same body origin for light, rule-led template headers.
+        c.rect(margin, bar - 3, w - 2 * margin, 3, p.navy)
+        c.rect(margin, bar - 3, w * .115, 3, p.accent)
+        title_color, sub_color = p.navy, p.strong
+    else:
+        c.rect(0, 0, w, bar, p.navy)
+        c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
+        title_color = "#FFFFFF"
+        sub_color = p.accent if any(s["id"] == focus for s in page.heading) else p.tint
     if subtitle:
-        c.text(subtitle, margin, 6, usable, sub_h, 16,
-               p.accent if any(s["id"] == focus for s in page.heading) else p.tint,
-               lines=5, minimum=14)
-    c.text(main, margin, 6 + sub_h, usable, bar - sub_h - 12, 36,
-           "#FFFFFF", lines=2, minimum=17)
+        c.text(subtitle, margin, 6, usable, sub_h, 16, sub_color, lines=5, minimum=14)
+    c.text(main, margin, 6 + sub_h, usable, bar - sub_h - 12, design.get("title_size", 36),
+           title_color, lines=2, minimum=17)
     label = brand or f"{page.number:02d}"
-    c.text(label, w * .84, 0, w * .125, bar, 24, "#FFFFFF", True, "end", lines=3, minimum=14)
+    c.text(label, w * .84, 0, w * .125, bar, 24, title_color, True, "end", lines=3, minimum=14)
     if page.lead:
         lead = _plain(page.lead["text"])
         y, width = bar + 10, w - 2 * margin
@@ -102,7 +108,8 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus):
         return
     cx, cy = x + w / 2, y + h / 2
     boxes = [b for b in backgrounds if b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]]
-    bg = min(boxes, key=lambda b: b[2] * b[3])[-1] if boxes else "#FFFFFF"
+    backdrop = min(boxes, key=lambda b: b[2] * b[3]) if boxes else None
+    bg = backdrop[-1] if backdrop else "#FFFFFF"
     section = w > page.width * .25 and any(
         0 <= x - bx - bw < 14 and by <= cy <= by + bh and bw < page.width * .05
         and shade in (p.navy, p.blue) for bx, by, bw, bh, shade in backgrounds)
@@ -123,8 +130,21 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus):
     px = 30 if metric else 20 if section else 18 if strong else 16
     if "\n" not in text and len(text) <= 14 and _width(text, 14, strong) <= w - 4:
         lines = 1
+    inset = 2
+    if dark and backdrop and anchor == "middle" and w >= 64 and "\n" not in text:
+        # Keep side bearings inside the actual fill after icon separation.
+        left = max(x, backdrop[0])
+        right = min(x + w, backdrop[0] + backdrop[2])
+        if _width(text, 14, strong) <= right - left - 12:
+            x, w, inset = left, right - left, 6
+            lines = 1
+    # Preserve deliberate line breaks when a second wrap would orphan the
+    # last glyph. The measured width already includes a 5% safety margin.
+    parts = text.split("\n")
+    if 1 < len(parts) <= lines and all(_width(t, 14, strong) <= w for t in parts):
+        inset, lines = 0, len(parts)
     try:
-        c.text(text, x + 2, y, w - 4, h, px, color, strong, anchor, lines=lines, minimum=14)
+        c.text(text, x + inset, y, w - 2 * inset, h, px, color, strong, anchor, lines=lines, minimum=14)
     except _NoRoom as exc:
         raise LayoutError(f"Insufficient text space for {item['id']}") from exc
 
@@ -138,7 +158,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
     c = _Canvas(page.width, page.height)
     w, h = page.width, page.height
     c.rect(0, 0, w, h, "#FFFFFF")
-    top = _draw_header(c, page, palette, brand, headline, focus) if page.heading else 0
+    top = _draw_header(c, page, palette, brand, headline, focus, design) if page.heading else 0
     bounds, top, end = body_bounds(page, top)
     used = _sparse(c, page, palette, focus)
     if not used:
@@ -170,6 +190,14 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
             if width * height >= w * h * .06:
                 continue
             fill = palette.stripe
+        if primitive == "custom" and item.get("geometry"):
+            from services.source_content.pptx_custom_geometry import flatten_custom_geometry
+            geometry = item["geometry"]
+            path = flatten_custom_geometry(geometry, x=x, y=y, width=width, height=height)
+            if geometry["fill"] != "norm":
+                raise LayoutError("Unsupported custom path fill")
+            c.parts.append(f'<path d="{path}" fill="{fill}"/>')
+            continue
         if primitive in {"rightArrow", "leftArrow", "chevron"}:
             tip = min(width * .32, height * .5)
             inset = tip if primitive == "chevron" else 0

@@ -63,19 +63,22 @@ async def render_studio(payload: PreviewRequest, response: Response):
 async def render_source_studio(
     response: Response, file: UploadFile = File(...), pages: str = Form(..., max_length=128),
     mode: str = Form("auto"), brand: str = Form("", max_length=48),
+    template_pin: str | None = Form(None, max_length=1024),
 ):
     import json
 
+    from .svg_templates import TemplatePin
     from services.studio_v2.source_preview import SourceSelection, preview_source
 
     response.headers.update(_NO_STORE)
     scope = _scope()
     try:
         selection = SourceSelection(pages=json.loads(pages), mode=mode, brand=brand)
+        pin = TemplatePin.model_validate_json(template_pin, strict=True) if template_pin is not None else None
     except (TypeError, ValueError):
         raise HTTPException(422, "원본 페이지 번호와 생성 설정을 확인해 주세요.") from None
     try:
-        return await preview_source(file, selection, scope)
+        return await preview_source(file, selection, scope, pin=pin.model_dump(by_alias=True) if pin else None)
     except HTTPException:
         raise
     except TimeoutError:
@@ -84,6 +87,8 @@ async def render_source_studio(
         code = str(exc)
         if code.startswith(("studio_astra", "studio_model", "studio_director")):
             raise HTTPException(502, "AI 설계를 확인할 수 없습니다. 다시 시도하거나 원본 기반 방식을 선택해 주세요.") from None
+        if code == "studio_theme_insufficient":
+            raise HTTPException(422, "등록본에 적용할 색상과 구성 요소 정보가 부족합니다. 다른 디자인을 선택해 주세요.") from None
         if code == "studio_size":
             raise HTTPException(413, "미리보기 용량을 초과했습니다. 선택한 페이지 수를 줄여 주세요.") from None
         raise HTTPException(422, "원본 파일의 페이지, 지원 형식 또는 배치 공간을 확인해 주세요.") from None

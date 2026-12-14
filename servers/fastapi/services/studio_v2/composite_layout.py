@@ -109,7 +109,8 @@ def _demand(slot):
         return max(1, slot.h * .72)
     if item["kind"] == "chart":
         return slot.h
-    lines = _wrap(_plain(item["text"]), 14, True, slot.w - 4, 100)
+    text = _plain(item["text"])
+    lines = _wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
     if not lines:
         raise LayoutError(f"Too narrow for text {item['id']}")
     return 18.48 * len(lines) + .2
@@ -188,9 +189,10 @@ def arrange(page, remaining, bounds, top, end):
         grid = replace(table["grid"], x=left, w=right - left)
         grids.append((grid, above, below - above))
 
-    # Keep independent shape backplates attached to their text when a row shifts.
+    # Track the new row height but keep the entire horizontal backplate.
+    # A text slot may have been narrowed to make room for a white icon.
     backplates = {
-        tuple(round(a.item[k]) for k in ("x", "y", "w", "h")): adjusted[a.item["id"]]
+        tuple(round(a.item[k]) for k in ("x", "y", "w", "h")): (a.item["x"], a.y, a.item["w"], a.h)
         for a in slots if a.item["kind"] == "text"
     }
 

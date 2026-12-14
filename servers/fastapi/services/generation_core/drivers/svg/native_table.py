@@ -421,14 +421,17 @@ def table_object(raw: dict, prims: GroupPrimitives, *, pt_per_px: float,
     if not all(frame.contains(x, y) for text in prims.texts for x, y in text.points):
         raise NativeRejection("native_table_text_outside_frame")
     xs, ys = _grid(prims, frame, len(cells), len(cells[0]))
-    spans = _horizontal_spans(prims, xs, ys, cells)
-    placed = _place(prims.texts, xs, ys, cells, spans)
+    blocks = _tiled_merges(prims, xs, ys, cells)
+    if not blocks:
+        blocks = {key: (1, width) for key, width in _horizontal_spans(prims, xs, ys, cells).items()}
+    placed = _place(prims.texts, xs, ys, cells, blocks=blocks)
     strokes = group_strokes(prims.shapes)
     payload: dict = {"rows": [], "cellStyles": []}
     for r, row in enumerate(cells):
         payload_row, style_row = [], []
         for c, cell in enumerate(row):
-            text, box = placed.get((r, c)), Box(xs[c], ys[r], xs[c + spans.get((r, c), 1)], ys[r + 1])
+            height, width = blocks.get((r, c), (1, 1))
+            text, box = placed.get((r, c)), Box(xs[c], ys[r], xs[c + width], ys[r + height])
             fill = effective_fill(layers, (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
             payload_row.append({"text": cell, "fill": fill, **_text_style(text, pt_per_px)})
             borders = cell_borders(strokes, box, under=fill, pt_per_px=pt_per_px)
@@ -438,11 +441,50 @@ def table_object(raw: dict, prims: GroupPrimitives, *, pt_per_px: float,
         payload["cellStyles"].append(style_row)
     payload["columnWidths"] = [round(xs[i + 1] - xs[i], 3) for i in range(len(xs) - 1)]
     payload["rowHeightsPt"] = [round((ys[i + 1] - ys[i]) * pt_per_px, 3) for i in range(len(ys) - 1)]
-    if spans:
-        payload["mergedCells"] = [{"row": r, "column": c, "rowSpan": 1, "columnSpan": width} for (r, c), width in sorted(spans.items())]
+    if blocks:
+        payload["mergedCells"] = [
+            {"row": r, "column": c, "rowSpan": height, "columnSpan": width}
+            for (r, c), (height, width) in sorted(blocks.items())
+        ]
     if header:
         payload["headerRows"] = header
     return frame.anchor(), payload
+
+
+def _tiled_merges(prims, xs, ys, cells):
+    """Recognize spans only when opaque cell rectangles tile the entire grid.
+
+    A backdrop, a missing edge, overlapping fills or an occupied continuation
+    is not evidence of a merge. Leave stroke-based tables to their own proof.
+    """
+    slots = len(cells) * len(cells[0])
+    if len(prims.shapes) >= slots:
+        return {}
+
+    def edge(bounds, pos):
+        # SVG rectangle positions and lengths round separately to hundredths.
+        return next((i for i, v in enumerate(bounds) if abs(v - pos) <= .025), None)
+
+    occupied, merged = set(), {}
+    for shape in prims.shapes:
+        if shape.tag != "rect" or not shape.fill or shape.fill_alpha != 1:
+            return {}
+        box = shape.box
+        left, right = edge(xs, box.x0), edge(xs, box.x1)
+        top, bottom = edge(ys, box.y0), edge(ys, box.y1)
+        if None in (left, right, top, bottom) or right <= left or bottom <= top:
+            return {}
+        for row in range(top, bottom):
+            for column in range(left, right):
+                key = (row, column)
+                if key in occupied or (key != (top, left) and cells[row][column]):
+                    return {}
+                occupied.add(key)
+        if bottom - top > 1 or right - left > 1:
+            if not cells[top][left]:
+                return {}
+            merged[top, left] = (bottom - top, right - left)
+    return merged if len(occupied) == slots else {}
 
 
 def _horizontal_spans(prims, xs, ys, cells):
@@ -507,16 +549,12 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
             if math.isfinite(inset) and 0 <= inset < right - xs[column]:
                 padding = cell.setdefault("padding", {})
                 padding.setdefault(side, inset)
-                # The SVG origin already includes any space used to position
-                # a single line. An implicit Office margin on the other side
-                # can wrap the last digit and expand every subsequent row.
-                if len(text.points) == 1 and "\n" not in cells[row][column]:
-                    padding.setdefault("right" if side == "left" else "left", 0.0)
-        elif (text.anchor == "middle" and len(text.points) == 1
-              and "\n" not in cells[row][column]
-              and abs(text.points[0][0] - (xs[column] + right) / 2) <= 0.1):
-            # A centered SVG line already fits the full cell. Office's default
-            # margins can force a second line and expand the entire table.
+                # The SVG origin already incorporates the inset on every line.
+                # Office's implicit opposite margin can wrap a measured line twice.
+                padding.setdefault("right" if side == "left" else "left", 0.0)
+        elif (text.anchor == "middle" and all(
+                abs(x - (xs[column] + right) / 2) <= 0.1 for x, _ in text.points)):
+            # Centered SVG lines already fit the full cell.
             padding = cell.setdefault("padding", {})
             padding.setdefault("left", 0.0)
             padding.setdefault("right", 0.0)
@@ -558,10 +596,16 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
         cell.pop("text", None)
         cell["paragraphs"] = paragraphs
         if geometry is not None:
-            # Use the same first-baseline/font box as shared table padding;
-            # leave existing horizontal margins and the grid untouched.
-            cell["padding"] = {**cell.get("padding", {}), **geometry[1]}
-            cell["valign"] = "top"
+            margins = geometry[1]
+            # Office applies vertical margins to the boundary rows of a
+            # merged cell. Large symmetric insets would stretch both rows
+            # by the free space of the entire span. Use native centering for
+            # centered multiline content, retaining exact paragraph pitches.
+            centered = abs(margins["top"] - margins["bottom"]) <= text.size * .1
+            if centered:
+                margins = {"top": 0.0, "bottom": 0.0}
+            cell["padding"] = {**cell.get("padding", {}), **margins}
+            cell["valign"] = "middle" if centered else "top"
 
 
 def _paragraph_geometry(text: DrawnText, top: float, bottom: float, starts=None):

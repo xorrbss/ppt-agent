@@ -108,6 +108,14 @@ def _content(shape, width: float, height: float) -> dict:
         raise ValueError("Missing picture data")
     item = {"kind": "text", "text": text} if text else {"kind": "shape"}
     colors = element.xpath("./p:spPr/a:solidFill/a:srgbClr/@val")
+    if not colors and element.xpath("./p:spPr/a:grpFill"):
+        # A custom icon may inherit a solid paint from the nearest group.
+        parent = element.getparent()
+        while parent is not None and parent.tag == qn("p:grpSp"):
+            colors = parent.xpath("./p:grpSpPr/a:solidFill/a:srgbClr/@val")
+            if colors or not parent.xpath("./p:grpSpPr/a:grpFill"):
+                break
+            parent = parent.getparent()
     if colors:
         item["fill"] = "#" + colors[0]
     return item
@@ -141,6 +149,9 @@ def _leaves(shapes, transform, prefix, footer_height=None, group_id=None):
                     item["primitive"] = presets[0]
                 elif shape.element.xpath("./p:spPr/a:custGeom"):
                     item["primitive"] = "custom"
+                    if item["kind"] == "shape" and item.get("fill"):
+                        from services.source_content.pptx_custom_geometry import extract_custom_geometry
+                        item["geometry"] = extract_custom_geometry(shape.element)
         except (ValueError, KeyError, AttributeError, NotImplementedError) as exc:
             raise ValueError(f"Cannot read PPTX object {key}: {exc}") from exc
         yield item

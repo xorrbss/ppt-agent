@@ -53,13 +53,17 @@ def _read_upload(path: Path, pages: list[int]):
     return inputs
 
 
-def _render(inputs, plans, brand):
+def _render(inputs, plans, brand, theme=None):
     from .composite import prepare_composite, source_canvas
+    from .composite_objects import Palette
 
     canvas = source_canvas(inputs)
     records, views = [], []
+    palette = theme.palette if theme else Palette()
     for raw, plan in zip(inputs, plans, strict=True):
-        page, payload, _ = prepare_composite(raw, canvas, brand=brand, design=plan)
+        if theme:
+            plan = {**plan, "light_header": theme.light_header, "title_size": theme.title_size}
+        page, payload, _ = prepare_composite(raw, canvas, brand=brand, design=plan, palette=palette)
         title = plan.get("headline") or (max(page.heading, key=lambda el: el["w"])["text"]
                                          if page.heading else f"{page.number}쪽")
         svg = payload["svg_content"]
@@ -71,7 +75,7 @@ def _render(inputs, plans, brand):
     return records, views, canvas.model_dump(mode="json", by_alias=True)
 
 
-async def preview_source(upload: UploadFile, selection: SourceSelection, scope):
+async def preview_source(upload: UploadFile, selection: SourceSelection, scope, *, pin=None):
     from .director import direct_pages
 
     start = time.monotonic()
@@ -84,8 +88,10 @@ async def preview_source(upload: UploadFile, selection: SourceSelection, scope):
             inputs = await asyncio.to_thread(_read_upload, path, selection.pages)
     finally:
         await upload.close()
+    from .source_theme import registered_theme
+    theme = await registered_theme(pin) if pin is not None else None
     plans, usage = await direct_pages(inputs, selection.mode, user_id=str(scope[0]))
-    records, views, canvas = await asyncio.to_thread(_render, inputs, plans, selection.brand)
+    records, views, canvas = await asyncio.to_thread(_render, inputs, plans, selection.brand, theme)
     ticket = remember(scope, records, canvas=canvas)
-    return {"slides": views, "ticket": ticket,
+    return {"slides": views, "ticket": ticket, "template_pin": pin,
             "usage": {**usage, "elapsed_ms": round((time.monotonic() - start) * 1000)}}

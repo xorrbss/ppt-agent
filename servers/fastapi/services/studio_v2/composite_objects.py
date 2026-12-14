@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
 from .composition import Grid, LayoutError
-from .design import _Canvas, _width
+from .design import _Canvas, _width, _wrap
 from .table_layout import table_layout
 
 
@@ -93,8 +93,20 @@ def _highlight(rows):
 
 def _cell_text(c, cell, x, y, w, h, px, color, anchor):
     start = len(c.parts)
+    limit = int(h / (1.32 * px))
+    # A near-full first line and a short tail can wrap again when Office
+    # substitutes glyph metrics. Balance soft wraps without adding lines,
+    # changing the source, or moving the alignment anchor.
+    if limit >= 2 and "\n" not in cell.text and _width(cell.text, px, cell.bold) > w:
+        drawn = _wrap(cell.text, px, cell.bold, w, limit)
+        if drawn:
+            for factor in (.70, .80, .90):
+                if _wrap(cell.text, px, cell.bold, w * factor, len(drawn)):
+                    x += w * (1 - factor) * {"middle": .5, "start": 0, "end": 1}[anchor]
+                    w *= factor
+                    break
     c.text(cell.text, x, y, w, h, px, color, cell.bold, anchor,
-           lines=int(h / (1.32 * px)), minimum=px)
+           lines=limit, minimum=px)
     if len(c.parts) <= start + 1:
         return
     # Keep one editable text per cell. Explicit paragraphs stay in the
@@ -153,7 +165,7 @@ def paint_ring(c, palette, item, index, bounds):
                 series=[dict(name=item["title"], values=values, pointColors=colors[:len(values)])])
     # Office reserves a title and a right legend. Measure the actual legend
     # instead of reserving half of every plot, even for short categories.
-    gap, heading, strip = 12, 25, 28
+    gap, heading, strip = 24, 39, 36
     legend = 17 + max(_width(label, 14, False) for label in labels)
     diameter = min(w - legend - gap, h - heading - strip)
     if diameter < max(60, len(labels) * 1.32 * 14):
@@ -166,7 +178,7 @@ def paint_ring(c, palette, item, index, bounds):
     pitch = min(26, diameter / len(labels))
     legend_left = left + diameter + gap
     _begin(c, "chart", index, data)
-    c.text(item["title"], x, top, w, heading, 16, palette.ink, True, "middle", minimum=14)
+    c.text(item["title"], x, top, w, heading - 12, 16, palette.ink, True, "middle", minimum=14)
     angle = -math.pi / 2
     for j, (label, value) in enumerate(zip(labels, values)):
         end = angle + math.tau * value / total
