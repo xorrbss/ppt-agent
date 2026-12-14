@@ -102,6 +102,8 @@ def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
         )
         title = plan.get("headline") or (max(page.heading, key=lambda el: el["w"])["text"]
                                          if page.heading else f"{page.number}쪽")
+        if "registered_binding" in payload:
+            title = payload["registered_binding"].source_title or title
         svg = payload["svg_content"]
         route = plan["route"]
         record = {"page": {"id": f"source-{page.number}", "title": title},

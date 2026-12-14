@@ -84,6 +84,13 @@ class RegisteredLayout(FramedTheme):
     body_layout: BodyLayout
 
 
+class PackagedLayout(RegisteredLayout):
+    """Bind the exact approved material and its versioned rendering constraints."""
+
+    schema_version: Literal["studio-source-design/v4"]
+    package_fingerprint: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+
+
 def selection_digest(numbers, canvas, brand: str) -> str:
     return canonical_json_sha256([list(numbers), canvas, brand])
 
@@ -100,8 +107,8 @@ def restore_theme(settings: dict) -> SourceTheme | None:
     TemplatePin.model_validate(pin, strict=True)
     if "schema_version" not in data:
         return SourceTheme.model_validate(data)
-    model = {"studio-source-design/v2": FramedTheme, "studio-source-design/v3": RegisteredLayout}.get(
-        data["schema_version"], RegisteredTheme)
+    model = {"studio-source-design/v2": FramedTheme, "studio-source-design/v3": RegisteredLayout,
+             "studio-source-design/v4": PackagedLayout}.get(data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
@@ -184,7 +191,7 @@ def project_theme(style: dict) -> SourceTheme:
     )
 
 
-async def _load_theme(pin: dict):
+async def _load_theme(pin: dict, *, packaged=False):
     from services.database import async_session_maker
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
@@ -194,8 +201,10 @@ async def _load_theme(pin: dict):
         version = await admitted_template_version(session, pin)
         material = await load_material(session, version)
         projection = project_theme(material["package"].get("component_style") or {})
-    digest = version.package["artifact_ref"]["sha256"]
-    return projection, digest, material
+        if packaged:
+            from .design_package import build_design_package
+            material = await build_design_package(session, pin, version, material)
+    return projection, version.package["artifact_ref"]["sha256"], material
 
 
 async def registered_theme(pin: dict) -> RegisteredTheme:
@@ -206,8 +215,8 @@ async def registered_theme(pin: dict) -> RegisteredTheme:
 async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_layout: BodyLayout):
     from .registered_frame import prepare_frame_set
 
-    projection, digest, material = await _load_theme(pin)
-    frames = prepare_frame_set(material)
+    projection, digest, material = await _load_theme(pin, packaged=body_layout == "adaptive-v2")
+    frames = material.body_frames() if body_layout == "adaptive-v2" else prepare_frame_set(material)
     canvas = frames.adaptations[0].target_canvas.model_dump(mode="json", by_alias=True)
     # Native frames own their physical dimensions. Never silently stretch another grid.
     if source_canvas["logicalSize"] != canvas["logicalSize"]:
@@ -216,6 +225,9 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
             "body_layout": body_layout,
             "material_sha256": digest, "frame_policy": "registered",
             "selection_sha256": selection_digest(numbers, canvas, brand)}
+    if body_layout == "adaptive-v2":
+        data.update(schema_version="studio-source-design/v4", package_fingerprint=material.fingerprint)
+        return PackagedLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
     return RegisteredLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
 
 
@@ -236,5 +248,12 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
     material = await load_material(session, version)
     if len(set(numbers)) != len(numbers):
         raise ValueError("studio_frame_selection_changed")
-    return replace(prepare_frame_set(material), numbers=tuple(numbers), theme_digest=theme.binding_sha256,
+    if isinstance(theme, PackagedLayout):
+        from .design_package import build_design_package
+        package = await build_design_package(session, settings["template_pin"], version, material,
+                                             expected_fingerprint=theme.package_fingerprint)
+        frames = package.body_frames()
+    else:
+        frames = prepare_frame_set(material)
+    return replace(frames, numbers=tuple(numbers), theme_digest=theme.binding_sha256,
                    body_layout=theme.body_layout if isinstance(theme, RegisteredLayout) else "adaptive-v1")

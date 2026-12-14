@@ -3,6 +3,7 @@ from __future__ import annotations
 # ruff: noqa: ASYNC109
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass
 import base64
 import json
@@ -356,15 +357,19 @@ def materialize_template_manifest_fonts(source: str, admitted, font_manifest):
     match = _svg_fragment(source)
     if match is None:
         raise ValueError("svg_trusted_font_wrapper_invalid")
-    manifest, entries, _used = _template_manifest_materials(font_manifest, match.group(1))
+    manifest, entries, used = _template_manifest_materials(font_manifest, match.group(1))
     declaration = f'<html title="{TEMPLATE_FONT_PROFILE}|{manifest.digest}">'
     if source.count(declaration) != 1 or "data:font/" in source.casefold() or "@font-face" in source.casefold():
         raise ValueError("svg_template_font_binding_invalid")
-    return materialize_template_manifest_admitted(admitted, font_manifest, match.group(1))
+    return _inject_verified_template_fonts(admitted, entries, used)
 
 
 def materialize_template_manifest_admitted(admitted, font_manifest, svg: str):
     _manifest, entries, used = _template_manifest_materials(font_manifest, svg)
+    return _inject_verified_template_fonts(admitted, entries, used)
+
+
+def _inject_verified_template_fonts(admitted, entries, used):
     csp = "font-src &#x27;none&#x27;"
     if admitted.html.count(csp) != 1 or "</head>" not in admitted.html:
         raise ValueError("svg_trusted_font_csp_invalid")
@@ -576,28 +581,34 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
                                   chart_witness_manifest: dict | None = None) -> SvgRenderResult:
     from utils.authored_font_policy import requested_font_floor_px
     from utils.slide_capture import render_html_to_png_with_metrics
-    fixed_text_qids = set()
+    # Share verified font bytes and cmaps only during synchronous frame and
+    # preview preparation. Release the scope before isolated worker capture.
     if inline_template is not None:
-        from services.svg_templates.frame_composition import verified_fixed_text
+        from services.svg_templates.frame_fonts import font_validation_scope
 
-        frame, values = inline_template
-        if (system_furniture is not None or materialized_svg is not None
-                or physical_canvas is None or font_manifest != frame.font_manifest
-                or (width, height) != (physical_canvas.width_px, physical_canvas.height_px)):
-            raise ValueError("svg_template_inline_frame_mismatch")
-        fixed_text_qids = verified_fixed_text(svg, physical_canvas, frame, values)
+    with font_validation_scope() if inline_template is not None else nullcontext():
+        fixed_text_qids = set()
+        if inline_template is not None:
+            from services.svg_templates.frame_composition import verified_fixed_text
 
-    if readability_policy is not None and physical_canvas is not None:
-        from services.document_canvas import canvas_physical_size
-        from services.document_canvas_generation import validate_svg_readability_policy
+            frame, values = inline_template
+            if (system_furniture is not None or materialized_svg is not None
+                    or physical_canvas is None or font_manifest != frame.font_manifest
+                    or (width, height) != (physical_canvas.width_px, physical_canvas.height_px)):
+                raise ValueError("svg_template_inline_frame_mismatch")
+            fixed_text_qids = verified_fixed_text(svg, physical_canvas, frame, values)
 
-        policy = validate_svg_readability_policy(readability_policy)
-        if canvas_physical_size(physical_canvas) != (policy["width_emu"], policy["height_emu"]):
-            raise ValueError("svg_readability_canvas_mismatch")
-    wrapper = svg_preview_html(svg, width=width, height=height,
-                               materialized_svg=materialized_svg, source_font_profile=source_font_profile,
-                               allow_image_only=allow_image_only, font_manifest=font_manifest,
-                               **({"system_furniture": system_furniture} if system_furniture else {}))
+        if readability_policy is not None and physical_canvas is not None:
+            from services.document_canvas import canvas_physical_size
+            from services.document_canvas_generation import validate_svg_readability_policy
+
+            policy = validate_svg_readability_policy(readability_policy)
+            if canvas_physical_size(physical_canvas) != (policy["width_emu"], policy["height_emu"]):
+                raise ValueError("svg_readability_canvas_mismatch")
+        wrapper = svg_preview_html(svg, width=width, height=height,
+                                   materialized_svg=materialized_svg, source_font_profile=source_font_profile,
+                                   allow_image_only=allow_image_only, font_manifest=font_manifest,
+                                   **({"system_furniture": system_furniture} if system_furniture else {}))
     glyph_projection = None
     if fixed_glyph_preview is not None:
         if font_manifest is None or system_furniture is None:

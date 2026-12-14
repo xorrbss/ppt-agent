@@ -84,7 +84,7 @@ def measured_binding(record, canvas, quality):
     binding = record["registered_binding"]
     frames, index = binding.origin, binding.page_index
     if (not frames.theme_digest or not 0 <= index < len(frames.numbers)
-            or not any(binding.adaptation is a for a in frames.adaptations)
+            or not frames.includes(binding.adaptation)
             or canvas != binding.adaptation.target_canvas):
         raise ValueError("studio_frame_measurement_unbound")
     number = frames.numbers[index]

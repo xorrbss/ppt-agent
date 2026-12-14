@@ -20,6 +20,7 @@ from services.studio_v2.art_direction import Variant
 from services.studio_v2.documents import get_document
 from services.studio_v2.preview import ExportRequest, PreviewRequest, Ticket, preview
 from services.studio_v2.publication import publish_for_export
+from services.studio_v2.source_edits import SourceEditBatch
 from utils.owner_context import get_current_owner_id, get_current_tenant_id
 
 STUDIO_V2_ROUTER = APIRouter(prefix="/studio-v2", tags=["Studio V2"])
@@ -103,6 +104,25 @@ async def studio_document(ticket: Ticket, response: Response):
 async def studio_page(ticket: Ticket, number: int, response: Response, preview: bool = False):
     response.headers.update(_NO_STORE)
     return await jobs.slide_view(_scope(), ticket, number, preview=preview)
+
+
+@STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}/text")
+async def source_text(ticket: Ticket, number: int, response: Response):
+    from services.studio_v2.source_revisions import source_boxes
+
+    response.headers.update(_NO_STORE)
+    return await source_boxes(_scope(), ticket, number)
+
+
+@STUDIO_V2_ROUTER.post("/documents/{ticket}/edit", status_code=202)
+async def edit_document(ticket: Ticket, change: SourceEditBatch, response: Response):
+    from services.studio_v2.source_revisions import source_boxes
+
+    scope = _scope()
+    child = await source_boxes(scope, ticket, change.page, change)
+    response.headers.update(_NO_STORE)
+    response.headers["Location"] = f"/api/v1/ppt/studio-v2/documents/{child}"
+    return await jobs.status(scope, child)
 
 
 @STUDIO_V2_ROUTER.post("/documents/{ticket}/retry", status_code=202)
