@@ -15,7 +15,7 @@ from services.svg_templates.frame_composition import (
 from services.svg_templates.frame_fonts import (
     artifact_digest, font_validation_scope, matched_font_asset,
 )
-from services.svg_templates.generation import automatic_frame_id
+from services.svg_templates.generation import automatic_frame_id, template_page_role
 from services.svg_templates.header_fields import field_dependencies
 
 from .art_direction import page_role
@@ -57,9 +57,8 @@ class FrameBinding:
         return dict(self._values)
 
 
-@font_validation_scope()
-def prepare_frame_set(material: dict) -> FrameSet:
-    """Only call on the result of load_material for an admitted, framed version."""
+def validated_package(material: dict) -> SvgTemplatePackage:
+    """Verify the material already admitted by the catalog for this principal."""
     if not isinstance(material, dict) or material.get("schema_version") != "svg-template-material/v1":
         raise ValueError("studio_frame_material_invalid")
     package = SvgTemplatePackage.model_validate(material.get("package"))
@@ -74,19 +73,20 @@ def prepare_frame_set(material: dict) -> FrameSet:
     if len(ids) != len(package.frames) or not all(ids):
         raise ValueError("studio_frame_id_invalid")
     validate_template_export_fonts(package.font_manifest)
-    adaptations = []
-    for frame in package.frames:
-        if frame.role != "body":
-            continue
-        keys = {e.dynamic_key for e in frame.elements if e.dynamic_key}
-        if (frame.source_digest != package.source_digest
-                or frame.source_canvas != package.source_canvas
-                or not frame.elements or keys != set(frame.dynamic_fields)
-                or len({e.element_id for e in frame.elements}) != len(frame.elements)):
-            raise ValueError("studio_frame_identity_mismatch")
-        adaptations.append(adapt_frame(frame, package.source_canvas))
-    if not adaptations:
-        raise ValueError("studio_body_frame_missing")
+    return package
+
+
+def verified_adaptation(package: SvgTemplatePackage, frame: SvgTemplateFrame) -> SvgTemplateFrameAdaptation:
+    keys = {e.dynamic_key for e in frame.elements if e.dynamic_key}
+    if (frame.source_digest != package.source_digest
+            or frame.source_canvas != package.source_canvas
+            or not frame.elements or keys != set(frame.dynamic_fields)
+            or len({e.element_id for e in frame.elements}) != len(frame.elements)):
+        raise ValueError("studio_frame_identity_mismatch")
+    return adapt_frame(frame, package.source_canvas)
+
+
+def preferred_body_font(material: dict) -> str | None:
     profile = material.get("style_projection")
     if not isinstance(profile, dict):
         raise ValueError("studio_frame_profile_invalid")
@@ -94,10 +94,53 @@ def prepare_frame_set(material: dict) -> FrameSet:
     body = (fonts.get("body") or {}) if isinstance(fonts, dict) else None
     if not isinstance(body, dict):
         raise ValueError("studio_frame_profile_invalid")
-    preferred = body.get("family")
+    return body.get("family")
+
+
+@font_validation_scope()
+def prepare_frame_set(material: dict) -> FrameSet:
+    """Keep the original body-only candidate set and ordering for saved jobs."""
+    package = validated_package(material)
+    adaptations = tuple(verified_adaptation(package, frame) for frame in package.frames
+                        if frame.role == "body")
+    if not adaptations:
+        raise ValueError("studio_body_frame_missing")
+    return body_frame_set(package, adaptations, preferred_body_font(material))
+
+
+def body_frame_set(package: SvgTemplatePackage, adaptations: tuple[SvgTemplateFrameAdaptation, ...],
+                   preferred: str | None) -> FrameSet:
+    """Project the same body candidates from either verified preparation path."""
+    bodies = tuple(item for item in adaptations if item.frame.role == "body")
+    if not bodies:
+        raise ValueError("studio_body_frame_missing")
     style = package.body_composition
     size = style.grammar.text_sizes[1] if style else None
-    return FrameSet(tuple(adaptations), package.shared_body_frame_id, preferred, size or 18.0)
+    return FrameSet(bodies, package.shared_body_frame_id, preferred, size or 18.0)
+
+
+def native_role(role: str) -> str:
+    """Resolve explicit Studio semantics without inferring roles from output position."""
+    if not isinstance(role, str) or not role:
+        raise ValueError("studio_frame_role_required")
+    return template_page_role("body" if role in {"mixed", "flow"} else role, 0, 1)
+
+
+def _lookup_role(
+    adaptations: tuple[SvgTemplateFrameAdaptation, ...], role: str, *,
+    frame_id: str | None = None, shared_body_frame_id: str | None = None,
+) -> SvgTemplateFrameAdaptation:
+    """Exact lookup only. A missing section must never resolve to a body frame."""
+    target = native_role(role)
+    if frame_id is None and target == "body":
+        frame_id = shared_body_frame_id
+    matches = [a for a in adaptations if a.frame.role == target
+               and (frame_id is None or a.frame.frame_id == frame_id)]
+    if not matches:
+        raise ValueError("studio_frame_role_unavailable")
+    if len(matches) != 1:
+        raise ValueError("studio_frame_role_ambiguous")
+    return matches[0]
 
 
 def _body_font(frame: SvgTemplateFrame, preferred: str | None) -> str:
@@ -193,12 +236,8 @@ def _source_values(page: Composition, planned, footer: bool):
     return values, owners
 
 
-def _fit_fields(frame: SvgTemplateFrame, page: Composition, brand: str):
-    """Never remove a source field merely because a slot was requested."""
-    slots = [e for e in frame.elements if e.dynamic_key == "governing"]
-    if len(slots) > 1:
-        raise ValueError("studio_frame_governing_ambiguous")
-    footer = bool(slots and slots[0].bounds.y >= frame.body_region.y + frame.body_region.height)
+def dynamic_plan(frame: SvgTemplateFrame):
+    """The exact dependencies used for both capability inspection and rendering."""
     planned = []
     for element in frame.elements:
         key, field = element.dynamic_key, element.header_field
@@ -209,15 +248,29 @@ def _fit_fields(frame: SvgTemplateFrame, page: Composition, brand: str):
         if element.kind != "text" or element.layer != "foreground" or (field and field.key != key):
             raise ValueError("studio_frame_field_invalid")
         planned.append((element, field_dependencies(field) if field else {key}))
+    return planned
 
+
+def optional_field(element) -> bool:
+    if element.header_field:
+        return element.header_field.hide_when_missing
+    return element.dynamic_key in OPTIONAL_HEADER_KEYS and element.dynamic_key not in {
+        "chapter_number", "chapter_title",
+    }
+
+
+def _fit_fields(frame: SvgTemplateFrame, page: Composition, brand: str):
+    """Never remove a source field merely because a slot was requested."""
+    slots = [e for e in frame.elements if e.dynamic_key == "governing"]
+    if len(slots) > 1:
+        raise ValueError("studio_frame_governing_ambiguous")
+    footer = bool(slots and slots[0].bounds.y >= frame.body_region.y + frame.body_region.height)
+    planned = dynamic_plan(frame)
     values, owners = _source_values(page, planned, footer)
     active = []
     for element, required in planned:
-        key, field = element.dynamic_key, element.header_field
         if not all(values[name] for name in required):
-            optional = (field.hide_when_missing if field else
-                        key in OPTIONAL_HEADER_KEYS and key not in {"chapter_number", "chapter_title"})
-            if not optional:
+            if not optional_field(element):
                 raise ValueError("studio_frame_required_value_missing")
             continue
         active.append(element)
