@@ -49,7 +49,7 @@ def _context(canvas, items, left, top, width, palette, size, gap):
 
 def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *, bottom=False):
     """Measure with the registered face before committing either edge of the body."""
-    values = [_plain(s["text"]) for s in items if _plain(s["text"])]
+    values = [text for s in items if (text := _plain(s["text"]))]
     if not values:
         return edge
     inset = 2*gap if fill else 0

@@ -126,14 +126,19 @@ class BodyCanvas(_Canvas):
         super().__init__(page.width, page.height)
         self.family = binding.body_font
         self.manifest = binding.frame.font_manifest
+        self.balance_tail = binding.origin.body_layout == "adaptive-v2"
         self.region = region
         self.widths = {}
+        self._faces = {}
         self.fits = []
 
     def face(self, bold):
+        if bold in self._faces:
+            return self._faces[bold]
         asset = matched_font_asset(self.manifest, self.family, "700" if bold else "400")
         if asset is None:
             raise LayoutError("Registered body font unavailable")
+        self._faces[bold] = asset
         return asset
 
     def advance(self, value, px, bold):
@@ -175,6 +180,47 @@ class BodyCanvas(_Canvas):
             result.append(line)
         return result if len(result) <= limit else None
 
+    def _balance_tail(self, chunks, px, bold, width):
+        """Move a soft break earlier without changing the fitted height or the source."""
+        head, tail = chunks[-2:]
+        if " " not in head.rstrip() or not tail.strip():
+            return
+        first = self.advance(head, px, bold)
+        last = self.advance(tail, px, bold)
+        if last >= first * .65:
+            return
+
+        # Only split after complete whitespace runs, outside bracketed qualifiers.
+        cuts = []
+        depth = 0
+        start = len(head) - len(head.lstrip())
+        for match in regex.finditer(r"\X", head):
+            token, end = match.group(), match.end()
+            if token in "([（［":
+                depth += 1
+            elif token in ")]）］":
+                depth = max(0, depth - 1)
+            elif (not depth and token == " " and start < end < len(head)
+                  and not head[end].isspace() and head[end] not in ")]）］,.;:!?·、。%"):
+                cuts.append(end)
+
+        # Probe the two sides of the measured midpoint, not every word in a long lead.
+        whole = head + tail
+        gap = first - last
+        lo, hi = 0, len(cuts)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            cut = cuts[mid]
+            left = self.advance(whole[:cut], px, bold)
+            right = self.advance(whole[cut:], px, bold)
+            if max(left, right) <= width and abs(left - right) < gap:
+                chunks[-2:] = whole[:cut], whole[cut:]
+                gap = abs(left - right)
+            if left < right:
+                lo = mid + 1
+            else:
+                hi = mid
+
     def text(self, s, x, y, w, h, size, color, bold=True, anchor="start", lines=1, minimum=16):
         if not s:
             return
@@ -188,6 +234,9 @@ class BodyCanvas(_Canvas):
                 break
         else:
             raise _NoRoom("Registered body text cannot fit")
+        # Leave layout probes, one-line labels and explicit paragraph breaks alone.
+        if self.balance_tail and len(chunks) >= 2 and s.endswith(chunks[-2] + chunks[-1]):
+            self._balance_tail(chunks, px, bold, w)
         if px < size:
             self.fits.append({"requested_px": size, "rendered_px": px})
         self.min_size = min(self.min_size, px)
