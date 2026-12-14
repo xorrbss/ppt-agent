@@ -18,6 +18,7 @@ type Result = {
   slides: { page: Page; svg: string; selected: string; candidates: { id: string; score: number; reason: string; svg: string }[] }[];
   ticket: string; usage: Usage;
 };
+type RenderRequest = { pages: Draft[]; mode: Mode; explicit: boolean; previousTicket?: string };
 
 const kinds = { trend: "추세 차트", table: "표", steps: "단계" };
 const icons = { trend: ChartLine, table: Table2, steps: ListOrdered };
@@ -113,32 +114,38 @@ export default function StudioV2() {
   const [mode, setMode] = useState<Mode>("engine");
   const [result, setResult] = useState<Result>();
   const [usage, setUsage] = useState<{ mode: Mode; data: Usage }>();
-  const [pending, setPending] = useState<{ pages: Draft[]; mode: Mode; explicit: boolean } | null>({ pages: example, mode: "engine", explicit: false });
+  const [pending, setPending] = useState<RenderRequest | null>({ pages: example, mode: "engine", explicit: false });
+  const submitted = useRef<RenderRequest | null>(null);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [exportStatus, setExportStatus] = useState<"idle" | "saving" | "waiting" | "timeout" | "done">("idle");
+  const exportRequest = useRef<AbortController | null>(null);
+  const saving = exportStatus === "saving" || exportStatus === "waiting";
   const [compare, setCompare] = useState(false);
-  const [history, setHistory] = useState<{ pages: Draft[]; index: number }[]>([]);
+  const [history, setHistory] = useState<{ pages: Draft[]; index: number; ticket?: string }[]>([]);
   const nextId = useRef(example.length+1);
   const page = pages[index];
+  const creative = page.layout === "creative";
   const current = result?.slides.find(s => s.page.id === page.id);
   const busy = saving || !!pending?.explicit;
 
   function remember() {
-    setHistory(previous => [...previous.slice(-49), { pages, index }]);
+    setHistory(previous => [...previous.slice(-49), { pages, index, ticket: pending?.previousTicket ?? result?.ticket }]);
   }
 
-  function update(next: Draft[], active = index, save = true) {
+  function update(next: Draft[], active = index, save = true, previousTicket = pending?.previousTicket ?? result?.ticket) {
     if (save) remember();
     setPages(next);
     setIndex(active);
     setDirty(true);
     setCompare(false);
     setError("");
-    setPending({ pages: next, mode: "engine", explicit: false });
+    setExportStatus("idle");
+    setPending({ pages: next, mode: "engine", explicit: false, previousTicket });
   }
 
   function edit(change: Partial<Draft>) {
+    if (creative && change.locked === undefined && (page.locked || change.layout === undefined)) return;
     update(replace(pages, index, { ...page, ...change }));
   }
 
@@ -154,8 +161,12 @@ export default function StudioV2() {
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
+      if (submitted.current === pending) return;
+      submitted.current = pending;
       try {
-        const response = await post("render", { mode: pending.mode, slides: pending.pages.map(asPage) }, signal);
+        const response = await post("render", {
+          mode: pending.mode, slides: pending.pages.map(asPage), previous_ticket: pending.previousTicket,
+        }, signal);
         const next: Result = await response.json();
         if (signal.aborted) return;
         if (!next.ticket || next.slides.length !== pending.pages.length ||
@@ -163,6 +174,10 @@ export default function StudioV2() {
           throw new Error("슬라이드 결과가 올바르지 않습니다.");
         }
         const drafts = next.slides.map(asDraft);
+        if (pending.pages.some((p, i) => (p.locked || p.layout === "creative") &&
+          (drafts[i].layout !== p.layout || drafts[i].locked !== p.locked))) {
+          throw new Error("기존 배치를 유지할 수 없어 결과를 적용하지 않았습니다.");
+        }
         setUsage(previous => pending.explicit || !previous ? { mode: pending.mode, data: next.usage } : previous);
         setResult(next);
         setPages(drafts);
@@ -176,12 +191,32 @@ export default function StudioV2() {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [pending]);
 
+  useEffect(() => () => exportRequest.current?.abort(), []);
+
   async function download() {
-    if (!result || dirty || pending) return;
-    setSaving(true);
+    if (!result || dirty || pending || exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    const { signal } = controller;
+    const deadline = window.setTimeout(() => controller.abort(), 150000);
+    const body = { ticket: result.ticket };
+    setExportStatus("saving");
     setError("");
     try {
-      const response = await post("export", { ticket: result.ticket });
+      let response = await post("export", body, signal);
+      while (response.status === 202) {
+        setExportStatus("waiting");
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { window.clearTimeout(timer); reject(signal.reason); };
+          const timer = window.setTimeout(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+          }, 2000);
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+        });
+        response = await post("export", body, signal);
+      }
       const blob = await response.blob();
       if (!blob.size || /json|text/i.test(blob.type)) throw new Error("PPTX 파일을 받지 못했습니다.");
       const link = document.createElement("a");
@@ -189,10 +224,13 @@ export default function StudioV2() {
       link.download = "DevAX-Slides.pptx";
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      setExportStatus("done");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "다운로드에 실패했습니다.");
+      setExportStatus(signal.aborted ? "timeout" : "idle");
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "다운로드에 실패했습니다.");
     } finally {
-      setSaving(false);
+      window.clearTimeout(deadline);
+      exportRequest.current = null;
     }
   }
 
@@ -204,9 +242,9 @@ export default function StudioV2() {
         <button disabled={busy || !history.length} onClick={() => {
           const previous = history[history.length - 1];
           setHistory(history.slice(0, -1));
-          if (previous) update(previous.pages, previous.index, false);
+          if (previous) update(previous.pages, previous.index, false, previous.ticket);
         }}><Undo2 />실행 취소</button>
-        <button className={css.primary} disabled={dirty || !!pending || saving || !result} onClick={download}><ArrowDownToLine />{saving ? "준비 중…" : "PPTX 다운로드"}</button>
+        <button className={css.primary} disabled={dirty || !!pending || saving || !result} onClick={download}><ArrowDownToLine />{saving ? "준비 중…" : exportStatus === "timeout" ? "다운로드 이어받기" : "PPTX 다운로드"}</button>
       </div>
     </header>
     <div className={css.editor}>
@@ -235,18 +273,23 @@ export default function StudioV2() {
             remember();
             setCompare(false);
             setError("");
-            setPending({ pages: pages.map(p => p.locked ? p : { ...p, layout: null }), mode, explicit: true });
+            setExportStatus("idle");
+            setPending({ pages: pages.map(p => p.locked ? p : { ...p, layout: null }), mode, explicit: true, previousTicket: pending?.previousTicket ?? result?.ticket });
           }}>{pending?.explicit ? "생성 중…" : pages.length+"장 생성"}</button>
         </div>
         <p>{mode === "engine" ? "모델 호출 없이 배치를 추천합니다." : "생성을 누르면 전체 자료를 AI 모델에 전송하며 비용이 발생할 수 있습니다."} 편집은 Engine으로만 반영됩니다.</p>
-        {error && <div role="alert" className={css.error}>{error}<button disabled={busy} onClick={() => update(pages, index, false)}>Engine으로 다시 보기</button></div>}
+        <p role="status">{exportStatus === "timeout" ? "150초 동안 기다렸습니다. 다운로드 이어받기를 누르면 기존 작업을 다시 확인합니다."
+          : exportStatus === "waiting" ? "PPTX를 만드는 중입니다. 2초마다 완료 여부를 확인합니다."
+          : exportStatus === "done" ? "문서 목록에 저장하고 PPTX 다운로드를 시작했습니다."
+          : "PPTX를 다운로드하면 기존 문서 목록에도 저장됩니다."}</p>
+        {error && <div role="alert" className={css.error}>{error}{dirty && <button disabled={busy} onClick={() => update(pages, index, false)}>Engine으로 다시 보기</button>}</div>}
         <div className={css.canvas}>
           <div className={css.toolbar}><strong>{index+1} / {pages.length}　{kinds[page.kind]}</strong>
             <span role="status">{pending ? modes[pending.mode]+" 반영 중…" : dirty ? "변경 미반영" : "미리보기 완료"}</span></div>
           {current ? <Slide svg={current.svg} title={current.page.title} /> : <div className={css.placeholder}>슬라이드 미리보기</div>}
           <div className={css.toolbar}>
             <span>{page.locked ? "배치 고정" : "16:9"} · {current?.selected}</span>
-            <button disabled={busy || dirty || !current?.candidates.length} aria-expanded={compare} onClick={() => setCompare(!compare)}><Layers />{compare ? "비교 닫기" : "다른 배치 비교"}</button>
+            {(current?.candidates.length ?? 0) > 1 && !page.locked && <button disabled={busy || dirty} aria-expanded={compare} onClick={() => setCompare(!compare)}><Layers />{compare ? "비교 닫기" : "다른 배치 비교"}</button>}
           </div>
           {compare && <div className={css.options}>{current?.candidates.map((c,i) =>
             <button key={c.id} disabled={busy || current.selected === c.id} aria-pressed={current.selected === c.id} onClick={() => edit({ layout: c.id })}>
@@ -261,13 +304,21 @@ export default function StudioV2() {
       </section>
       <fieldset disabled={busy} className={css.panel} key={page.id}>
         <h2>슬라이드 편집 <small>{index+1}</small></h2>
-        <label>제목<input value={page.title} onChange={e => edit({ title: e.target.value })} /></label>
-        <label>핵심 메시지<textarea rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
-        <h2>{kinds[page.kind]} 데이터</h2>
-        <DataEditor page={page} edit={edit} />
+        {creative && <div className={css.notice}>
+          {page.locked ? "고정된 Creative 슬라이드입니다. 편집하려면 먼저 배치 고정을 해제하세요." : <>
+            이 장을 편집하면 Creative 디자인이 Engine 자동 배치로 바뀝니다. 다른 장의 배치는 유지됩니다.
+            <button disabled={!!pending} onClick={() => edit({ layout: null })}>이 장만 Engine으로 전환해 편집</button>
+          </>}
+        </div>}
+        <fieldset className={css.fields} disabled={creative}>
+          <label>제목<input value={page.title} onChange={e => edit({ title: e.target.value })} /></label>
+          <label>핵심 메시지<textarea rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
+          <h2>{kinds[page.kind]} 데이터</h2>
+          <DataEditor page={page} edit={edit} />
+        </fieldset>
         <label className={css.lock}><input type="checkbox" checked={page.locked} disabled={!page.layout} onChange={e => edit({ locked: e.target.checked })} />현재 배치 고정</label>
-        <p>예제 내용을 직접 바꿔 보세요. 작업은 이 탭에서만 유지됩니다.</p>
-        <button disabled={pages.length <= 1} onClick={() => update(pages.filter((_,i) => i !== index), Math.min(index,pages.length-2))}><Trash2 />이 장 삭제</button>
+        <p>내보내기 전의 편집 내용은 이 탭에서만 유지됩니다.</p>
+        <button disabled={pages.length <= 1 || (creative && page.locked)} onClick={() => update(pages.filter((_,i) => i !== index), Math.min(index,pages.length-2))}><Trash2 />이 장 삭제</button>
       </fieldset>
     </div>
   </main>;

@@ -75,7 +75,10 @@
 .usage div { display: flex; flex-wrap: wrap; gap: 5px 18px; margin-top: 9px; font-variant-numeric: tabular-nums }
 .error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: #fff2e7; color: #924409; padding: 12px; border-radius: 10px; margin-top: 12px }
 .panel { border: 0; border-left: 1px solid var(--line); gap: 14px }
-.panel h2:nth-of-type(2) { margin-top: 3px; border-top: 1px solid var(--line); padding-top: 18px }
+.fields, .notice { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; min-width: 0; border: 0; padding: 0 }
+.fields:disabled { opacity: .7 }
+.notice { background: var(--soft); color: #4335b2; font-size: 13px; padding: 13px; border-radius: 10px }
+.fields h2 { margin-top: 3px; border-top: 1px solid var(--line); padding-top: 18px }
 .panel label { display: grid; gap: 6px; color: #41526e; font-weight: 600; font-size: 13px; min-width: 0; flex: 1 }
 .panel input, .panel textarea { width: 100%; color: #182640; font-size: 14px; font-weight: 400 }
 .panel textarea { resize: vertical }
