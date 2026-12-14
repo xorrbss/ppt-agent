@@ -507,6 +507,11 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
             if math.isfinite(inset) and 0 <= inset < right - xs[column]:
                 padding = cell.setdefault("padding", {})
                 padding.setdefault(side, inset)
+                # The SVG origin already includes any space used to position
+                # a single line. An implicit Office margin on the other side
+                # can wrap the last digit and expand every subsequent row.
+                if len(text.points) == 1 and "\n" not in cells[row][column]:
+                    padding.setdefault("right" if side == "left" else "left", 0.0)
         bottom_row = min(row + blocks.get((row, column), (1, 1))[0], len(ys) - 1)
         # A multi-paragraph cell keeps its own hard paragraph breaks: the drawn lines of
         # one declared paragraph stay one paragraph whose drawn wraps are soft line
