@@ -16,6 +16,12 @@ def row_floor(size=14):
 
 
 @dataclass(frozen=True)
+class ReadingGrid(Grid):
+    """Extra horizontal breathing room requested by the registered layout."""
+    extra_gutter: float
+
+
+@dataclass(frozen=True)
 class Cell:
     row: int
     col: int
@@ -83,6 +89,16 @@ def _width_options(grid, cells, sizes, pad, advance=_width):
         _require(natural, cell.col, cell.colspan, need + 2 * pad)
 
     preferred = grid.widths or (1,) * len(base)
+    if isinstance(grid, ReadingGrid):
+        # Share surplus width across tight columns before giving it back to
+        # wide source tracks. Keep the original candidates at this same size
+        # in case a merged category still needs another line.
+        spare = grid.w - sum(natural)
+        if spare > 0:
+            extra = min(grid.extra_gutter, spare * .9 / len(natural))
+            spaced = _fit(preferred, [width + extra for width in natural], grid.w)
+            if spaced:
+                yield spaced
     for weights, minimum in ((preferred, natural), (preferred, base), (natural, base)):
         result = _fit(weights, minimum, grid.w)
         if result:
