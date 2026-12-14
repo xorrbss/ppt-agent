@@ -109,6 +109,62 @@ def _check_svg(svg, runs):
         raise ValueError("studio_svg_text_mismatch")
 
 
+_TABLE_STYLE = (
+    ' For a table, place all column labels on one baseline in their original left-to-right order, '
+    'with identical text color, over one solid full-width header rect. No header overlays or '
+    'separate cell colors. emphasis_column is zero-based and applies only below the header.'
+)
+
+
+def _uniform_header(svg, columns):
+    """Reconcile header-only overlays against an unambiguous shared header bar."""
+    root = ET.fromstring(svg)
+    lines = {}
+    for text in root.iter(f"{{{SVG_NS}}}text"):
+        lines.setdefault(float(text.get("y")), []).append(text)
+    matches = []
+    for y, line in lines.items():
+        ordered = sorted(line, key=lambda node: float(node.get("x")))
+        if [node.text for node in ordered] == columns:
+            matches.append((y, ordered))
+    if len(matches) != 1:
+        raise ValueError("studio_svg_header_row")
+    y, labels = matches[0]
+    if len({label.get("fill", "").lower() for label in labels}) != 1:
+        raise ValueError("studio_svg_header_labels")
+    start, end = float(labels[0].get("x")), float(labels[-1].get("x"))
+    rects = []
+    for node in root.iter(f"{{{SVG_NS}}}rect"):
+        x, top = float(node.get("x", "0")), float(node.get("y", "0"))
+        right, bottom = x + float(node.get("width", "0")), top + float(node.get("height", "0"))
+        if node.get("fill", "none") != "none":
+            rects.append((x, top, right, bottom, node))
+    bars = [box for box in rects
+            if box[0] <= start and end <= box[2] and box[1] < y < box[3]
+            and not any(box[1] < other < box[3] and other != y for other in lines)]
+    if len(bars) != 1:
+        raise ValueError("studio_svg_header_bar")
+    x, top, right, bottom, bar = bars[0]
+    color = bar.get("fill")
+    changed = False
+    for left, upper, edge, lower, node in rects[rects.index(bars[0])+1:]:
+        if edge <= x or left >= right or lower <= top or upper >= bottom:
+            continue
+        if node.get("fill").lower() == color.lower():
+            continue
+        if left < x or right < edge or upper < top or bottom < lower:
+            raise ValueError("studio_svg_header_overlap")
+        node.set("fill", color)
+        changed = True
+    if not changed:
+        return svg
+    # Serialize the validated SVG vocabulary without mutating global XML namespaces.
+    for node in root.iter():
+        node.tag = node.tag.removeprefix(f"{{{SVG_NS}}}")
+    root.set("xmlns", SVG_NS)
+    return ET.tostring(root, encoding="unicode")
+
+
 def _hybrid_inputs(pages, layout_options):
     inputs = {}
     for page in pages:
@@ -191,9 +247,12 @@ async def author_pages(
     if mode == "creative":
         for page in result:
             runs = _text_runs(page)
-            svg = await request(_CREATIVE, {"page": page, "text_runs": runs}, 12000)
+            system = _CREATIVE + (_TABLE_STYLE if page["kind"] == "table" else "")
+            svg = await request(system, {"page": page, "text_runs": runs}, 12000)
             try:
                 _check_svg(svg, runs)
+                if page["kind"] == "table":
+                    svg = _uniform_header(svg, page["columns"])
             except ValueError as exc:
                 reason = str(exc) if str(exc).startswith(("studio_svg_", "svg_contract_")) else "studio_svg_invalid"
                 raise ValueError(f"studio_creative_rejected:{page['id']}:{reason}:{usage['calls']}") from None
