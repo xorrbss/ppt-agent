@@ -91,6 +91,12 @@ class PackagedLayout(RegisteredLayout):
     package_fingerprint: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 
+class FrameColorLayout(PackagedLayout):
+    """No sampled components. Only the approved body frame supplies the color pair."""
+    schema_version: Literal["studio-source-design/v5"]
+
+
+
 def selection_digest(numbers, canvas, brand: str) -> str:
     return canonical_json_sha256([list(numbers), canvas, brand])
 
@@ -108,7 +114,8 @@ def restore_theme(settings: dict) -> SourceTheme | None:
     if "schema_version" not in data:
         return SourceTheme.model_validate(data)
     model = {"studio-source-design/v2": FramedTheme, "studio-source-design/v3": RegisteredLayout,
-             "studio-source-design/v4": PackagedLayout}.get(data["schema_version"], RegisteredTheme)
+             "studio-source-design/v4": PackagedLayout,
+             "studio-source-design/v5": FrameColorLayout}.get(data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
@@ -147,7 +154,39 @@ def _tone(color, *, dark):
     return target
 
 
-def project_theme(style: dict) -> SourceTheme:
+def _frame_colors(frames):
+    """Derive ink and emphasis only when one approved body frame proves both."""
+    from services.source_content.security import secure_xml
+
+    candidates = [a.frame for a in frames.adaptations
+                  if not frames.shared_body_frame_id or a.frame.frame_id == frames.shared_body_frame_id]
+    if len(candidates) != 1:
+        raise ValueError("studio_theme_insufficient")
+    titles, accents = set(), set()
+    for element in candidates[0].elements:
+        key = element.dynamic_key
+        if element.kind != "text" or key not in {"title", "chapter_title", "requirement_id", "breadcrumb"}:
+            continue
+        node = secure_xml(element.svg.encode(), part_name="frame.svg")
+        fills = {_first(part.get("fill")) for part in node.iter()
+                 if isinstance(part.tag, str) and part.tag.split("}")[-1] in {"text", "tspan"}
+                 and part.get("fill") is not None}
+        if len(fills) != 1 or None in fills:
+            continue
+        color = fills.pop()
+        if _luminance(color) > .45:
+            continue
+        if key == "title":
+            titles.add(color)
+        elif max(_rgb(color)) - min(_rgb(color)) >= 32:
+            accents.add(color)
+    accents.difference_update(titles)
+    if len(titles) != 1 or len(accents) != 1:
+        raise ValueError("studio_theme_insufficient")
+    return titles.pop(), accents.pop()
+
+
+def project_theme(style: dict, *, frame_colors=None) -> SourceTheme:
     components = sorted(style.get("components") or [], key=lambda item: -item["count"])
     tables = sorted(style.get("tables") or [], key=lambda item: -item["count"])
     ladder = style.get("type_ladder") or []
@@ -157,6 +196,10 @@ def project_theme(style: dict) -> SourceTheme:
 
     header = _first(*(t.get("header_fill") for t in tables), fill("label", "accent_bar", "tile"))
     accent = fill("number_chip", "step", "accent_bar")
+    if frame_colors is not None:
+        if components or tables:
+            raise ValueError("studio_theme_conflicting_sources")
+        header, accent = frame_colors
     if not header or not accent or _luminance(header) > .65:
         raise ValueError("studio_theme_insufficient")
     navy = _tone(header, dark=True)
@@ -200,22 +243,26 @@ async def _load_theme(pin: dict, *, packaged=False):
     async with async_session_maker() as session:
         version = await admitted_template_version(session, pin)
         material = await load_material(session, version)
-        projection = project_theme(material["package"].get("component_style") or {})
+        style = material["package"].get("component_style") or {}
+        colors = None
         if packaged:
             from .design_package import build_design_package
             material = await build_design_package(session, pin, version, material)
-    return projection, version.package["artifact_ref"]["sha256"], material
+            if not style.get("components") and not style.get("tables"):
+                colors = _frame_colors(material.body_frames())
+        projection = project_theme(style, frame_colors=colors)
+        return projection, version.package["artifact_ref"]["sha256"], material, colors is not None
 
 
 async def registered_theme(pin: dict) -> RegisteredTheme:
-    projection, digest, _ = await _load_theme(pin)
+    projection, digest, _, _ = await _load_theme(pin)
     return RegisteredTheme.bind(pin, digest, projection)
 
 
 async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_layout: BodyLayout):
     from .registered_frame import prepare_frame_set
 
-    projection, digest, material = await _load_theme(pin, packaged=body_layout == "adaptive-v2")
+    projection, digest, material, frame_colors = await _load_theme(pin, packaged=body_layout == "adaptive-v2")
     frames = material.body_frames() if body_layout == "adaptive-v2" else prepare_frame_set(material)
     canvas = frames.adaptations[0].target_canvas.model_dump(mode="json", by_alias=True)
     # Native frames own their physical dimensions. Never silently stretch another grid.
@@ -226,8 +273,10 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
             "material_sha256": digest, "frame_policy": "registered",
             "selection_sha256": selection_digest(numbers, canvas, brand)}
     if body_layout == "adaptive-v2":
-        data.update(schema_version="studio-source-design/v4", package_fingerprint=material.fingerprint)
-        return PackagedLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
+        data.update(schema_version="studio-source-design/v5" if frame_colors else "studio-source-design/v4",
+                    package_fingerprint=material.fingerprint)
+        model = FrameColorLayout if frame_colors else PackagedLayout
+        return model(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
     return RegisteredLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
 
 

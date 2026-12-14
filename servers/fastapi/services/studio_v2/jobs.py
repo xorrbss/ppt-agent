@@ -173,6 +173,7 @@ async def status(scope, ticket):
                     premium_pages=doc.settings.get("premium_pages", []),
                     frame_policy=(doc.settings.get("theme") or {}).get("frame_policy", "theme"),
                     body_layout=(doc.settings.get("theme") or {}).get("body_layout"),
+                    frame_colors=(doc.settings.get("theme") or {}).get("schema_version") == "studio-source-design/v5",
                     usage=doc.usage,
                     slides=[_summary(*row, cv, interrupted=state == "failed") for row in pages])
 
