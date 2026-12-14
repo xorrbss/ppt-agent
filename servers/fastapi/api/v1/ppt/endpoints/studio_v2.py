@@ -1,7 +1,7 @@
-"""Authenticated single-stack pilot. Use the normal workspace PPTX worker."""
+"""Studio documents, per-page previews and authenticated workspace export."""
 from __future__ import annotations
 
-from hashlib import sha256
+import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
@@ -12,15 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.v1.ppt.endpoints.workspace import (
     download_workspace_export_artifact, post_presentation_workspace_command,
 )
-from models.sql.presentation import PresentationModel, PresentationVersion
-from models.sql.slide import SlideModel
 from models.sql.workspace import WorkspaceArtifact, WorkspaceOperation
 from models.workspace import WorkspaceCommandRequest
 from services.database import get_async_session
-from services.presentation_profile_persistence import stamp_presentation_profile
-from services.studio_v2.preview import ExportRequest, Preview, PreviewRequest, lookup, preview
-from services.svg_page_publication import set_svg_page
-from services.svg_renderer import render_svg_with_metrics
+from services.studio_v2 import jobs
+from services.studio_v2.documents import get_document
+from services.studio_v2.preview import ExportRequest, PreviewRequest, Ticket, preview
+from services.studio_v2.publication import publish_for_export
 from utils.owner_context import get_current_owner_id, get_current_tenant_id
 
 STUDIO_V2_ROUTER = APIRouter(prefix="/studio-v2", tags=["Studio V2"])
@@ -59,107 +57,79 @@ async def render_studio(payload: PreviewRequest, response: Response):
         raise HTTPException(502, "생성 요청을 완료하지 못했습니다. 현재 시안은 유지됩니다.") from None
 
 
-@STUDIO_V2_ROUTER.post("/render/source")
-async def render_source_studio(
-    response: Response, file: UploadFile = File(...), pages: str = Form(..., max_length=128),
+@STUDIO_V2_ROUTER.post("/documents", status_code=202)
+async def start_document(
+    response: Response, file: UploadFile = File(...), pages: str = Form(""),
     mode: str = Form("auto"), brand: str = Form("", max_length=48),
     template_pin: str | None = Form(None, max_length=1024),
 ):
-    import json
-
     from .svg_templates import TemplatePin
-    from services.studio_v2.source_preview import SourceSelection, preview_source
+    from services.studio_v2.source_preview import submit_source
 
     response.headers.update(_NO_STORE)
     scope = _scope()
     try:
-        selection = SourceSelection(pages=json.loads(pages), mode=mode, brand=brand)
         pin = TemplatePin.model_validate_json(template_pin, strict=True) if template_pin is not None else None
-    except (TypeError, ValueError):
-        raise HTTPException(422, "원본 페이지 번호와 생성 설정을 확인해 주세요.") from None
-    try:
-        return await preview_source(file, selection, scope, pin=pin.model_dump(by_alias=True) if pin else None)
-    except HTTPException:
-        raise
-    except TimeoutError:
-        raise HTTPException(504, "디자인 설계 시간이 초과됐습니다. 다시 시도해 주세요.") from None
+        ticket = await submit_source(file, pages, mode, brand, scope,
+                                     pin=pin.model_dump(by_alias=True) if pin else None)
     except ValueError as exc:
-        code = str(exc)
-        if code.startswith(("studio_astra", "studio_model", "studio_director")):
-            raise HTTPException(502, "AI 설계를 확인할 수 없습니다. 다시 시도하거나 원본 기반 방식을 선택해 주세요.") from None
-        if code == "studio_theme_insufficient":
+        if str(exc) == "studio_theme_insufficient":
             raise HTTPException(422, "등록본에 적용할 색상과 구성 요소 정보가 부족합니다. 다른 디자인을 선택해 주세요.") from None
-        if code == "studio_size":
-            raise HTTPException(413, "미리보기 용량을 초과했습니다. 선택한 페이지 수를 줄여 주세요.") from None
-        raise HTTPException(422, "원본 파일의 페이지, 지원 형식 또는 배치 공간을 확인해 주세요.") from None
-    except Exception:
-        raise HTTPException(500, "PPTX 미리보기를 만들 수 없습니다.") from None
+        raise HTTPException(422, "원본 파일과 페이지 범위, 생성 설정을 확인해 주세요.") from None
+    response.headers["Location"] = f"/api/v1/ppt/studio-v2/documents/{ticket}"
+    return await jobs.status(scope, ticket)
 
 
-async def _save_for_export(item: Preview, session: AsyncSession):
-    from services.generation_core.drivers.svg.publish import svg_slide_content
-
-    from services.authored_canvas import merge_presentation_canvas
-    from services.document_canvas import parse_canvas_metadata
-    from services.generation_core.drivers.svg.native_publish import canvas_point_per_px
-
-    theme = {"mode": "svg", "svg": {}}
-    width, height, scale = 1280, 720, 0.75
-    if item.canvas is not None:
-        theme = merge_presentation_canvas(theme, item.canvas)
-        canvas = parse_canvas_metadata(item.canvas)
-        width, height = canvas.width_px, canvas.height_px
-        scale = canvas_point_per_px(canvas)
-    title = item.slides[0]["page"]["title"]
-    deck = PresentationModel(
-        id=item.id, owner_id=item.scope[0], title=title, content=title, language="ko",
-        n_slides=len(item.slides), version=PresentationVersion.V1_STANDARD.value, mode="svg",
-        theme=theme, revision=0,
-    )
-    # The pilot speaks the existing SVG storage profile, not a new database version.
-    stamp_presentation_profile(deck)
-    slides = []
-    for index, saved in enumerate(item.slides):
-        svg, page = saved["svg"], saved["page"]
-        measured = await render_svg_with_metrics(
-            svg, width=width, height=height,
-            **({"physical_canvas": canvas} if item.canvas is not None else {}),
-        )
-        if not measured.quality.get("passed"):
-            raise HTTPException(422, f"{index+1}쪽의 배치 검사를 통과하지 못했습니다. 다른 배치를 선택하세요.")
-        bound = saved.get("bound", {"svg_content": svg})
-        if bound["svg_content"] != svg:
-            raise HTTPException(409, "미리보기와 원본 정보가 일치하지 않습니다.")
-        content = svg_slide_content(
-            {**bound, "quality": measured.quality, "png_sha256": sha256(measured.png).hexdigest()},
-            role="content", source=page["title"], pt_per_px=scale,
-        )
-        if item.canvas is not None:
-            receipt = content["svgReceipt"].get("nativeObjects", {})
-            if receipt.get("accepted", 0) != bound["expected_objects"] or receipt.get("dropped"):
-                raise HTTPException(422, "편집 가능한 표나 차트를 모두 보존하지 못했습니다.")
-            content["svgReceipt"]["requiredNativeObjects"] = bound["expected_objects"]
-        fields = {}
-        set_svg_page(fields, svg_content=svg, content=content, quality=measured.quality, png=measured.png)
-        slides.append(SlideModel(
-            presentation=item.id, owner_id=item.scope[0], layout_group="svg", layout="svg:content",
-            index=index, source_format="svg", **fields,
-        ))
-    session.add(deck)
-    await session.flush()
-    session.add_all(slides)
-    await session.flush()
+@STUDIO_V2_ROUTER.get("/documents")
+async def recent_studio_documents(response: Response):
+    response.headers.update(_NO_STORE)
+    return {"documents": await jobs.history(_scope())}
 
 
-async def _admit(item: Preview, session: AsyncSession, request: Request):
-    # A lost HTTP acknowledgement can leave a committed operation. Resolve the
-    # original immutable presentation before attempting another admission.
-    existing = await session.get(PresentationModel, item.id)
-    if existing is None:
-        await session.rollback()
-        await _save_for_export(item, session)
-    elif existing.owner_id != item.scope[0] or existing.revision != 0:
-        raise HTTPException(409, "저장된 버전이 변경됐습니다. 최신 시안을 다시 확인하세요.")
+@STUDIO_V2_ROUTER.get("/documents/{ticket}")
+async def studio_document(ticket: Ticket, response: Response):
+    response.headers.update(_NO_STORE)
+    return await jobs.status(_scope(), ticket)
+
+
+@STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}")
+async def studio_page(ticket: Ticket, number: int, response: Response):
+    response.headers.update(_NO_STORE)
+    return await jobs.slide_view(_scope(), ticket, number)
+
+
+@STUDIO_V2_ROUTER.post("/documents/{ticket}/retry", status_code=202)
+async def retry_studio_document(ticket: Ticket, response: Response):
+    response.headers.update(_NO_STORE)
+    scope = _scope()
+    await jobs.retry_document(scope, ticket)
+    return await jobs.status(scope, ticket)
+
+
+@STUDIO_V2_ROUTER.post("/render/source")
+async def render_source_studio(
+    response: Response, file: UploadFile = File(...), pages: str = Form(""),
+    mode: str = Form("auto"), brand: str = Form("", max_length=48),
+    template_pin: str | None = Form(None, max_length=1024),
+):
+    """Legacy callers still get a synchronous preview for short requests."""
+    result = await start_document(response, file, pages, mode, brand, template_pin)
+    scope, ticket = _scope(), result["ticket"]
+    for _ in range(40):
+        if result["state"] == "ready":
+            result["slides"] = [await jobs.slide_view(scope, ticket, p["number"]) for p in result["slides"]]
+            return result
+        if result["state"] not in {"queued", "running"}:
+            raise HTTPException(422, "일부 페이지를 완성하지 못했습니다. 최근 문서에서 확인해 주세요.")
+        await asyncio.sleep(.5)
+        result = await jobs.status(scope, ticket)
+    response.status_code = 202
+    return result
+
+
+async def _admit(item, scope, session: AsyncSession, request: Request):
+    await publish_for_export(session, item, scope)
+    # Recover the same operation if the admission acknowledgement was lost.
     command = WorkspaceCommandRequest(
         command_type="export.pptx", command="PPTX 내보내기",
         idempotency_key=f"studio-v2-{item.id}", expected_revision=0,
@@ -168,25 +138,29 @@ async def _admit(item: Preview, session: AsyncSession, request: Request):
     receipt = await post_presentation_workspace_command(
         presentation_id=item.id, request=command, http_request=request, session=session,
     )
-    item.operation_id = receipt.operation_id
+    item.export_id = receipt.operation_id
+    await session.commit()
 
 
 @STUDIO_V2_ROUTER.post("/export")
 async def export_studio(payload: ExportRequest, request: Request, session: AsyncSession = Depends(get_async_session)):
     scope = _scope()
-    item = lookup(payload.ticket, scope)
+    item = await get_document(session, scope, ticket=payload.ticket, lock=True)
     if item is None:
-        raise HTTPException(410, "시안이 만료되었습니다. 미리보기를 다시 만드세요.")
-    async with item.lock:
-        if not item.operation_id:
-            await _admit(item, session, request)
+        raise HTTPException(404, "저장된 문서를 찾을 수 없습니다.")
+    if item.state != "ready":
+        raise HTTPException(409, "모든 페이지가 완료된 후 내보낼 수 있습니다.")
+    if not item.export_id:
+        await _admit(item, scope, session, request)
+    else:
+        await session.commit()
     op = await session.scalar(select(WorkspaceOperation).where(
-        WorkspaceOperation.id == item.operation_id, WorkspaceOperation.owner_id == scope[0],
+        WorkspaceOperation.id == item.export_id, WorkspaceOperation.owner_id == scope[0],
         WorkspaceOperation.presentation_id == item.id, WorkspaceOperation.kind == "export.pptx",
     ))
     if op is None:
         raise HTTPException(404, "내보내기 작업을 확인할 수 없습니다.")
-    if op.state in {"failed", "cancelled", "expired"}:
+    if op.state in jobs.TERMINAL_FAILURES:
         raise HTTPException(409, "PPTX 내보내기가 완료되지 않았습니다. 저장된 문서의 작업 내역을 확인하세요.")
     if op.state != "succeeded":
         return JSONResponse({"operation_id": str(op.id), "state": op.state}, status_code=202,

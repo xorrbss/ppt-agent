@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from models.sql.presentation import PresentationModel
 from models.sql.studio_v2 import StudioDocument, StudioPage
 
 __all__ = [
@@ -25,6 +26,10 @@ def _documents(scope: _Scope):
     return select(StudioDocument).where(
         StudioDocument.owner_id == owner_id,
         StudioDocument.tenant_id == tenant_id,
+        StudioDocument.id.in_(select(PresentationModel.id).where(
+            PresentationModel.owner_id == owner_id,
+            PresentationModel.lifecycle_status.in_(("staging", "published")),
+        )),
     )
 
 

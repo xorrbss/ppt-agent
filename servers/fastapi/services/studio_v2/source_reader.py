@@ -159,7 +159,11 @@ def _leaves(shapes, transform, prefix, footer_height=None, group_id=None):
 
 def read_pages(path: str | Path, pages: list[int]) -> list[dict]:
     """Return slide leaves in paint order, retaining requested order and repeats."""
-    deck = Presentation(str(path))
+    return read_deck_pages(Presentation(str(path)), pages)
+
+
+def read_deck_pages(deck, pages: list[int]) -> list[dict]:
+    """Read a bounded window from an already preflighted, open deck."""
     width, height = deck.slide_width, deck.slide_height
     canvas = document_canvas_from_source_slide_size(width_emu=width, height_emu=height)
     w, h = canvas.width_px, canvas.height_px

@@ -1,14 +1,10 @@
-"""A bounded Studio V2 preview. Clients never submit XML for publication."""
+"""Studio V2 editor previews backed by durable per-page records. Clients never submit XML for publication."""
 from __future__ import annotations
 
 import asyncio
-import secrets
 import time
-from collections import OrderedDict
 from decimal import Decimal
-from dataclasses import dataclass, field
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -71,7 +67,7 @@ class Page(BaseModel):
 class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["engine", "hybrid", "creative"]
-    slides: list[Page] = Field(min_length=1, max_length=10)
+    slides: list[Page] = Field(min_length=1)
     previous_ticket: Ticket | None = None
 
     @model_validator(mode="after")
@@ -84,61 +80,6 @@ class PreviewRequest(BaseModel):
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticket: Ticket
-
-
-@dataclass
-class Preview:
-    scope: tuple[UUID, str | None]
-    slides: list[dict]
-    size: int
-    canvas: dict | None = None
-    id: UUID = field(default_factory=uuid4)
-    operation_id: UUID | None = None
-    expires: float = field(default_factory=lambda: time.monotonic() + 1800)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-
-# Local single-API pilot. Restart/eviction expires the ticket instead of
-# reconstructing an untrusted SVG from the browser. Published exports are durable.
-_previews: OrderedDict[str, Preview] = OrderedDict()
-
-
-def lookup(ticket, scope):
-    item = _previews.get(ticket)
-    if not item or item.scope != scope or item.expires <= time.monotonic():
-        return None
-    _previews.move_to_end(ticket)
-    return item
-
-
-def remember(scope, slides, *, canvas=None):
-    saved = [{"page": s["page"], "svg": s["svg"], "selected": s["selected"]} for s in slides]
-    if canvas is not None:
-        # Native declarations never travel through a client-provided ticket payload.
-        for record, slide in zip(saved, slides, strict=True):
-            record["bound"] = slide["bound"]
-    size = sum(len(s["svg"].encode()) for s in saved)
-    if size > 4_000_000:
-        raise ValueError("studio_size")
-    now = time.monotonic()
-    for key, item in list(_previews.items()):
-        if item.expires <= now and not item.lock.locked():
-            del _previews[key]
-    owned = [k for k, v in _previews.items() if v.scope == scope and not v.lock.locked()]
-    for key in owned[:-23]:
-        del _previews[key]
-    used = sum(v.size for v in _previews.values())
-    for key, item in list(_previews.items()):
-        if len(_previews) < 256 and used + size <= 64_000_000:
-            break
-        if not item.lock.locked():
-            del _previews[key]
-            used -= item.size
-    if used + size > 64_000_000:
-        raise ValueError("studio_size")
-    key = secrets.token_urlsafe(32)
-    _previews[key] = Preview(scope, saved, size, canvas=canvas)
-    return key
 
 
 def _compose(pages, artwork):
@@ -154,8 +95,9 @@ def _compose(pages, artwork):
 async def preview(request: PreviewRequest, scope):
     started = time.monotonic()
     pages = [p.model_dump() for p in request.slides]
-    previous = lookup(request.previous_ticket, scope)
-    prior = {s["page"]["id"]: s for s in previous.slides} if previous and previous.canvas is None else {}
+    from .jobs import editor_artwork, save_editor
+    prior = await editor_artwork(scope, request.previous_ticket,
+                                 [p["id"] for p in pages if p["layout"] == "creative"])
     artwork = {}
     for p in pages:
         if p["layout"] != "creative":
@@ -181,6 +123,6 @@ async def preview(request: PreviewRequest, scope):
         usage = reply["usage"]
         artwork.update(reply["creative_svgs"])
         results = await asyncio.to_thread(_compose, pages, artwork)
-    token = remember(scope, results)
     usage["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    token = await save_editor(scope, results, usage)
     return {"slides": results, "ticket": token, "usage": usage}

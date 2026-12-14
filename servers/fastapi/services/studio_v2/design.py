@@ -333,7 +333,7 @@ def _creative(p, svg):
 
 def render_page(page: dict, *, index: int, total: int, creative_svg: str | None = None) -> dict:
     kind = page["kind"]
-    if kind not in _LAYOUTS or not 0 <= index < total <= 10:
+    if kind not in _LAYOUTS or not 0 <= index < total:
         raise ValueError("페이지 유형 또는 순서를 확인해 주세요.")
     if kind == "trend" and (not page["values"] or len(page["values"]) != len(page["labels"])):
         raise ValueError("차트 항목과 값의 개수를 확인해 주세요.")

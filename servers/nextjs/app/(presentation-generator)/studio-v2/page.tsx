@@ -427,7 +427,7 @@ function SourceWorkspace() {
       options = { method: "POST", body: data };
     } else if (!ticket) return;
     else if (action === "retry") {
-      if (!result || running || !failed || result.ticket !== ticket) return;
+      if (!result || running || (!failed && result.state !== "failed") || result.ticket !== ticket) return;
       path += "/retry";
       options = { method: "POST" };
     }
@@ -518,10 +518,10 @@ function SourceWorkspace() {
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
           {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}
           {syncError && <p className={css.error} role="alert">{syncError}</p>}
-          {!running && failed > 0 && <div className={css.toolbar}>
-            <p>실패한 쪽을 선택하면 원인을 볼 수 있습니다. 재시도 시 AI 사용 비용이 발생할 수 있습니다.</p>
+          {!running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>
+            <p>{failed ? "실패한 쪽을 선택하면 원인을 볼 수 있습니다. 재시도 시 AI 사용 비용이 발생할 수 있습니다." : "모든 페이지를 만들었지만 문서 저장이 중단됐습니다."}</p>
             <button className={css.primary} disabled={busy} onClick={() => void openDocument("retry", result.ticket)}>
-              실패한 {failed}장만 다시 시도
+              {failed ? `실패한 ${failed}장만 다시 시도` : "문서 저장 마무리"}
             </button>
           </div>}
         </div>

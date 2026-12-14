@@ -224,7 +224,7 @@ async def author_pages(
     owner = get_current_owner_id()
     if (get_request_scope_active() or owner is not None) and (owner is None or str(owner) != user_id):
         raise ValueError("studio_author_owner_invalid")
-    if not 1 <= len(pages) <= 10 or len({p["id"] for p in pages}) != len(pages):
+    if not pages or len({p["id"] for p in pages}) != len(pages):
         raise ValueError("studio_pages_invalid")
     result = [dict(p) for p in pages]
     svgs = {}
@@ -258,7 +258,8 @@ async def author_pages(
                 raise ValueError(f"studio_creative_rejected:{page['id']}:{reason}:{usage['calls']}") from None
             svgs[page["id"]] = svg
     else:
-        inputs = _hybrid_inputs(result, layout_options)
-        if inputs:
-            _apply_hybrid(inputs, await request(_HYBRID, inputs, 3000))
+        for start in range(0, len(result), 8):
+            inputs = _hybrid_inputs(result[start:start + 8], layout_options)
+            if inputs:
+                _apply_hybrid(inputs, await request(_HYBRID, inputs, 3000))
     return {"pages": result, "creative_svgs": svgs, "usage": usage}

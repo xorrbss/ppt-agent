@@ -1,0 +1,180 @@
+"""Restartable source composition on the existing generation controller."""
+from __future__ import annotations
+
+import asyncio
+import time
+from io import BytesIO
+
+from pptx import Presentation
+from sqlalchemy import or_, select
+
+from models.sql.workspace import WorkspaceOperation
+from services.database import async_session_maker
+from services.workspace_operation_handler_registry import (
+    NonRetryableWorkspaceOperationError, WorkspaceOperationLeaseLost, WorkspaceOperationResult,
+)
+from utils.datetime_utils import get_current_utc_datetime
+from utils.owner_context import get_current_tenant_id
+
+from .assets import pack_record, read_source
+from .composite_objects import Palette
+from .composition import compose
+from .director import direct_pages
+from .documents import StudioPage, get_document, get_page
+from .jobs import KIND
+from .publication import measured_content
+from .source_preview import _render
+from .source_reader import read_deck_pages
+from .source_theme import SourceTheme
+
+# These windows bound concurrent browser renders and AI context, not the document.
+_WINDOW = 6
+_PARALLEL = 2
+
+
+async def _fenced_document(session, claim, scope):
+    now = get_current_utc_datetime()
+    lease = await session.scalar(select(WorkspaceOperation.id).where(
+        WorkspaceOperation.id == claim.operation_id, WorkspaceOperation.owner_id == scope[0],
+        WorkspaceOperation.presentation_id == claim.presentation_id, WorkspaceOperation.kind == KIND,
+        WorkspaceOperation.attempt_token == claim.attempt_token,
+        WorkspaceOperation.fencing_token == claim.fencing_token, WorkspaceOperation.state == "running",
+        WorkspaceOperation.cancel_requested_at.is_(None), WorkspaceOperation.lease_expires_at > now,
+        or_(WorkspaceOperation.deadline_at.is_(None), WorkspaceOperation.deadline_at > now),
+    ).with_for_update())
+    if not lease:
+        raise WorkspaceOperationLeaseLost()
+    doc = await get_document(session, scope, document_id=claim.presentation_id, lock=True)
+    if not doc or doc.kind != "source" or doc.operation_id != claim.operation_id:
+        raise NonRetryableWorkspaceOperationError("studio_document_unbound")
+    return doc
+
+
+def _usage(previous, delta, elapsed):
+    result = {**previous, "elapsed_ms": elapsed}
+    if delta:
+        result["model"] = delta["model"] or previous.get("model")
+        for k in ("calls", "input_tokens", "output_tokens"):
+            a, b = previous.get(k, 0), delta[k]
+            result[k] = a + b if a is not None and b is not None else None
+    return result
+
+
+def _read_window(presentation, rows):
+    inputs, failures = {}, {}
+    for pos, number, _ in rows:
+        try:
+            raw = read_deck_pages(presentation, [number])[0]
+            # Reject malformed layouts before a shared planning request can fail its peers.
+            compose(raw)
+            inputs[pos] = raw
+        except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, NotImplementedError):
+            failures[pos] = "원본의 구성 요소를 읽을 수 없습니다."
+    return inputs, failures
+
+
+async def _compose_page(raw, plan, settings, theme, canvas):
+    try:
+        records, _, actual = await asyncio.to_thread(_render, [raw], [plan], settings["brand"], theme)
+        if actual != canvas:
+            raise ValueError("studio_canvas_changed")
+        record = records[0]
+        record["content"] = await measured_content(record, canvas)
+        # Content now contains verified native declarations. Do not persist
+        # a second full SVG or a mutable copy of the converter input.
+        bound = record.pop("bound")
+        if bound.get("image_derivatives"):
+            record["image_derivatives"] = bound["image_derivatives"]
+        return record, None
+    except (ValueError, TypeError, IndexError, KeyError, ArithmeticError) as error:
+        message = {
+            "studio_layout_rejected": "배치 검사에서 글자 크기 또는 겹침 문제가 발견됐습니다.",
+            "studio_native_rejected": "편집 가능한 표·차트 변환을 확인해 주세요.",
+        }.get(str(error), "이 페이지의 도형과 텍스트 배치를 확인해 주세요.")
+        return None, message
+
+
+class StudioCompositionHandler:
+    async def execute(self, context):
+        claim = context.claim
+        scope = (claim.owner_id, get_current_tenant_id())
+        start = time.monotonic()
+        async with async_session_maker.begin() as session:
+            doc = await _fenced_document(session, claim, scope)
+            if doc.state in {"ready", "partial", "failed"}:
+                return WorkspaceOperationResult(payload={"state": doc.state})
+            doc.state = "running"
+            canvas, settings, ref = doc.canvas, doc.settings, doc.source_ref
+            elapsed = doc.usage.get("elapsed_ms", 0)
+            rows = (await session.execute(select(StudioPage.position, StudioPage.number,
+                StudioPage.plan, StudioPage.state).where(StudioPage.document_id == doc.id)
+                .order_by(StudioPage.position))).all()
+        total = len(rows)
+        if not rows or not ref:
+            raise NonRetryableWorkspaceOperationError("studio_document_unbound")
+        todo = [(p, n, plan) for p, n, plan, state in rows if state == "pending"]
+        done = total - len(todo)
+        theme = settings.get("theme")
+        if theme:
+            theme = SourceTheme(Palette(**theme["palette"]), theme["light_header"], theme["title_size"])
+        async with async_session_maker() as session:
+            source = await read_source(session, scope, ref)
+        presentation = await asyncio.to_thread(Presentation, BytesIO(source))
+        del source
+
+        def duration():
+            return elapsed + round(1000 * (time.monotonic() - start))
+
+        for offset in range(0, len(todo), _WINDOW):
+            await context.raise_if_cancelled()
+            window = todo[offset:offset + _WINDOW]
+            inputs, errors = await asyncio.to_thread(_read_window, presentation, window)
+            plans = {p: plan for p, _, plan in window if plan and p in inputs}
+            pending = [p for p in inputs if p not in plans]
+            if pending:
+                try:
+                    generated, delta = await direct_pages(
+                        [inputs[p] for p in pending], settings["mode"], user_id=str(scope[0]))
+                except ValueError as error:
+                    # Never silently replace a requested AI plan with engine output.
+                    # Stop additional provider calls after an unavailable response.
+                    if str(error) == "studio_astra_low_unavailable":
+                        raise NonRetryableWorkspaceOperationError("studio_astra_low_unavailable") from error
+                    errors.update({p: "자동 디자인 설계를 확인하지 못했습니다." for p in pending})
+                else:
+                    plans.update(zip(pending, generated, strict=True))
+                    async with async_session_maker.begin() as session:
+                        doc = await _fenced_document(session, claim, scope)
+                        for pos in pending:
+                            page = await get_page(session, doc, pos)
+                            page.plan = plans[pos]
+                        doc.usage = _usage(doc.usage, delta, duration())
+
+            for first in range(0, len(window), _PARALLEL):
+                await context.raise_if_cancelled()
+                group = window[first:first + _PARALLEL]
+                valid = [p for p, _, _ in group if p not in errors]
+                results = dict(zip(valid, await asyncio.gather(*(
+                    _compose_page(inputs[p], plans[p], settings, theme, canvas) for p in valid
+                )), strict=True))
+                for pos, _, _ in group:
+                    record, error = results.get(pos, (None, errors.get(pos)))
+                    async with async_session_maker.begin() as session:
+                        packed = await pack_record(session, scope, claim.operation_id, record) if record else None
+                        doc = await _fenced_document(session, claim, scope)
+                        page = await get_page(session, doc, pos)
+                        if page.state != "pending":
+                            raise WorkspaceOperationLeaseLost()
+                        page.record, page.error = packed, error
+                        page.state = "ready" if record else "failed"
+                        doc.usage = _usage(doc.usage, None, duration())
+                    done += 1
+                await context.progress(stage="studio-compose", current=done, total=total,
+                                       percent=min(99, int(100 * done / total)))
+        async with async_session_maker.begin() as session:
+            doc = await _fenced_document(session, claim, scope)
+            states = list(await session.scalars(select(StudioPage.state).where(StudioPage.document_id == doc.id)))
+            ready = states.count("ready")
+            doc.state = "ready" if ready == total else "partial" if ready else "failed"
+            doc.usage = _usage(doc.usage, None, duration())
+            return WorkspaceOperationResult(payload={"state": doc.state, "ready": ready, "total": total})
