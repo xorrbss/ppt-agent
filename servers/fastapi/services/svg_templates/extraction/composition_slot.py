@@ -18,7 +18,7 @@ from utils.hashing import canonical_json_digest
 from utils.svg_validation import SVG_NS, validate_svg
 from .composition import draw_component
 from .composition_input import Proposal, proposal
-from .design_patterns import COMPONENT_REVISIONS, INTEGRATED_REVISION
+from .design_patterns import ADAPTIVE_REVISION, COMPONENT_REVISIONS, INTEGRATED_REVISIONS
 from .composition_palette import role_colors
 from .design_variants import _contrast, _mix
 
@@ -71,9 +71,10 @@ class Component:
     pattern: str
     fields: tuple[str, ...]
     canvas: tuple[int, int]
+    layout: dict | None = None
 
     def brief(self):
-        if "takeaway" in self.fields:
+        if self.layout is not None or "takeaway" in self.fields:
             return {
                 "xywh": self.box.copy(), "automatic_fields": self.fields,
                 "use": "The frame and this component already render all fields. Return the canvas "
@@ -210,7 +211,7 @@ def _project(candidate, expected, style, floor):
                 del element.attrib[key]
 
 
-def _component_box(context, edges, canvas):
+def _component_box(context, edges, canvas, *, whole=False):
     if any(type(edges[k]) is not int for k in ("left", "top", "right", "bottom")):
         return None
     x, y = edges["left"], edges["top"]
@@ -222,10 +223,12 @@ def _component_box(context, edges, canvas):
         if edges != template_body_edges(context):
             return None
     w, h = right - x, bottom - y
-    above, below = math.ceil(.15 * h), math.ceil(.11 * h)
-    y += above
-    h -= above + below
-    if h <= 0 or not 1 <= w / h <= 4:
+    if not whole:
+        # Frozen revisions and partial authoring reserve both narrative bands.
+        above, below = math.ceil(.15 * h), math.ceil(.11 * h)
+        y += above
+        h -= above + below
+    if h <= 0 or (not whole and not 1 <= w / h <= 4):
         return None
     box = [x, y, w, h]
     for region in context.get("forbidden_regions", ()):
@@ -234,6 +237,30 @@ def _component_box(context, edges, canvas):
                 or min(region["width"], region["height"]) <= 0 or _overlaps(box, region)):
             return None
     return box
+
+
+def _adaptive_body(context, case, area, frame, style, view_box, choice, floor):
+    from .composition_layout import add_bands, layouts
+
+    for plan in layouts(context, area, case, choice.page, style, floor):
+        painter, reason = draw_component({**frame, "body_box": list(plan.body)}, style,
+                                         view_box, choice.page, choice.name)
+        if painter is None:
+            if reason == "missing_marks":
+                return None
+            continue
+        labels = add_bands(painter, area, plan, choice.page)
+        if any(t.get("data-fit") != "ok" or any(float(s.get("font-size")) < floor for s in t)
+               for t in painter.layer.iter("text")):
+            continue
+        decision = {
+            "body_box": list(plan.body), "basis": plan.basis,
+            "bands": [{"role": b.key, "box": list(b.box)} for b in plan.bands],
+            "frame_fields": sorted(context["rendered_narrative"]),
+            "case": case.get("source_page"),
+        }
+        return painter, labels, decision
+    return None
 
 
 def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | None = None):
@@ -265,12 +292,13 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
             canvas = (snapshot["canvas"]["width"], snapshot["canvas"]["height"])
         if any(type(n) is not int or n <= 0 for n in canvas):
             return None
-        box = _component_box(context, facts["template_body_edges"], canvas)
+        adaptive = revision == ADAPTIVE_REVISION and "rendered_narrative" in context
+        box = _component_box(context, facts["template_body_edges"], canvas, whole=adaptive)
         style = _style(context, case)
         if not box or not style:
             return None
-        if revision == INTEGRATED_REVISION:
-            style["colors"] = role_colors(style["colors"], case)
+        if revision in INTEGRATED_REVISIONS:
+            style["colors"] = role_colors(style["colors"], case, adaptive=revision == ADAPTIVE_REVISION)
         floor = generation_font_floor(None)
         policy = snapshot.get("readability_policy")
         if policy is not None:
@@ -282,12 +310,22 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
             floor = max(floor, generation_font_floor(None, physical))
         frame = {"body_box": box, "bounds": {}, "bindings": {}}
         view_box = f"0 0 {canvas[0]} {canvas[1]}"
-        candidate, _ = draw_component(frame, style, view_box, choice.page, hint)
-        if candidate is None:
-            return None
+        decision = None
+        if adaptive:
+            prepared = _adaptive_body(context, case, box, frame, style, view_box, choice, floor)
+            if prepared is None:
+                return None
+            candidate, labels, decision = prepared
+        else:
+            candidate, _ = draw_component(frame, style, view_box, choice.page, hint)
+            if candidate is None:
+                return None
         expected = _values(choice.page)
         expected.update(candidate.derived)
-        source_slots = {slot for slot, key in candidate.bindings.items() if key not in candidate.derived}
+        # The adaptive paint pass already owns its message bands. Only data
+        # bindings can be table cells. Narrative is checked by _project below.
+        source_slots = {slot for slot, key in candidate.bindings.items()
+                        if key not in candidate.derived and (not adaptive or key not in labels)}
         if choice.page["type"] == "table" and set(candidate.cells) != source_slots:
             return None
         if choice.page["type"] == "architecture":
@@ -295,7 +333,9 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
                      if "data-from" in g.attrib or "data-to" in g.attrib]
             if sorted(edges) != sorted(map(tuple, choice.page["links"])):
                 return None
-        if revision == INTEGRATED_REVISION and "rendered_narrative" in context:
+        if adaptive:
+            expected.update(labels)
+        elif revision in INTEGRATED_REVISIONS and "rendered_narrative" in context:
             from .composition_narrative import add_narrative
             edges = facts["template_body_edges"]
             full = [box[0], edges["top"], box[2], edges["bottom"] - edges["top"]]
@@ -314,8 +354,12 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
         return None
     digest = canonical_json_digest({"frame": context["frame_digest"], "box": box,
                                     "data": expected, "pattern": hint, "page": context["page_index"]})
-    if revision == INTEGRATED_REVISION:
+    if revision in INTEGRATED_REVISIONS:
         digest = canonical_json_digest({"component": digest, "policy": revision,
                                         "style": style, "content": context.get("content_digest")})
+    if decision is not None:
+        digest = canonical_json_digest({"component": digest, "layout": decision,
+                                        "contract": case.get("layout_contract")})
     fields = tuple(dict.fromkeys(k.partition(".")[0] for k in expected if not k.startswith(("ordinal.", "derived."))))
-    return Component(_PREFIX + digest.removeprefix("sha256:")[:16], box, candidate.layer, hint, fields, canvas)
+    return Component(_PREFIX + digest.removeprefix("sha256:")[:16], box, candidate.layer, hint, fields, canvas,
+                     decision)

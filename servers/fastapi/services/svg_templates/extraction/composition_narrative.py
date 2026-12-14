@@ -18,7 +18,7 @@ def structured_fields(content):
     return None
 
 
-def visible_fields(frame, values, rendered, fields):
+def visible_fields(frame, values, rendered, fields, *, include_takeaway=False):
     """A header declaration alone is not proof that the frame painted a field."""
     from services.svg_templates.header_fields import field_dependencies
 
@@ -36,6 +36,10 @@ def visible_fields(frame, values, rendered, fields):
         if len(hits) != 1:
             continue
         rendered_text = "".join(hits[0].itertext()).strip()
+        if (include_takeaway and "governing" in dependencies
+                and fields.get("takeaway") and fields["takeaway"] != fields.get("lead")
+                and rendered_text == values.get("governing") == fields["takeaway"]):
+            visible.add("takeaway")
         for key, roles in (("title", {"title"}), ("lead", {"governing"}),
                            ("kicker", {"chapter_title", "breadcrumb"})):
             if dependencies & roles and rendered_text == fields[key]:
