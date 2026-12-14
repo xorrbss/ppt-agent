@@ -29,6 +29,7 @@ _PROJECTION_ADAPTER_FILES = tuple(
         "services/svg_common_header_export_evidence.py",
         "services/svg_pptx_font_embedding.py",
         "services/svg_pptx_font_subset.py",
+        "services/svg_pptx_text_layout.py",
         "services/svg_export_font_manifest.py",
         "services/svg_templates/frame_native_text.py",
     )
@@ -190,7 +191,7 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
             capture = NativeOoxmlCapture(drawing_converter)
             capture.install()
 
-        def run(native):
+        def convert(native):
             # Raster-redesign pages only: one text frame per paragraph block.
             return create_pptx_with_native_svg(
                 paths, target, verbose=False, transition=None, use_native_shapes=True,
@@ -200,6 +201,13 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
                 conversion_context=context, native_objects=native,
                 **({"conversion_trace_path": trace_path} if capture is not None else {}),
             )
+
+        def run(native):
+            if font_manifest is None:
+                return convert(native)
+            from services.svg_pptx_text_layout import measured_template_text
+            with measured_template_text(drawing_converter, font_manifest, width_emu, height_emu):
+                return convert(native)
 
         fallback_reason = None
         try:
