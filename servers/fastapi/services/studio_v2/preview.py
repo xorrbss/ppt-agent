@@ -91,6 +91,7 @@ class Preview:
     scope: tuple[UUID, str | None]
     slides: list[dict]
     size: int
+    canvas: dict | None = None
     id: UUID = field(default_factory=uuid4)
     operation_id: UUID | None = None
     expires: float = field(default_factory=lambda: time.monotonic() + 1800)
@@ -110,8 +111,12 @@ def lookup(ticket, scope):
     return item
 
 
-def remember(scope, slides):
+def remember(scope, slides, *, canvas=None):
     saved = [{"page": s["page"], "svg": s["svg"], "selected": s["selected"]} for s in slides]
+    if canvas is not None:
+        # Native declarations never travel through a client-provided ticket payload.
+        for record, slide in zip(saved, slides, strict=True):
+            record["bound"] = slide["bound"]
     size = sum(len(s["svg"].encode()) for s in saved)
     if size > 4_000_000:
         raise ValueError("studio_size")
@@ -132,7 +137,7 @@ def remember(scope, slides):
     if used + size > 64_000_000:
         raise ValueError("studio_size")
     key = secrets.token_urlsafe(32)
-    _previews[key] = Preview(scope, saved, size)
+    _previews[key] = Preview(scope, saved, size, canvas=canvas)
     return key
 
 
@@ -150,7 +155,7 @@ async def preview(request: PreviewRequest, scope):
     started = time.monotonic()
     pages = [p.model_dump() for p in request.slides]
     previous = lookup(request.previous_ticket, scope)
-    prior = {s["page"]["id"]: s for s in previous.slides} if previous else {}
+    prior = {s["page"]["id"]: s for s in previous.slides} if previous and previous.canvas is None else {}
     artwork = {}
     for p in pages:
         if p["layout"] != "creative":

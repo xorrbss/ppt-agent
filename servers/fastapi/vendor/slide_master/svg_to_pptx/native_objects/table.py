@@ -42,7 +42,13 @@ def _table_text_run(
     strike: bool | None = None,
     alt_language: str | None = None,
     exact_font_face: bool = False,
+    empty_paragraph_size: int | None = None,
 ) -> str:
+    # PowerPoint discards an empty text run when sizing the row. Put its
+    # character properties on the paragraph mark so they survive editing.
+    paragraph_mark = not text and empty_paragraph_size is not None
+    if paragraph_mark and font_size is None:
+        font_size = empty_paragraph_size
     size_attr = f' sz="{font_size}"' if font_size is not None else ""
     bold_attr = f' b="{_bool_attr(bold)}"' if bold is not None else ""
     italic_attr = f' i="{_bool_attr(italic)}"' if italic is not None else ""
@@ -71,15 +77,16 @@ def _table_text_run(
         )
     else:
         font_xml = _font_face_xml(font_face)
-    space_attr = ' xml:space="preserve"' if text != text.strip() else ""
-    return (
-        f'<a:r><a:rPr{language_attr}{alt_language_attr}{size_attr}{bold_attr}'
+    tag = "a:endParaRPr" if paragraph_mark else "a:rPr"
+    properties = (
+        f'<{tag}{language_attr}{alt_language_attr}{size_attr}{bold_attr}'
         f'{italic_attr}{underline_attr}{strike_attr}>'
-        f'{color_xml}'
-        f'{font_xml}'
-        "</a:rPr>"
-        f"<a:t{space_attr}>{_xml_escape(text)}</a:t></a:r>"
+        f'{color_xml}{font_xml}</{tag}>'
     )
+    if paragraph_mark:
+        return properties
+    space_attr = ' xml:space="preserve"' if text != text.strip() else ""
+    return f"<a:r>{properties}<a:t{space_attr}>{_xml_escape(text)}</a:t></a:r>"
 
 
 def _cell_payload(value: Any) -> dict[str, Any]:
@@ -908,6 +915,7 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
     rows_xml: list[str] = []
     for row_idx, row in enumerate(table_rows):
         is_header = row_idx < header_rows
+        row_font_size = header_font_size if is_header else body_font_size
         cells_xml: list[str] = []
         for col_idx, cell in enumerate(row):
             merge_region = merge_layout.get((row_idx, col_idx))
@@ -916,7 +924,8 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                 row_idx != merge_region.row or col_idx != merge_region.col
             ):
                 cells_xml.append(
-                    f'<a:tc{merge_attrs}><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>'
+                    f'<a:tc{merge_attrs}><a:txBody><a:bodyPr/><a:lstStyle/>'
+                    f'<a:p><a:endParaRPr sz="{row_font_size}"/></a:p></a:txBody>'
                     f'<a:tcPr{_table_padding_attrs({}, style)}/></a:tc>'
                 )
                 continue
@@ -963,10 +972,8 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                 cell_font_size = (
                     _font_size_hpt(cell_data.get("font_size"), 18)
                     if "font_size" in cell_data
-                    else body_font_size
+                    else row_font_size
                 )
-                if is_header and "font_size" not in cell_data:
-                    cell_font_size = header_font_size
             language = (
                 str(cell_data.get("lang") or style.get("lang") or "").strip()
                 or None
@@ -981,6 +988,7 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                 )
                 text_run_xml = _table_text_run(
                     text,
+                    empty_paragraph_size=row_font_size,
                     color=color,
                     bold=bold,
                     font_size=cell_font_size,
@@ -1010,6 +1018,7 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                     if paragraph.runs is None:
                         text_run_xml = _table_text_run(
                             paragraph.text,
+                            empty_paragraph_size=row_font_size,
                             color=color,
                             bold=bold,
                             font_size=cell_font_size,
@@ -1022,6 +1031,11 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                             ("<a:br/>" if run.break_before else "")
                             + _table_text_run(
                                 run.text,
+                                empty_paragraph_size=(
+                                    row_font_size
+                                    if not paragraph.text and run is paragraph.runs[-1]
+                                    else None
+                                ),
                                 color=run.color or color,
                                 bold=run.bold if run.bold is not None else bold,
                                 font_size=(

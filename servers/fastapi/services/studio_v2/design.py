@@ -60,15 +60,16 @@ def _wrap(s, size, bold, w, limit):
 
 
 class _Canvas:
-    def __init__(self):
-        self.parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" '
-                      'viewBox="0 0 1280 720">']
+    def __init__(self, width: int = 1280, height: int = 720):
+        self.width, self.height = width, height
+        self.parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+                      f'viewBox="0 0 {width} {height}">']
         self.min_size = 32
         self.wraps = 0
         self.pressure = 0.
 
     def rect(self, x, y, w, h, fill):
-        if w < 0 or h < 0 or x < 0 or y < 0 or x + w > 1280 or y + h > 720:
+        if w < 0 or h < 0 or x < 0 or y < 0 or x + w > self.width or y + h > self.height:
             raise _NoRoom
         self.parts.append(f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="{fill}"/>')
 
@@ -79,7 +80,7 @@ class _Canvas:
     def text(self, s, x, y, w, h, size, color=INK, bold=True, anchor="start", lines=1, minimum=16):
         if not s:
             return
-        if w <= 0 or x < 0 or y < 0 or x+w > 1280 or y+h > 720:
+        if w <= 0 or x < 0 or y < 0 or x+w > self.width or y+h > self.height:
             raise _NoRoom
         for px in range(size, minimum - 1, -1):
             pitch = 1.32 * px
