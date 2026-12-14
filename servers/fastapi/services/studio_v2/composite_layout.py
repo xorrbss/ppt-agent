@@ -150,7 +150,7 @@ def _share_caption_space(slots, table, advance):
 
 
 def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
-            adaptive=False):
+            adaptive=False, adaptive_v2=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
     min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
@@ -195,13 +195,20 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
                if any(not a.beside(b) for a in row for b in prev)]
               for i, row in enumerate(rows)]
     required = [max(a.need for a in row) for row in rows]
-    latest = [end] * len(rows)
-    for i in reversed(range(len(rows))):
-        for j in before[i]:
-            latest[j] = min(latest[j], latest[i] - required[i] - 1)
+    # Reserve some space on both sides of a full-width table caption.
+    # Prefer tighter gaps to taking space from native cells or clipping text.
+    captions = {i for i, row in enumerate(rows) if adaptive_v2 and any(
+        s.item["kind"] == "table" and s.w >= .7 * (max_x - min_x) for s in row)}
+    for gap in ((7, 5, 3, 1) if captions else (1,)):
+        latest = [end] * len(rows)
+        for i in reversed(range(len(rows))):
+            for j in before[i]:
+                latest[j] = min(latest[j], latest[i] - required[i] - gap)
+        if all(bound - need >= top for bound, need in zip(latest, required)):
+            break
     used = []
     for i, row in enumerate(rows):
-        lo = max([used[j] + 1 for j in before[i]] + [top])
+        lo = max([used[j] + gap for j in before[i]] + [top])
         room = latest[i] - lo
         if room < required[i] - .01:
             raise LayoutError("Content cannot fit at the export text floor")
@@ -221,10 +228,10 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
                 continue
             if b.bottom <= s.y:
                 edge = (s.y + b.bottom) / 2 if b.item["kind"] == "table" else b.bottom
-                above = max(above, edge + 1)
+                above = max(above, edge + gap)
             elif b.y >= s.bottom:
                 edge = (s.bottom + b.y) / 2 if b.item["kind"] == "table" else b.y
-                below = min(below, edge - 1)
+                below = min(below, edge - gap)
         left = min(page.width * .035, s.x)
         right = max(page.width * .965, s.right)
         for b in slots:

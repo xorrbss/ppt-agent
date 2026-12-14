@@ -176,6 +176,14 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
         raise LayoutError("Text slot smaller than readable size")
     lines = max(1, int(h / 18.48))
     px = 30 if metric else 20 if section else 18 if strong else 16
+    binding = design.get("registered_binding")
+    if (binding and binding.origin.body_layout == "adaptive-v2"
+            and not (section or selected or dark or metric or bg == p.highlight)
+            and page.width * .16 < w < page.width * .45 and h >= 3 * 18.48
+            and len(text) >= 48):
+        # Long narrow copy needs a stable reading edge. Reserve the heavy
+        # face for column headings and metrics, including on illustrated pages.
+        anchor, strong, px = "start", False, 17
     if design.get("variant") == "preserve":
         px = max(14, min(64, round(item.get("font_px", px))))
         strong = item.get("bold", strong)
@@ -223,6 +231,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
         with font_validation_scope():
             c = BodyCanvas(page, binding, _region(page, binding))
+            c.adaptive_v2 = binding.origin.body_layout == "adaptive-v2"
             try:
                 body, layers, region, pictures = project_body(
                     page, binding, backdrops, c, palette, inherited=design.get("inherited_text", ()))
@@ -235,7 +244,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
                 # Reflow only recognized matrices. Native tables, charts and
                 # authored paths stay on the original geometry-preserving path.
-                if binding.origin.body_layout == "adaptive-v1" and not any(
+                if binding.origin.body_layout in ("adaptive-v1", "adaptive-v2") and not any(
                     s.get("geometry") for s in body.elements
                 ):
                     used = paint_diagram(c, body, palette, bounds, design.get("focus"),
@@ -283,7 +292,8 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
     w, h = page.width, page.height
     focus = design.get("focus")
     options = (dict(region=region, advance=c.advance, wrap=c.wrap,
-                    adaptive=design["registered_binding"].origin.body_layout == "adaptive-v1")
+                    adaptive=design["registered_binding"].origin.body_layout in ("adaptive-v1", "adaptive-v2"),
+                    adaptive_v2=c.adaptive_v2)
                if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
     backgrounds = []

@@ -132,7 +132,7 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
                     frame_policy == "registered" and (pin is None or choice.variant != "template")):
                 raise ValueError("studio_frame_selection_required")
             if body_layout is not None and (frame_policy != "registered" or
-                                            body_layout not in {"source-v1", "adaptive-v1"}):
+                                            body_layout not in {"source-v1", "adaptive-v1", "adaptive-v2"}):
                 raise ValueError("studio_body_layout_invalid")
             if frame_policy == "registered":
                 theme, canvas = await registered_frame_theme(
