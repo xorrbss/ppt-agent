@@ -18,7 +18,6 @@ from utils.owner_context import get_current_tenant_id
 
 from .art_direction import FEATURES, finish_plan, page_role
 from .assets import pack_record, read_source
-from .composite_objects import Palette
 from .composition import compose
 from .director import direct_pages
 from .documents import StudioPage, get_document, get_page
@@ -26,7 +25,7 @@ from .jobs import KIND
 from .publication import measured_content
 from .source_preview import _render
 from .source_reader import read_deck_pages
-from .source_theme import SourceTheme
+from .source_theme import restore_theme
 
 # These windows bound concurrent browser renders and AI context, not the document.
 _WINDOW = 6
@@ -116,10 +115,10 @@ class StudioCompositionHandler:
             raise NonRetryableWorkspaceOperationError("studio_document_unbound")
         todo = [(p, n, plan) for p, n, plan, state in rows if state == "pending"]
         done = total - len(todo)
-        theme = settings.get("theme")
-        if theme:
-            theme = SourceTheme(Palette(**theme["palette"]), theme["light_header"], theme["title_size"],
-                                theme.get("table"))
+        try:
+            theme = restore_theme(settings)
+        except ValueError:
+            raise NonRetryableWorkspaceOperationError("studio_theme_unbound") from None
         async with async_session_maker() as session:
             source = await read_source(session, scope, ref)
         presentation = await asyncio.to_thread(Presentation, BytesIO(source))

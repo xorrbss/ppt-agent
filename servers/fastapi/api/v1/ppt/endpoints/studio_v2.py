@@ -65,7 +65,7 @@ async def start_document(
     template_pin: str | None = Form(None, max_length=1024),
     variant: Variant = Form("editorial"),
 ):
-    from .svg_templates import TemplatePin
+    from models.svg_template_pin import TemplatePin
     from services.studio_v2.source_preview import submit_source
 
     response.headers.update(_NO_STORE)

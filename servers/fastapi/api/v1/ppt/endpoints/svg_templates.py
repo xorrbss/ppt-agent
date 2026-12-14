@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, update
 
+from models.svg_template_pin import TemplatePin
 from models.sql.svg_template import SvgTemplate, SvgTemplateVersion
 from models.sql.workspace import WorkspaceOperation
 from services.database import get_async_session
@@ -29,12 +30,6 @@ SVG_TEMPLATES_ROUTER = APIRouter(prefix="/svg-templates/v1", tags=["SVG Template
 
 class Wire(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-
-class TemplatePin(Wire):
-    template_id: str = Field(alias="templateId", min_length=1, max_length=255)
-    revision: int = Field(ge=1)
-    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
 
 
 class FontSubstitution(Wire):
