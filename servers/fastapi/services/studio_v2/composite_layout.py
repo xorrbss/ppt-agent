@@ -149,6 +149,71 @@ def _share_caption_space(slots, table, advance):
         note.w += change
 
 
+def _balance_columns(rows, remaining, placed, end, page_height, advance):
+    """Use spare space inside repeated icon panels and above their caption group."""
+    for i, (icons, labels) in enumerate(zip(rows, rows[1:])):
+        if len(icons) < 3 or len(icons) != len(labels):
+            continue
+        icons = sorted(icons, key=lambda s: s.x)
+        labels = sorted(labels, key=lambda s: s.x)
+        if not all(icon.item["kind"] == "image" and label.item["kind"] == "text"
+                   and icon.w < label.w * .4 and label.h > 2 * icon.h
+                   and abs(icon.x + icon.w / 2 - label.x - label.w / 2) <= label.w * .08
+                   and 0 <= label.y - icon.bottom < icon.h
+                   for icon, label in zip(icons, labels)):
+            continue
+
+        # Avoid detaching an icon from a small individual badge. Both the
+        # picture and its label must belong to the same column backplate.
+        panels = [placed(s) for s in remaining if s["kind"] == "shape"
+                  and s.get("primitive") in {"rect", "roundRect"}]
+        if not all(any(x <= min(icon.x, label.x) and max(icon.right, label.right) <= x + w
+                       and y <= icon.y and label.bottom <= y + h and w < 1.5 * label.w
+                       for x, y, w, h in panels) for icon, label in zip(icons, labels)):
+            continue
+
+        # Only borrow symmetric blank margins from explicit multiline labels.
+        # Preserve the text centre, emphasis threshold and room for the largest
+        # editorial face. The picture keeps its original dimensions.
+        inset = min(icon.h * .45 for icon in icons)
+        for label in labels:
+            lines = _plain(label.item["text"]).split("\n")
+            if len(lines) < 2 or any(advance(line, 14, True) > label.w for line in lines):
+                inset = 0
+                break
+            px = max(21, round(label.item.get("font_px") or 18))
+            needed = max(page_height * .065 + 1, 1.32 * px * len(lines) + 1)
+            inset = min(inset, (label.h - needed) / 2)
+
+        # Move the entire following section, including connectors and fills,
+        # only across a clear horizontal gap. Never split a spanning object.
+        cut = end
+        lift = 0
+        tail = sorted(rows[-1], key=lambda s: s.x)
+        if (i + 2 < len(rows) and rows[i + 2][0].y > labels[0].bottom and len(tail) == len(labels)
+                and all(s.item["kind"] == "text" and s.x <= icon.x and icon.right <= s.right
+                        for s, icon in zip(tail, icons))):
+            cut = (labels[0].bottom + rows[i + 2][0].y) / 2
+            boxes = [placed(item) for item in remaining]
+            above = max(y + h for _, y, _, h in boxes if y < cut)
+            below = min(y for _, y, _, _ in boxes if y >= cut)
+            lift = max(0, min(16 - (end - tail[0].bottom), (below - above) / 2))
+
+        pictures = {s.item["id"] for s in icons}
+        captions = {s.item["id"] for s in labels}
+
+        def balanced(item):
+            x, y, w, h = placed(item)
+            if inset > 0 and item["id"] in pictures:
+                return x, y + inset, w, h
+            if inset > 0 and item["id"] in captions:
+                return x, y + inset, w, h - 2 * inset
+            return x, (y - lift if y >= cut else y), w, h
+
+        return balanced
+    return placed
+
+
 def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
             adaptive=False, adaptive_v2=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
@@ -244,6 +309,11 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
         if region:
             left, right = max(min_x, left), min(max_x, right)
         grid = replace(table["grid"], x=left, w=right - left)
+        if adaptive_v2 and grid.w >= .7 * (max_x - min_x) and len(grid.rows[0]) >= 4:
+            from .table_layout import ReadingGrid, row_floor
+
+            if below - above < len(grid.rows) * row_floor(16):
+                grid = ReadingGrid(**vars(grid), extra_gutter=12)
         grids.append((grid, above, below - above))
 
     # Track the new row height but keep the entire horizontal backplate.
@@ -277,4 +347,7 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
                 return backplates[key]
         return adjusted[s["id"]] if s["id"] in adjusted else bounds(s)
 
+    if adaptive_v2 and not grids and not any(
+            s["kind"] == "chart" or s.get("role") == "footer" for s in remaining):
+        placed = _balance_columns(rows, remaining, placed, end, page.height, advance)
     return placed, grids

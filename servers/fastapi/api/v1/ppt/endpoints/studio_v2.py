@@ -106,6 +106,22 @@ async def studio_page(ticket: Ticket, number: int, response: Response, preview: 
     return await jobs.slide_view(_scope(), ticket, number, preview=preview)
 
 
+@STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}/review")
+async def local_page_review(ticket: Ticket, number: int, response: Response):
+    from services.studio_v2.page_review import inspect_page
+
+    response.headers.update(_NO_STORE)
+    return await inspect_page(_scope(), ticket, number)
+
+
+@STUDIO_V2_ROUTER.post("/documents/{ticket}/pages/{number}/review")
+async def request_page_review(ticket: Ticket, number: int, response: Response):
+    from services.studio_v2.page_review import inspect_page
+
+    response.headers.update(_NO_STORE)
+    return await inspect_page(_scope(), ticket, number, request_ai=True)
+
+
 @STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}/text")
 async def source_text(ticket: Ticket, number: int, response: Response):
     from services.studio_v2.source_revisions import source_boxes
