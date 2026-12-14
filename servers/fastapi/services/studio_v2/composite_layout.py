@@ -109,7 +109,9 @@ def _separate(a, b, advance=_width):
 def _demand(slot, wrap=_wrap):
     item = slot.item
     if item["kind"] == "table":
-        return max(slot.h * .90, len(item["grid"].rows) * 18.5)
+        from .table_layout import row_floor
+
+        return max(slot.h * .90, len(item["grid"].rows) * row_floor() + .1)
     if item["kind"] == "image":
         return max(1, slot.h * .72)
     if item["kind"] == "chart":

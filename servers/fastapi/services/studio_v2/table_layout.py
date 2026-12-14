@@ -9,6 +9,12 @@ from .composition import Grid, LayoutError
 from .design import _width, _wrap
 
 
+# The SVG painter uses a 1.32em line box. Reserve the same rounding margin
+# both when allocating space to the table and when fitting its cells.
+def row_floor(size=14):
+    return size * 1.32 + .04
+
+
 @dataclass(frozen=True)
 class Cell:
     row: int
@@ -60,7 +66,7 @@ def _require(sizes, start, count, need):
             sizes[i] += deficit / count
 
 
-def _width_options(grid, cells, sizes, pad):
+def _width_options(grid, cells, sizes, pad, advance=_width):
     # Prefer intact headings and numbers. For vertical spans the available
     # lines are shared, so a long category cannot starve the detail columns.
     base = [2 * pad + 1] * len(grid.rows[0])
@@ -69,7 +75,7 @@ def _width_options(grid, cells, sizes, pad):
         if not cell.text:
             continue
         px = sizes[cell.row]
-        width = max(_width(line, px, cell.bold) for line in cell.text.split("\n")) + .1
+        width = max(advance(line, px, cell.bold) for line in cell.text.split("\n")) + .1
         fixed = not cell.row or re.fullmatch(r"[+-]?\d[\d,.]*%?", cell.text)
         if fixed:
             _require(base, cell.col, cell.colspan, width + 2 * pad)
@@ -86,15 +92,15 @@ def _width_options(grid, cells, sizes, pad):
         yield _fit(preferred, [0] * len(base), grid.w)
 
 
-def _height_needs(cells, sizes, widths, height, pad):
+def _height_needs(cells, sizes, widths, height, pad, wrap=_wrap):
     # Leave room for SVG rounding at each edge of the 1.32em canvas line box.
-    needs = [px * 1.32 + .04 for px in sizes]
+    needs = [row_floor(px) for px in sizes]
     for cell in sorted(cells, key=lambda cell: cell.rowspan):
         if not cell.text:
             continue
         px = sizes[cell.row]
         width = sum(widths[cell.col:cell.col + cell.colspan]) - 2 * pad
-        lines = _wrap(cell.text, px, cell.bold, width, int(height / (px * 1.32)))
+        lines = wrap(cell.text, px, cell.bold, width, int(height / (px * 1.32)))
         if not lines or any(not line.strip() for line in lines):
             return None
         if len(lines) > 1 and re.fullmatch(r"[+-]?\d[\d,.]*%?", cell.text):
@@ -105,7 +111,7 @@ def _height_needs(cells, sizes, widths, height, pad):
     return needs
 
 
-def table_layout(grid: Grid, rows, emphasis, top, height):
+def table_layout(grid: Grid, rows, emphasis, top, height, *, advance=_width, wrap=_wrap):
     if grid.w <= 0 or height <= 0:
         raise LayoutError("Invalid table area")
     cells = tuple(_cells(grid, rows, emphasis))
@@ -113,11 +119,11 @@ def table_layout(grid: Grid, rows, emphasis, top, height):
     for body in range(16, 13, -1):
         for header in range(16, body - 1, -1):
             sizes = [header] + [body] * (len(rows) - 1)
-            if sum(sizes) * 1.32 > height:
+            if sum(map(row_floor, sizes)) > height:
                 continue
             for pad in (6, 4, 2):
-                for widths in _width_options(grid, cells, sizes, pad):
-                    needs = _height_needs(cells, sizes, widths, height, pad)
+                for widths in _width_options(grid, cells, sizes, pad, advance):
+                    needs = _height_needs(cells, sizes, widths, height, pad, wrap)
                     if needs is None:
                         continue
                     heights = _fit(preferred, needs, height)

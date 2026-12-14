@@ -97,11 +97,13 @@ def _cell_text(c, cell, x, y, w, h, px, color, anchor):
     # A near-full first line and a short tail can wrap again when Office
     # substitutes glyph metrics. Balance soft wraps without adding lines,
     # changing the source, or moving the alignment anchor.
-    if limit >= 2 and "\n" not in cell.text and _width(cell.text, px, cell.bold) > w:
-        drawn = _wrap(cell.text, px, cell.bold, w, limit)
+    advance = getattr(c, "advance", _width)
+    wrap = getattr(c, "wrap", _wrap)
+    if limit >= 2 and "\n" not in cell.text and advance(cell.text, px, cell.bold) > w:
+        drawn = wrap(cell.text, px, cell.bold, w, limit)
         if drawn:
             for factor in (.70, .80, .90):
-                if _wrap(cell.text, px, cell.bold, w * factor, len(drawn)):
+                if wrap(cell.text, px, cell.bold, w * factor, len(drawn)):
                     x += w * (1 - factor) * {"middle": .5, "start": 0, "end": 1}[anchor]
                     w *= factor
                     break
@@ -122,7 +124,9 @@ def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, 
     rows = tuple(tuple(re.sub(r"\r\n?|\v", "\n", v).replace("\t", "    ") for v in row)
                  for row in grid.rows)
     style = style or {}
-    cells, sizes, xs, ys, pad = table_layout(grid, rows, _highlight(rows), y, height)
+    cells, sizes, xs, ys, pad = table_layout(
+        grid, rows, _highlight(rows), y, height,
+        advance=getattr(c, "advance", _width), wrap=getattr(c, "wrap", _wrap))
     _begin(c, "table", index, {"rows": rows, "headerRows": 1})
     for cell in cells:
         i, j = cell.row, cell.col
