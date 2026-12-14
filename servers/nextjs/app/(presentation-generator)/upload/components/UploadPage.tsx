@@ -32,6 +32,7 @@ import TemplateSelection from "../../outline/components/TemplateSelection";
 import MasterCatalogDialog from "../../authored-vnext/master-setup/MasterCatalogDialog";
 import { ConfigurationSelects } from "./ConfigurationSelects";
 import { PromptInput } from "./PromptInput";
+import { LocalPromptSamples } from "./LocalPromptSamples";
 import SupportingDoc from "./SupportingDoc";
 import SvgDesignReferenceInput from "./SvgDesignReferenceInput";
 import SvgTemplatePicker from "./SvgTemplatePicker";
@@ -398,6 +399,14 @@ const UploadComposer = ({
             onDrop={handleCardDrop}
             data-testid="compose-card"
           >
+            {isNewRequest && (
+              <LocalPromptSamples prompt={config.prompt} onApply={(text, count) => {
+                  changePrompt(text);
+                  handleConfigChange("slides", String(count));
+                  handleConfigChange("includeTitleSlide", false);
+                  handleConfigChange("includeTableOfContents", false);
+                }} />
+            )}
             <PromptInput
               value={config.prompt}
               onChange={changePrompt}

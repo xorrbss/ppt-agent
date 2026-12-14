@@ -1,15 +1,18 @@
 """Exact narrative ownership for structured redesigns, never for source-preserving jobs."""
 from __future__ import annotations
 
+import re
 from xml.etree import ElementTree as ET
 
 
-def structured_fields(content):
+def structured_fields(content, *, adaptive=False):
     from .composition_input import _structured
 
     if not isinstance(content, str) or len(content) > 65536 or not content.lstrip().startswith("{"):
         return None
     try:
+        if adaptive:
+            return _structured(content, frame_only=True)
         page = _structured(content)
         if page is not None:
             return {k: page[k] for k in ("title", "lead", "kicker", "takeaway")}
@@ -18,7 +21,22 @@ def structured_fields(content):
     return None
 
 
-def visible_fields(frame, values, rendered, fields):
+def markdown_frame_fields(content, title, governing, proof):
+    """Keep only literal frame facts. Never derive bands by joining Markdown lines."""
+    if not title or not isinstance(content, str) or len(content) > 65536:
+        return {}
+    first = next((line for line in content.splitlines() if line.strip()), "")
+    if not re.fullmatch(r" {0,3}#{1,6}[ \t]+" + re.escape(title) + r"[ \t]*#*[ \t]*", first):
+        return {}
+    fields = {"title": title}
+    if governing and proof and proof.get("status") == "bound":
+        span = proof.get("source_span")
+        if span and content[span["start"]:span["end"]] == governing:
+            fields["lead"] = governing
+    return fields
+
+
+def visible_fields(frame, values, rendered, fields, *, include_takeaway=False):
     """A header declaration alone is not proof that the frame painted a field."""
     from services.svg_templates.header_fields import field_dependencies
 
@@ -36,9 +54,13 @@ def visible_fields(frame, values, rendered, fields):
         if len(hits) != 1:
             continue
         rendered_text = "".join(hits[0].itertext()).strip()
+        if (include_takeaway and "governing" in dependencies
+                and fields.get("takeaway") and fields["takeaway"] != fields.get("lead")
+                and rendered_text == values.get("governing") == fields["takeaway"]):
+            visible.add("takeaway")
         for key, roles in (("title", {"title"}), ("lead", {"governing"}),
                            ("kicker", {"chapter_title", "breadcrumb"})):
-            if dependencies & roles and rendered_text == fields[key]:
+            if key in fields and dependencies & roles and rendered_text == fields[key]:
                 visible.add(key)
     return sorted(visible)
 

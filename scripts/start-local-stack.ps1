@@ -395,9 +395,28 @@ function Assert-ExitedControllerOwner([string]$Component, [int]$Recorded) {
   }
 }
 
-function Invoke-RestartComponents {
+function Get-StackLaunchEnvironments {
     $environments = Read-StackEnvironment $environmentStore
     Assert-PostgreSqlRuntime $environments
+    # Isolated workers start in a sandbox directory. A restored PYTHONPATH
+    # can otherwise make them import a converter from a different checkout.
+    foreach ($component in @("api", "worker-generation", "worker-export")) {
+        $settings = $environments[$component]
+        $paths = @($fastApi)
+        if ($settings.ContainsKey("PYTHONPATH")) {
+            foreach ($entry in ([string]$settings["PYTHONPATH"]).Split([IO.Path]::PathSeparator)) {
+                if ($entry -and $entry -notmatch '[\\/]servers[\\/]fastapi[\\/]*$') {
+                    $paths += $entry
+                }
+            }
+        }
+        $settings["PYTHONPATH"] = $paths -join [IO.Path]::PathSeparator
+    }
+    return $environments
+}
+
+function Invoke-RestartComponents {
+    $environments = Get-StackLaunchEnvironments
     $state = Read-State
     $targets = @($RestartComponent | Select-Object -Unique)
     $owned = @{}
@@ -454,8 +473,7 @@ function Invoke-RestartComponents {
 }
 
 function Invoke-Start {
-    $environments = Read-StackEnvironment $environmentStore
-    Assert-PostgreSqlRuntime $environments
+    $environments = Get-StackLaunchEnvironments
     if (-not (Test-Path -LiteralPath $logs)) { New-Item -ItemType Directory -Path $logs -Force | Out-Null }
 
     foreach ($port in @($ApiPort, $NextPort, $ProxyPort)) {

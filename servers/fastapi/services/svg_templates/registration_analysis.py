@@ -198,7 +198,16 @@ def registration_analysis(result: dict) -> dict | None:
     design = extraction.get("summary") if (
         extraction.get("source_digest") == source_digest and extraction.get("package_digest") == package.get("digest")
     ) else None
+    selection = evidence.get("design_selection")
+    decision = None
+    if selection and selection.get("mode") in ("source", "compare", "ai"):
+        # Derive counts after publication filtering, not from the original draft.
+        improved = sum(1 for page in (design or {}).get("pages", ())
+                       if (page.get("qualitySelection") or {}).get("selected") in ("tidy", "enhance"))
+        decision = {key: selection[key] for key in ("mode", "skillExtraction", "level") if key in selection}
+        decision.update(improvedPages=improved, sourcePages=len(frames) - improved)
     return {
+        **({"designSelection": decision} if decision else {}),
         **({"designExtraction": design} if design else {}),
         "designSystem": _design_system(package, profile),
         "fixedFrames": _fixed_frames(frames),

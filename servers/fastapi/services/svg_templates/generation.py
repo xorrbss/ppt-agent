@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -14,13 +15,12 @@ from services.svg_templates.glyph_fallback import effective_template_font_manife
 from services.svg_templates.generation_guidance import (
     CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
 )
-from services.svg_templates.glyph_fallback import effective_template_font_manifest
 from services.svg_templates.frame_selection import (
     AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, line_widths,
 )
 from services.svg_templates.extraction.design_patterns import (
     REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, LAYOUT_REVISION,
-    SEMANTIC_REVISION, COMPONENT_REVISIONS, INTEGRATED_REVISION, author_plan,
+    SEMANTIC_REVISION, COMPONENT_REVISIONS, INTEGRATED_REVISIONS, ADAPTIVE_REVISION, author_plan,
 )
 from services.svg_templates.selection_material import (
     SELECTION_SCHEMA_V1, SELECTION_SCHEMAS, compact_selection, template_adaptations, template_package,
@@ -40,6 +40,10 @@ def template_selection(snapshot: dict | None) -> dict | None:
             or selection.get("digest") != canonical_json_digest(
                 {key: value for key, value in selection.items() if key != "digest"})):
         raise ValueError("svg_template_execution_snapshot_invalid")
+    if selection.get("comparison_guidance") == ADAPTIVE_REVISION and (
+            selection.get("mode") != "template-redesign" or not isinstance(selection.get("approved_design"), dict)
+            or not selection["approved_design"]):
+        raise ValueError("svg_template_design_pin_conflict")
     return selection
 
 
@@ -58,16 +62,17 @@ async def bind_approved_design(session, selection: dict, *, frozen: dict | None 
     pinned = frozen.get("approved_design") if frozen is not None else None
     if frozen is not None and not isinstance(pinned, dict):
         raise HTTPException(409, "svg_template_design_pin_conflict")
+    revision = ADAPTIVE_REVISION if frozen is None else frozen.get("comparison_guidance")
     design = await admit_design(session, selection, allow_archived=frozen is not None,
                                 local_style=pinned is None or "case_style_revision" in pinned,
                                 layout_profile=pinned is None or "layout_profile_revision" in pinned,
-                                include_accent=frozen is None or frozen.get("comparison_guidance") == INTEGRATED_REVISION)
+                                include_accent=revision in INTEGRATED_REVISIONS,
+                                **({"adaptive": True} if revision == ADAPTIVE_REVISION else {}))
     if frozen is not None and (design is None or design != frozen["approved_design"]):
         raise HTTPException(409, "svg_template_design_pin_conflict")
     if design is not None:
         selection["approved_design"] = design
         if frozen is None or "comparison_guidance" in frozen:
-            revision = INTEGRATED_REVISION if frozen is None else frozen["comparison_guidance"]
             if revision not in (_PREVIOUS_GUIDANCE, *_DESIGN_REVISIONS):
                 raise HTTPException(409, "svg_template_design_pin_conflict")
             selection["comparison_guidance"] = revision
@@ -541,6 +546,40 @@ def _inset(box, margin: float) -> dict:
             "width": max(0.0, box.width - 2 * margin), "height": max(0.0, box.height - 2 * margin)}
 
 
+def _structured_governing(content, narrative, field, revision):
+    """Check the plain paragraph policy, then bind its proof to the original JSON member."""
+    from services.svg_templates.header_fields import governing_source
+
+    value = narrative[field]
+    # structured_fields has already validated the complete object and unique keys.
+    # Decode top-level tokens so repeated strings and escaped keys retain the right span.
+    decoder = json.JSONDecoder()
+    skip = re.compile(r"\s*").match
+    pos = content.index("{") + 1
+    while True:
+        key, end = decoder.raw_decode(content, skip(content, pos).end())
+        colon = skip(content, end).end()
+        start = skip(content, colon + 1).end()
+        member, end = decoder.raw_decode(content, start)
+        if key == field and member == value:
+            break
+        separator = skip(content, end).end()
+        if content[separator] != ",":
+            raise ValueError("svg_template_governing_source_ambiguous")
+        pos = separator + 1
+
+    # Use the frozen parser for both historical lead policies. Its synthetic
+    # markdown offsets must never escape into the page receipt.
+    checked, proof = governing_source(f"## {narrative['title']}\n{value}\n### {field}", revision=revision)
+    if proof["status"] != "bound" or checked != value:
+        raise ValueError("svg_template_governing_source_ambiguous")
+    proof.update(content_digest=canonical_json_digest({"content": content}), source_field=field,
+                 source_span={"start": start + 1, "end": end - 1})
+    if content[start + 1:end - 1] != value:
+        proof["source_encoding"] = "json-string"
+    return value, proof
+
+
 def template_page_context(snapshot: dict, index: int, count: int, content: str,
                           role: str | None = None, chapter: dict | None = None,
                           saved_context: dict | None = None) -> dict | None:
@@ -570,30 +609,35 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     from services.svg_templates.header_fields import bind_header_fields, governing_source
     governing = None
     governing_proof = None
-    governing_fields = [element.header_field for element in frame.elements
-                        if element.header_field is not None and element.header_field.key == "governing"]
-    selected_governing = bool(governing_fields)
-    if "governing" in frame.dynamic_fields and not selected_governing:
+    guidance = selection.get("comparison_guidance")
+    adaptive = guidance == ADAPTIVE_REVISION
+    integrated = (guidance in INTEGRATED_REVISIONS and source_page is None
+                  and not snapshot.get("source_template_binding")
+                  and not (adaptive and snapshot.get("source_authoring_contract")))
+    narrative = None
+    if integrated:
+        from .extraction.composition_narrative import structured_fields
+        narrative = structured_fields(content, adaptive=True) if adaptive else structured_fields(content)
+    governing_slots = [element for element in frame.elements
+                       if element.header_field is not None and element.header_field.key == "governing"]
+    if "governing" in frame.dynamic_fields and not governing_slots:
         raise ValueError("svg_template_governing_selection_required")
-    if selected_governing:
-        governing, governing_proof = governing_source(content,
-            revision=snapshot.get("template_governing_source_revision", "governing-lead/v1"))
+    governing_revision = snapshot.get("template_governing_source_revision", "governing-lead/v1")
+    if governing_slots:
+        if adaptive and narrative:
+            governing, governing_proof = _structured_governing(content, narrative, "lead", governing_revision)
+        else:
+            governing, governing_proof = governing_source(content, revision=governing_revision)
         if governing_proof["status"] != "bound":
             ambiguous = governing_proof["reason"] in {"ambiguous_title", "multiple_lead_lines", "not_plain_paragraph"}
             absent = governing_proof["reason"] in {"missing_title", "missing_lead"} or (
                 governing_proof["reason"] == "missing_section_boundary"
                 and len([line for line in content.splitlines() if line.strip()]) == 1)
-            if not (absent and all(field.hide_when_missing for field in governing_fields)):
+            if not (absent and all(slot.header_field.hide_when_missing for slot in governing_slots)):
                 raise ValueError("svg_template_governing_source_" + ("ambiguous" if ambiguous else "missing"))
     title = source_page["title"] if source_page is not None else explicit_outline_title(content)
-    narrative = None
-    if (source_page is None and not snapshot.get("source_template_binding")
-            and selection.get("comparison_guidance") == INTEGRATED_REVISION
-            and selection.get("mode") == "template-redesign"):
-        from .extraction.composition_narrative import structured_fields
-        narrative = structured_fields(content)
-        if narrative:
-            title = narrative["title"]
+    if narrative:
+        title = narrative["title"]
     from services.svg_templates.header_fields import field_dependencies
     source_restyle = isinstance(snapshot.get("source_template_binding"), dict)
     title_elements = [element for element in frame.elements
@@ -635,7 +679,26 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                     raise ValueError("svg_template_dynamic_value_missing:" + missing[0])
     # Validate the frozen fitting policy before body authoring. Reviewed text
     # keeps every character and fails closed if its reserved region cannot fit.
-    rendered_frame = render_frame_svg(frame, dynamic_values=values)
+    rendered_frame = None
+    visible = None
+    if narrative:
+        from .extraction.composition_narrative import visible_fields
+    if (adaptive and narrative and len(governing_slots) == 1
+            and governing_slots[0].bounds.y >= frame.body_region.y + frame.body_region.height
+            and narrative["takeaway"] != narrative["lead"]):
+        try:
+            footer, footer_proof = _structured_governing(content, narrative, "takeaway", governing_revision)
+            proposed = {**values, "governing": footer}
+            rendered = render_frame_svg(frame, dynamic_values=proposed)
+            observed = visible_fields(frame, proposed, rendered, narrative, include_takeaway=True)
+            if "takeaway" in observed:
+                visible = observed
+                values, governing_proof, rendered_frame = proposed, footer_proof, rendered
+        except ValueError as error:
+            if str(error) not in ("svg_template_governing_source_ambiguous", "svg_template_governing_overflow"):
+                raise
+    if rendered_frame is None:
+        rendered_frame = render_frame_svg(frame, dynamic_values=values)
     adaptation = template_adaptations(selection)[frame.frame_id]
     result = {
         "schema_version": schema, "page_index": index, "page_count": count,
@@ -655,9 +718,23 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                                  if item["source_page"] == frame.source_page],
         "body_background": body_background(frame),
     }
+    if adaptive and integrated:
+        # The sealed selection covers the approved style, guidance revision and frame material.
+        result["selection_digest"] = selection["digest"]
     if narrative:
-        from .extraction.composition_narrative import visible_fields
-        result["rendered_narrative"] = visible_fields(frame, values, rendered_frame, narrative)
+        if visible is None:
+            visible = (visible_fields(frame, values, rendered_frame, narrative, include_takeaway=True)
+                       if adaptive else visible_fields(frame, values, rendered_frame, narrative))
+        result["rendered_narrative"] = visible
+    elif adaptive and integrated:
+        # rendered_narrative opts into complete band layout. A Markdown frame
+        # witness must leave all unbound body lines with the original author.
+        from .extraction.composition_narrative import markdown_frame_fields, visible_fields
+        fields = markdown_frame_fields(content, title, governing, governing_proof)
+        if fields:
+            observed = visible_fields(frame, values, rendered_frame, fields)
+            if observed:
+                result["rendered_frame_fields"] = observed
     if source_page is not None:
         result["source_header_bindings"] = _source_header_bindings(frame, values, source_page, rendered_frame)
         result["source_page_evidence_digest"] = canonical_json_digest(source_page)
@@ -720,7 +797,7 @@ def body_author_rules(rules: str, snapshot: dict, *, body_floor: float | None = 
             " Its proportions are suggestions. Keep the template font faces and readable sizes."
             " Recompose when needed for legibility. Never add donor facts or invent values.\n"
         )
-        if selection.get("comparison_guidance") == INTEGRATED_REVISION and not source_body:
+        if selection.get("comparison_guidance") in INTEGRATED_REVISIONS and not source_body:
             component_rules += (
                 " Keep the frame, brand and visible section fields. Retain unbound headings and"
                 " the conclusion once. Use a single uniform header fill across table columns;"
@@ -877,19 +954,32 @@ def template_authoring_inputs(
         if selection is not None and "approved_design" in selection:
             from services.svg_templates.extraction.admission import design_guidance
             frame = context_frame(snapshot, context)
-            facts["template_design_case"] = design_guidance(
-                selection["approved_design"], role=context.get("role") or frame.role,
-                content=content, index=context["page_index"], count=context["page_count"],
-                source_page=frame.source_page)
             revision = selection.get("comparison_guidance")
-            if source_preserved and revision in COMPONENT_REVISIONS:
+            adaptive_source = revision == ADAPTIVE_REVISION and (
+                snapshot.get("source_template_binding") or snapshot.get("source_authoring_contract"))
+            if (source_preserved or adaptive_source) and revision in COMPONENT_REVISIONS:
                 # Source receipts, native bindings and exact transforms keep their original contract.
                 revision = SEMANTIC_REVISION
+            case_args = dict(role=context.get("role") or frame.role, content=content,
+                             index=context["page_index"], count=context["page_count"], source_page=frame.source_page)
+            if revision == ADAPTIVE_REVISION:
+                if (context.get("selection_digest") != selection["digest"]
+                        or context.get("frame_digest") != frame.digest
+                        or context.get("content_digest") != canonical_json_digest({"content": content})):
+                    raise ValueError("svg_template_page_context_invalid")
+                case = design_guidance(selection["approved_design"], adaptive=True, **case_args)
+            else:
+                case = design_guidance(selection["approved_design"], **case_args)
+            facts["template_design_case"] = case
             if revision in _DESIGN_REVISIONS:
                 hint, choice = author_plan(content, visual_intent, context["page_index"],
-                                      context.get("role") or frame.role, revision=revision)
+                                           case_args["role"], revision=revision)
+                if revision == ADAPTIVE_REVISION and case.get("registration"):
+                    from .extraction.composition_palette import registered_colors
+                    registered_colors(case, template_package(selection).get("component_style"),
+                                      table=bool(choice and choice.page.get("type") == "table"))
                 if hint:
-                    facts["template_design_case"]["composition"] = hint
+                    case["composition"] = hint
             elif revision == _PREVIOUS_GUIDANCE:
                 from services.svg_templates.extraction.admission import comparison_guidance
                 hints = comparison_guidance(content)
@@ -1127,6 +1217,34 @@ def preflight_template_outline(snapshot: dict, outline, *, include_title_slide: 
                               chapter=getattr(slide, "chapter", None))
 
 
+def _template_render_evidence(snapshot: dict, payload: dict) -> dict:
+    """Project only the measured provider attempt before publication strips attempts.
+
+    The pin records selection, not execution. A repair, a local rescue or a page
+    without an offered slot must not inherit an earlier component outcome.
+    """
+    proof = payload["quality"]["template_preservation"]
+    evidence = {"comparison_guidance": snapshot["svg_template"]["comparison_guidance"],
+                "page_context_digest": proof["page_context_digest"], "svg_digest": proof["svg_digest"]}
+    attempts = payload.get("attempts")
+    last = attempts[-1] if isinstance(attempts, list) and attempts else None
+    if not isinstance(last, dict) or last.get("kind") != "provider" or last.get("validation_error"):
+        return evidence
+    receipt, measured = last.get("receipt"), last.get("quality")
+    if (not isinstance(receipt, dict) or receipt.get("validation_error")
+            or not snapshot.get("digest") or receipt.get("style_digest") != snapshot["digest"]
+            or not isinstance(measured, dict) or measured.get("template_preservation") != proof):
+        return evidence
+    component = receipt.get("template_component")
+    if not isinstance(component, dict):
+        return evidence
+    from .extraction.composition import ADVICE
+    pattern, outcome = component.get("pattern"), component.get("outcome")
+    if isinstance(pattern, str) and pattern in ADVICE and outcome in ("expanded", "author_fallback"):
+        evidence["template_component"] = {"pattern": pattern, "outcome": outcome}
+    return evidence
+
+
 def validate_template_publication(snapshot: dict, pages, outline) -> None:
     selection = template_selection(snapshot)
     if not selection or selection["mode"] != "template-redesign":
@@ -1144,6 +1262,11 @@ def validate_template_publication(snapshot: dict, pages, outline) -> None:
             png = _png if _png is not None else _read_png(payload)
             if not isinstance(png, bytes) or bytes_digest(png) != payload["fixedGlyphPreview"]["pngDigest"]:
                 raise ValueError("svg_template_glyph_publication_png_mismatch")
+    if (selection.get("comparison_guidance") in INTEGRATED_REVISIONS and selection.get("approved_design")
+            and not snapshot.get("source_template_binding") and not snapshot.get("source_authoring_contract")):
+        for payload, _png in pages:
+            if "attempts" in payload and not payload.get("source_preservation"):
+                payload["template_render"] = _template_render_evidence(snapshot, payload)
 
 
 def validate_template_publication_page(snapshot: dict, payload: dict, *, index: int, count: int,

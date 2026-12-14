@@ -232,6 +232,10 @@ async def update_template(session, *, template_id, expected_head_revision, name=
             or representative_frame_id is not None and representative_frame_id not in known
             or version.kind != "framed" and (frame_reviews or representative_frame_id is not None)):
         raise HTTPException(422, "svg_template_frame_selection_invalid")
+    if version.kind == "framed":
+        from .extraction.quality_selection import set_design_mode
+        set_design_mode(payload, optimize=payload.get("extraction_design_level") == "auto"
+                        and (version.review_evidence or {}).get("design_selection", {}).get("mode") == "compare")
     payload = revised_registration_payload(payload, frame_reviews=frame_reviews or {},
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
         font_substitutions=font_substitutions, design_instructions=design_instructions)
@@ -265,12 +269,12 @@ async def clone_template(session, *, template_id, name, expected_head_revision, 
         # Never replay an earlier paid operation or submit its prose as user input.
         payload.pop("design_instructions", None)
         payload["ai_improve"] = AiImprove.model_validate(ai_improve).model_dump(mode="json")
-        from services.svg_templates.extraction.bundle import SCHEMA
-        payload["extraction_schema"] = SCHEMA
-        payload["extraction_design_level"] = payload["ai_improve"]["level"]
         payload["improvement_source"] = {
             "template_id": str(source.id), "revision": version.revision, "digest": version.digest,
         }
+    if version.kind == "framed" and authoring_profile is None:
+        from .extraction.quality_selection import set_design_mode
+        set_design_mode(payload)
     owner, tenant = principal()
     target = SvgTemplate(owner_id=owner, tenant_id=tenant, name=_name(name), kind=version.kind)
     try:

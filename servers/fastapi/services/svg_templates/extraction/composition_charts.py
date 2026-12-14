@@ -61,7 +61,8 @@ def _pairs(p, series, top, bottom, s):
                    [start, cy - 20 * s, label_w, 40 * s], 21 * s, colors["text"], 500)
             _field(p, f"series.{idx}.value", str(values[idx]),
                    [start + label_w + gap, cy - 20 * s, value_w, 40 * s],
-                   24 * s, color, 700, center=True)
+                   24 * s, colors["focus_ink"] if phase and "data_ink" in colors else color,
+                   700, center=True)
     semantic._verified_count(marks, values, left, right, low, high, s)
     return count
 
@@ -79,7 +80,13 @@ def _signed(p, series, top, bottom, s):
     _require(pitch >= 72 * s and lower - upper >= 140 * s)
     scale = (lower - upper) / (high - low)
     zero = upper + high * scale
+    adaptive = "data_ink" in colors
     accent = _accent(colors)
+    value_size = 25 * s
+    if adaptive:
+        span = semantic._span([r["value"] for r in series], 25)
+        value_size = min(value_size, 25 * (pitch - 4 * s) / span)
+        _require(value_size >= 16)
     marks = []
     for i, (row, ratio) in enumerate(zip(series, ratios)):
         cx = x + (i + 0.5) * pitch
@@ -94,7 +101,7 @@ def _signed(p, series, top, bottom, s):
         value_y = tip + 4 * s if ratio < 0 else tip - 46 * s
         left, width = cx - pitch / 2 + 2 * s, pitch - 4 * s
         _field(p, f"series.{i}.value", str(row["value"]), [left, value_y, width, 42 * s],
-               25 * s, colors["ink"], 700, center=True)
+               value_size, colors["focus_ink"] if adaptive and ratio < 0 else colors["ink"], 700, center=True)
         _field(p, f"series.{i}.label", row["label"], [left, label_y, width, 40 * s],
                21 * s, colors["text"], 500, center=True)
     semantic._segment(p, x, zero, x + w, zero, colors["ink"], 2 * s)
@@ -109,7 +116,9 @@ def _ranked_bars(p, series, top, bottom, s):
     values = [row["value"] for row in series]
     high, second = sorted(values, reverse=True)[:2]
     label_w = semantic._span([row["label"] for row in series], 24) * s
-    value_w = semantic._span(values, 27) * s
+    adaptive = "data_ink" in c
+    number_size = min(27, pitch / s * .46) if adaptive else 27
+    value_w = semantic._span(values, number_size) * s
     shares = getattr(p, "derived", {})
     share_width = 134 * s if shares else 0
     if shares:
@@ -117,7 +126,7 @@ def _ranked_bars(p, series, top, bottom, s):
                [x + w - share_width, top - 42*s, share_width, 38*s], 21*s, c["section"], 600, center=True)
     left, right = x + label_w + 36 * s, x + w - value_w - 36 * s - share_width
     _require(pitch >= 52 * s and right - left >= 320 * s)
-    height = min(38 * s, 0.46 * pitch)
+    height = min(38 * s, (0.38 if adaptive else 0.46) * pitch)
     marks = []
     for i, row in enumerate(series):
         value = values[i]
@@ -143,8 +152,10 @@ def _ranked_bars(p, series, top, bottom, s):
                    24*s, ink, 700 if featured else 400, center=True)
         _field(p, f"series.{i}.label", row["label"],
                [x + 16 * s, cy - 22 * s, label_w, 44 * s], 24 * s, ink, 700 if featured else 500)
+        if adaptive and not featured:
+            ink = c["data_ink"]
         _field(p, f"series.{i}.value", str(value),
-               [right + 20 * s, cy - 23 * s, value_w, 46 * s], 27 * s, ink, 700, center=True)
+               [right + 20 * s, cy - 23 * s, value_w, 46 * s], number_size * s, ink, 700, center=True)
     return semantic._verified_count(marks, values, left, right, 0, high, s)
 
 
@@ -179,6 +190,11 @@ def _period_line(p, page, top, bottom, s):
     _require(24 * fit >= 16 and pitch >= 76 * s)
     span = semantic._span(values, 27) * fit
     left = x + gutter
+    label_size = 22 * s
+    if "data_ink" in c:
+        label_span = semantic._span([row["label"] for row in series], 22)
+        label_size = min(label_size, 22 * (pitch - 8 * s) / label_span)
+        _require(label_size >= 16)
     xs = [left + (i + 0.5) * pitch for i in range(len(values))]
     labels = {}
     for i, cy in enumerate(ys):
@@ -226,13 +242,15 @@ def _period_line(p, page, top, bottom, s):
         if i in labels:
             surface = c["focus_surface"] if peak else c["soft"] if i in featured else c["paper"]
             ink = c["focus_ink"] if peak else c["section"] if i in featured else c["text"]
+            if "data_ink" in c and i not in featured:
+                ink = c["data_ink"]
             box = [cx - span / 2, labels[i], span, 42 * s]
             p.rect(*box, surface, radius=5 * s)
             _field(p, f"series.{i}.value", str(values[i]), box,
                    (27 if i in featured else 24) * fit, ink, 700 if i in featured else 500, center=True)
         _field(p, f"series.{i}.label", series[i]["label"],
                [cx - pitch / 2 + 4 * s, bottom - 44 * s, pitch - 8 * s, 44 * s],
-               22 * s, c["section"] if i in featured else c["text"], 700 if i in featured else 500,
+               label_size, c["section"] if i in featured else c["text"], 700 if i in featured else 500,
                center=True)
     return semantic._verified_count(marks, values, lower, upper, low, high, s)
 
@@ -257,7 +275,17 @@ def draw(p: Painter, page: dict, name: str) -> int:
             note_y = y + h - body_h - 60 * s
         top, bottom = y + 42 * s, note_y - 12 * s
         unit_w = w - 134*s if getattr(p, "derived", {}) else w
-        _field(p, "unit", page["unit"], [x, y, unit_w, 38 * s], 21 * s, p.colors["section"], 600)
+        unit_size = 21 * s
+        if "data_ink" in p.colors:
+            unit_size = min(22 * s, 22 * unit_w / semantic._span([page["unit"]], 22))
+            _require(unit_size >= 16)
+            # Leave the plot its minimum pitch even on dense, annotated charts.
+            minimum = {"ranked_bars": 52 * len(series), "period_line": 284,
+                       "paired_dumbbell": 21 * len(series), "signed_focus": 280}[name]
+            space = min(18 * s, max(0, bottom - top - minimum * s))
+            y += space if getattr(p, "derived", {}) else space / 2
+            top += space
+        _field(p, "unit", page["unit"], [x, y, unit_w, 38 * s], unit_size, p.colors["section"], 600)
         if "focus_surface" in p.colors and name == "period_line":
             count = _period_line(p, {**page, "notes": notes}, top, bottom, s)
         elif "focus_surface" in p.colors and name == "ranked_bars":

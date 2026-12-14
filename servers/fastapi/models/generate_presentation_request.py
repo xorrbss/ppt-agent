@@ -40,6 +40,7 @@ CodexGenerationPreset = Literal[
     "sol6-high",
     "astra-low",
     "astra-medium",
+    "astra63-low",
 ]
 
 

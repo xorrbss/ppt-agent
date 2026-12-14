@@ -127,6 +127,21 @@ def _proportional_bar_plot(projected, item, plots, categories, axes, grid_lines=
             box = candidates[0]
             spacing = (box.height if horizontal else box.width) / len(categories)
     layout = _relative_layout(box, item.anchor)
+    if layout is None and horizontal and not grid_lines and not source_lines:
+        # A tight SVG group ends at its last glyph or bar, not necessarily
+        # half a category interval beyond it. Clip only the inferred padding.
+        # Never enlarge the object or displace a bar outside its source row.
+        top = max(box.y0, item.anchor.y)
+        bottom = min(box.y1, item.anchor.y + item.anchor.height)
+        step = (bottom - top) / len(centers)
+        bars = sorted((shape.box for shape in plots), key=lambda bound: bound.y0)
+        if step >= thickness and len(bars) == len(centers) and all(
+                top <= bar.y0 < bar.y1 <= bottom
+                and bar.y0 <= center <= bar.y1
+                and abs(top + step * (index + .5) - center) <= spacing / 4
+                for index, (bar, center) in enumerate(zip(bars, centers, strict=True))):
+            layout = _relative_layout(Box(box.x0, top, box.x1, bottom), item.anchor)
+            spacing = step
     if layout is not None:
         projected["plot_layout"] = layout
         axes["value"].update(minimum=0, maximum=maximum)

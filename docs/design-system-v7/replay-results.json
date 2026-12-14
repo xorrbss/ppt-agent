@@ -1,0 +1,202 @@
+{
+  "base": "f006e8d5e888f2ce944b3fdbdd9b8589587ed991",
+  "candidateBox": [
+    43.36,
+    212,
+    1193.3,
+    577
+  ],
+  "cases": {
+    "4": {
+      "inputDigest": "5315cc4e0c47c0e065809c3a916eea08597ad065bd45b273fa5235cd4753d392",
+      "control": {
+        "pattern": "period_line",
+        "visual": false,
+        "placementAndText": false,
+        "texts": false,
+        "expected": "06e3bbf371bdad80f10ceeaffecd503bdd8715d7cfc6730619c25648e3ca6b0e",
+        "actual": "756963329ef2e7323d9a9c1d7611883d992a3c6d582a974e72eb3a9c88ea69a2",
+        "marks": 94,
+        "referenceMarks": 95
+      },
+      "approved": {
+        "pattern": "period_line",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "06e3bbf371bdad80f10ceeaffecd503bdd8715d7cfc6730619c25648e3ca6b0e",
+        "actual": "06e3bbf371bdad80f10ceeaffecd503bdd8715d7cfc6730619c25648e3ca6b0e",
+        "marks": 95,
+        "referenceMarks": 95
+      },
+      "browserPixels": {
+        "defaultDifferent": 84791,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    },
+    "8": {
+      "inputDigest": "57b78775f0286bc0804a4bac9e61df89504a63d444e924582d8c6de55752fcc3",
+      "control": {
+        "pattern": "ranked_bars",
+        "visual": false,
+        "placementAndText": false,
+        "texts": true,
+        "expected": "6111db0d777a0e16cc94d25733b541302cc6d02bbf2572ecf329d14149cb1cff",
+        "actual": "ad770031b6e3ac635c81e3974d5b5041458c2560382d3f6c183b65a2323d8991",
+        "marks": 68,
+        "referenceMarks": 68
+      },
+      "approved": {
+        "pattern": "ranked_bars",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "6111db0d777a0e16cc94d25733b541302cc6d02bbf2572ecf329d14149cb1cff",
+        "actual": "6111db0d777a0e16cc94d25733b541302cc6d02bbf2572ecf329d14149cb1cff",
+        "marks": 68,
+        "referenceMarks": 68
+      },
+      "browserPixels": {
+        "defaultDifferent": 183321,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    },
+    "7": {
+      "inputDigest": "1175766ed7025c945fff5d29159ce450972b7784525f79fd1810ad4676a93ee3",
+      "control": {
+        "pattern": "density_table",
+        "visual": false,
+        "placementAndText": false,
+        "texts": true,
+        "expected": "e4f61d9ebfa035d34e5cfc87e10e87595489a2725158e66c35006b0394d056fa",
+        "actual": "c1fec409d0f27225848591a74323474095edbfefb56b68d3bce4bd322e7daaf1",
+        "marks": 469,
+        "referenceMarks": 469
+      },
+      "approved": {
+        "pattern": "density_table",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "e4f61d9ebfa035d34e5cfc87e10e87595489a2725158e66c35006b0394d056fa",
+        "actual": "e4f61d9ebfa035d34e5cfc87e10e87595489a2725158e66c35006b0394d056fa",
+        "marks": 469,
+        "referenceMarks": 469
+      },
+      "browserPixels": {
+        "defaultDifferent": 254981,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    },
+    "14": {
+      "inputDigest": "075e03accb47444a6c7562700e1a3177bca0100c694e5fd23c7d620c24c64ebc",
+      "control": {
+        "pattern": "composition_table",
+        "visual": false,
+        "placementAndText": false,
+        "texts": true,
+        "expected": "7b5a1a050143beb55745638e5438cc25e9d957d8e6f90a90dda6a0c9b44ec3cb",
+        "actual": "812e34110baa34532ef107b9dd759c70cb7194a204cc4d489c74fd6af6f4fd0d",
+        "marks": 165,
+        "referenceMarks": 165
+      },
+      "approved": {
+        "pattern": "composition_table",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "7b5a1a050143beb55745638e5438cc25e9d957d8e6f90a90dda6a0c9b44ec3cb",
+        "actual": "7b5a1a050143beb55745638e5438cc25e9d957d8e6f90a90dda6a0c9b44ec3cb",
+        "marks": 165,
+        "referenceMarks": 165
+      },
+      "browserPixels": {
+        "defaultDifferent": 297794,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    },
+    "13": {
+      "inputDigest": "21a35902b3b3fa81f17120b0f6ed5d2446bc3b7e70c9e4cfb948c6c2af780360",
+      "control": {
+        "pattern": "dependency_graph",
+        "visual": false,
+        "placementAndText": false,
+        "texts": true,
+        "expected": "14c0be60c884da1c4d4238db7059024ede4872f5ec1678a2083a55a1563cc57d",
+        "actual": "465d550dd02a638de5e004b9ccd28020e6c6166778e8cb09ca66e9f0ff45583e",
+        "marks": 107,
+        "referenceMarks": 107
+      },
+      "approved": {
+        "pattern": "dependency_graph",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "14c0be60c884da1c4d4238db7059024ede4872f5ec1678a2083a55a1563cc57d",
+        "actual": "14c0be60c884da1c4d4238db7059024ede4872f5ec1678a2083a55a1563cc57d",
+        "marks": 107,
+        "referenceMarks": 107
+      },
+      "browserPixels": {
+        "defaultDifferent": 181534,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    },
+    "23": {
+      "inputDigest": "8609615314b6ca1b38371f580ceb629d8d42aa2626c7fed1e65f2877cceb6519",
+      "control": {
+        "pattern": "milestone_strip",
+        "visual": false,
+        "placementAndText": false,
+        "texts": true,
+        "expected": "36a4e100e9dc94007c5ce82fba9cfb2b8a64c989d3cc22ac460ebd25a2eb557d",
+        "actual": "23ae2e2e9a4f82ef758c0f78da5f221a281eb877cf9c0fdf50f0b69ba6ce66de",
+        "marks": 58,
+        "referenceMarks": 58
+      },
+      "approved": {
+        "pattern": "milestone_strip",
+        "visual": true,
+        "placementAndText": true,
+        "texts": true,
+        "expected": "36a4e100e9dc94007c5ce82fba9cfb2b8a64c989d3cc22ac460ebd25a2eb557d",
+        "actual": "36a4e100e9dc94007c5ce82fba9cfb2b8a64c989d3cc22ac460ebd25a2eb557d",
+        "marks": 58,
+        "referenceMarks": 58
+      },
+      "browserPixels": {
+        "defaultDifferent": 91799,
+        "restoredDifferent": 0
+      },
+      "sameJoinedTextWithoutWhitespace": true
+    }
+  },
+  "controlBox": [
+    64,
+    222,
+    1152,
+    496
+  ],
+  "browser": {
+    "name": "HeadlessChrome/158",
+    "canvas": [
+      1280,
+      896
+    ],
+    "fixedFrame": true
+  },
+  "scope": "offline body replay, static frame, no service or Office",
+  "referenceSha256": {
+    "4": "3e2cd57a5baa1576aafcfc968dfc81f29702ec8cfd23654a97da5f6b9f355690",
+    "8": "c1c9dc8fb57dd2570047468c131566ab00a7b1e9efd6ccdb8c10172c298b359d",
+    "7": "8bf13b601229df9262b970060826aa6e50ec60661f1e7ef4d61935b224d5a544",
+    "14": "b26d921d8182622827ed2d7a73d3fd070731f916c8f1958688e6f81af08b79e8",
+    "13": "ad2e2ba915e8323be4c95d252fcf37c5c544b7cef6912d1fe7954c1d2c8d84d9",
+    "23": "3dc1e37e8632e2f95bda65e19b19008f7ade70fbf6f08a48504a7021da871c99"
+  }
+}

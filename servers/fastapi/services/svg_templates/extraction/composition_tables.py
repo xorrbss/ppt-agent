@@ -119,6 +119,7 @@ def draw(p, page: dict, name: str) -> int:
     grid = [columns, *rows]
     numeric = [_numeric(values) for values in zip(*rows)]
     numeric[focus] = True
+    adaptive = "data_ink" in p.colors
     pad = 8 * scale
     pitch = h / (len(grid) + .4)
     lengths = [max(map(_width, values)) for values in zip(*grid)]
@@ -128,7 +129,8 @@ def draw(p, page: dict, name: str) -> int:
     shares = getattr(p, "derived", {})
     share_width = 128 * scale if shares else 0
     available = w - share_width - 2 * pad * len(columns) - gap - minimum
-    font = min(24 * scale, pitch * .56, available / (1.12 * sum(lengths)))
+    cap = 26 if adaptive else 24
+    font = min(cap * scale, pitch * .56, available / (1.12 * sum(lengths)))
     if font < 20 * scale:
         raise ValueError("v6_layout_ineligible")
     widths = [2 * pad + length * font * 1.12 for length in lengths]
@@ -144,6 +146,9 @@ def draw(p, page: dict, name: str) -> int:
         if threshold > 0:
             named = {i for i, value in ratios.items() if value >= threshold}
     top = y
+    if adaptive and not named and ratios:
+        peak = max(ratios.values())
+        named = {i for i, value in ratios.items() if value == peak and peak > 0}
     for i, row in enumerate(grid):
         header, total = i == 0, i in totals
         height = pitch * (1.25 if header else 1.15 if i == len(rows) else 1)
@@ -173,14 +178,20 @@ def draw(p, page: dict, name: str) -> int:
                 mark = "accent" if not named or i in named else "muted"
                 if v7:
                     mark = "accent" if highlighted else "series"
+                if adaptive:
+                    # A shared track makes the relative lengths comparable across rows.
+                    p.rect(bar[0], bar[1], lane, thickness, colors["track"])
                 p.rect(*bar, colors[mark])
                 p.layer[-1].set("data-source-field", key)
             box = [left + pad + offset, top + 2 * scale, width - 2 * pad - offset, height - 4 * scale]
             foreground = "paper" if header else "section" if strong else "text"
             if v7 and highlighted and j in (0, focus):
                 foreground = "focus_ink"
+            if adaptive and j == focus and not (header or highlighted or total):
+                foreground = "data_ink"
+            alignment = "right" if numeric[j] else "left"
             p.text(key, value, box, font, weight=700 if strong else 400,
-                   align="right" if numeric[j] else "left",
+                   align="center" if adaptive and header else alignment,
                    color=colors[foreground])
             p.cells[p.layer[-1].get("id")] = [left, top, width, height]
             left += width
@@ -188,6 +199,7 @@ def draw(p, page: dict, name: str) -> int:
             key = "derived.share.heading" if header else f"derived.share.{i - 1}"
             foreground = "paper" if header else "focus_ink" if highlighted else "section"
             p.text(key, shares[key], [left + pad, top + 2*scale, share_width - 2*pad, height - 4*scale],
-                   font, weight=700, align="right", color=colors[foreground])
+                   font, weight=700, align="center" if adaptive and header else "right",
+                   color=colors[foreground])
         top += height
     return len(rows)

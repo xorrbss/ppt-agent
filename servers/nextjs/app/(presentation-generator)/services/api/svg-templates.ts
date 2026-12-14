@@ -10,6 +10,20 @@ export interface SvgTemplateAiImprove {
 export type SvgTemplateMode = "free-design" | "template-redesign";
 export type SvgTemplatePageRole = "cover" | "contents" | "section" | "body" | "ending";
 export interface SvgTemplatePin { templateId: string; revision: number; digest: string }
+export interface SvgTemplateDesignPreview {
+  templatePin: SvgTemplatePin;
+  state: "ready" | "review";
+  scope: "page" | "component" | "none";
+  previewUrl?: string;
+  reasonCode?: string;
+  selectionDigest?: string;
+  guidanceRevision?: string;
+  frameId?: string;
+  pageDigest?: string;
+  layoutDigest?: string;
+  pattern?: string;
+  automaticFields?: string[];
+}
 export interface SvgTemplateIssue { code?: string; reason_code?: string; message?: string; severity?: "blocked" | "review-required"; source_part?: string; shape_id?: string }
 export interface SvgTemplateReviewEvidence {
   status?: string; reason?: string;
@@ -208,9 +222,10 @@ export interface SvgTemplateRevisionRequest {
 }
 export interface SvgTemplateRevisionResult { template?: SvgTemplateCard; operationId?: string; registrationState?: string }
 const base = "/api/v1/ppt/svg-templates/v1";
-async function request<T>(path: string, body?: unknown, method?: "PATCH" | "DELETE"): Promise<T> {
+async function request<T>(path: string, body?: unknown, method?: "PATCH" | "DELETE", signal?: AbortSignal): Promise<T> {
   const response = await fetch(getApiUrl(base + path), {
     method: method ?? (body === undefined ? "GET" : "POST"), headers: getHeader(),
+    signal,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: "no-store",
   });
   return ApiResponseHandler.handleResponse(response, "템플릿 요청을 처리하지 못했습니다.") as Promise<T>;
@@ -225,7 +240,10 @@ export const SvgTemplatesApi = {
   remove: (id: string, expectedHeadRevision: number) => request<SvgTemplateCard>(`/${encodeURIComponent(id)}?expectedHeadRevision=${expectedHeadRevision}`, undefined, "DELETE"),
   register: (body: SvgTemplateRegistrationRequest) => request<{ template: SvgTemplateCard; operationId: string }>("/register", body),
   generateStyle: (body: SvgTemplateGenerateStyleRequest) => request<{ template: SvgTemplateCard; operationId: string }>("/generate-style", body),
-  version: (pin: SvgTemplatePin) => request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(pin.templateId)}/versions/${pin.revision}`),
+  version: (pin: SvgTemplatePin, signal?: AbortSignal) =>
+    request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(pin.templateId)}/versions/${pin.revision}`, undefined, undefined, signal),
+  designPreview: (templatePin: SvgTemplatePin, content: string, signal: AbortSignal) =>
+    request<SvgTemplateDesignPreview>("/design-preview", { templatePin, content }, undefined, signal),
   draft: (id: string) => request<SvgTemplateDraft>(`/${encodeURIComponent(id)}/draft`),
   review: (id: string, body: Omit<SvgTemplateRevisionRequest, "name"> & { operationId: string; frameReviews: SvgTemplateFrameReview[] }) => request<{ operationId: string; registrationState: string }>(`/${encodeURIComponent(id)}/draft`, body, "PATCH"),
   publish: (id: string, body: { operationId: string; expectedHeadRevision: number; selectedFrameIds: string[]; confirmReview: boolean; styleOnly?: boolean }) => request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(id)}/publish`, body),

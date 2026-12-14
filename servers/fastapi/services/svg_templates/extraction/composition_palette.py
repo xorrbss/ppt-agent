@@ -28,7 +28,67 @@ def accent_sample(brand, observations):
     return max(candidates, key=lambda v: (_distance(v, anchor), observations[v], v), default=None)
 
 
-def role_colors(base, case=None):
+def registered_colors(case, style, *, table):
+    """Prefer reviewed component roles to an unranked theme swatch list."""
+    if not style or not case.get("registration"):
+        return
+    components = sorted(style.get("components", ()), key=lambda item: -item["count"])
+    headers = sorted(style.get("tables", ()), key=lambda item: -item["count"])
+    panels = [item.get("fill") for item in components if item["kind"] == "panel"]
+    fills = [item["header_fill"] for item in headers]
+    emphasis = [item.get("fill") for item in components
+                if item["kind"] in ("number_chip", "accent_bar")]
+    detail = [item.get("fill") for item in components if item["kind"] in ("tile", "label", "bar")]
+    brand = dict(case.get("brand") or {})
+    primary = (fills + panels if table else panels + fills) + detail
+    for key, values in (("fill", primary), ("accent", emphasis)):
+        colors = [_color(value) for value in values]
+        if any(colors):
+            brand[key] = list(dict.fromkeys(c for c in (*colors, *brand.get(key, ())) if c))[:8]
+    case["brand"] = brand
+
+
+def _adaptive_roles(palette, candidates):
+    paper = palette["paper"]
+    pole = max(("#000000", "#FFFFFF"), key=lambda c: _contrast(c, paper))
+    text = _readable(palette["text"], pole, paper)
+    section = _readable(palette["section"], pole, paper)
+    # Keep a second observed hue only when distinct from the primary brand.
+    hues = [c for c in candidates if rgb_to_hsv(*_rgb(c))[1] >= .2]
+    primary = section if rgb_to_hsv(*_rgb(section))[1] >= .2 else None
+    accent = next((c for c in hues if not primary or _distance(c, primary) >= .10), None)
+    accent = accent or section
+    secondary = next((c for c in hues if _distance(c, accent) >= .10
+                      and (not primary or _distance(c, primary) >= .08)), section)
+
+    def surface(hue, strength):
+        for step in range(10, 0, -1):
+            fill = _mix(paper, hue, strength * step / 10)
+            if all(_contrast(c, fill) >= 4.5 for c in (text, section)):
+                return fill
+        return paper
+
+    soft, focus = surface(section, .06), surface(accent, .13)
+    backgrounds = paper, soft, focus
+    focus_ink = _readable(accent, section, *backgrounds)
+    series = _readable(_mix(secondary, paper, .22), section, *backgrounds)
+    track = _mix(paper, section, .16)
+    # Separate marks from the section stroke without inventing a new hue.
+    mark = next((shade for step in range(21) for target in (paper, pole)
+                 if _contrast((shade := _mix(accent, target, step / 20)), section) >= 2
+                 and all(_contrast(shade, bg) >= 3 for bg in (*backgrounds, track))), focus_ink)
+    palette.update(
+        section=section, ink=section, text=text, soft=soft, focus_surface=focus,
+        accent=mark, focus_ink=focus_ink, series=series,
+        data_ink=_readable(secondary, section, *backgrounds),
+        muted=_readable(palette["muted"], text, *backgrounds),
+        highlight=_readable(accent, paper, section),
+        line=_mix(paper, section, .24),
+        track=track if min(_contrast(track, c) for c in (mark, series)) >= 3 else paper,
+    )
+
+
+def role_colors(base, case=None, *, adaptive=False):
     """Return a new palette. Explicit transfer roles take priority over heuristics."""
     paper = base["paper"]
     section, accent, ink = base["section"], base["accent"], base["text"]
@@ -63,4 +123,8 @@ def role_colors(base, case=None):
         highlight=_readable(accent, paper, section),
         muted=_readable(palette["muted"], ink, paper, palette["soft"]),
     )
+    if adaptive:
+        if case is not None and case.get("registration"):
+            candidates = dict.fromkeys((*brand.get("accent", ()), *brand.get("fill", ()), *candidates))
+        _adaptive_roles(palette, candidates if case is not None else [accent])
     return palette

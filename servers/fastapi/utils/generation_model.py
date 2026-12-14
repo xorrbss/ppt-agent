@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from typing import Iterator
 
@@ -32,6 +33,10 @@ CODEX_GENERATION_PRESETS: dict[str, tuple[str, str]] = {
     "astra-medium": ("gpt-6.1-sol", "medium"),
 }
 
+# These require an operator-supplied rate card. Check it on explicit selection
+# so installations using only the bundled presets retain their boot contract.
+_CATALOG_REQUIRED_PRESETS = {"astra63-low": ("gpt-6.3-astra", "low")}
+
 
 def generation_model_settings(
     preset: str | None,
@@ -40,15 +45,33 @@ def generation_model_settings(
     snapshot = resolve_runtime_settings(settings)
     if not preset:
         return snapshot
-    selection = CODEX_GENERATION_PRESETS.get(preset)
+    selection = CODEX_GENERATION_PRESETS.get(preset) or _CATALOG_REQUIRED_PRESETS.get(preset)
     if selection is None:
         raise HTTPException(status_code=422, detail="codex_generation_preset_invalid")
+    # The managed test stack may explicitly assign one preset to an existing
+    # subscription. Do not mutate the administrator's default provider.
+    if preset == os.environ.get("PRESENTON_LOCAL_CODEX_PRESET"):
+        if not snapshot.get("CODEX_ACCESS_TOKEN") or not snapshot.get("CODEX_REFRESH_TOKEN"):
+            raise HTTPException(status_code=422, detail="codex_generation_account_required")
+        snapshot = snapshot.with_overrides({"LLM": LLMProvider.CODEX.value})
     if get_llm_provider(snapshot) != LLMProvider.CODEX:
         raise HTTPException(
             status_code=422,
             detail="codex_generation_preset_requires_codex_provider",
         )
     model, effort = selection
+    if preset in _CATALOG_REQUIRED_PRESETS:
+        from services.provider_pricing_registry import (
+            PublicProviderPricingUnavailable,
+            resolve_public_provider_pricing,
+        )
+
+        try:
+            resolve_public_provider_pricing(
+                provider_id=LLMProvider.CODEX.value, model_id=model, settings=snapshot
+            )
+        except PublicProviderPricingUnavailable as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from exc
     return snapshot.with_overrides(
         {"CODEX_MODEL": model, "CODEX_REASONING_EFFORT": effort}
     )

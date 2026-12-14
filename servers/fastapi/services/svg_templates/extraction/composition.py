@@ -104,6 +104,9 @@ def draw_component(frame, style, view_box, page, name):
     if any(node.get("data-fit") != "ok" for node in candidate.layer.iter("text")):
         return None, "text_overflow"
     issue = _data_geometry(candidate, columns=False)
+    if not issue and "data_ink" in candidate.colors:
+        from .composition_quality import review_component
+        issue = review_component(candidate, page)
     if issue:
         return None, issue
     return candidate, None

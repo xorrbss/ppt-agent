@@ -22,6 +22,7 @@ import ExportMenu from "./header/ExportMenu";
 import { exportUnavailableReason } from "../workspace/exportAvailability";
 import { useWorkspaceExportDownloadView } from "../workspace/WorkspaceExportDownloads";
 import HeaderToolbar from "./header/HeaderToolbar";
+import GenerationMetrics from "./header/GenerationMetrics";
 import HeaderMoreMenu from "./header/HeaderMoreMenu";
 import { isSvgPresentation } from "../utils/presentationSource";
 import type { SlideManagement } from "../hooks/useSlideManagement";
@@ -328,6 +329,7 @@ const PresentationHeader = ({
             />
           )}
 
+          {presentationData && <GenerationMetrics id={presentation_id} presentation={presentationData} />}
           {presentationData && (
             <HeaderMoreMenu
               presentationId={presentation_id}

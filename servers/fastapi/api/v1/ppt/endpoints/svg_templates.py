@@ -106,6 +106,33 @@ class GenerateStyleRequest(Wire):
         return value
 
 
+class DesignPreviewRequest(Wire):
+    template_pin: TemplatePin = Field(alias="templatePin")
+    content: str = Field(min_length=1, max_length=65536)
+
+    @field_validator("content")
+    @classmethod
+    def require_content(cls, value: str) -> str:
+        if not value.strip() or any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+            raise ValueError("svg_template_preview_content_invalid")
+        return value
+
+
+class DesignPreviewResponse(Wire):
+    template_pin: TemplatePin = Field(alias="templatePin")
+    state: Literal["ready", "review"]
+    scope: Literal["page", "component", "none"]
+    reason_code: str | None = Field(default=None, alias="reasonCode")
+    preview_url: str | None = Field(default=None, alias="previewUrl")
+    selection_digest: str | None = Field(default=None, alias="selectionDigest")
+    guidance_revision: str | None = Field(default=None, alias="guidanceRevision")
+    frame_id: str | None = Field(default=None, alias="frameId")
+    page_digest: str | None = Field(default=None, alias="pageDigest")
+    layout_digest: str | None = Field(default=None, alias="layoutDigest")
+    pattern: str | None = None
+    automatic_fields: list[str] | None = Field(default=None, alias="automaticFields")
+
+
 class CapabilityRequest(Wire):
     template_pin: TemplatePin = Field(alias="templatePin")
     mode: Literal["free-design", "template-redesign"]
@@ -226,6 +253,20 @@ async def generate_style(request: GenerateStyleRequest, session=Depends(get_asyn
         return await register_generated_style(session, name=request.name, prompt=request.prompt,
                                               request_id=request.request_id)
     except (WorkspaceServiceError, ValueError) as error:
+        raise public_error(error) from error
+
+
+@SVG_TEMPLATES_ROUTER.post("/design-preview", response_model=DesignPreviewResponse,
+                           response_model_exclude_none=True)
+async def preview_design(request: DesignPreviewRequest, response: Response, session=Depends(get_async_session)):
+    """Preview one body page of a published redesign. Component previews require review."""
+    from services.svg_templates.design_preview import design_preview
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await design_preview(session, pin=request.template_pin.model_dump(by_alias=True),
+                                    content=request.content)
+    except (ReferenceProviderError, AssetGatewayError, ArtifactStoreError, WorkspaceServiceError, ValueError) as error:
         raise public_error(error) from error
 
 

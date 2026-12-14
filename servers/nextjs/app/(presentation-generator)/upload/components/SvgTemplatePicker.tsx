@@ -16,6 +16,7 @@ import { templateReason, templateIssueText, templateFontText, templateRoleText, 
 import SvgTemplateReview from "./SvgTemplateReview";
 import SvgTemplateFontSubstitutions from "./SvgTemplateFontSubstitutions";
 import SvgTemplateManagement from "./SvgTemplateManagement";
+import SvgTemplateDesignPreview from "./SvgTemplateDesignPreview";
 import SvgTemplateGenerateStyle, { styleGenerationCopy } from "./SvgTemplateGenerateStyle";
 import type { SvgTemplateGenerateStyleRequest } from "../../services/api/svg-templates";
 import SvgTemplateRegistrationDesignInstructions, {
@@ -50,6 +51,15 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   currentSelection.current = selection;
   const [available, setAvailable] = useState<boolean | null>(null);
   const [cards, setCards] = useState<SvgTemplateCard[]>([]);
+  const [pilotId, setPilotId] = useState<string | null>(null);
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "development" ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("samples") === "1") setPilotId(params.get("testTemplate"));
+  }, []);
+  const pilotCard = pilotId ? cards.find(card => card.provider === "user" &&
+    card.templateId === pilotId && card.registrationState !== "archived") : undefined;
   const locale = useLocale();
   const catalogCopy = templateCatalogCopy(locale);
   const styleCopy = styleGenerationCopy(locale);
@@ -288,11 +298,13 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         setDraft(result);
         if (result.template.registrationState === "analyzing") return;
         setReviewDirty(false); setConfirmed(false); setRefresh(value => value + 1);
-        setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []);
+        setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame) &&
+          (result.template.templateId !== pilotId || !result.representativeFrameId ||
+            frame.frame_id === result.representativeFrameId)).map(frame => frame.frame_id) ?? []);
       }).catch(() => { /* keep the manual "분석 상태 확인" button as the fallback */ });
     }, 3000);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [analyzingTemplateId, draft]);
+  }, [pilotId, analyzingTemplateId, draft]);
   const prepare = async () => {
     if (!selection || busy || !ownerAlive.current || available !== true) return;
     const owner = ownerEpoch.current;
@@ -330,7 +342,9 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       }
       setDraft(result);
       setReviewDirty(false);
-      setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame)).map(frame => frame.frame_id) ?? []);
+      setSelectedFrames(result.package?.frames?.filter(frame => !frameReviewBlockReason(result, frame) &&
+          (result.template.templateId !== pilotId || !result.representativeFrameId ||
+            frame.frame_id === result.representativeFrameId)).map(frame => frame.frame_id) ?? []);
       setConfirmed(false);
     }
     catch { if (current()) notify.error(t("openDraftFailed")); }
@@ -459,6 +473,29 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   if (ownerInvalidated) return <p role="status" className="mt-4 text-sm text-slate-500">{t("sessionChanged")}</p>;
   if (available === false && !selection && !config.svgDesignSkillPin) return null;
   return <section className="mt-4 space-y-4 rounded-xl border border-slate-200 p-4" aria-label={t("sectionTitle")}>
+      {pilotCard && available && !draft && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900">{pilotCard.name}</p>
+            <p className="text-xs text-slate-600">
+              {pilotCard.registrationState === "ready"
+                ? "개인 테스트용 템플릿을 선택하고 생성 설정을 확인하세요."
+                : "원본과 프레임의 고정 영역을 비교한 후 사용할 페이지를 승인하세요."}
+            </p>
+          </div>
+          {pilotCard.registrationState === "ready" ? (
+            <Button type="button" size="sm" disabled={busy || reviewDirty || !pilotCard.pin || selection?.pin.digest === pilotCard.pin.digest}
+              onClick={() => choose(pilotCard)}>
+              {pilotCard.pin && selection?.pin.digest === pilotCard.pin.digest ? "선택됨" : "테스트 템플릿 선택"}
+            </Button>
+          ) : (
+            <Button type="button" size="sm" disabled={busy || reviewDirty}
+              onClick={() => void openDraft(pilotCard.templateId)}>
+              {pilotCard.registrationState === "analyzing" ? "분석 상태 확인" : "프레임 검토"}
+            </Button>
+          )}
+        </div>
+      )}
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{t("sectionTitle")}</h3><Button type="button" size="sm" variant="ghost" disabled={busy || editing || loading} onClick={() => setRefresh(value => value + 1)}>{error ? t("retryLoad") : t("refresh")}</Button></div>
     {loading ? <p role="status" className="text-xs text-slate-500">{t("loading")}</p> : null}
     {available === false && <p role="status" className="text-sm text-slate-600">{t("registrationDisabled")}</p>}
@@ -539,9 +576,11 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         {card.registrationState === "ready" && <p className="text-xs text-slate-600">{card.hasDesignSkill ? t("instructionsAvailable") : t("instructionsNone")}</p>}
         <div className="mt-2 flex flex-wrap gap-2">
           {card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" disabled={busy} aria-pressed={catalogSelection === card} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy || reviewDirty} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}
+          {available === true && <SvgTemplateDesignPreview card={card} disabled={busy || loading || reviewDirty} />}
           <SvgDesignSkillCardAction card={card} config={config} onConfigChange={onConfigChange} disabled={busy} />
         </div>
-        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onEditing={onEditing} onChoose={version => choose(version, true)} card={card} busy={busy || reviewDirty || (loading && !editing)} beginRequest={() => {
+        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onEditing={onEditing} onChoose={version => choose(version, true)} card={card}
+          previewEnabled={available === true && !loading} busy={busy || reviewDirty || (loading && !editing)} beginRequest={() => {
           const owner = ownerEpoch.current;
           const epoch = ++managementEpoch.current;
           const isCurrent = () => live(owner) && epoch === managementEpoch.current;
@@ -579,6 +618,10 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     <SvgDesignSkillSelection config={config} onConfigChange={onConfigChange} />
     {selection ? <div className="space-y-3 rounded-lg bg-slate-50 p-3">
       <p className="text-xs text-violet-700">{catalogCopy.selectedVersion} · v{selection.pin.revision}</p>
+      {available === true && selection.mode === "template-redesign" && selected && (
+        <SvgTemplateDesignPreview card={selected} disabled={busy || loading || reviewDirty}
+          historyPin={selected.registrationState === "ready" ? undefined : selection.pin} />
+      )}
       <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{selection.name}</p><Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => dispatch(setPptGenUploadState({ svgTemplateSelection: null }))}>{t("clearSelection")}</Button></div>
       {selection.kind === "framed" ? <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{t("generationMode")}</legend>{(["template-redesign", "free-design"] as const).map(mode => <label key={mode} className="flex gap-2 text-sm"><input type="radio" name="svg-template-mode" value={mode} checked={selection.mode === mode} disabled={busy || available !== true || (selected ? !selected.supportedModes.includes(mode) : true)} onChange={() => changeMode(mode)} /><span>{modeLabels[mode]}<span className="mt-1 block text-xs text-slate-500">{modeDescriptions[mode]}</span></span></label>)}</fieldset> : null}
       <p role="status" className={`text-xs ${capability?.state === "available" ? "text-emerald-700" : "text-amber-800"}`}>{!capability ? t("capabilityChecking") : capability.state === "available" ? t("capabilityAvailable") : capability.state === "preparation-required" ? t("capabilityPreparationRequired") : t("capabilityBlocked")}</p>

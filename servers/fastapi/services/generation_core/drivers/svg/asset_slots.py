@@ -289,7 +289,8 @@ def template_step_pictures(request) -> bool:
 
 
 async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, durable: bool,
-                        style_snapshot: dict | None = None, has_source_assets: bool | None = None) -> AssetOffer:
+                        style_snapshot: dict | None = None, has_source_assets: bool | None = None,
+                        visual_intents=None) -> AssetOffer:
     """Replay the persisted offer on resume, or build and persist a new one."""
 
     from services.generation_core.drivers.svg.icon_flatten import (
@@ -319,7 +320,14 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
         figure_kwargs["record_figure_advice"] = True
     from services.svg_templates.picture_policy import template_picture_policy
     picture_policy = template_picture_policy(request, style_snapshot)
-    if picture_policy is not None:
+    complete = None
+    if (style_snapshot or {}).get("svg_template") and getattr(request, "slides_markdown", None):
+        from services.svg_templates.complete_layout import complete_deck_plan
+        complete = await asyncio.to_thread(complete_deck_plan, request, outline, roles,
+                                           style_snapshot, has_source_assets, visual_intents)
+    if complete:
+        offer = AssetOffer(receipt={"status": "template_layout", "templatePageDigests": complete})
+    elif picture_policy is not None:
         # This opt-in route reads only admitted policy and never constructs an
         # image provider or consults the live illustration-mode settings.
         offer = await _build(

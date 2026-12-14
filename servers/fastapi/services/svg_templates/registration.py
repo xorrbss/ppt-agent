@@ -152,20 +152,15 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             payload["font_substitutions"] = [dict(item) for item in font_substitutions]
         if design_instructions is not None:
             payload["design_instructions"] = design_instructions
-        # Older clients coupled the local comparison to AI skill extraction.
-        # Only explicit skill extraction authorizes the provider call.
-        compare_design = extract_design_skill if optimize_design is None else optimize_design
         if extract_design_skill:
             payload["extract_design_skill"] = True
             if source_pages is None:
                 from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
                 payload["analyze_all_pages"] = True
                 payload["visual_review_policy"] = VISUAL_REVIEW_POLICY
-        if compare_design or extract_design_skill:
-            from services.svg_templates.extraction.bundle import SCHEMA
-            payload["extraction_schema"] = SCHEMA
-            if compare_design:
-                payload["extraction_design_level"] = "auto"
+        if registration_mode == "framed":
+            from .extraction.quality_selection import set_design_mode
+            set_design_mode(payload, optimize=optimize_design is True)
         conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
             name=name, conversation_id=conversation_id)
         changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,
@@ -289,6 +284,10 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
         old_payload = {key: value for key, value in old_payload.items()
                        if key not in {"extract_design_skill", "ai_improve", "improvement_source"}}
         old_payload["design_instructions"] = generated
+        if improved:
+            # Editing the reviewed prose never authorizes another improvement.
+            from .extraction.quality_selection import set_design_mode
+            set_design_mode(old_payload)
     payload = revised_registration_payload(old_payload, frame_reviews=frame_reviews,
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
         font_substitutions=font_substitutions, authoring_profile=authoring_profile, design_instructions=design_instructions)
@@ -329,6 +328,12 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
         await admit_reference_snapshot(session, snapshot_id=uuid.UUID(draft["source_snapshot_id"]))
     package = draft.get("package") or {}
     kind = "style" if style_only or original.get("registration_mode") == "style-only" else "framed"
+    if "design_mode" in original and (kind == "framed" or original["design_mode"] == "ai"):
+        from .extraction.quality_selection import verify_decision
+        try:
+            verify_decision(original, draft["review_evidence"], draft["style_projection"])
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise HTTPException(409, "svg_template_design_selection_mismatch") from error
     if kind == "framed":
         from models.svg_template_frame import SvgTemplatePackage
         from services.svg_templates.frame_review import validate_frame_review, review_image_pair_digest
@@ -555,6 +560,9 @@ class SvgTemplateOperationHandler:
                         pages=extraction_options.pop("extraction_pages"),
                         values=extraction_options.pop("extraction_values"), payload=payload,
                     )
+            if "design_mode" in payload:
+                from .extraction.quality_selection import enforce_selection
+                enforce_selection(payload, extraction)
             improving = "ai_improve" in payload or "improvement_source" in payload
             if improving:
                 from services.svg_templates.skill_extraction.improvement import improvement_profile
@@ -566,7 +574,7 @@ class SvgTemplateOperationHandler:
                     expected_sha256=binding.sha256, media_type=binding.media_type,
                     snapshot_id=snapshot_id, snapshot_content_sha256=admitted.content_sha256,
                     width=canvas_or_default(canvas)[0], height=canvas_or_default(canvas)[1])
-                from services.svg_templates.supplied_authoring import project_registered_profile
+            from services.svg_templates.supplied_authoring import project_registered_profile
             profile = project_registered_profile(profile, payload.get("authoring_profile"))
             profile = freeze_design_instructions(profile, payload.get("design_instructions"))
             evidence, previews = {}, {}
@@ -622,6 +630,9 @@ class SvgTemplateOperationHandler:
                 record = await store_analysis(session, extraction, claim.operation_id)
                 attach_record(evidence, record)
                 artifact_ids.append(record["artifact"]["artifactId"])
+            if "design_mode" in payload and evidence and evidence.get("status") != "blocked":
+                from .extraction.quality_selection import bind_decision
+                bind_decision(payload, evidence, extraction, profile)
             for entry in evidence.get("frames", []):
                 for role in ("source_image_ref", "frame_image_ref"):
                     if isinstance(entry.get(role), dict) and entry[role].get("artifact_id"):
