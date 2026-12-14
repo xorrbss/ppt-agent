@@ -20,6 +20,118 @@ _INVALID = (ValueError, KeyError, TypeError, ArithmeticError, IndexError, Attrib
 _LEVELS = ("tidy", "enhance")
 
 
+def set_design_mode(payload, *, optimize=False):
+    """Only for new framed operations. Existing operations replay their stored selectors."""
+    from .bundle import SCHEMA
+
+    improving = "ai_improve" in payload
+    payload["design_mode"] = "ai" if improving else "compare" if optimize else "source"
+    # AI strength controls the requested advice, never a forced page variant.
+    if improving or optimize:
+        payload["extraction_design_level"] = "auto"
+    else:
+        payload.pop("extraction_design_level", None)
+    if improving or optimize or payload.get("extract_design_skill"):
+        payload["extraction_schema"] = SCHEMA
+
+
+def enforce_selection(payload, bundle):
+    """Apply request limits to the measured result without changing source objects."""
+    from .admission import _approved_page
+
+    mode = payload["design_mode"]
+    expected = None if mode == "source" else "auto"
+    if (mode not in ("source", "compare", "ai")
+            or (mode == "ai") != ("ai_improve" in payload)
+            or (mode == "ai") != ("improvement_source" in payload)
+            or payload.get("extraction_design_level") != expected
+            or (bundle is not None and bundle.get("design_level") != expected)):
+        raise ValueError("svg_template_design_selection_mismatch")
+    if bundle is None:
+        if mode == "ai":
+            raise ValueError("svg_template_design_improvement_missing")
+        return
+    for page in bundle["pages"]:
+        checks = page["checks"]
+        decision = checks.get("quality_selection")
+        if mode == "source":
+            if decision is not None or "design" in page:
+                raise ValueError("svg_template_design_selection_mismatch")
+            continue
+        if not decision or decision.get("selected") != page["design"]["level"]:
+            raise ValueError("svg_template_design_selection_mismatch")
+        level = decision["selected"]
+        if level == "source":
+            if page["design"]["changes"]:
+                raise ValueError("svg_template_design_selection_mismatch")
+            continue
+        candidate = decision["candidates"].get(level, {})
+        gains = [candidate.get(k) for k in ("readabilityGainMilli", "fontSizeGainMilli", "contrastGainMilli")]
+        limited = mode == "ai" and payload["ai_improve"]["level"] == "tidy" and level != "tidy"
+        if (not limited and decision.get("status") == "passed" and not decision.get("limits")
+                and all(type(g) is int and g >= 0 for g in gains) and any(gains)
+                and checks.get("source_replay", {}).get("status") == "passed"
+                and checks.get("design_replay", {}).get("status") == "passed"):
+            # Check the exact same permitted fields and proof used by generation.
+            _approved_page(page)
+            continue
+        page["design"] = {"level": "source", "changes": {}, "reasons": []}
+        checks.pop("design_replay", None)
+        decision.update(selected="source", reason="no_safe_gain" if limited else "source_unverified")
+        if not limited:
+            decision["status"] = "partial"
+        if "scope" in decision:
+            decision["scope"].update(improvedText=0, preservedImages=0)
+
+
+def _decision(payload, profile):
+    from utils.hashing import canonical_json_digest
+
+    result = {"mode": payload["design_mode"], "skillExtraction": payload.get("extract_design_skill") is True}
+    if result["mode"] == "ai":
+        instructions = profile.get("design_instructions") or {}
+        if instructions.get("source") != "improved" or not instructions.get("text", "").strip():
+            raise ValueError("svg_template_design_improvement_missing")
+        result.update(level=payload["ai_improve"]["level"],
+                      originDigest=payload["improvement_source"]["digest"],
+                      instructionsDigest=canonical_json_digest(instructions))
+    return result
+
+
+def bind_decision(payload, evidence, bundle, profile):
+    from services.svg_templates.frame_fonts import artifact_digest
+
+    if evidence.get("digest") != artifact_digest({k: v for k, v in evidence.items() if k != "digest"}):
+        raise ValueError("svg_template_review_evidence_mismatch")
+    decision = _decision(payload, profile)
+    if decision["mode"] == "ai":
+        # The runtime has verified image references, observation coverage and
+        # both requested improvement axes. Keep the binding, not provider prose.
+        visual = (bundle or {}).get("visual_analysis") or {}
+        if (not visual.get("evidence_id") or not visual.get("source_pages")
+                or visual.get("source_digest") != evidence.get("source_digest")
+                or visual.get("source_pages") != [p["source_page"] for p in bundle["pages"]]
+                or not all(visual.get("rules", {}).get(k) for k in ("primary", "secondary"))):
+            raise ValueError("svg_template_design_improvement_missing")
+        decision["evidenceId"] = visual["evidence_id"]
+    evidence["design_selection"] = decision
+    evidence["digest"] = artifact_digest({k: v for k, v in evidence.items() if k != "digest"})
+
+
+def verify_decision(payload, evidence, profile):
+    from services.svg_templates.frame_fonts import artifact_digest
+
+    expected = _decision(payload, profile)
+    actual = evidence.get("design_selection") or {}
+    if expected["mode"] == "ai":
+        if not actual.get("evidenceId"):
+            raise ValueError("svg_template_design_improvement_missing")
+        expected["evidenceId"] = actual["evidenceId"]
+    if (expected != actual
+            or evidence.get("digest") != artifact_digest({k: v for k, v in evidence.items() if k != "digest"})):
+        raise ValueError("svg_template_design_selection_mismatch")
+
+
 def _same_source(page, case):
     # Only the paint and type changes made by tidy/enhance may differ. This also
     # protects run offsets, table cells, media, nested geometry and object order.
