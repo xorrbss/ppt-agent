@@ -412,7 +412,7 @@ def comparison_guidance(content: str) -> list[str]:
 
 
 def design_guidance(design: dict, *, role: str, content: str, index: int, count: int,
-                    source_page: int | None = None) -> dict:
+                    source_page: int | None = None, adaptive: bool = False) -> dict:
     """Choose one observed layout. A shared frame can serve many different body slides."""
     cases = design["cases"]
     if design["schema_version"] != SCHEMA or not cases or not 0 <= index < count:
@@ -425,6 +425,10 @@ def design_guidance(design: dict, *, role: str, content: str, index: int, count:
         candidates = [active] if active else [case for case in cases if case["role"] == "body"]
     if not candidates:
         return {}
+
+    if adaptive:
+        from .design_cases import select_case
+        return _guidance(select_case(candidates, active, role, content, _CUES), design)
 
     cues = {key for key, pattern in _CUES.items() if re.search(pattern, content, re.IGNORECASE)}
     wanted = cues - {"flow"}
@@ -455,6 +459,10 @@ def design_guidance(design: dict, *, role: str, content: str, index: int, count:
         layouts.setdefault(key, case)
     choices = list(layouts.values())
     chosen = choices[index % len(choices)]
+    return _guidance(chosen, design)
+
+
+def _guidance(chosen: dict, design: dict) -> dict:
     result = {
         **deepcopy(chosen), "brand": deepcopy(design["brand"]),
         "constraints": {
