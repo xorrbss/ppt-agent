@@ -2,6 +2,7 @@
 
 from copy import copy
 
+from .transfer_data import _width
 from .transfer_layout import Painter
 from .vector_graphics import _arrow, _point, _routes
 
@@ -37,12 +38,23 @@ def _layers(links, count):
     return groups
 
 
+def _single_line_size(value, width, unit, floor, preferred):
+    available = width / (1.12 * max(1, _width(value)))
+    return max(floor * unit, min(preferred * unit, available))
+
+
 def _graph(p, items, links, u):
     groups = _layers(links, len(items))
     x, y, w, h = p.box
+    adaptive = "data_ink" in p.colors
     gap = 65 * u
+    if adaptive:
+        # Allocate more of a narrow column to labels, retaining arrow clearance.
+        gap = min(gap, max(44 * u, .16 * w / len(groups)))
     width = (w - gap * (len(groups) - 1)) / len(groups)
     height = 242 * u
+    if adaptive:
+        height = min(300 * u, h / max(map(len, groups)) - 24 * u)
     if width < 225 * u:
         raise ValueError("v6_layout_ineligible")
     centers = {}
@@ -100,6 +112,11 @@ def _graph(p, items, links, u):
                 stripe = c["accent" if i in highlighted else "series"]
             else:
                 stripe, heading, body = c["series"], c["ink"], c["text"]
+        if adaptive:
+            if panel == c["section"]:
+                metric = stripe = c["highlight"]
+            elif i in upstream:
+                metric = c["data_ink"]
         p.rect(left, top, width, height, panel)
         p.rect(left, top, width, 5 * u, stripe)
         l, inner = left + 14 * u, width - 28 * u
@@ -108,12 +125,17 @@ def _graph(p, items, links, u):
         key = f"items.{i}."
         p.text(key + "detail", item["detail"], [l + 44*u, top + 11*u, inner - 44*u, 36*u],
                20*u, color=heading, align="right")
+        title_size, metric_size = 27*u, 22*u
+        if adaptive:
+            title_size = _single_line_size(item["title"], inner, u, 20, 28)
+            metric_size = _single_line_size(item["metric"], inner, u, 19, 24)
         p.text(key + "title", item["title"], [l, top + 49*u, inner, 46*u],
-               27*u, color=heading, weight=800)
+               title_size, color=heading, weight=800)
         p.line(l, top + 101*u, l + inner, top + 101*u, c["line"], sw=1.5*u)
         p.text(key + "metric", item["metric"], [l, top + 107*u, inner, 40*u],
-               22*u, color=metric, weight=700)
-        p.text(key + "body", item["body"], [l, top + 150*u, inner, 82*u], 21*u, color=body)
+               metric_size, color=metric, weight=700)
+        body_h = height - 162*u if adaptive else 82*u
+        p.text(key + "body", item["body"], [l, top + 150*u, inner, body_h], 21*u, color=body)
 
 
 def _milestone_index(items, title):
@@ -153,6 +175,10 @@ def _strip(p, items, u, title=""):
         metric, detail, rule = c["ink"], c["section"], c["line"]
         if v7:
             left, width = x + pitch*i + 10*u, pitch - 20*u
+            if "data_ink" in c:
+                inset = min(20*u, .055*pitch)
+                left, width = x + pitch*i + inset, pitch - 2*inset
+                metric = c["data_ink"]
             center = start + i*pitch
             if i == focus:
                 metric = detail = c["focus_ink"]
@@ -170,8 +196,13 @@ def _strip(p, items, u, title=""):
         if v7:
             p.text(key + "title", item["title"], [left, rail - 161*u, width, 55*u],
                    24*u, color=detail, weight=700, align="center")
+            metric_size = 32*u
+            if "data_ink" in c:
+                metric_size = _single_line_size(item["metric"], width, u, 21, 32)
+            else:
+                metric = c["ink"]
             p.text(key + "metric", item["metric"], [left, rail - 106*u, width, 68*u],
-                   32*u, color=c["ink"], weight=800, align="center")
+                   metric_size, color=metric, weight=800, align="center")
             p.text(key + "body", item["body"], [left, rail + 52*u, width, 128*u],
                    23*u, align="center")
             p.line(left + 12*u, rail + 205*u, left + width - 12*u, rail + 205*u, rule, sw=1.5*u)
