@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from xml.etree import ElementTree as ET
 
 from fastapi import HTTPException
 
@@ -17,11 +16,10 @@ from services.svg_templates.generation import (
     template_selection,
 )
 from utils.hashing import canonical_json_digest
-from utils.svg_validation import SVG_NS
+from .complete_layout import materialize_body
 
 
 def _body_candidate(snapshot, content, result):
-    from services.generation_core.drivers.svg.native_declarations import extract_native_declarations
     from services.generation_core.drivers.svg.visual_intent import build_deck_visual_intents
     from services.svg_authoring_profile import read_quality_recovery_policy
     from services.svg_master_furniture import master_furniture_receipt
@@ -44,17 +42,8 @@ def _body_candidate(snapshot, content, result):
     # Only the generation component can supply paint. Never accept client SVG or
     # invent the remaining narrative that would otherwise require an author.
     width, height = component.canvas
-    root = ET.Element(f"{{{SVG_NS}}}svg", width=str(width), height=str(height),
-                      viewBox=f"0 0 {width} {height}")
-    ET.SubElement(root, f"{{{SVG_NS}}}g", id=component.marker)
-    if not component.materialize(root):
-        return None
-    # Use the same paint-only tree as generation. Native declarations are
-    # export metadata and cannot enter the validated SVG or its frame receipt.
-    # An unsupported native chart still has its original validated SVG marks.
-    # The preview makes no claim about PowerPoint editability.
-    extract_native_declarations(root)
-    final = compose_template_page(snapshot, ET.tostring(root, encoding="unicode"), context)
+    body, _ = materialize_body(component)
+    final = compose_template_page(snapshot, body, context)
     receipt = master_furniture_receipt(final, snapshot, index=0, n=1, width=width,
                                        height=height, template_page_context=context)
     if not receipt:
