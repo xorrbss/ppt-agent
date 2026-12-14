@@ -91,6 +91,64 @@ def _panel_box(c, x, y, w, h, fill, edge=None, *, radius=5):
                    f'height="{h-1:.2f}" rx="{radius}" fill="{fill}"{stroke}/>')
 
 
+def _share_width(widths, preferred):
+    """Borrow only unused space. Keep the original proportions for very long labels."""
+    spare = [min(w * .20, max(0., w - need)) for w, need in zip(widths, preferred, strict=True)]
+    wants = [min(w * .35, max(0., need - w)) for w, need in zip(widths, preferred, strict=True)]
+    offered, requested = sum(spare), sum(wants)
+    if not offered or not requested:
+        return widths
+    moved = min(offered, requested)
+    return [w + moved * (want / requested - give / offered)
+            for w, want, give in zip(widths, wants, spare, strict=True)]
+
+
+def _natural_width(c, texts, size):
+    """Width before discretionary wrapping, using the same weights as _stack."""
+    return max((c.advance(line, size if not i else max(14, size - 2), not i)
+                for i, text in enumerate(texts) for line in text.split("\n")), default=0.)
+
+
+def _result_widths(c, cells, last_column, width):
+    """Align paired result rails. Let narrative copy wrap before short metric labels."""
+    pairs = [lanes for i, j, _, _, lanes, _ in cells if i and j == last_column]
+    if not pairs or any(len(pair) != 2 for pair in pairs):
+        return None
+    preferred = [0., 0.]
+    for pair in pairs:
+        if any(s["kind"] != "text" for lane in pair for s in lane):
+            return None
+        main, metric = ([_plain(s["text"]) for s in lane] for lane in pair)
+        if not _is_metric(metric, 1, True):
+            return None
+        preferred[0] = max(preferred[0], _natural_width(c, main[:1], 18) + 2)
+        preferred[1] = max(preferred[1], _natural_width(c, metric[:1], 32) + 2,
+                           _natural_width(c, metric[1:], 18) + 2)
+    weights = [median(max(s["w"] for s in lane) for lane in column)
+               for column in zip(*pairs, strict=True)]
+    space = width - 3 * min(10, width * .022)
+    return _share_width([space * weight / sum(weights) for weight in weights], preferred)
+
+
+def _is_metric(labels, index, registered):
+    return len(labels[0]) <= 5 and (any(t.isdigit() for t in labels[0])
+                                   or (registered and index and len(labels) > 1))
+
+
+def _support_ink(ink, fill):
+    """Keep the theme tint where small secondary labels have enough contrast."""
+    from .source_theme import _luminance, _mix
+
+    background = _luminance(fill) + .05
+    target = "#FFFFFF" if background < .23 else "#000000"
+    for step in range(6):
+        candidate = _mix(ink, target, step / 5)
+        value = _luminance(candidate) + .05
+        if max(value, background) >= 5 * min(value, background):
+            return candidate
+    return target
+
+
 def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
     # A short header band above similarly sized multi-object panels.
     if rows[0][0]["h"] > median(row[0]["h"] for row in rows[1:]) * .65:
@@ -110,6 +168,7 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
     if len(set(assignments)) != len(assignments):
         return set()
     registered = emphasized is not None
+    improve = registered and getattr(c, "adaptive_v2", False)
     if registered:
         from .source_theme import _mix
 
@@ -117,6 +176,10 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
             return set()
         edge = _mix(p.blue, "#FFFFFF", .82)
         light = _mix(p.blue, "#FFFFFF", .55)
+        supporting = _support_ink(_mix(p.blue, "#FFFFFF", .84), p.navy) if improve else light
+        warm_ink = _support_ink(p.strong, p.highlight) if improve else p.strong
+    result_widths = (_result_widths(c, cells, len(rows[0])-1, bounds(rows[0][-1])[2])
+                     if improve else None)
     consumed = set()
     for i, j, box, members, lanes, captions in cells:
         x, y, w, h = bounds(box)
@@ -152,7 +215,7 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
             _arrow(c, x + w + gap / 2, y + h / 2, min(8, gap * .36), p.blue)
         color = "#FFFFFF" if last else p.ink
         if registered and last and warm:
-            color = p.strong
+            color = warm_ink
         if captions:
             ch = h * .21
             _stack(c, [_plain(s["text"]) for s in captions], (x+6, y+h-ch, w-12, ch),
@@ -162,7 +225,8 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
         gap = min(10, w * .022)
         cursor = x + gap
         for k, (lane, weight) in enumerate(zip(lanes, widths)):
-            span = (w - (len(lanes) + 1) * gap) * weight / sum(widths)
+            span = (result_widths[k] if result_widths and last else
+                    (w - (len(lanes) + 1) * gap) * weight / sum(widths))
             images = [s for s in lane if s["kind"] == "image"]
             labels = [_plain(s["text"]) for s in lane if s["kind"] == "text"]
             top, room = y + 1, h - 2
@@ -208,8 +272,7 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
                     room = y + h - top - (3 if registered and captions else 1)
                 _picture(c, images[0], (cursor + (span-side)/2, iy, side, side))
             if labels:
-                metric = last and len(labels[0]) <= 5 and (any(t.isdigit() for t in labels[0])
-                                                          or (registered and k and len(labels) > 1))
+                metric = last and _is_metric(labels, k, registered)
                 if metric:
                     metric_ink = (p.strong if warm else light) if registered else p.accent
                     c.text(labels[0], cursor, top, span, room * .48, 32, metric_ink, True,
@@ -220,7 +283,7 @@ def _panels(c, p, rows, content, bounds, focus, flow, *, emphasized=None):
                            "#FFFFFF" if images and badge else color, 16 if images else 18,
                        anchor="start" if not images and (not last or (registered and not k))
                        and len(labels) > 1 else "middle",
-                       secondary=light if registered and last and not warm and not k else None)
+                       secondary=supporting if registered and last and not warm and not k else None)
             if captions and flow and k < len(lanes) - 1:
                 _arrow(c, cursor + span + gap / 2, y + h / 2, gap * .34, p.blue)
             cursor += span + gap
@@ -243,6 +306,19 @@ def _ribbon(c, p, steps, captions, rect, focus, flow):
                        f'L {right} {y+h} L {left} {y+h} L {left+inset} {mid} Z" fill="{fill}"/>')
         _stack(c, [_plain(step["text"]), _plain(caption["text"])],
                (left + inset + 4, y, span - inset - 11, h), "#FFFFFF", 18)
+
+
+def _layer_widths(c, p, rows, focus, col_w, side_w, side_need):
+    """Share the matrix's unused width with its longest columns and adjacent note."""
+    preferred = []
+    for j, column in enumerate(zip(*rows, strict=True)):
+        width = 0.
+        for cell in column:
+            bold = not j or cell["id"] == focus or _color(cell["fill"], p) == p.highlight
+            for line in _plain(cell["text"]).split("\n"):
+                width = max(width, c.advance(line, 17, bold))
+        preferred.append(width + 15)
+    return _share_width([col_w] * len(preferred) + [side_w], [*preferred, side_need])
 
 
 def _layers(c, p, rows, items, body, focus, flow, body_top):
@@ -312,9 +388,21 @@ def _layers(c, p, rows, items, body, focus, flow, body_top):
     data_w = width - side_w - gap
     row_h = table_h / len(rows)
     col_w = data_w / len(rows[0])
+    columns = None
+    if hasattr(c, "region") and getattr(c, "adaptive_v2", False):
+        side_need = 33 + max(_natural_width(c, labels_of(side), 21),
+                             _natural_width(c, labels_of(note), 18))
+        side_need = min(width * .33, max(width * .22, side_need))
+        widths = _layer_widths(c, p, rows, focus, col_w, side_w, side_need)
+        columns, side_w = widths[:-1], widths[-1]
+        data_w = width - side_w - gap
     for i, row in enumerate(rows):
         for j, cell in enumerate(row):
-            cx, cy = x + j * col_w, y + i * row_h
+            if columns:
+                cx, cy = x + sum(columns[:j]), y + i * row_h
+                col_w = columns[j]
+            else:
+                cx, cy = x + j * col_w, y + i * row_h
             active = cell["id"] == focus or _color(cell["fill"], p) == p.highlight
             fill = p.highlight if active else (_color(cell["fill"], p) if not j else
                                                 p.stripe if i % 2 else p.tint)
@@ -346,12 +434,16 @@ def _layers(c, p, rows, items, body, focus, flow, body_top):
     return True
 
 
-def _panel_bounds(region, rows):
+def _panel_bounds(region, rows, *, adaptive_v2=False):
     """Share the safe frame area across all columns and rows, including connectors."""
     left, top, right, bottom = region
     gx = min((right - left) * .017, 20)
     gy = min((bottom - top) * .014, 9)
     header = min(40, (bottom - top) * .085)
+    if adaptive_v2:
+        # Transfer some internal spacing to the final edge before the closing band.
+        bottom -= gy * .65
+        gy *= .9
     height = (bottom - top - header) / (len(rows)-1) - gy
     width = right - left - gx * (len(rows[0])-1)
     scale = width / sum(cell["w"] for cell in rows[0])
@@ -394,6 +486,6 @@ def paint_diagram(c, page, p, bounds, focus, flow, *, body_top=None):
         emphasized = {i for i, row in enumerate(rows) if i and any(
             _color(s.get("fill"), p) == p.strong and any(_center_in(s, box) for box in row)
             for s in page.elements if s["kind"] == "shape")}
-        bounds = _panel_bounds(c.region, rows)
+        bounds = _panel_bounds(c.region, rows, adaptive_v2=getattr(c, "adaptive_v2", False))
     used = _panels(c, p, rows, body, bounds, focus, flow or linked, emphasized=emphasized)
     return used | decorations if used else set()
