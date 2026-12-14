@@ -678,14 +678,15 @@ function SourceWorkspace() {
         {catalogError && <small role="status">등록 디자인 목록을 불러오지 못했습니다.</small>}
         {pin && <>
           <label htmlFor="source-layout">적용 범위</label>
-          <select id="source-layout" value={layout} onChange={event => setLayout(event.target.value as BodyLayout | "style")}>
+          <select id="source-layout" aria-describedby="source-layout-hint" value={layout} onChange={event => setLayout(event.target.value as BodyLayout | "style")}>
             {canUseFrame(design) &&
               <optgroup label="등록 프레임과 글꼴 포함">{Object.entries(layoutNames).map(([value, name]) =>
                 <option key={value} value={value}>{name}</option>)}</optgroup>}
             <option value="style">스타일만 적용</option>
           </select>
-          <p aria-live="polite">{framed ? "머리글과 바닥글을 고정하고 본문을 안쪽에 배치합니다. 원본 크기나 페이지 유형에 따라 적용이 제한됩니다."
-            : "제목, 표와 강조 색상에 스타일을 적용합니다."}</p>
+          <p id="source-layout-hint" aria-live="polite">{framed
+            ? "등록된 로고와 표어 등 고정 문구가 그대로 남습니다. 새 주제와 맞지 않으면 ‘스타일만 적용’을 선택하세요. 원본 크기와 페이지 유형에 따라 프레임 적용이 제한됩니다."
+            : "등록된 머리글과 바닥글을 가져오지 않고 제목, 표와 강조 색상에 스타일을 적용합니다."}</p>
         </>}
         {!framed && <>
         <label htmlFor="source-variant">디자인 방향</label>
@@ -731,7 +732,7 @@ function SourceWorkspace() {
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
           {result.frame_policy === "registered" && <small>프레임 적용 · {result.body_layout ? layoutNames[result.body_layout] : "이전 방식"}</small>}
-          {result.frame_colors && <small>등록된 본문 예시가 없어 승인된 프레임의 제목색과 강조색을 적용했습니다.</small>}
+          {result.frame_colors && <small>표와 구성 요소의 색상 정보가 없어 승인된 프레임의 제목색과 강조색을 적용했습니다.</small>}
           {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
