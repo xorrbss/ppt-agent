@@ -1,12 +1,21 @@
-"""Studio-authored inline SVG, with no source-slot or template export attestation."""
+"""Freeze the measured Studio frame without retaining any hydrated template assets."""
+from contextvars import ContextVar
+from dataclasses import dataclass
 from math import isfinite
+from types import MappingProxyType
+from typing import Mapping
+from weakref import ReferenceType, ref
 
 from lxml import etree
 
 from models.svg_template_frame import FrameRect
+from services.source_content.security import secure_xml
+from services.svg_contract import source_digest
 from services.svg_templates.frame_composition import validate_body_paint
+from services.svg_templates.header_fields import field_dependencies
 from services.svg_text_defaults import _inherited
 from services.svg_text_overlap import comparison_fragments
+from utils.hashing import canonical_json_digest
 
 
 def _paint_bounds(root, metrics):
@@ -52,3 +61,65 @@ def measured_frame(root, frame, quality):
         raise ValueError("studio_frame_measurement_unverified")
     proof = validate_body_paint(frame, tuple(_paint_bounds(root, quality["browser_metrics"])))
     return {**proof, "font_manifest_digest": frame.font_manifest.digest}
+
+
+@dataclass(frozen=True)
+class MeasurementPlan:
+    theme_digest: str
+    pages: Mapping[str, tuple[int, int]]
+    frame_set: ReferenceType
+
+
+# restore_frames runs once in the composition task. Its page tasks inherit just
+# these immutable identities, never a package, session, or unscoped font cache.
+_plan: ContextVar[MeasurementPlan | None] = ContextVar("studio_measurement_plan", default=None)
+
+
+def start_measurement(theme, numbers, frames):
+    pages = {f"source-{number}": (index, number) for index, number in enumerate(numbers)}
+    if len(pages) != len(numbers):
+        raise ValueError("studio_frame_selection_changed")
+    _plan.set(MeasurementPlan(theme.binding_sha256, MappingProxyType(pages), ref(frames)))
+
+
+def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, number, index, count):
+    keys = set(frame.dynamic_fields)
+    for element in frame.elements:
+        if element.dynamic_key and element.header_field:
+            keys.update(field_dependencies(element.header_field))
+    if (quality.get("passed") is not True or quality.get("source_digest") != source_digest(svg)
+            or not isinstance(values, dict) or set(values) != keys
+            or not all(isinstance(v, str) for v in values.values())
+            or ("page_number" in values and values["page_number"] != str(number))):
+        raise ValueError("studio_frame_measurement_unverified")
+    root = secure_xml(svg.encode(), part_name="studio.svg")
+    proof = measured_frame(root, frame, quality)
+    evidence = {
+        **proof, "schema_version": "studio-registered-measurement/v1",
+        "theme_binding_sha256": theme_digest, "svg_digest": quality["source_digest"],
+        "source_number": number, "page_index": index, "page_count": count,
+        "frame_id": frame.frame_id, "adaptation_id": adaptation["adaptation_id"],
+        "adaptation_digest": adaptation["digest"], "dynamic_values": values,
+    }
+    return {**evidence, "digest": canonical_json_digest(evidence)}
+
+
+def measured_binding(record, canvas, quality):
+    binding = record["registered_binding"]
+    plan = _plan.get()
+    # A previous task using even the same approved digest cannot authorize this page.
+    frames = plan.frame_set() if plan is not None else None
+    if (frames is None or not any(binding.adaptation is a for a in frames.adaptations)
+            or canvas != binding.adaptation.target_canvas):
+        raise ValueError("studio_frame_measurement_unbound")
+    # This is the source record ID produced by source_preview, not a slide index.
+    page = plan.pages.get(record["page"]["id"])
+    if page is None:
+        raise ValueError("studio_frame_page_unbound")
+    index, number = page
+    return frame_evidence(
+        record["svg"], quality, binding.frame,
+        {"adaptation_id": binding.adaptation.adaptation_id, "digest": binding.adaptation.digest},
+        binding.dynamic_values, theme_digest=plan.theme_digest, number=number,
+        index=index, count=len(plan.pages),
+    )

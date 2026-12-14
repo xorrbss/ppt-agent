@@ -214,6 +214,7 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
     from .registered_frame import prepare_frame_set
+    from .registered_publication import start_measurement
 
     if (settings.get("variant") != "template" or
             selection_digest(numbers, canvas, settings["brand"]) != theme.selection_sha256):
@@ -222,4 +223,6 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
     if version.package["artifact_ref"]["sha256"] != theme.material_sha256:
         raise ValueError("studio_frame_material_changed")
     material = await load_material(session, version)
-    return prepare_frame_set(material)
+    frames = prepare_frame_set(material)
+    start_measurement(theme, numbers, frames)
+    return frames
