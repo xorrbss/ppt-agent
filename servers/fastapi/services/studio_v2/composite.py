@@ -35,6 +35,7 @@ def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None,
     if frames is not None:
         from .registered_frame import bind_frame, compose_registered_svg
         binding = bind_frame(frames, canvas, raw, page, brand=brand, index=index, total=total)
+        page = binding.body_page(page)
         projection["registered_binding"] = binding
         projection["inherited_text"] = raw.get("inherited_text", ())
     slide = render_composition(page, brand=brand, palette=palette, design=projection,

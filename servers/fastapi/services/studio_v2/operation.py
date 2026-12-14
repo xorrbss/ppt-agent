@@ -60,11 +60,14 @@ def _usage(previous, delta, elapsed):
     return result
 
 
-def _read_window(presentation, rows):
+def _read_window(presentation, rows, overlays=None, revision=None):
     inputs, failures = {}, {}
     for pos, number, _ in rows:
         try:
             raw = read_deck_pages(presentation, [number])[0]
+            if overlays:
+                from .source_revisions import replay
+                raw = replay(raw, overlays, revision)
             # Reject malformed layouts before a shared planning request can fail its peers.
             raw["role"] = page_role(raw, compose(raw))
             inputs[pos] = raw
@@ -94,6 +97,9 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
         return record, None
     except (ValueError, TypeError, IndexError, KeyError, ArithmeticError) as error:
         message = {
+            "studio_frame_role_unavailable": "등록한 템플릿에 이 페이지 유형의 승인된 프레임이 없습니다.",
+            "studio_frame_role_unsupported": "선택한 배치 버전에서 지원하지 않는 페이지 유형입니다.",
+            "studio_frame_title_ambiguous": "대표 제목을 구분할 수 없어 이 페이지를 보류했습니다.",
             "studio_layout_rejected": "배치 검사에서 글자 크기 또는 겹침 문제가 발견됐습니다.",
             "studio_native_rejected": "편집 가능한 표·차트 변환을 확인해 주세요.",
         }.get(str(error), "이 페이지의 도형과 텍스트 배치를 확인해 주세요.")
@@ -136,6 +142,12 @@ class StudioCompositionHandler:
             raise NonRetryableWorkspaceOperationError("studio_theme_unbound") from None
         async with async_session_maker() as session:
             source = await read_source(session, scope, ref)
+        overlays = settings.get("source_edits")
+        revision = None
+        if overlays:
+            from hashlib import sha256
+            from .source_edits import source_revision
+            revision = source_revision(claim.presentation_id, sha256(source).hexdigest(), [r[1] for r in rows])
         presentation = await asyncio.to_thread(Presentation, BytesIO(source))
         del source
 
@@ -145,7 +157,7 @@ class StudioCompositionHandler:
         for offset in range(0, len(todo), _WINDOW):
             await context.raise_if_cancelled()
             window = todo[offset:offset + _WINDOW]
-            inputs, errors = await asyncio.to_thread(_read_window, presentation, window)
+            inputs, errors = await asyncio.to_thread(_read_window, presentation, window, overlays, revision)
             plans = {p: plan for p, _, plan in window if plan and p in inputs}
             pending = [p for p in inputs if p not in plans]
             if pending:

@@ -315,6 +315,92 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
   </details>;
 }
 
+type BoxList = { page: number; revision: string; items: { item_id: string; digest: string; text: string }[] };
+
+function SourceTextEdit({ source, number, disabled, open }: {
+  source: SourceResult; number: number; disabled: boolean; open: (next: SourceResult) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const [boxes, setBoxes] = useState<BoxList>();
+  const [changes, setChanges] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState("");
+  const [saving, setSaving] = useState(false);
+  const edits = boxes?.items.filter(item => changes[item.item_id] !== undefined &&
+    changes[item.item_id] !== item.text).map(item => ({
+      item_id: item.item_id, expected_digest: item.digest, text: changes[item.item_id],
+    })) ?? [];
+  const invalid = edits.some(item => !item.text.trim() || item.text !== item.text.trim());
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function load() {
+    dialog.current?.showModal();
+    setFailure("");
+    setBoxes(undefined);
+    setChanges({});
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const data = await documents<BoxList>(documentPath(source.ticket) + "/pages/" + number + "/text", controller.signal);
+      if (data.page !== number || !data.revision || !Array.isArray(data.items)) throw new Error("페이지 번호를 확인해 주세요.");
+      if (!controller.signal.aborted) setBoxes(data);
+    } catch (e) {
+      if (!controller.signal.aborted) setFailure(e instanceof Error ? e.message : "문안을 불러오지 못했습니다.");
+    }
+  }
+
+  async function save() {
+    if (!boxes || saving || !edits.length || invalid) return;
+    setFailure("");
+    setSaving(true);
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const next = await documents<SourceResult>(documentPath(source.ticket) + "/edit", controller.signal, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: boxes.revision, page: number, edits }),
+      });
+      if (controller.signal.aborted) return;
+      validateDocument(next, undefined, source);
+      if (source.ticket === next.ticket) throw new Error("새 버전의 저장 상태를 확인해 주세요.");
+      dialog.current?.close();
+      open(next);
+    } catch (e) {
+      if (!controller.signal.aborted) setFailure(e instanceof Error ? e.message : "변경 내용을 저장하지 못했습니다.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <>
+    <button type="button" disabled={disabled} onClick={() => void load()}><PencilLine />이 페이지 문안 수정</button>
+    <dialog className={css.textEdit} ref={dialog} aria-label="원본 문안 수정"
+      onCancel={e => { if (saving) e.preventDefault(); }} onClose={() => request.current?.abort()}>
+      <div className={css.toolbar}>
+        <h2>원본 {number}쪽 문안</h2>
+        <button disabled={saving} type="button" onClick={() => dialog.current?.close()}><X />닫기</button>
+      </div>
+      <p>수정한 페이지만 다시 그립니다. 원본은 최근 작업에 남고 프레임, 표, 차트와 이미지는 고정됩니다.</p>
+      {!boxes && !failure && <p role="status">문안을 불러오는 중…</p>}
+      {boxes && !boxes.items.length && <p>이 페이지에 수정 가능한 텍스트 상자가 없습니다.</p>}
+      <div className={css.boxList}>
+        {boxes?.items.map((item, index) => <label key={item.item_id}>
+          <span>{index + 1}</span>
+          <textarea aria-label={`문안 ${index + 1}`} disabled={saving} value={changes[item.item_id] ?? item.text}
+            rows={Math.min(7, Math.max(2, item.text.split("\n").length, Math.ceil(item.text.length / 44)))}
+            onChange={e => setChanges({ ...changes, [item.item_id]: e.target.value })} />
+        </label>)}
+      </div>
+      {(failure || invalid) && <p className={css.error} role="alert">{failure || "빈 문안이나 양끝 공백을 제거해 주세요."}</p>}
+      <div className={css.toolbar}>
+        <span>{edits.length}개 변경 · AI 호출 없음</span>
+        <button type="button" className={css.primary} disabled={saving || !edits.length || invalid}
+          onClick={() => void save()}>{saving ? "저장 중…" : "새 버전으로 저장"}</button>
+      </div>
+    </dialog>
+  </>;
+}
+
 const ActivePage = memo(function ActivePage({ ticket, number, headline }: { ticket: string; number: number; headline?: string | null }) {
   const [slide, setSlide] = useState<SourceSlide>();
   const [error, setError] = useState("");
@@ -588,6 +674,14 @@ function SourceWorkspace() {
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
           </p>}
+          {result.state === "ready" && <SourceTextEdit key={result.ticket + ":" + current.number}
+            source={result} number={current.number} disabled={busy} open={next => {
+              setExportStatus("idle");
+              setActive(current.number);
+              setError("");
+              setSyncError("");
+              setResult(next);
+            }} />}
           {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}
           {syncError && <p className={css.error} role="alert">{syncError}</p>}
           {!running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>

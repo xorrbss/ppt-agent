@@ -177,6 +177,17 @@
 .preview { overflow-wrap: anywhere }
 .zoom { width: 96vw; max-width: none; padding: 14px; margin: auto; border-radius: 16px; color: inherit; background: white }
 .zoom::backdrop { background: #0e183acc }
+.textEdit {
+  width: min(680px, 94vw); max-height: 92dvh; padding: 24px; margin: auto;
+  background: white; color: inherit; border: 1px solid var(--line); border-radius: 15px;
+}
+.textEdit::backdrop { background: #0e183a99 }
+.textEdit > p { margin: 10px 0 16px; line-height: 1.55 }
+.boxList { max-height: 53dvh; overflow: auto; padding: 4px 8px 4px 4px; margin-bottom: 14px }
+.boxList label { display: grid; grid-template-columns: 30px 1fr; align-items: baseline; margin-bottom: 10px }
+.boxList label > span { color: var(--accent); font-variant-numeric: tabular-nums }
+.boxList textarea { width: 100%; line-height: 1.55; padding: 8px 12px; resize: vertical; font: inherit }
+
 .zoom img { margin-top: 12px; max-height: 78dvh; box-shadow: none }
 @media (max-width: 800px) {
   .source { display: block }
