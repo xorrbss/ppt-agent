@@ -202,7 +202,7 @@ type Recent = DocumentSummary & { count: number; ready: number; updated_at: stri
 const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
 type BodyLayout = keyof typeof layoutNames;
 type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; frame_policy?: "theme" | "registered";
-  body_layout?: BodyLayout | null; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
+  frame_colors?: boolean; body_layout?: BodyLayout | null; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
 
 const documentLabels = { queued: "대기 중", running: "생성 중", partial: "일부 실패", failed: "생성 실패", ready: "생성 완료" };
 const pageLabels = { pending: "준비 중", failed: "실패", ready: "완료" };
@@ -731,6 +731,7 @@ function SourceWorkspace() {
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
           {result.frame_policy === "registered" && <small>프레임 적용 · {result.body_layout ? layoutNames[result.body_layout] : "이전 방식"}</small>}
+          {result.frame_colors && <small>등록된 본문 예시가 없어 승인된 프레임의 제목색과 강조색을 적용했습니다.</small>}
           {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
