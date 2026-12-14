@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevAX Slides 2.0 · 화면 시안</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182640;--muted:#55647b;--line:#dfe5ee;--accent:#5245cd;--light:#efedff;--paper:#fff}
+body{margin:0;color:var(--ink);background:#f4f6fa;font:15px/1.55 Pretendard,"Malgun Gothic",sans-serif;word-break:keep-all}
+button,input,select{font:inherit;color:inherit;border:1px solid #cfd7e4;border-radius:9px;background:white;padding:9px 13px}
+button{cursor:pointer;font-weight:650;transition:background .15s}button:hover{background:#f0f2f8}button:disabled{opacity:.47;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #8c81f3;outline-offset:3px}
+.primary{color:white;background:var(--accent);border-color:var(--accent)}.primary:hover{background:#4338ae}
+.link{border-color:transparent;color:var(--accent);background:none}.active,[aria-pressed=true]{color:#4335b2;background:var(--light);border-color:#7569db}
+header,.row,.spread{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.spread{justify-content:space-between}
+header{min-height:66px;background:white;padding:10px clamp(16px,3vw,56px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-size:20px;letter-spacing:-.8px}.mark{background:var(--accent);width:32px;height:32px;display:grid;place-items:center;border-radius:9px}
+.badge{font-size:12px;color:#4936ba;background:#efedff;padding:4px 9px;border-radius:6px;font-weight:700}
+header .link{margin-left:auto;font-size:14px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(27px,3vw,40px);letter-spacing:-1.5px;line-height:1.3}h2{font-size:20px;letter-spacing:-.6px}h3{font-size:16px}
+.small,small{font-size:13px;color:var(--muted)}.eyebrow{font-size:13px;font-weight:750;color:var(--accent);letter-spacing:.06em}
+.home{width:min(1080px,94%);margin:clamp(32px,6vh,72px) auto}.intro{text-align:center;margin-bottom:26px}.intro p{margin:10px 0 0;color:var(--muted)}
+.panel,dialog{background:var(--paper);border-radius:16px;border:1px solid var(--line);box-shadow:0 6px 24px #21356207}
+.panel{padding:22px}.compose{display:grid;grid-template-columns:1fr 1.2fr;gap:28px;align-items:center;padding:clamp(18px,3vw,34px)}
+.stack{display:flex;flex-direction:column;gap:16px}.field{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:650}.field input,.field select{width:100%;min-width:0;font-weight:450}
+.wide{width:100%}label:has(input[type=checkbox]){display:flex;align-items:center;gap:6px;font-size:14px}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
+.slide{display:block;width:100%;height:auto;aspect-ratio:16/9;background:white;border-radius:4px;box-shadow:0 0 0 1px #16254a18,0 5px 20px #17294c0d}
+.home .primary{padding:13px}.detail{margin:12px 0 0;color:var(--muted);font-size:14px}
+.editor{display:grid;grid-template-columns:clamp(145px,15%,225px) minmax(0,1fr) clamp(270px,22%,350px);min-height:calc(100vh - 67px)}
+aside{background:white;padding:20px;border-right:1px solid var(--line)}
+#tools{border-left:1px solid var(--line);border-right:0}.thumb{width:100%;padding:8px 8px 5px;margin-top:16px;border-radius:9px;font-size:13px;text-align:left}
+.thumb span{display:block;margin:7px 0 0 2px}.thumb[aria-pressed=true]{box-shadow:0 0 0 1px #7569db}
+.workspace{padding:20px clamp(12px,2vw,38px);align-self:start;min-width:0}
+.canvas{display:grid;gap:16px;margin:clamp(15px,5vh,55px) auto 18px;max-width:1230px}
+.workspace .panel{padding:14px 17px}.workspace .row button{font-size:14px}#state{font-size:13px;color:#356055}#state.busy{color:#9b4605}
+.notice{font-size:14px;border-radius:10px;background:#f0f4fb;padding:14px;color:#41526e}
+.toolbar{border-bottom:1px solid var(--line);padding-bottom:15px}#message{min-height:24px;color:#4235ab;font-size:14px;margin-top:12px}
+dialog{width:min(1340px,96vw);max-width:none;max-height:92vh;color:inherit;padding:22px}dialog::backdrop{background:#0a163478}
+.options{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px 0}.options h3{margin-bottom:10px}
+[hidden]{display:none!important}
+@media(max-width:1050px){.editor{grid-template-columns:144px minmax(0,1fr)}#tools{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;align-items:end;gap:14px;border-top:1px solid var(--line)}.canvas{margin-top:18px}}
+@media(max-width:760px){.compose,.options,.editor{grid-template-columns:1fr}.home{width:94%;margin:22px auto}.compose{gap:15px}header{gap:6px}.brand{font-size:17px}.intro p{font-size:14px}#rail{display:flex;align-items:center;padding:12px;gap:9px}#rail h3{display:none}.thumb{margin:0;padding:5px;flex:1}.thumb span{font-size:11px}#tools{grid-template-columns:1fr}.workspace{padding:12px}.options{gap:12px}dialog{padding:14px}.workspace .panel{padding:10px}.row{gap:6px}button{padding:8px 10px}.toolbar{padding-bottom:9px}}
+</style>
+</head>
+<body>
+<header>
+<strong class="brand"><span class="mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><path fill="#cbc6ff" d="M3 4h11l-4 6H3z"/><path fill="white" d="M3 20 14 4h7L10 20zM14 20l4-6 4 6z"/></svg></span> DevAX Slides</strong>
+<span class="badge">V2 · 화면 시안</span>
+<button class="link" id="reset">처음부터</button>
+</header>
+<main>
+<section class="home" id="home">
+<div class="intro"><h1>어떤 발표를 준비하시나요?</h1><p>예시 자료로 디자인을 고르고, 슬라이드를 직접 편집해 보세요.</p></div>
+<div class="panel compose">
+<form id="start" class="stack">
+<label class="field">보고서 제목<input id="topic" required maxlength="24" value="1분기 고객 유지율 분석"></label>
+<div class="notice"><b>분기 운영 보고서 · 예시 자료</b><br>1~3월 유지율 91%, 94%, 97%<br>권역별 86건의 상담 및 다음 분기 실행안</div>
+<label class="field">디자인<select id="style"><option value="auto">자동 추천 · 추세와 목표선</option><option value="trend">차트 중심</option><option value="data">핵심 수치 중심</option></select></label>
+<button class="primary" type="submit">3장 시안 만들기 →</button>
+<span class="small">브라우저에서만 동작합니다. AI 호출이나 파일 전송은 없습니다.</span>
+</form>
+<div class="stack"><div class="spread"><b>첫 페이지 미리보기</b><span class="small">16:9</span></div><div id="sample"></div><p id="why" class="small"></p></div>
+</div>
+</section>
+<section class="editor" id="editor" hidden>
+<aside id="rail" aria-label="슬라이드 목록"></aside>
+<section class="workspace">
+<div class="spread toolbar"><div class="row"><button id="undo" title="Ctrl+Z">↶ 실행 취소</button><button id="redo" title="Ctrl+Y">↷ 다시 실행</button></div><span id="state" role="status"></span></div>
+<div class="canvas"><div class="spread"><b id="page"></b><span class="small" id="step"></span></div><div id="stage"></div></div>
+<div class="panel spread"><div class="row"><button id="review">이 장 확인</button><button id="export">SVG 받기 ↓</button></div><span class="small">현재 슬라이드만 저장</span></div>
+<p id="message" role="status"></p>
+</section>
+<aside id="tools" class="stack" aria-label="선택한 장 편집">
+<h2>슬라이드 편집</h2>
+<label class="field">제목<input id="title" maxlength="24"></label>
+<div id="chartTools" class="stack">
+<label class="field">유지율 목표 (%)<input id="target" type="number" min="90" max="100" step="1"></label>
+<label><input type="checkbox" id="lock">차트 위치와 크기 고정</label>
+<button id="compare" class="primary">다른 배치 비교</button>
+</div>
+<div id="editHint" class="notice"></div>
+<div class="stack"><h3>저장 복구 체험</h3><button id="disconnect">연결 끊김 재현</button><p class="small">연결을 끊고 제목을 고친 뒤 다시 연결해 보세요. 저장은 이 탭에서만 재현되며 새로고침하면 초기화됩니다.</p></div>
+</aside>
+</section>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle"><div class="spread"><h2 id="dialogTitle">배치 비교</h2><button id="close">닫기</button></div>
+<div class="options"><div><h3>현재 배치</h3><div id="current"></div></div><div><h3 id="alternative"></h3><div id="proposal"></div></div></div>
+<div class="spread"><p class="small" id="change"></p><button class="primary" id="apply">이 배치 적용</button></div></dialog>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const esc = v => String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const navy='#0b2e5d',blue='#00508d',ink='#122f50',gray='#51657d',accent='#007b76',orange='#b45412';
+const rect=(x,y,w,h,c)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+c+'"/>';
+const line=(x,y,x2,y2,c,w=2,dash='')=>'<line x1="'+x+'" y1="'+y+'" x2="'+x2+'" y2="'+y2+'" stroke="'+c+'" stroke-width="'+w+'" stroke-dasharray="'+(dash||'none')+'"/>';
+const txt=(x,y,t,size=24,color=ink,weight=500,align='start')=>'<text x="'+x+'" y="'+y+'" fill="'+color+'" text-anchor="'+align+'" font-size="'+size+'" font-weight="'+weight+'">'+esc(t)+'</text>';
+const names=['추세 분석','상담 현황','실행 계획'];
+let doc,idx=0,past=[],future=[],online=true,dirty=false,timer,progress,ready=0,alternative,typing=false,composing=false;
+function makeDoc(){return {titles:[el('topic').value.trim()||'1분기 고객 유지율 분석','수도권 상담이 전체의 49%를 차지합니다','다음 분기 고객 관리 실행 계획'],target:96,data:el('style').value==='data',lock:false,detail:false}}
+function slide(d,i){
+const heading=d.titles[i]||'제목 없음';
+const size=Math.min(44,Math.floor(755/Math.max(1,Array.from(heading).length)));
+let s='<svg class="slide" xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="'+esc(names[i])+'" font-family="Pretendard, Malgun Gothic, sans-serif">'+rect(0,0,1280,720,'white')+rect(0,0,1280,122,navy)+'<path d="M920 0H1280V122H822Z" fill="'+blue+'"/>'+txt(48,42,'0'+(i+1)+'   '+names[i],21,'#acd9ff',700)+txt(48,96,heading,size,'white',750)+txt(1230,56,'DevAX',32,'white',800,'end')+txt(1230,88,'분기 운영 보고서',18,'#c0e1ff',500,'end');
+if(i===0){
+ const gap=97-d.target, result=gap===0?'목표를 달성했습니다':gap>0?'목표를 '+gap+'%p 넘었습니다':'목표에 '+(-gap)+'%p 부족합니다';
+ s+=txt(48,191,'3월 유지율은 97%로 '+result,36,ink,750);
+ const x=d.data?466:50,k=d.data?48:873,a=x+90;
+ const y=v=>Math.round(560-(v-89)*24);
+ s+=txt(x,260,'월별 유지율',25,ink,750)+txt(x+729,259,'단위  %',19,gray,500,'end');
+ [90,95,100].forEach(v=>{s+=txt(x+46,y(v)+7,v,20,gray,500,'end')+line(x+62,y(v),x+734,y(v),'#e0e7f0')});
+ s+=line(x+62,y(d.target),x+734,y(d.target),orange,3,'9 7');
+ const pts=[91,94,97];pts.forEach((v,j)=>{let px=a+70+j*231,py=y(v); if(j<2)s+=line(px,py,px+231,y(pts[j+1]),blue,7);s+='<circle cx="'+px+'" cy="'+py+'" r="10" fill="'+(j===2?accent:blue)+'" stroke="white" stroke-width="3"/>'+txt(px,py-19,v+'%',24,ink,800,'middle').replace('<text ','<text stroke="white" stroke-width="7" paint-order="stroke" ')+txt(px,603,(j+1)+'월',22,gray,600,'middle')});
+ s+=rect(k,228,355,392,d.detail?'#e5f5f2':'#eef4fa')+txt(k+29,284,d.detail?'1월 대비 개선 폭':'3월 유지율',24,gray,650)+txt(k+24,375,d.detail?'+6%p':'97%',76,accent,800)+line(k+28,414,k+328,414,'#c7d6df')+txt(k+28,466,'목표 '+d.target+'%',26,orange,750)+txt(k+28,520,d.detail?'3월 유지율 97%':'1월 대비 +6%p',25,ink,700)+txt(k+28,571,gap===0?'목표 도달':('목표 대비 '+(gap>0?'+':'')+gap+'%p'),23,gray,550);
+}else if(i===1){
+ s+=txt(48,191,'86건 중 42건이 수도권에 집중됐습니다',36,ink,750);
+ const rows=[['권역','상담 건수','비중','담당 팀'],['수도권','42건','49%','고객성공 1팀'],['중부권','28건','33%','고객성공 2팀'],['남부권','16건','19%','지역운영팀']];
+ rows.forEach((row,r)=>{const y=241+r*83;s+=rect(48,y,1184,83,r===0?navy:r%2?'#f2f6fa':'white');row.forEach((v,c)=>{s+=txt([74,535,815,1210][c],y+53,v,26,r===0?'white':r===1&&c===1?accent:ink,r<2?750:550,c===0?'start':'end')})});
+ s+=line(48,573,1232,573,navy)+txt(48,620,'비중은 정수로 반올림해 합계가 100%와 다를 수 있습니다.',20,gray);
+}else{
+ s+=txt(48,191,'권역별 상담 기록을 바탕으로 재계약 우선순위를 정합니다',34,ink,750);
+ [['4월','고객 분류','상담 이력 86건 검토','고객성공 1팀'],['5월','후속 상담','우선 고객별 일정 확정','고객성공 2팀'],['6월','성과 점검','권역별 갱신 결과 공유','지역운영팀']].forEach((v,j)=>{let x=48+j*400;s+=rect(x,272,380,318,'#f0f5fa')+rect(x,272,380,9,[navy,blue,accent][j])+txt(x+27,344,v[0],28,blue,700)+txt(x+27,418,v[1],38,ink,800)+txt(x+27,475,v[2],24,gray)+txt(x+27,554,v[3],23,accent,700)})
+}
+return s+line(48,654,1232,654,'#dce4ee')+txt(48,696,'영업 기획팀   /   분기 운영 보고서     ·     예시 데이터',18,gray)+txt(1232,696,'0'+(i+1)+'   /   03',19,gray,600,'end')+'</svg>'}
+
+function sample(){let a=makeDoc();el('sample').innerHTML=slide(a,0);el('why').textContent=a.data?'3월 수치를 먼저 보여 주고 오른쪽에서 추세를 설명합니다.':'월별 값과 목표 달성 시점을 한눈에 비교할 수 있는 구성입니다.'}
+function note(t){el('message').textContent=t}
+function status(){
+ el('state').textContent=!online?(dirty?'연결 끊김 · 미저장':'연결 끊김'):dirty?'저장 중…':'임시 저장됨';
+ el('state').classList.toggle('busy',dirty||!online);
+ el('export').disabled=dirty||!online||!doc.titles[idx].trim();
+ el('undo').disabled=!past.length;el('redo').disabled=!future.length;
+ el('disconnect').textContent=online?'연결 끊김 재현':'다시 연결';
+}
+function save(){clearTimeout(timer);dirty=true;status();if(online&&!composing)timer=setTimeout(()=>{dirty=false;typing=false;status()},700)}
+function rail(){
+ el('rail').innerHTML='<h3>슬라이드</h3>'+names.map((n,i)=>'<button class="thumb" data-idx="'+i+'" aria-pressed="'+(idx===i)+'" '+(i>=ready?'disabled':'')+'>'+(i<ready?slide(doc,i):'준비 중')+'<span>0'+(i+1)+'　'+n+'</span></button>').join('');
+ el('step').textContent=ready===3?'3장 준비 완료':ready+' / 3장 준비 중';
+}
+function render(inputs=true){
+ rail();el('stage').innerHTML=slide(doc,idx);el('page').textContent=names[idx]+'　'+(idx+1)+' / 3';
+ el('chartTools').hidden=idx!==0;
+ if(inputs){el('title').value=doc.titles[idx];el('target').value=doc.target;el('lock').checked=doc.lock}
+ el('editHint').textContent=idx===0?(doc.lock?'차트 위치를 고정했습니다. 대안에서는 오른쪽 또는 왼쪽의 요약만 바뀝니다.':'목표를 95%로 바꿔 보세요. 목표선과 설명이 함께 바뀝니다.'):'이 장에서는 제목을 수정할 수 있습니다. 표와 실행 계획은 고정된 예시입니다.';
+ status()
+}
+const copy=()=>({...doc,titles:[...doc.titles]});
+function change(fn,group=false){
+ if(!group||!typing)past.push(copy());
+ future=[];typing=group;fn();note('');render(!group);save();
+}
+function move(from,to){
+ if(!from.length||composing)return;
+ typing=false;to.push(copy());doc=from.pop();render();save();note(from===past?'이전 편집을 되돌렸습니다.':'다시 적용했습니다.')
+}
+el('start').onsubmit=e=>{
+ e.preventDefault();doc=makeDoc();ready=1;idx=0;past=[];future=[];online=true;dirty=false;typing=false;
+ el('home').hidden=true;el('editor').hidden=false;render();note('첫 본문부터 편집할 수 있습니다.');el('title').focus();
+ progress=setInterval(()=>{const wasFocused=el("rail").contains(document.activeElement);ready++;rail();if(wasFocused)el("rail").querySelector("[aria-pressed=true]").focus();if(ready===3)clearInterval(progress)},650)
+}
+el('reset').onclick=()=>{
+ if(!el('editor').hidden&&(past.length||dirty)&&!confirm('이 탭의 시안 편집을 지우고 처음 화면으로 돌아갈까요?'))return;
+ clearInterval(progress);clearTimeout(timer);el('home').hidden=false;el('editor').hidden=true;el('start').reset();sample();el('topic').focus()
+}
+el('topic').oninput=sample;el('style').onchange=sample;
+el('rail').onclick=e=>{const t=e.target.closest('button');if(!t||t.disabled)return;idx=Number(t.dataset.idx);typing=false;render();el('rail').querySelector('[aria-pressed=true]').focus();note('')};
+el('title').oncompositionstart=()=>{composing=true;clearTimeout(timer)};
+el('title').oncompositionend=()=>{composing=false;save()};
+el('title').oninput=e=>change(()=>{doc.titles[idx]=e.target.value},true);
+el('title').onblur=()=>{typing=false};
+el('target').onchange=e=>{const n=Number(e.target.value);if(!Number.isInteger(n)||n<90||n>100){e.target.value=doc.target;note('목표는 90~100 사이의 정수로 입력해 주세요.');return}if(n!==doc.target)change(()=>{doc.target=n})};
+el('lock').onchange=e=>change(()=>{doc.lock=e.target.checked});
+el('undo').onclick=()=>move(past,future);el('redo').onclick=()=>move(future,past);
+document.addEventListener('keydown',e=>{
+ if(el('editor').hidden||el('dialog').open||e.isComposing||!(e.ctrlKey||e.metaKey)||e.target.tagName==='INPUT')return;
+ const k=e.key.toLowerCase();if(k==='z'||k==='y'){e.preventDefault();if(k==='y'||e.shiftKey)move(future,past);else move(past,future)}
+});
+el('disconnect').onclick=()=>{online=!online;clearTimeout(timer);if(online&&dirty)save();else status();note(online?'연결을 복구했습니다. 같은 탭의 최신 편집을 유지합니다.':'연결이 끊겼습니다. 로컬 편집을 계속할 수 있습니다.')};
+el('review').onclick=()=>{
+ note(doc.titles[idx].trim()?'현재 '+(idx+1)+'장 · 제목 입력 확인'+(idx===0?' · 목표 '+doc.target+'% 범위 확인':'')+'. 시안에서는 실제 AI 검수를 실행하지 않습니다.':'제목이 비어 있습니다. 제목을 입력하세요.')
+};
+el('compare').onclick=()=>{
+ alternative=copy();if(doc.lock)alternative.detail=!doc.detail;else alternative.data=!doc.data;
+ el('current').innerHTML=slide(doc,0);el('proposal').innerHTML=slide(alternative,0);
+ el('alternative').textContent=doc.lock?'제안 · 요약 강조 변경':alternative.data?'제안 · 핵심 수치 먼저':'제안 · 차트 먼저';
+ el('change').textContent=doc.lock?'고정한 차트는 그대로 두고 강조할 지표만 바꿉니다.':'같은 수치와 제목을 유지하고 차트와 요약의 위치만 맞바꿉니다.';
+ el('dialog').showModal()
+};
+el('close').onclick=()=>el('dialog').close();
+el('apply').onclick=()=>{change(()=>{doc=alternative});el('dialog').close();note('선택한 배치를 첫 장에 적용했습니다.')};
+el('export').onclick=()=>{
+ const file=new Blob([slide(doc,idx)],{type:'image/svg+xml;charset=utf-8'});
+ const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download='DevAX-V2-sample-'+(idx+1)+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ note('현재 장의 SVG 다운로드를 요청했습니다.')
+};
+sample();
+</script>
+</body>
+</html>
