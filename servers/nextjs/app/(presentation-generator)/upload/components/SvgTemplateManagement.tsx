@@ -10,12 +10,14 @@ import { ApiError, AUTH_SESSION_EXPIRED_EVENT } from "../../services/api/api-err
 import { SvgTemplatesApi, type SvgTemplateCard, type SvgTemplateDetail, type SvgTemplateDraft } from "../../services/api/svg-templates";
 import SvgTemplateReview from "./SvgTemplateReview";
 import SvgTemplateAiImprove from "./SvgTemplateAiImprove";
+import SvgTemplateDesignPreview from "./SvgTemplateDesignPreview";
 import { matchesTemplatePin, validTemplateCard } from "./SvgDesignSkillSelection";
 import SvgTemplateFontSubstitutions from "./SvgTemplateFontSubstitutions";
 type ManagementChange = { kind: "updated" | "deleted" | "draft"; templateId: string; name?: string };
 
 /** Catalogue actions operate on the observed head; existing document pins stay immutable. */
-export default function SvgTemplateManagement({ card, busy, beginRequest, onChanged, onChoose, onEditing }: {
+export default function SvgTemplateManagement({ card, busy, beginRequest, onChanged, onChoose, onEditing, previewEnabled }: {
+  previewEnabled?: boolean;
   onChoose: (version: SvgTemplateCard) => void;
   onEditing: (id: string, editing: boolean) => void;
   card: SvgTemplateCard; busy: boolean;
@@ -87,7 +89,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
           }}>{catalogCopy.history}</Button>
         {versions && <div className="max-h-72 space-y-2 overflow-auto">
           <p>{catalogCopy.historyHelp}</p>
-          {versions.map(pin => <div key={pin.revision} className="flex items-center gap-2">
+          {versions.map(pin => <div key={pin.revision} className="flex flex-wrap items-center gap-2">
             <img loading="lazy" className="w-1/3 rounded border object-contain" alt={`${card.name} v${pin.revision}`}
               src={resolveBackendAssetUrl(`/api/v1/ppt/svg-templates/v1/${encodeURIComponent(card.templateId)}/versions/${pin.revision}/preview`)} />
             <Button type="button" variant="outline" size="sm" disabled={busy || dirty} onClick={() => void run(async () => {
@@ -100,6 +102,7 @@ export default function SvgTemplateManagement({ card, busy, beginRequest, onChan
               // The catalogue state can describe a newer draft. This pin is already published.
               onChoose(template);
             })}>v{pin.revision} {t("choose")}</Button>
+            {previewEnabled && managementOpen && <SvgTemplateDesignPreview card={card} historyPin={pin} disabled={busy || dirty || confirmDelete} />}
           </div>)}
         </div>}
       </div>}

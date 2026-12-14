@@ -16,6 +16,7 @@ import { templateReason, templateIssueText, templateFontText, templateRoleText, 
 import SvgTemplateReview from "./SvgTemplateReview";
 import SvgTemplateFontSubstitutions from "./SvgTemplateFontSubstitutions";
 import SvgTemplateManagement from "./SvgTemplateManagement";
+import SvgTemplateDesignPreview from "./SvgTemplateDesignPreview";
 import SvgTemplateGenerateStyle, { styleGenerationCopy } from "./SvgTemplateGenerateStyle";
 import type { SvgTemplateGenerateStyleRequest } from "../../services/api/svg-templates";
 import SvgTemplateRegistrationDesignInstructions, {
@@ -575,9 +576,11 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         {card.registrationState === "ready" && <p className="text-xs text-slate-600">{card.hasDesignSkill ? t("instructionsAvailable") : t("instructionsNone")}</p>}
         <div className="mt-2 flex flex-wrap gap-2">
           {card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" disabled={busy} aria-pressed={catalogSelection === card} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy || reviewDirty} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}
+          {available === true && <SvgTemplateDesignPreview card={card} disabled={busy || loading || reviewDirty} />}
           <SvgDesignSkillCardAction card={card} config={config} onConfigChange={onConfigChange} disabled={busy} />
         </div>
-        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onEditing={onEditing} onChoose={version => choose(version, true)} card={card} busy={busy || reviewDirty || (loading && !editing)} beginRequest={() => {
+        <SvgTemplateManagement key={`${card.templateId}:${card.pin?.digest ?? "draft"}:${card.name}:${card.operationId}`} onEditing={onEditing} onChoose={version => choose(version, true)} card={card}
+          previewEnabled={available === true && !loading} busy={busy || reviewDirty || (loading && !editing)} beginRequest={() => {
           const owner = ownerEpoch.current;
           const epoch = ++managementEpoch.current;
           const isCurrent = () => live(owner) && epoch === managementEpoch.current;
@@ -615,6 +618,10 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     <SvgDesignSkillSelection config={config} onConfigChange={onConfigChange} />
     {selection ? <div className="space-y-3 rounded-lg bg-slate-50 p-3">
       <p className="text-xs text-violet-700">{catalogCopy.selectedVersion} · v{selection.pin.revision}</p>
+      {available === true && selection.mode === "template-redesign" && selected && (
+        <SvgTemplateDesignPreview card={selected} disabled={busy || loading || reviewDirty}
+          historyPin={selected.registrationState === "ready" ? undefined : selection.pin} />
+      )}
       <div className="flex items-center justify-between gap-2"><p className="text-sm font-medium">{selection.name}</p><Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => dispatch(setPptGenUploadState({ svgTemplateSelection: null }))}>{t("clearSelection")}</Button></div>
       {selection.kind === "framed" ? <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{t("generationMode")}</legend>{(["template-redesign", "free-design"] as const).map(mode => <label key={mode} className="flex gap-2 text-sm"><input type="radio" name="svg-template-mode" value={mode} checked={selection.mode === mode} disabled={busy || available !== true || (selected ? !selected.supportedModes.includes(mode) : true)} onChange={() => changeMode(mode)} /><span>{modeLabels[mode]}<span className="mt-1 block text-xs text-slate-500">{modeDescriptions[mode]}</span></span></label>)}</fieldset> : null}
       <p role="status" className={`text-xs ${capability?.state === "available" ? "text-emerald-700" : "text-amber-800"}`}>{!capability ? t("capabilityChecking") : capability.state === "available" ? t("capabilityAvailable") : capability.state === "preparation-required" ? t("capabilityPreparationRequired") : t("capabilityBlocked")}</p>
