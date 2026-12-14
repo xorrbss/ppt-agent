@@ -21,6 +21,7 @@ from models.sql.key_value import KeyValueSqlModel
 from models.sql.ollama_pull_status import OllamaPullStatus
 from models.sql.presentation_layout_code import PresentationLayoutCodeModel
 from models.sql.presentation import PresentationModel
+from models.sql.studio_v2 import StudioDocument, StudioPage  # noqa: F401
 from models.sql.presentation_generation_job import PresentationGenerationJob
 from models.sql.presentation_version import PresentationVersionModel
 from models.sql.template import TemplateModel

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import time
+import json
+import re
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -13,12 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from templates.pptx_safety.package_reader import PptxPackageReader
 from utils.upload_limits import get_single_upload_limit_bytes, stream_upload_to_file
 
-from .preview import remember
+from services.document_canvas import document_canvas_from_source_slide_size
 
 
 class SourceSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    pages: list[int] = Field(min_length=1, max_length=10)
+    pages: list[int] = Field(min_length=1)
     mode: Literal["auto", "engine"] = "auto"
     brand: str = Field(default="", max_length=48)
 
@@ -32,25 +34,52 @@ class SourceSelection(BaseModel):
     @field_validator("brand")
     @classmethod
     def plain_brand(cls, value):
-        if not value.isprintable():
+        if value and not value.isprintable():
             raise ValueError("studio_source_brand")
         return value
 
 
-def _read_upload(path: Path, pages: list[int]):
-    from .source_reader import read_pages
+def selected_numbers(selection: str, total: int) -> list[int]:
+    """Validate before expanding ranges. The input deck bounds the work."""
+    text = selection.strip()
+    if not text or text == "전체":
+        return list(range(1, total + 1))
+    if text.startswith("["):
+        numbers = json.loads(text)
+        if not isinstance(numbers, list) or any(
+                type(n) is not int or not 1 <= n <= total for n in numbers):
+            raise ValueError("studio_source_pages")
+        return numbers
+    result, seen = [], set()
+    for part in text.split(","):
+        match = re.fullmatch(r"([0-9]+)(?:\s*-\s*([0-9]+))?", part.strip())
+        if not match:
+            raise ValueError("studio_source_pages")
+        start, end = int(match[1]), int(match[2] or match[1])
+        if not 1 <= start <= end <= total:
+            raise ValueError("studio_source_pages")
+        for number in range(start, end + 1):
+            if number in seen:
+                raise ValueError("studio_source_pages")
+            seen.add(number)
+            result.append(number)
+    return result
 
+
+def _inspect_upload(path: Path):
     package = PptxPackageReader(path)
     package.preflight()
-    # The in-process reader follows OOXML relationships, so check XML parts
-    # before opening the deck. No source is extracted onto the filesystem.
     for name in package.member_names:
         if name.lower().endswith((".xml", ".rels")):
             package.read_xml(name)
-    inputs = read_pages(path, pages)
-    if sum(len(item.get("blob", b"")) for page in inputs for item in page["items"]) > 3_000_000:
-        raise ValueError("studio_size")
-    return inputs
+    root = package.read_xml("ppt/presentation.xml")
+    total = len(root.findall("./{*}sldIdLst/{*}sldId"))
+    size = root.find("./{*}sldSz")
+    if not total or size is None:
+        raise ValueError("studio_source_file")
+    canvas = document_canvas_from_source_slide_size(
+        width_emu=int(size.get("cx", "0")), height_emu=int(size.get("cy", "0")))
+    return total, canvas.model_dump(mode="json", by_alias=True)
 
 
 def _render(inputs, plans, brand, theme=None):
@@ -75,23 +104,22 @@ def _render(inputs, plans, brand, theme=None):
     return records, views, canvas.model_dump(mode="json", by_alias=True)
 
 
-async def preview_source(upload: UploadFile, selection: SourceSelection, scope, *, pin=None):
-    from .director import direct_pages
+async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *, pin=None):
+    from .jobs import create_source
+    from .source_theme import registered_theme
 
-    start = time.monotonic()
-    if not (upload.filename or "").lower().endswith(".pptx"):
-        raise ValueError("studio_source_file")
     try:
+        if not (upload.filename or "").lower().endswith(".pptx"):
+            raise ValueError("studio_source_file")
         with TemporaryDirectory(prefix="studio-source-") as scratch:
             path = Path(scratch) / "source.pptx"
             await stream_upload_to_file(upload, path, limit_bytes=get_single_upload_limit_bytes(), label="PPTX")
-            inputs = await asyncio.to_thread(_read_upload, path, selection.pages)
+            total, canvas = await asyncio.to_thread(_inspect_upload, path)
+            choice = SourceSelection(pages=selected_numbers(pages, total), mode=mode, brand=brand)
+            theme = await registered_theme(pin) if pin is not None else None
+            settings = {"mode": choice.mode, "brand": choice.brand, "template_pin": pin,
+                        "theme": asdict(theme) if theme else None}
+            title = Path(upload.filename.replace("\\", "/")).stem.strip()[:160] or "Studio V2"
+            return await create_source(scope, path, title, canvas, settings, choice.pages)
     finally:
         await upload.close()
-    from .source_theme import registered_theme
-    theme = await registered_theme(pin) if pin is not None else None
-    plans, usage = await direct_pages(inputs, selection.mode, user_id=str(scope[0]))
-    records, views, canvas = await asyncio.to_thread(_render, inputs, plans, selection.brand, theme)
-    ticket = remember(scope, records, canvas=canvas)
-    return {"slides": views, "ticket": ticket, "template_pin": pin,
-            "usage": {**usage, "elapsed_ms": round((time.monotonic() - start) * 1000)}}

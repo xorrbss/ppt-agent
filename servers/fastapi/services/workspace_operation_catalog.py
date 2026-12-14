@@ -36,6 +36,7 @@ def _spec(
 
 
 OPERATION_SPECS = (
+    _spec("studio.compose", "studio_v2.operation.StudioCompositionHandler", "generation", recovery="automatic"),
     _spec("svg.template.analyze", "svg_templates.registration.SvgTemplateOperationHandler", "generation"),
     _spec("svg.template.prepare", "svg_templates.registration.SvgTemplateOperationHandler", "generation"),
     _spec(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ChartLine, FileUp, PencilLine, Maximize2, Layers, ListOrdered, Plus, Table2, Trash2, Undo2, X } from "lucide-react";
 import css from "./studio.module.css";
 
@@ -45,11 +45,15 @@ function asPage(d: Draft): Page {
   return { ...d, values: d.values.map(numeric), target: d.target.trim() ? numeric(d.target) : null };
 }
 
-async function post(action: "render" | "render/source" | "export", body: object, signal?: AbortSignal) {
+async function post(action: "render" | "export", body: object, signal?: AbortSignal) {
   const response = await fetch("/api/v1/ppt/studio-v2/" + action, {
     method: "POST", credentials: "same-origin", signal,
-    ...(body instanceof FormData ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
+  return checked(response);
+}
+
+async function checked(response: Response) {
   if (response.redirected || response.status === 401) throw new Error("로그인 후 다시 시도하세요.");
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -172,26 +176,164 @@ type SourceSlide = {
 };
 type DesignPin = { templateId: string; revision: number; digest: string };
 type SourceDesign = { name: string; pin: DesignPin; supportedModes: string[] };
-type SourceResult = { template_pin?: DesignPin | null; ticket: string; slides: SourceSlide[]; usage: Usage };
-const routeLabels = { engine: "엔진", hybrid: "하이브리드", creative: "크리에이티브" };
+type DocumentState = "queued" | "running" | "partial" | "failed" | "ready";
+type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
+  state: "pending" | "failed" | "ready";
+  route?: string | null; headline?: string | null; error?: string | null;
+};
+type DocumentSummary = { ticket: string; title: string; state: DocumentState };
+type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
+type SourceResult = DocumentSummary & { template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
+
+const documentLabels = { queued: "대기 중", running: "생성 중", partial: "일부 실패", failed: "생성 실패", ready: "생성 완료" };
+const pageLabels = { pending: "준비 중", failed: "실패", ready: "완료" };
+const routeLabels: Record<string, string> = { engine: "엔진", hybrid: "하이브리드", creative: "크리에이티브" };
 
 function parseSelection(value: string) {
-  const numbers: number[] = [];
-  for (const part of value.split(",")) {
+  const input = value.trim();
+  if (!input || input === "전체") return { text: "", count: 0, ranges: [] };
+  const ranges: { start: number; end: number }[] = [];
+  let count = 0;
+  for (const part of input.split(",")) {
     const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part.trim());
     if (!match) return "페이지 번호는 쉼표로 구분하고 범위는 하이픈으로 연결하세요.";
     const start = Number(match[1]);
     const end = Number(match[2] ?? match[1]);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start)
       return "양의 정수를 입력하고 범위는 작은 번호부터 적어 주세요.";
-    if (end - start + 1 > 10 - numbers.length) return "한 번에 최대 10장까지 선택할 수 있습니다.";
-    for (let n = start; n <= end; n++) {
-      if (numbers.includes(n)) return "같은 페이지가 두 번 선택되었습니다.";
-      numbers.push(n);
+    ranges.push({ start, end });
+    count += end - start + 1;
+  }
+  const ordered = [...ranges].sort((a, b) => a.start - b.start);
+  if (ordered.some(({ start }, i) => i > 0 && start <= ordered[i - 1].end))
+    return "같은 페이지가 두 번 선택되었습니다.";
+  return { text: input.replace(/\s/g, ""), count, ranges };
+}
+
+function matchesSelection(slides: PageInfo[], pages: Exclude<ReturnType<typeof parseSelection>, string>) {
+  if (!pages.count) return slides.every((slide, i) => slide.number === i + 1);
+  if (slides.length !== pages.count) return false;
+  let range = 0;
+  let expected = pages.ranges[0].start;
+  return slides.every(slide => {
+    if (slide.number !== expected) return false;
+    if (expected === pages.ranges[range].end && range + 1 < pages.ranges.length) {
+      range++;
+      expected = pages.ranges[range].start;
+    } else expected++;
+    return true;
+  });
+}
+
+function samePin(a?: DesignPin | null, b?: DesignPin | null) {
+  return a?.templateId === b?.templateId && a?.revision === b?.revision && a?.digest === b?.digest;
+}
+
+async function documents<T>(path: string, signal: AbortSignal, options?: RequestInit): Promise<T> {
+  const response = await fetch("/api/v1/ppt/studio-v2/documents" + path, {
+    credentials: "same-origin", cache: "no-store", signal, ...options,
+  }).catch(() => { throw new Error("서버에 연결할 수 없습니다. 네트워크 연결을 확인해 주세요."); });
+  return (await checked(response)).json().catch(() => { throw new Error("문서 응답을 읽을 수 없습니다."); });
+}
+
+function documentPath(ticket: string) {
+  return "/" + encodeURIComponent(ticket);
+}
+
+function validateDocument(next: SourceResult, ticket?: string, previous?: SourceResult) {
+  if (!next.ticket || (ticket && next.ticket !== ticket) || !Object.hasOwn(documentLabels, next.state) ||
+      !Array.isArray(next.slides) || !next.slides.length || !next.usage ||
+      next.slides.some(s => !Number.isSafeInteger(s.number) || s.number < 1 || !Object.hasOwn(pageLabels, s.state) ||
+        (next.state === "ready" && s.state !== "ready")) ||
+      new Set(next.slides.map(s => s.number)).size !== next.slides.length ||
+      (previous && (!samePin(next.template_pin, previous.template_pin) || previous.slides.length !== next.slides.length ||
+        previous.slides.some((s, i) => s.number !== next.slides[i].number)))) {
+    throw new Error("문서 또는 페이지 정보가 일치하지 않습니다. 최근 작업에서 다시 열어 주세요.");
+  }
+}
+
+function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (ticket: string) => void }) {
+  const [items, setItems] = useState<Recent[]>();
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function load(open: boolean) {
+    request.current?.abort();
+    setItems(undefined);
+    setFailed(false);
+    if (!open) return;
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const data = await documents<{ documents: Recent[] }>("", controller.signal);
+      if (!Array.isArray(data.documents)) throw new Error();
+      if (!controller.signal.aborted) setItems(data.documents);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
     }
   }
-  return numbers;
+
+  return <details className={css.recent} onToggle={event => void load(event.currentTarget.open)}>
+    <summary>최근 작업 이어보기</summary>
+    <div className={css.toolbar}>
+      <small>내 계정의 최근 작업</small>
+      <button type="button" onClick={() => void load(true)}>새로고침</button>
+    </div>
+    {failed ? <p role="alert">최근 작업을 불러오지 못했습니다. 다시 로그인하거나 새로고침해 주세요.</p>
+      : !items ? <p role="status">목록을 불러오는 중…</p>
+      : !items.length ? <p>최근 작업이 없습니다.</p>
+      : <div className={css.historyList}>{items.map(item =>
+        <button type="button" key={item.ticket} disabled={disabled} onClick={event => {
+          event.currentTarget.closest("details")?.removeAttribute("open");
+          resume(item.ticket);
+        }}>
+          <strong>{item.title}</strong>
+          <span>{documentLabels[item.state]} · {item.ready}/{item.count}장</span>
+          <small>{new Date(item.updated_at).toLocaleString("ko-KR")}</small>
+        </button>)}</div>}
+  </details>;
 }
+
+const ActivePage = memo(function ActivePage({ ticket, number, headline }: { ticket: string; number: number; headline?: string | null }) {
+  const [slide, setSlide] = useState<SourceSlide>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    documents<SourceSlide>(documentPath(ticket) + "/pages/" + number, signal).then(page => {
+      if (signal.aborted) return;
+      if (page.number !== number || typeof page.svg !== "string" || !page.svg.trim() ||
+          !Number.isFinite(page.width) || page.width <= 0 || !Number.isFinite(page.height) || page.height <= 0)
+        throw new Error("원본 페이지와 미리보기 정보가 일치하지 않습니다.");
+      setSlide(page);
+    }).catch(e => {
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "미리보기를 가져오지 못했습니다.");
+    });
+    return () => controller.abort();
+  }, [ticket, number, attempt]);
+
+  if (error) return <div className={css.error} role="alert">{error}
+    <button onClick={() => { setError(""); setAttempt(a => a + 1); }}>미리보기 다시 불러오기</button>
+  </div>;
+  if (!slide) return <div className={css.emptyPreview} role="status">원본 {number}쪽 미리보기 불러오는 중…</div>;
+  const image = <Slide svg={slide.svg} ratio={slide.width / slide.height} title={slide.headline || headline || `원본 ${number}쪽`} />;
+  return <>
+    <div className={css.toolbar}>
+      <strong>원본 {number}쪽 · {routeLabels[slide.route] ?? slide.route} {(slide.headline || headline) && " · " + (slide.headline || headline)}</strong>
+      <button onClick={() => dialog.current?.showModal()}><Maximize2 />확대</button>
+    </div>
+    <div className={css.stage}>{image}</div>
+    <dialog className={css.zoom} ref={dialog} aria-label="슬라이드 확대">
+      <div className={css.toolbar}><strong>원본 {number}쪽</strong>
+        <button onClick={() => dialog.current?.close()}><X />닫기</button>
+      </div>
+      {image}
+    </dialog>
+  </>;
+});
 
 function SourceWorkspace() {
   const [file, setFile] = useState<File>();
@@ -203,18 +345,26 @@ function SourceWorkspace() {
   const pin = designs.find(item => item.pin.templateId === designId)?.pin;
   const [mode, setMode] = useState<"auto" | "engine">("auto");
   const [result, setResult] = useState<SourceResult>();
-  const [index, setIndex] = useState(0);
+  const [active, setActive] = useState<number>();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [syncError, setSyncError] = useState("");
+  const [pending, setPending] = useState<"create" | "resume" | "retry">();
   const request = useRef<AbortController | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const { saving, setExportStatus, button, notice } = useTicketExport(result?.ticket, setError);
+  const polling = useRef<AbortController | null>(null);
+  const { saving, setExportStatus, button, notice } = useTicketExport(
+    !pending && result?.state === "ready" ? result.ticket : undefined, setError);
   const pages = parseSelection(selection);
-  const invalidFile = file && !/\.pptx$/i.test(file.name);
-  const current = result?.slides[index];
+  const invalidFile = file && (!/\.pptx$/i.test(file.name) || !file.size);
+  const busy = !!pending || saving;
+  const invalid = !file || !!invalidFile || typeof pages === "string" || (!!designId && !pin);
+  const running = result?.state === "queued" || result?.state === "running";
+  const current = result?.slides.find(s => s.number === active) ??
+    result?.slides.find(s => s.state === "ready") ?? result?.slides[0];
   const usage = result?.usage;
-  const image = current && <Slide svg={current.svg} ratio={current.width / current.height}
-    title={current.headline || `원본 ${current.number}쪽`} />;
+  const ready = result?.slides.filter(s => s.state === "ready").length ?? 0;
+  const failed = result?.slides.filter(s => s.state === "failed").length ?? 0;
+  const usedPin = result?.template_pin;
+  const usedDesign = usedPin && designs.find(item => samePin(item.pin, usedPin));
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -237,51 +387,82 @@ function SourceWorkspace() {
     return () => controller.abort();
   }, []);
 
-  function invalidate() {
-    setResult(undefined);
-    setIndex(0);
-    setError("");
-    setExportStatus("idle");
-  }
+  useEffect(() => {
+    if (!result || !running || pending) return;
+    const controller = new AbortController();
+    polling.current = controller;
+    const { signal } = controller;
+    let timer: number;
+    async function refresh(previous: SourceResult) {
+      if (signal.aborted) return;
+      try {
+        const next = await documents<SourceResult>(documentPath(previous.ticket), signal);
+        if (signal.aborted) return;
+        validateDocument(next, previous.ticket, previous);
+        setSyncError("");
+        setActive(number => number ?? next.slides.find(s => s.state === "ready")?.number);
+        setResult(next);
+      } catch (e) {
+        if (signal.aborted) return;
+        setSyncError((e instanceof Error ? e.message : "진행 상황을 가져오지 못했습니다.") + " 잠시 후 다시 확인합니다.");
+        timer = window.setTimeout(() => void refresh(previous), 5000);
+      }
+    }
+    timer = window.setTimeout(() => void refresh(result), 2000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [result, running, pending]);
 
-  async function generate() {
-    if (!file || invalidFile || typeof pages === "string" || request.current || saving) return;
-    const data = new FormData();
-    data.append("file", file);
-    data.append("pages", JSON.stringify(pages));
-    data.append("brand", brand.trim());
-    if (pin) data.append("template_pin", JSON.stringify(pin));
-    data.append("mode", mode);
+  async function openDocument(action: "create" | "resume" | "retry", ticket?: string) {
+    if (busy || request.current) return;
+    let options: RequestInit | undefined;
+    let path = ticket ? documentPath(ticket) : "";
+    if (action === "create") {
+      if (invalid || !file || typeof pages === "string") return;
+      const data = new FormData();
+      data.append("file", file);
+      data.append("pages", pages.text);
+      data.append("brand", brand.trim());
+      if (pin) data.append("template_pin", JSON.stringify(pin));
+      data.append("mode", mode);
+      options = { method: "POST", body: data };
+    } else if (!ticket) return;
+    else if (action === "retry") {
+      if (!result || running || (!failed && result.state !== "failed") || result.ticket !== ticket) return;
+      path += "/retry";
+      options = { method: "POST" };
+    }
+
+    polling.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    invalidate();
-    setPending(true);
+    setPending(action);
+    setError("");
+    setSyncError("");
+    setExportStatus("idle");
     try {
-      const response = await post("render/source", data, controller.signal);
-      const next: SourceResult = await response.json();
-      if (next.template_pin?.templateId !== pin?.templateId || next.template_pin?.revision !== pin?.revision ||
-          next.template_pin?.digest !== pin?.digest) {
-        throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
+      const next = await documents<SourceResult>(path, controller.signal, options);
+      if (controller.signal.aborted) return;
+      validateDocument(next, ticket, action === "retry" ? result : undefined);
+      if (action === "create") {
+        if (!samePin(next.template_pin, pin)) throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
+        if (typeof pages === "string" || !matchesSelection(next.slides, pages))
+          throw new Error("선택한 페이지와 결과가 일치하지 않습니다.");
       }
-      if (!next.ticket || !next.usage || !Array.isArray(next.slides) || next.slides.length !== pages.length ||
-        next.slides.some((slide, i) => slide?.number !== pages[i] || typeof slide.svg !== "string" || !slide.svg.trim() ||
-          !Number.isFinite(slide.width) || !Number.isFinite(slide.height) || slide.width <= 0 || slide.height <= 0 ||
-          !Object.prototype.hasOwnProperty.call(routeLabels, slide.route))) {
-        throw new Error("선택한 페이지와 결과가 일치하지 않거나 미리보기 정보가 부족합니다.");
-      }
-      if (!controller.signal.aborted) setResult(next);
+      if (action !== "retry") setActive(next.slides.find(s => s.state === "ready")?.number);
+      setResult(next);
     } catch (e) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "슬라이드를 만들지 못했습니다.");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "문서 요청을 처리하지 못했습니다.");
     } finally {
       request.current = null;
-      if (!controller.signal.aborted) setPending(false);
+      if (!controller.signal.aborted) setPending(undefined);
     }
   }
 
   return <div className={css.source}>
-    <form onSubmit={event => { event.preventDefault(); void generate(); }} onChange={invalidate}>
-      <fieldset disabled={pending || saving} className={css.settings}>
-        <legend>원본 PPTX로 만들기</legend>
+    <form onSubmit={event => { event.preventDefault(); void openDocument("create"); }}>
+      <RecentDocuments disabled={busy} resume={ticket => void openDocument("resume", ticket)} />
+      <fieldset disabled={busy} className={css.settings}>
+        <legend>새 PPTX 만들기</legend>
         <label className={css.upload}>
           <FileUp aria-hidden="true" />
           <strong>{file?.name || "PPTX 파일 선택"}</strong>
@@ -289,14 +470,13 @@ function SourceWorkspace() {
           <input type="file" aria-label="원본 PPTX 파일" accept=".pptx" required
             onChange={event => setFile(event.target.files?.[0])} />
         </label>
-        {invalidFile && <p role="alert" className={css.warning}>.pptx 파일을 선택하세요.</p>}
+        {invalidFile && <p role="alert" className={css.warning}>내용이 있는 .pptx 파일을 선택하세요.</p>}
         <label htmlFor="source-pages">가져올 페이지</label>
-        <input id="source-pages" required value={selection} placeholder="페이지 번호 또는 범위"
+        <input id="source-pages" value={selection} placeholder="전체 또는 1, 3-5"
           aria-describedby="page-hint" aria-invalid={!!selection && typeof pages === "string"}
           onChange={event => setSelection(event.target.value)} />
         <p id="page-hint" className={selection && typeof pages === "string" ? css.warning : undefined}>
-          {!selection ? "쉼표로 구분하거나 하이픈으로 범위를 지정하세요. 입력 순서대로 최대 10장까지 만듭니다."
-            : typeof pages === "string" ? pages : `${pages.length} / 10장 · ${pages.join(" → ")}`}
+          {typeof pages === "string" ? pages : pages.count ? `입력 순서대로 ${pages.count}장 생성` : "비워 두거나 ‘전체’를 입력하면 모든 페이지를 만듭니다."}
         </p>
         <label htmlFor="source-design">디자인 <span>등록 템플릿 스타일</span></label>
         <select id="source-design" value={designId} onChange={event => setDesignId(event.target.value)}>
@@ -314,43 +494,58 @@ function SourceWorkspace() {
           <label><input type="radio" name="source-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />엔진</label>
         </fieldset>
         <p>{mode === "auto" ? "페이지에 따라 AI 모델에 자료를 전송할 수 있으며 비용이 발생할 수 있습니다." : "AI 모델을 호출하지 않고 엔진으로만 만듭니다."}</p>
-        <button className={css.primary} type="submit" disabled={!file || invalidFile || typeof pages === "string"}>
-          {pending ? "슬라이드 생성 중…" : (typeof pages === "string" ? "슬라이드" : pages.length + "장") + " 생성"}
+        <button className={css.primary} type="submit" disabled={invalid}>
+          {pending === "create" ? "파일 전송 중…" : (typeof pages === "string" ? "슬라이드" : pages.count ? pages.count + "장" : "전체 페이지") + " 생성"}
         </button>
       </fieldset>
-      {error && <div className={css.error} role="alert">{error}</div>}
     </form>
     <section className={css.preview} aria-label="생성 결과">
       <div className={css.toolbar}>
-        <h2>미리보기 {result && <small>{index+1} / {result.slides.length}</small>}</h2>
+        <h2>미리보기 {!pending && result && current && <small>{result.slides.indexOf(current)+1} / {result.slides.length}</small>}</h2>
         {button}
       </div>
-      <div role="status">{pending ? "선택한 페이지를 처리하고 있습니다…" : current ?
-        <div className={css.toolbar}>
-          <strong>원본 {current.number}쪽 · {routeLabels[current.route]}{current.headline && " · " + current.headline}</strong>
-          <button onClick={() => dialog.current?.showModal()}><Maximize2 />크게 보기</button>
-        </div> : null}</div>
-      {current && result ? <>
-        <div className={css.stage}>{image}</div>
+      {error && <div className={css.error} role="alert">{error}</div>}
+      {pending ? <div className={css.emptyPreview} role="status">
+        <strong>{pending === "create" ? "원본 파일을 보내고 있습니다" : pending === "retry" ? "실패한 페이지만 다시 요청하고 있습니다" : "작업을 불러오고 있습니다"}</strong>
+        <progress aria-label="요청 처리 중" />
+      </div> : result && current ? <>
+        <div className={css.progress}>
+          <div className={css.toolbar}>
+            <strong>{result.title}</strong>
+            <span role="status">{documentLabels[result.state]} · 완료 {ready}/{result.slides.length}장{failed > 0 && ` · 실패 ${failed}장`}</span>
+          </div>
+          <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
+          <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
+          {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}
+          {syncError && <p className={css.error} role="alert">{syncError}</p>}
+          {!running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>
+            <p>{failed ? "실패한 쪽을 선택하면 원인을 볼 수 있습니다. 재시도 시 AI 사용 비용이 발생할 수 있습니다." : "모든 페이지를 만들었지만 문서 저장이 중단됐습니다."}</p>
+            <button className={css.primary} disabled={busy} onClick={() => void openDocument("retry", result.ticket)}>
+              {failed ? `실패한 ${failed}장만 다시 시도` : "문서 저장 마무리"}
+            </button>
+          </div>}
+        </div>
         <div className={css.strip} role="group" aria-label="슬라이드 선택">
-          {result.slides.map((slide,i) => <button key={slide.number} aria-pressed={index === i} onClick={() => setIndex(i)}>
-            <Slide svg={slide.svg} ratio={slide.width / slide.height} title={slide.headline ?? ""} />
-            원본 {slide.number}쪽
+          {result.slides.map(slide => <button key={slide.number} aria-pressed={current.number === slide.number}
+            data-state={slide.state} onClick={() => setActive(slide.number)}>
+            원본 {slide.number}쪽 <span>{pageLabels[slide.state]}</span>
           </button>)}
         </div>
-        <dialog className={css.zoom} ref={dialog} aria-label="슬라이드 확대">
-          <div className={css.toolbar}><strong>원본 {current.number}쪽</strong>
-            <button onClick={() => dialog.current?.close()}><X />닫기</button>
-          </div>
-          {image}
-        </dialog>
+        {current.state === "ready" ?
+          <ActivePage key={result.ticket + ":" + current.number} ticket={result.ticket} number={current.number} headline={current.headline} />
+          : <div className={css.emptyPreview} role="status">
+            <Layers aria-hidden="true" />
+            <strong>원본 {current.number}쪽 · {pageLabels[current.state]}</strong>
+            {current.state === "failed" ? <p className={css.error}>{current.error || "이 페이지를 만들지 못했습니다."}</p>
+              : <p>완료되면 미리보기가 표시됩니다.</p>}
+          </div>}
       </> : <div className={css.emptyPreview}>
         <Layers aria-hidden="true" />
-        <strong>{pending ? "미리보기를 준비하고 있습니다" : "선택한 페이지가 여기에 표시됩니다"}</strong>
-        {pending ? <progress aria-label="슬라이드 생성 중" /> : <p>파일과 페이지를 선택한 뒤 생성 버튼을 누르세요.</p>}
+        <strong>생성한 페이지가 여기에 표시됩니다</strong>
+        <p>PPTX 파일을 선택해 새로 만들거나 최근 작업을 열어 보세요.</p>
       </div>}
       {notice}
-      {usage && <details open className={css.usage}>
+      {!pending && usage && <details open className={css.usage}>
         <summary>생성 사용량 · 전체 {result?.slides.length}장</summary>
         <div><span>모델 {usage.model ?? "—"}</span><span>호출 {usage.calls}회</span>
           <span>입력 {usage.input_tokens ?? "—"} 토큰</span><span>출력 {usage.output_tokens ?? "—"} 토큰</span>
@@ -463,7 +658,7 @@ export default function StudioV2() {
     <div hidden={source}>
     <div className={css.editor}>
       <aside className={css.rail}>
-        <h2>슬라이드 <small>{pages.length} / 10</small></h2>
+        <h2>슬라이드 <small>{pages.length}장</small></h2>
         <div className={css.thumbs}>
           {pages.map((p,i) => {
             const slide = result?.slides.find(s => s.page.id === p.id);
@@ -476,7 +671,7 @@ export default function StudioV2() {
         <h2>새 슬라이드</h2>
         <div className={css.add}>{(Object.keys(kinds) as Kind[]).map(kind => {
           const Icon = icons[kind];
-          return <button key={kind} disabled={busy || pages.length >= 10} onClick={() => add(kind)}><Icon />{kinds[kind]}<Plus /></button>;
+          return <button key={kind} disabled={busy} onClick={() => add(kind)}><Icon />{kinds[kind]}<Plus /></button>;
         })}</div>
       </aside>
       <section className={css.workspace}>

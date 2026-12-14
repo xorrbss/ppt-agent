@@ -115,7 +115,7 @@ async def direct_pages(pages: list[dict], mode: str, *, user_id: str) -> tuple[l
     owner = get_current_owner_id()
     if (get_request_scope_active() or owner is not None) and (owner is None or str(owner) != user_id):
         raise ValueError("studio_author_owner_invalid")
-    if not 1 <= len(pages) <= 10:
+    if not pages:
         raise ValueError("studio_pages_invalid")
     plans = [dict(headline=None, focus=None, flow=False, route="engine") for _ in pages]
     usage = {"model": None, "calls": 0, "input_tokens": 0, "output_tokens": 0}
@@ -127,15 +127,17 @@ async def direct_pages(pages: list[dict], mode: str, *, user_id: str) -> tuple[l
         cues = _cues(compose(page), plans[index - 1])
         if cues:
             inputs[str(index)] = cues
-    if inputs:
-        budget = 512 + 160 * len(inputs)
+    for start in range(0, len(inputs), 8):
+        batch = dict(list(inputs.items())[start:start + 8])
+        budget = 512 + 160 * len(batch)
         try:
-            raw, counts = await asyncio.to_thread(author._generate, _SYSTEM, inputs, budget)
+            raw, counts = await asyncio.to_thread(author._generate, _SYSTEM, batch, budget)
         except Exception:
             raise ValueError("studio_astra_low_unavailable") from None
-        usage.update(model=author._MODEL, calls=1)
+        usage.update(model=author._MODEL, calls=usage['calls'] + 1)
         for key in ("input_tokens", "output_tokens"):
             count = getattr(counts, key, None)
-            usage[key] = count if type(count) is int and count >= 0 else None
-        _apply(plans, inputs, raw)
+            usage[key] = (usage[key] + count if usage[key] is not None
+                          and type(count) is int and count >= 0 else None)
+        _apply(plans, batch, raw)
     return plans, usage

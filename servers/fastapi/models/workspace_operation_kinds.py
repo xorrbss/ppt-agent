@@ -18,6 +18,7 @@ class WorkspaceOperationKindSpec:
 
 
 _SPECS = (
+    WorkspaceOperationKindSpec("studio.compose", False, True, False, "Compose source document", "Source slides", "Studio V2"),
     WorkspaceOperationKindSpec("svg.template.analyze", False, True, False, "Analyze SVG template", "Template source", "Template registration"),
     WorkspaceOperationKindSpec("svg.template.prepare", False, True, False, "Prepare SVG template", "Template canvas", "Template preparation"),
     WorkspaceOperationKindSpec(
