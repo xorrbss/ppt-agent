@@ -17,12 +17,15 @@ from utils.upload_limits import get_single_upload_limit_bytes, stream_upload_to_
 
 from services.document_canvas import document_canvas_from_source_slide_size
 
+from .art_direction import Variant
+
 
 class SourceSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     pages: list[int] = Field(min_length=1)
     mode: Literal["auto", "engine"] = "auto"
     brand: str = Field(default="", max_length=48)
+    variant: Variant = "editorial"
 
     @field_validator("pages")
     @classmethod
@@ -91,7 +94,8 @@ def _render(inputs, plans, brand, theme=None):
     palette = theme.palette if theme else Palette()
     for raw, plan in zip(inputs, plans, strict=True):
         if theme:
-            plan = {**plan, "light_header": theme.light_header, "title_size": theme.title_size}
+            plan = {**plan, "light_header": theme.light_header, "title_size": theme.title_size,
+                    "table_style": theme.table}
         page, payload, _ = prepare_composite(raw, canvas, brand=brand, design=plan, palette=palette)
         title = plan.get("headline") or (max(page.heading, key=lambda el: el["w"])["text"]
                                          if page.heading else f"{page.number}쪽")
@@ -104,7 +108,7 @@ def _render(inputs, plans, brand, theme=None):
     return records, views, canvas.model_dump(mode="json", by_alias=True)
 
 
-async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *, pin=None):
+async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, scope, *, pin=None, variant: Variant = "editorial"):
     from .jobs import create_source
     from .source_theme import registered_theme
 
@@ -115,9 +119,9 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
             path = Path(scratch) / "source.pptx"
             await stream_upload_to_file(upload, path, limit_bytes=get_single_upload_limit_bytes(), label="PPTX")
             total, canvas = await asyncio.to_thread(_inspect_upload, path)
-            choice = SourceSelection(pages=selected_numbers(pages, total), mode=mode, brand=brand)
+            choice = SourceSelection(pages=selected_numbers(pages, total), mode=mode, brand=brand, variant=variant)
             theme = await registered_theme(pin) if pin is not None else None
-            settings = {"mode": choice.mode, "brand": choice.brand, "template_pin": pin,
+            settings = {"mode": choice.mode, "variant": choice.variant, "brand": choice.brand, "template_pin": pin,
                         "theme": asdict(theme) if theme else None}
             title = Path(upload.filename.replace("\\", "/")).stem.strip()[:160] or "Studio V2"
             return await create_source(scope, path, title, canvas, settings, choice.pages)

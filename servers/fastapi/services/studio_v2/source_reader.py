@@ -17,6 +17,7 @@ from services.source_content.pptx_geometry import (
 )
 from services.source_content.pptx_picture_inheritance import shape_hidden
 
+from .inherited_fills import rectangle_fill
 from .source_inheritance import SlideInheritance, overridden, picture_data
 
 
@@ -136,7 +137,12 @@ def _leaves(shapes, transform, prefix, inheritance, layer=None, group_id=None):
             continue
         if layer is not None:
             blips = shape.element.xpath("./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip")
-            if not blips or overridden(layer, shape.element):
+            if overridden(layer, shape.element):
+                continue
+            if not blips:
+                fill = rectangle_fill(shape)
+                if fill:
+                    yield {"kind": "overlay", "id": key, **_bounds(shape, transform), **fill}
                 continue
             if shape.element.xpath("./p:nvPicPr/p:nvPr/a:videoFile | ./p:nvPicPr/p:nvPr/a:audioFile"):
                 continue
@@ -197,6 +203,10 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
                 for image in _leaves(shapes, transform, prefix, inheritance, layer):
                     x, y, iw, ih = (image[k] for k in ("x", "y", "w", "h"))
                     if iw <= 0 or ih <= 0 or x >= w or y >= h or x + iw <= 0 or y + ih <= 0:
+                        continue
+                    if image["kind"] == "overlay":
+                        if backdrops and backdrops[-1]["w"] >= .9*w and backdrops[-1]["h"] >= .85*h:
+                            backdrops[-1].setdefault("overlays", []).append(image)
                         continue
                     if y + ih / 2 >= 0.85 * h:
                         image["role"] = "footer"

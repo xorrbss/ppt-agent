@@ -16,6 +16,7 @@ from models.sql.workspace import WorkspaceArtifact, WorkspaceOperation
 from models.workspace import WorkspaceCommandRequest
 from services.database import get_async_session
 from services.studio_v2 import jobs
+from services.studio_v2.art_direction import Variant
 from services.studio_v2.documents import get_document
 from services.studio_v2.preview import ExportRequest, PreviewRequest, Ticket, preview
 from services.studio_v2.publication import publish_for_export
@@ -62,6 +63,7 @@ async def start_document(
     response: Response, file: UploadFile = File(...), pages: str = Form(""),
     mode: str = Form("auto"), brand: str = Form("", max_length=48),
     template_pin: str | None = Form(None, max_length=1024),
+    variant: Variant = Form("editorial"),
 ):
     from .svg_templates import TemplatePin
     from services.studio_v2.source_preview import submit_source
@@ -70,7 +72,7 @@ async def start_document(
     scope = _scope()
     try:
         pin = TemplatePin.model_validate_json(template_pin, strict=True) if template_pin is not None else None
-        ticket = await submit_source(file, pages, mode, brand, scope,
+        ticket = await submit_source(file, pages, mode, brand, scope, variant=variant,
                                      pin=pin.model_dump(by_alias=True) if pin else None)
     except ValueError as exc:
         if str(exc) == "studio_theme_insufficient":
@@ -111,9 +113,10 @@ async def render_source_studio(
     response: Response, file: UploadFile = File(...), pages: str = Form(""),
     mode: str = Form("auto"), brand: str = Form("", max_length=48),
     template_pin: str | None = Form(None, max_length=1024),
+    variant: Variant = Form("editorial"),
 ):
     """Legacy callers still get a synchronous preview for short requests."""
-    result = await start_document(response, file, pages, mode, brand, template_pin)
+    result = await start_document(response, file, pages, mode, brand, template_pin, variant)
     scope, ticket = _scope(), result["ticket"]
     for _ in range(40):
         if result["state"] == "ready":

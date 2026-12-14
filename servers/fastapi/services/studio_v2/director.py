@@ -20,6 +20,7 @@ _SYSTEM = author._SYSTEM + (
     "Focus one exact labels key supporting the main idea, else null. "
     "Headline: one specific Korean takeaway (12–40 chars, max 48) from governing, "
     "keeping a distinctive source term, subject, action, qualifications and intent. "
+    "When a complete numeric_quote directly supports the point, prefer it. "
     "Preserve names exactly. No generic title repetition, invented benefits, "
     "plans as results, markup or URLs. For numbers copy one numeric_quotes entry "
     "verbatim. Without governing use only such a quote. If no clear supported "
@@ -30,8 +31,8 @@ _DENSITY = ("airy", "compact", "regular")
 _MEASURE = re.compile(
     r"(?<![\w.,/+\-])[-+−]?\d+(?:,\d{3})*(?:\.\d+)?\s*"
     r"(?:%p?|％|퍼센트|배|개|건|명|회|대|시간|분|초|일|개월|년|"
-    r"(?:천|만|백만|억|조)?원|[KMGT]?B(?:/s)?|[KMGT]?bps|ms)"
-    r"(?=$|[\s.,)·]|(?:이상|이하|미만|초과|까지|에서|으로|로|의|을|를|가|이|는|은|씩|당|입니다)\b)", re.IGNORECASE,
+    r"(?:천|만|백만|억|조)?\s*원|[KMGT]?B(?:/s)?|[KMGT]?bps|ms)"
+    r"(?=$|[\s.,()·]|(?:이상|이하|미만|초과|까지|에서|으로|로|의|을|를|가|이|는|은|씩|당|입니다)\b)", re.IGNORECASE,
 )
 _STEP = re.compile(
     r"^(?:(?:step|단계)\s*[-.:#]?\s*0*(\d{1,2})(?!\d)|"
@@ -76,6 +77,13 @@ def _evidence(page: Composition, charts: list[dict], governing: str) -> dict:
     # truncated samples into assertions. Keep table cells in their original row.
     sentences = re.split(r"(?<=[.!?])\s+", governing)
     quotes = [line for line in sentences if _numeric_quote(line)]
+    # Preserve physical statements before whitespace folding loses their boundaries.
+    if page.lead and governing:
+        for text in page.lead["text"].splitlines():
+            line = " ".join(text.split())
+            if (_numeric_quote(line) and line in governing and line not in quotes
+                    and line.endswith(("다", ".", "요", "임", "함", "됨"))):
+                quotes.append(line)
     tables = []
     for grid in page.grids[:2]:
         rows = [[" ".join(cell.split()) for cell in row[:5]] for row in grid.rows[:4]]

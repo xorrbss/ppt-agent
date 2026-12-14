@@ -9,11 +9,14 @@ from services.generation_core.drivers.svg.native_declarations import (
 )
 from utils.svg_validation import validate_svg
 
+from .art_direction import FEATURES
 from .composition import Composition, LayoutError
+from .source_artwork import paint_backdrops
 from .composite_flow import paint_diagram
 from .composite_images import encode_slide
 from .composite_objects import Palette, _color, _picture, _plain, paint_ring, paint_table
 from .composite_layout import arrange, body_bounds, infer_heading
+from .editorial import paint_editorial
 from .design import _Canvas, _NoRoom, _width, _wrap
 
 
@@ -30,18 +33,31 @@ def _draw_header(c, page, p, brand, headline, focus, design):
     subtitle = "   ".join(_plain(s["text"]) for s in page.heading if s is not title)
     if headline and headline != source:
         subtitle = "   ".join(filter(None, (subtitle, source)))
-    usable = w * .74
+    # Template pins take precedence over an inferred headline treatment.
+    variant = design.get("variant", "template")
+    preserve = variant == "preserve"
+    editorial = variant == "editorial"
+    light = design.get("light_header", preserve)
+    evidence = design.get("emphasis") == "evidence" or design.get("role") == "data"
+    compact = design.get("density") == "compact"
+    usable = w * (.785 if editorial or preserve else .74)
     # Budget the original heading separately when the director adds a headline.
     sub_lines = _wrap(subtitle, 16, True, usable, 5) if subtitle else []
     sub_h = 22 * len(sub_lines) if sub_lines is not None else 110
     main = headline or source
     main_h = 50 if _width(main, 27, True) <= usable and "\n" not in main else 72
     bar = max(h * .093, sub_h + main_h + 12)
-    if design.get("light_header"):
+    if light:
         # Reserve the same body origin for light, rule-led template headers.
         c.rect(margin, bar - 3, w - 2 * margin, 3, p.navy)
         c.rect(margin, bar - 3, w * .115, 3, p.accent)
         title_color, sub_color = p.navy, p.strong
+    elif editorial and "light_header" not in design:
+        c.rect(0, 0, w, bar, p.navy)
+        cut = w * .87
+        c.parts.append(f'<path d="M {cut} 0 L {w} 0 L {w} {bar} L {cut-bar*.5} {bar} Z" fill="{p.blue}"/>')
+        c.rect(margin, bar - 4, w * (.13 if evidence else .075), 4, p.accent)
+        title_color, sub_color = "#FFFFFF", p.tint
     else:
         c.rect(0, 0, w, bar, p.navy)
         c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
@@ -49,7 +65,8 @@ def _draw_header(c, page, p, brand, headline, focus, design):
         sub_color = p.accent if any(s["id"] == focus for s in page.heading) else p.tint
     if subtitle:
         c.text(subtitle, margin, 6, usable, sub_h, 16, sub_color, lines=5, minimum=14)
-    c.text(main, margin, 6 + sub_h, usable, bar - sub_h - 12, design.get("title_size", 36),
+    title_size = max(28, min(40, round(title.get("font_px", 34)))) if preserve else 36
+    c.text(main, margin, 6 + sub_h, usable, bar - sub_h - 12, design.get("title_size", title_size),
            title_color, lines=2, minimum=17)
     label = brand or f"{page.number:02d}"
     c.text(label, w * .84, 0, w * .125, bar, 24, title_color, True, "end", lines=3, minimum=14)
@@ -57,12 +74,20 @@ def _draw_header(c, page, p, brand, headline, focus, design):
         lead = _plain(page.lead["text"])
         y, width = bar + 10, w - 2 * margin
         lines = _wrap(lead, 18, True, width - 36, 6)
-        height = max(h * .073, 12 + 24 * (len(lines) if lines else 6))
-        c.rect(margin, y, width, height, p.stripe)
-        c.rect(margin, y, 5, height, p.accent if page.lead["id"] == focus else p.blue)
-        c.text(lead, margin + 18, y + 4, width - 36, height - 8, 20,
-               p.ink, True, "start", lines=6, minimum=14)
-        return y + height + 12
+        height = max(h * (.061 if compact else .073), 12 + 24 * (len(lines) if lines else 6))
+        if editorial:
+            # A short lead is an open quotation band, not another panel.
+            if evidence:
+                c.rect(margin, y, width, height, p.stripe)
+            c.rect(margin, y + 4, 5, height - 8, p.accent if evidence else p.blue)
+        elif not preserve:
+            c.rect(margin, y, width, height, p.stripe)
+            c.rect(margin, y, 5, height, p.accent if page.lead["id"] == focus else p.blue)
+        else:
+            c.line(margin, y + height, w - margin, y + height, p.tint, 2)
+        c.text(lead, margin + 18, y + 4, width - 36, height - 8, 21 if editorial else 20,
+               p.ink, True, "middle" if preserve else "start", lines=6, minimum=14)
+        return y + height + (8 if compact else 12)
     return bar + 12
 
 
@@ -102,7 +127,7 @@ def _sparse(c, page, p, focus):
     return set()
 
 
-def _foreground(c, page, p, item, bounds, backgrounds, focus):
+def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
     x, y, w, h = bounds
     text = _plain(item["text"])
     if not text:
@@ -129,6 +154,16 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus):
         raise LayoutError("Text slot smaller than readable size")
     lines = max(1, int(h / 18.48))
     px = 30 if metric else 20 if section else 18 if strong else 16
+    if design.get("variant") == "preserve":
+        px = max(14, min(64, round(item.get("font_px", px))))
+        strong = item.get("bold", strong)
+    elif design.get("variant") == "editorial":
+        if metric and design.get("emphasis") == "evidence":
+            px = 36
+        elif section or selected:
+            px = max(px, 21)
+        elif design.get("density") == "airy" and not dark:
+            px = max(px, 18)
     if "\n" not in text and len(text) <= 14 and _width(text, 14, strong) <= w - 4:
         lines = 1
     inset = 2
@@ -155,17 +190,29 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus):
 
 
 def render_composition(page: Composition, *, palette=Palette(), brand="",
-                       design: dict | None = None) -> dict:
+                       design: dict | None = None, backdrops=()) -> dict:
     design = design or {}
     headline = _plain(design.get("headline") or "")
     focus = design.get("focus")
-    page = infer_heading(page)
     c = _Canvas(page.width, page.height)
     w, h = page.width, page.height
     c.rect(0, 0, w, h, "#FFFFFF")
+    placements, light_ink = paint_backdrops(c, backdrops)
+    if design.get("role") in FEATURES:
+        from .feature_pages import paint_feature
+        used = paint_feature(c, page, palette, role=design["role"], backdrop=bool(placements),
+                             design={**design, "light_ink": light_ink})
+        if used is not None:
+            return _finish(c, page.number, 0, placements)
+        raise LayoutError("Feature page could not preserve all foreground elements")
+    page = infer_heading(page)
     top = _draw_header(c, page, palette, brand, headline, focus, design) if page.heading else 0
     bounds, top, end = body_bounds(page, top)
-    used = _sparse(c, page, palette, focus)
+    used = None
+    if design.get("variant") == "editorial" and page.heading:
+        used = paint_editorial(c, page, palette, top, end, focus)
+    if not used:
+        used = _sparse(c, page, palette, focus)
     if not used:
         used = paint_diagram(c, page, palette, bounds, focus, design.get("flow", False), body_top=top)
     remaining = [s for s in page.elements if s["id"] not in used]
@@ -229,10 +276,10 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
         elif s["kind"] == "text":
-            _foreground(c, page, palette, s, bounds(s), backgrounds, focus)
+            _foreground(c, page, palette, s, bounds(s), backgrounds, focus, design)
 
     for i, (grid, y, height) in enumerate(grids):
-        paint_table(c, palette, grid, i, y, height)
+        paint_table(c, palette, grid, i, y, height, style=design.get("table_style"))
     charts = [s for s in page.elements if s["kind"] == "chart"]
     for i, s in enumerate(charts):
         x, y, width, height = bounds(s)
@@ -243,6 +290,11 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
             for s in page.elements if s["kind"] in {"text", "image"}):
         c.text(str(page.number), w * .45, h * .965, w * .10, h * .03, 14,
                palette.ink, True, "middle", minimum=14)
+    return _finish(c, page.number, len(charts) + len(page.grids), placements)
+
+
+def _finish(c, number, expected_objects, placements):
+    w, h = c.width, c.height
     tree = ET.fromstring("".join(c.parts) + "</svg>")
     declarations = extract_native_declarations(tree)
     for el in tree.iter():
@@ -252,8 +304,10 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
     tree.set("xmlns", "http://www.w3.org/2000/svg")
     svg, derivatives = encode_slide(tree)
     validate_svg(svg, width=w, height=h)
-    result = {"svg_content": svg, "number": page.number, "minimum_px": c.min_size,
-              "expected_objects": len(charts) + len(page.grids)}
+    result = {"svg_content": svg, "number": number, "minimum_px": c.min_size,
+              "expected_objects": expected_objects}
+    if placements:
+        result["backdrop_placements"] = placements
     if derivatives:
         result["image_derivatives"] = derivatives
     bind_native_declarations(result, svg, declarations)

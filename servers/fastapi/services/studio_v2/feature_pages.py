@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import isfinite
 from statistics import median
 
-from .composite_objects import Palette
+from .composite_objects import Palette, _picture
 from .composition import Composition
 from .design import WHITE, _Canvas, _NoRoom, _wrap
 from .source_theme import _first, _mix, _tone
@@ -94,14 +94,14 @@ def _measure(row, x, width, style, scale, *, title=None, index=False, footer=Fal
             if i or item["x"] >= x + width * .65:
                 anchor = "end"
         elif item is title:
-            target, bold, color = (39 if index else 61), True, p.navy
+            target, bold, color = (34 if index else 66), True, p.navy
         elif index:
             if i == 0 and len(row) > 1 and len(item["text"]) <= 3:
                 target, bold, color = 25, True, p.strong
             elif i == 0 or (i == 1 and len(row[0]["text"]) <= 3):
-                target, bold, color = 25, True, p.navy
+                target, bold, color = 30, True, p.navy
             else:
-                target, bold, color = 17, False, p.ink
+                target, bold, color = 18, False, p.ink
                 if i == len(row) - 1 and len(item["text"]) <= 4:
                     anchor = "end"
         elif _center(item) < _center(title):
@@ -226,7 +226,7 @@ def _opening(c, rows, style, scale, x, width, bottom, used, role):
         y += _height(cells) + gap
 
 
-def _paint(c, body, foot, style, role, scale):
+def _paint(c, body, foot, style, role, scale, footer_top):
     p, w, h = style.palette, c.width, c.height
     x = w * (.07 if role == "contents" else .087)
     right = w - x
@@ -245,7 +245,7 @@ def _paint(c, body, foot, style, role, scale):
             c.rect(0, 0, w, h * .84, p.stripe)
             c.rect(0, 0, w * .018, h, p.navy)
     used = set()
-    bottom = h * (.966 if foot else .93)
+    bottom = min(h * (.966 if foot else .93), footer_top - h * .012)
     for row in reversed(_rows(foot)):
         cells = _measure(row, x, right - x, style, scale, footer=True)
         height = _height(cells)
@@ -272,9 +272,11 @@ def paint_feature(c: _Canvas, page: Composition, palette: Palette, *, role, back
     ids = {s["id"] for s in items}
     if len(ids) != len(items) or any(not isinstance(key, str) or not key for key in ids):
         return None
-    body, foot, decorations = [], [], set()
+    body, foot, decorations, pictures = [], [], set(), []
     for s in items:
-        if s["kind"] in ("shape", "line") and not s.get("text"):
+        if s["kind"] == "image" and s.get("role") == "footer":
+            pictures.append(s)
+        elif s["kind"] in ("shape", "line") and not s.get("text"):
             decorations.add(s["id"])
         elif (s["kind"] == "text" and isinstance(s.get("text"), str)
               and s["text"].strip() and "\r" not in s["text"]):
@@ -292,7 +294,11 @@ def paint_feature(c: _Canvas, page: Composition, palette: Palette, *, role, back
     for scale in (1, .9, .8, .7, .6, .5):
         stage = _Canvas(c.width, c.height)
         try:
-            used = _paint(stage, body, foot, style, role, scale)
+            footer_top = min((item["y"] for item in pictures), default=c.height)
+            used = _paint(stage, body, foot, style, role, scale, footer_top)
+            for pic in pictures:
+                _picture(stage, pic, tuple(pic[key] for key in ("x", "y", "w", "h")))
+                used.add(pic["id"])
         except _NoRoom:
             continue
         except ValueError:

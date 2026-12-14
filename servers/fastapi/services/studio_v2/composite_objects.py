@@ -118,18 +118,19 @@ def _cell_text(c, cell, x, y, w, h, px, color, anchor):
     c.parts[start:] = [ET.tostring(first, encoding="unicode")]
 
 
-def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, height: float):
+def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, height: float, *, style=None):
     rows = tuple(tuple(re.sub(r"\r\n?|\v", "\n", v).replace("\t", "    ") for v in row)
                  for row in grid.rows)
+    style = style or {}
     cells, sizes, xs, ys, pad = table_layout(grid, rows, _highlight(rows), y, height)
     _begin(c, "table", index, {"rows": rows, "headerRows": 1})
     for cell in cells:
         i, j = cell.row, cell.col
         width = xs[j + cell.colspan] - xs[j]
         row_h = ys[i + cell.rowspan] - ys[i]
-        fill = palette.navy if not i else (
-            palette.highlight if cell.active else palette.tint if j == 0
-            else "#FFFFFF" if i % 2 else palette.stripe
+        fill = style.get("header", palette.navy) if not i else (
+            palette.highlight if cell.active else style.get("stub", palette.tint) if j == 0
+            else style.get("body", "#FFFFFF") if i % 2 else style.get("band", palette.stripe)
         )
         color = "#FFFFFF" if not i else palette.strong if cell.active else palette.ink
         c.rect(xs[j], ys[i], width, row_h, fill)
