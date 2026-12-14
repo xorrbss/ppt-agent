@@ -114,19 +114,20 @@ function DataEditor({ page: p, edit }: { page: Draft; edit: (change: Partial<Dra
 }
 
 function useTicketExport(ticket: string | undefined, setError: (message: string) => void) {
+  const [format, setFormat] = useState<"pptx" | "pdf">("pptx");
   const [exportStatus, setExportStatus] = useState<"idle" | "saving" | "waiting" | "timeout" | "done">("idle");
   const exportRequest = useRef<AbortController | null>(null);
   const saving = exportStatus === "saving" || exportStatus === "waiting";
 
   useEffect(() => () => exportRequest.current?.abort(), []);
 
-  async function download() {
+  async function download(target: "pptx" | "pdf") {
     if (!ticket || exportRequest.current) return;
     const controller = new AbortController();
     exportRequest.current = controller;
     const { signal } = controller;
-    const deadline = window.setTimeout(() => controller.abort(), 150000);
-    const body = { ticket };
+    setFormat(target);
+    const body = { ticket, format: target };
     setExportStatus("saving");
     setError("");
     try {
@@ -145,10 +146,10 @@ function useTicketExport(ticket: string | undefined, setError: (message: string)
         response = await post("export", body, signal);
       }
       const blob = await response.blob();
-      if (!blob.size || /json|text/i.test(blob.type)) throw new Error("PPTX 파일을 받지 못했습니다.");
+      if (!blob.size || /json|text/i.test(blob.type)) throw new Error(`${target.toUpperCase()} 파일을 받지 못했습니다.`);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = "DevAX-Slides.pptx";
+      link.download = `DevAX-Slides.${target}`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
       setExportStatus("done");
@@ -156,26 +157,34 @@ function useTicketExport(ticket: string | undefined, setError: (message: string)
       setExportStatus(signal.aborted ? "timeout" : "idle");
       if (!signal.aborted) setError(e instanceof Error ? e.message : "다운로드에 실패했습니다.");
     } finally {
-      window.clearTimeout(deadline);
       exportRequest.current = null;
     }
   }
 
 
-  const button = <button className={css.primary} disabled={saving || !ticket} onClick={download}><ArrowDownToLine />{saving ? "준비 중…" : exportStatus === "timeout" ? "다운로드 이어받기" : "PPTX 다운로드"}</button>;
-  const notice = <p role="status">{exportStatus === "timeout" ? "150초 동안 기다렸습니다. 다운로드 이어받기를 누르면 기존 작업을 다시 확인합니다."
-          : exportStatus === "waiting" ? "PPTX를 만드는 중입니다. 2초마다 완료 여부를 확인합니다."
-          : exportStatus === "done" ? "문서 목록에 저장하고 PPTX 다운로드를 시작했습니다."
-          : "PPTX를 다운로드하면 기존 문서 목록에도 저장됩니다."}</p>;
+  const button = <div className={css.row}>{(["pptx", "pdf"] as const).map(target =>
+    <button key={target} className={target === "pptx" ? css.primary : undefined} disabled={saving || !ticket}
+      type="button" onClick={() => void download(target)}><ArrowDownToLine />{target.toUpperCase()}
+      {target === format && saving ? " 준비 중…" : target === format && exportStatus === "timeout" ? " 이어받기" : " 다운로드"}
+    </button>)}
+    {saving && <button type="button" onClick={() => exportRequest.current?.abort()}>대기 중단</button>}
+  </div>;
+  const notice = <p role="status">{exportStatus === "timeout" ? "파일 준비는 계속됩니다. 이어받기를 누르면 같은 작업을 확인합니다."
+          : exportStatus === "waiting" ? `${format.toUpperCase()} 파일을 준비하고 있습니다.`
+          : exportStatus === "done" ? `문서 목록에 저장하고 ${format.toUpperCase()} 다운로드를 시작했습니다.`
+          : "다운로드한 자료는 문서 목록에도 저장됩니다."}</p>;
   return { saving, setExportStatus, button, notice };
 }
 
 type SourceSlide = {
-  number: number; svg: string; width: number; height: number;
+  number: number; svg?: string; preview_png?: string; width: number; height: number;
   route: "engine" | "hybrid" | "creative"; headline: string | null;
 };
 type DesignPin = { templateId: string; revision: number; digest: string };
-type SourceDesign = { name: string; pin: DesignPin; supportedModes: string[] };
+type SourceDesign = { name: string; pin: DesignPin; supportedModes: string[]; kind: string; registrationState: string; fontState: string };
+function canUseFrame(item?: SourceDesign) {
+  return item?.kind === "framed" && item.registrationState === "ready" && item.fontState === "ready";
+}
 type DocumentState = "queued" | "running" | "partial" | "failed" | "ready";
 const directions = { editorial: "콘텐츠 강조", preserve: "원본 중심", template: "템플릿 중심" };
 type Variant = keyof typeof directions;
@@ -190,7 +199,10 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
 };
 type DocumentSummary = { ticket: string; title: string; state: DocumentState };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
-type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
+const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
+type BodyLayout = keyof typeof layoutNames;
+type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; frame_policy?: "theme" | "registered";
+  body_layout?: BodyLayout | null; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
 
 const documentLabels = { queued: "대기 중", running: "생성 중", partial: "일부 실패", failed: "생성 실패", ready: "생성 완료" };
 const pageLabels = { pending: "준비 중", failed: "실패", ready: "완료" };
@@ -253,7 +265,8 @@ function validateDocument(next: SourceResult, ticket?: string, previous?: Source
       next.slides.some(s => !Number.isSafeInteger(s.number) || s.number < 1 || !Object.hasOwn(pageLabels, s.state) ||
         (next.state === "ready" && s.state !== "ready")) ||
       new Set(next.slides.map(s => s.number)).size !== next.slides.length ||
-      (previous && (!samePin(next.template_pin, previous.template_pin) || previous.slides.length !== next.slides.length ||
+      (previous && (next.frame_policy !== previous.frame_policy || next.body_layout !== previous.body_layout ||
+        !samePin(next.template_pin, previous.template_pin) || previous.slides.length !== next.slides.length ||
         previous.slides.some((s, i) => s.number !== next.slides[i].number)))) {
     throw new Error("문서 또는 페이지 정보가 일치하지 않습니다. 최근 작업에서 다시 열어 주세요.");
   }
@@ -310,9 +323,9 @@ const ActivePage = memo(function ActivePage({ ticket, number, headline }: { tick
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    documents<SourceSlide>(documentPath(ticket) + "/pages/" + number, signal).then(page => {
+    documents<SourceSlide>(documentPath(ticket) + "/pages/" + number + "?preview=true", signal).then(page => {
       if (signal.aborted) return;
-      if (page.number !== number || typeof page.svg !== "string" || !page.svg.trim() ||
+      if (page.number !== number || (!page.svg?.trim() && !page.preview_png?.startsWith("iVBOR")) ||
           !Number.isFinite(page.width) || page.width <= 0 || !Number.isFinite(page.height) || page.height <= 0)
         throw new Error("원본 페이지와 미리보기 정보가 일치하지 않습니다.");
       setSlide(page);
@@ -326,7 +339,12 @@ const ActivePage = memo(function ActivePage({ ticket, number, headline }: { tick
     <button onClick={() => { setError(""); setAttempt(a => a + 1); }}>미리보기 다시 불러오기</button>
   </div>;
   if (!slide) return <div className={css.emptyPreview} role="status">원본 {number}쪽 미리보기 불러오는 중…</div>;
-  const image = <Slide svg={slide.svg} ratio={slide.width / slide.height} title={slide.headline || headline || `원본 ${number}쪽`} />;
+  const title = slide.headline || headline || `원본 ${number}쪽`;
+  const ratio = slide.width / slide.height;
+  const image = slide.preview_png
+    // eslint-disable-next-line @next/next/no-img-element
+    ? <img className={css.slide} alt={title} style={{ aspectRatio: ratio }} src={"data:image/png;base64," + slide.preview_png} />
+    : <Slide svg={slide.svg!} ratio={ratio} title={title} />;
   return <>
     <div className={css.toolbar}>
       <strong>원본 {number}쪽 · {routeLabels[slide.route] ?? slide.route} {(slide.headline || headline) && " · " + (slide.headline || headline)}</strong>
@@ -349,9 +367,12 @@ function SourceWorkspace() {
   const [designs, setDesigns] = useState<SourceDesign[]>([]);
   const [designId, setDesignId] = useState("");
   const [catalogError, setCatalogError] = useState(false);
-  const pin = designs.find(item => item.pin.templateId === designId)?.pin;
+  const design = designs.find(item => item.pin.templateId === designId);
+  const pin = design?.pin;
   const [variant, setVariant] = useState<Variant>("editorial");
-  const [mode, setMode] = useState<"auto" | "engine">("auto");
+  const [layout, setLayout] = useState<BodyLayout | "style">("style");
+  const framed = !!pin && layout !== "style";
+  const [mode, setMode] = useState<"auto" | "engine">("engine");
   const [result, setResult] = useState<SourceResult>();
   const [active, setActive] = useState<number>();
   const [error, setError] = useState("");
@@ -436,7 +457,11 @@ function SourceWorkspace() {
       data.append("brand", brand.trim());
       if (pin) data.append("template_pin", JSON.stringify(pin));
       data.append("mode", mode);
-      data.append("variant", variant);
+      data.append("variant", framed ? "template" : variant);
+      if (framed) {
+        data.append("frame_policy", "registered");
+        data.append("body_layout", layout);
+      }
       options = { method: "POST", body: data };
     } else if (!ticket) return;
     else if (action === "retry") {
@@ -458,6 +483,8 @@ function SourceWorkspace() {
       validateDocument(next, ticket, action === "retry" ? result : undefined);
       if (action === "create") {
         if (!samePin(next.template_pin, pin)) throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
+        if (framed && (next.frame_policy !== "registered" || next.body_layout !== layout))
+          throw new Error("선택한 프레임과 본문 배치가 결과에 반영되지 않았습니다.");
         if (typeof pages === "string" || !matchesSelection(next.slides, pages))
           throw new Error("선택한 페이지와 결과가 일치하지 않습니다.");
       }
@@ -491,6 +518,29 @@ function SourceWorkspace() {
         <p id="page-hint" className={selection && typeof pages === "string" ? css.warning : undefined}>
           {typeof pages === "string" ? pages : pages.count ? `입력 순서대로 ${pages.count}장 생성` : "비워 두거나 ‘전체’를 입력하면 모든 페이지를 만듭니다."}
         </p>
+        <label htmlFor="source-design">템플릿</label>
+        <select id="source-design" value={designId} onChange={event => {
+          const id = event.target.value;
+          setDesignId(id);
+          setLayout(canUseFrame(designs.find(item => item.pin.templateId === id)) ? "adaptive-v2" : "style");
+        }}>
+          <option value="">Studio 기본</option>
+          {designs.map(({ name, pin: item }) =>
+            <option key={item.templateId} value={item.templateId}>{name} · v{item.revision}</option>)}
+        </select>
+        {catalogError && <small role="status">등록 디자인 목록을 불러오지 못했습니다.</small>}
+        {pin && <>
+          <label htmlFor="source-layout">적용 범위</label>
+          <select id="source-layout" value={layout} onChange={event => setLayout(event.target.value as BodyLayout | "style")}>
+            {canUseFrame(design) &&
+              <optgroup label="등록 프레임과 글꼴 포함">{Object.entries(layoutNames).map(([value, name]) =>
+                <option key={value} value={value}>{name}</option>)}</optgroup>}
+            <option value="style">스타일만 적용</option>
+          </select>
+          <p aria-live="polite">{framed ? "머리글과 바닥글을 고정하고 본문을 안쪽에 배치합니다. 원본 크기나 페이지 유형에 따라 적용이 제한됩니다."
+            : "제목, 표와 강조 색상에 스타일을 적용합니다."}</p>
+        </>}
+        {!framed && <>
         <label htmlFor="source-variant">디자인 방향</label>
         <select id="source-variant" name="variant" value={variant} aria-describedby="variant-hint"
           onChange={event => setVariant(event.target.value as Variant)}>
@@ -502,20 +552,13 @@ function SourceWorkspace() {
             : mode === "auto" ? "표와 차트를 강조하고, 원문에 근거가 있으면 AI가 핵심 제목을 제안할 수 있습니다."
             : "원본 제목을 유지하고 표와 차트가 돋보이도록 배치합니다."}
         </p>
-        <label htmlFor="source-design">테마 <span>등록 템플릿 스타일</span></label>
-        <select id="source-design" value={designId} onChange={event => setDesignId(event.target.value)}>
-          <option value="">Studio 기본</option>
-          {designs.map(({ name, pin: item }) =>
-            <option key={item.templateId} value={item.templateId}>{name} · v{item.revision}</option>)}
-        </select>
-        {catalogError && <small role="status">등록 디자인 목록을 불러오지 못했습니다.</small>}
-        {pin && <small>원본 비율을 유지하고 제목 배치와 표·강조 색상을 적용합니다.</small>}
+        </>}
         <label htmlFor="source-brand">브랜드 <span>선택 사항</span></label>
         <input id="source-brand" maxLength={48} value={brand} placeholder="브랜드 이름" onChange={event => setBrand(event.target.value)} />
         <fieldset className={css.choice}>
           <legend>생성 방식</legend>
-          <label><input type="radio" name="source-mode" checked={mode === "auto"} onChange={() => setMode("auto")} />자동 <small>추천</small></label>
-          <label><input type="radio" name="source-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />엔진</label>
+          <label><input type="radio" name="source-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />빠른 생성</label>
+          <label><input type="radio" name="source-mode" checked={mode === "auto"} onChange={() => setMode("auto")} />AI 자동</label>
         </fieldset>
         <p>{mode === "auto" ? "페이지에 따라 AI 모델에 자료를 전송할 수 있으며 비용이 발생할 수 있습니다." : "AI 모델을 호출하지 않고 엔진으로만 만듭니다."}</p>
         <button className={css.primary} type="submit" disabled={invalid}>
@@ -540,6 +583,7 @@ function SourceWorkspace() {
           </div>
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
+          {result.frame_policy === "registered" && <small>프레임 적용 · {result.body_layout ? layoutNames[result.body_layout] : "이전 방식"}</small>}
           {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}

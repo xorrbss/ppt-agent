@@ -47,6 +47,10 @@ async def measured_content(record, canvas_json):
         content["svgReceipt"]["requiredNativeObjects"] = bound["expected_objects"]
     fields = {}
     set_svg_page(fields, svg_content=svg, content=content, quality=measured.quality, png=measured.png)
+    if binding is not None:
+        # The browser cannot be assumed to have the revision's approved fonts.
+        # Reuse this measured paint, keeping the canonical SVG for editing/export.
+        record["_preview_png"] = measured.png
     # Never pack the hydrated frame and its font bytes into the Studio record.
     record.pop("registered_binding", None)
     return fields["content"]

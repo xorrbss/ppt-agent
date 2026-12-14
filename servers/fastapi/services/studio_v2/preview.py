@@ -80,6 +80,7 @@ class PreviewRequest(BaseModel):
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticket: Ticket
+    format: Literal["pptx", "pdf"] = "pptx"
 
 
 def _compose(pages, artwork):

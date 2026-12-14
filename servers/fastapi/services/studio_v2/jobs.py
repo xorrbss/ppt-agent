@@ -1,6 +1,7 @@
 """Admission and reads for durable Studio documents. Page records stay server-side."""
 from __future__ import annotations
 
+import base64
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -16,7 +17,7 @@ from services.presentation_profile_persistence import stamp_presentation_profile
 from services.workspace_service import bootstrap_workspace
 from utils.datetime_utils import get_current_utc_datetime
 
-from .assets import pack_record, save_source, unpack_record
+from .assets import pack_record, preview_png, save_source, unpack_record
 from .documents import StudioDocument, StudioPage, get_document, recent_documents
 
 KIND = "studio.compose"
@@ -165,11 +166,13 @@ async def status(scope, ticket):
             StudioPage.error).where(StudioPage.document_id == doc.id).order_by(StudioPage.position))
         return dict(ticket=ticket, title=doc.title, state=state,
                     template_pin=doc.settings.get("template_pin"), variant=doc.settings.get("variant", "legacy"),
+                    frame_policy=(doc.settings.get("theme") or {}).get("frame_policy", "theme"),
+                    body_layout=(doc.settings.get("theme") or {}).get("body_layout"),
                     usage=doc.usage,
                     slides=[_summary(*row, cv, interrupted=state == "failed") for row in pages])
 
 
-async def slide_view(scope, ticket, number):
+async def slide_view(scope, ticket, number, *, preview=False):
     async with async_session_maker() as session:
         doc = await _source(session, scope, ticket)
         page = await session.scalar(select(StudioPage).where(
@@ -178,6 +181,9 @@ async def slide_view(scope, ticket, number):
             raise HTTPException(404, "해당 쪽을 찾을 수 없습니다.")
         if page.state != "ready":
             raise HTTPException(409, "미리보기 준비가 완료되지 않았습니다.")
-        record = await unpack_record(session, scope, page.record)
+        image = await preview_png(session, scope, page.record) if preview else None
         view = _summary(page.number, page.state, page.plan, page.error, parse_canvas_metadata(doc.canvas))
+        if image is not None:
+            return {**view, "preview_png": base64.b64encode(image).decode("ascii")}
+        record = await unpack_record(session, scope, page.record)
         return {**view, "svg": record["svg"]}
