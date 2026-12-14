@@ -19,14 +19,23 @@ from .documents import StudioPage, get_page
 async def measured_content(record, canvas_json):
     svg = record["svg"]
     canvas = parse_canvas_metadata(canvas_json) if canvas_json else None
-    measured = await render_svg_with_metrics(
-        svg, width=canvas.width_px if canvas else 1280, height=canvas.height_px if canvas else 720,
-        **({"physical_canvas": canvas} if canvas else {}))
-    if not measured.quality.get("passed"):
-        raise ValueError("studio_layout_rejected")
     bound = record.get("bound", {"svg_content": svg})
     if bound["svg_content"] != svg:
         raise ValueError("studio_content_changed")
+    binding = record.get("registered_binding")
+    options = {"physical_canvas": canvas} if canvas else {}
+    if binding is not None:
+        from .registered_publication import checked_composition, measured_frame
+
+        root = checked_composition(svg, canvas, binding)
+        options["font_manifest"] = binding.frame.font_manifest
+    measured = await render_svg_with_metrics(
+        svg, width=canvas.width_px if canvas else 1280, height=canvas.height_px if canvas else 720,
+        **options)
+    if not measured.quality.get("passed"):
+        raise ValueError("studio_layout_rejected")
+    if binding is not None:
+        bound = {**bound, "studio_frame": measured_frame(root, binding.frame, measured.quality)}
     content = svg_slide_content(
         {**bound, "quality": measured.quality, "png_sha256": sha256(measured.png).hexdigest()},
         role="content", source=record["page"]["title"],
@@ -38,6 +47,8 @@ async def measured_content(record, canvas_json):
         content["svgReceipt"]["requiredNativeObjects"] = bound["expected_objects"]
     fields = {}
     set_svg_page(fields, svg_content=svg, content=content, quality=measured.quality, png=measured.png)
+    # Never pack the hydrated frame and its font bytes into the Studio record.
+    record.pop("registered_binding", None)
     return fields["content"]
 
 
