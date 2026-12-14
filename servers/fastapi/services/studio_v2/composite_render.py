@@ -168,7 +168,7 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
     if selected:
         color = p.accent if dark else p.strong
     strong = selected or section or dark or bg == p.highlight or metric or h >= page.height * .065
-    if y > page.height * .86 and w > page.width * .6 and not dark:
+    if y > page.height * .86 and w > page.width * .6 and not dark and design.get("registered_binding") is None:
         c.rect(x, y, w, h, p.navy)
         color, strong = "#FFFFFF", True
     anchor = "start" if section or (w > page.width * .39 and len(text) <= 36 and not dark and y < page.height * .86) else "middle"
@@ -186,22 +186,24 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
             px = max(px, 21)
         elif design.get("density") == "airy" and not dark:
             px = max(px, 18)
-    if "\n" not in text and len(text) <= 14 and _width(text, 14, strong) <= w - 4:
+    advance = getattr(c, "advance", _width)
+    wrap = getattr(c, "wrap", _wrap)
+    if "\n" not in text and len(text) <= 14 and advance(text, 14, strong) <= w - 4:
         lines = 1
     inset = 2
     if dark and backdrop and anchor == "middle" and w >= 64 and "\n" not in text:
         # Keep side bearings inside the actual fill after icon separation.
         left = max(x, backdrop[0])
         right = min(x + w, backdrop[0] + backdrop[2])
-        if _width(text, 14, strong) <= right - left - 12:
+        if advance(text, 14, strong) <= right - left - 12:
             x, w, inset = left, right - left, 6
             lines = 1
     # Preserve deliberate line breaks when a second wrap would orphan the
     # last glyph. The measured width already includes a 5% safety margin.
     parts = text.split("\n")
-    if 1 < len(parts) <= lines and all(_width(t, 14, strong) <= w for t in parts):
+    if 1 < len(parts) <= lines and all(advance(t, 14, strong) <= w for t in parts):
         inset, lines = 0, len(parts)
-    elif len(parts) > 1 and not _wrap(text, 14, strong, w - 2 * inset, lines):
+    elif len(parts) > 1 and not wrap(text, 14, strong, w - 2 * inset, lines):
         # Multiline demand uses the entire slot, including when a source
         # line itself wraps. Only spend the optional inset if it still fits.
         inset = 0
@@ -214,6 +216,22 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
 def render_composition(page: Composition, *, palette=Palette(), brand="",
                        design: dict | None = None, backdrops=()) -> dict:
     design = design or {}
+    binding = design.get("registered_binding")
+    if binding is not None:
+        from services.svg_templates.frame_fonts import font_validation_scope
+        from .registered_body import BodyCanvas, project_body
+
+        with font_validation_scope():
+            body, layers, region = project_body(page, binding, backdrops)
+            c = BodyCanvas(body, binding, region)
+            try:
+                placements, _ = paint_backdrops(c, layers)
+                return _paint_body(c, body, palette, design, body.elements, placements,
+                                   lambda s: (s["x"], s["y"], s["w"], s["h"]),
+                                   region[1], region[3], region=region)
+            except _NoRoom as exc:
+                raise LayoutError("Registered body cannot fit at readable size") from exc
+
     headline = _plain(design.get("headline") or "")
     focus = design.get("focus")
     c = _Canvas(page.width, page.height)
@@ -238,7 +256,16 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
     if not used:
         used = paint_diagram(c, page, palette, bounds, focus, design.get("flow", False), body_top=top)
     remaining = [s for s in page.elements if s["id"] not in used]
-    bounds, grids = arrange(page, remaining, bounds, top, end)
+    return _paint_body(c, page, palette, design, remaining, placements, bounds, top, end,
+                       number_page=bool(brand or not page.heading))
+
+
+def _paint_body(c, page, palette, design, remaining, placements, bounds, top, end, *,
+                number_page=False, region=None):
+    w, h = page.width, page.height
+    focus = design.get("focus")
+    options = dict(region=region, advance=c.advance, wrap=c.wrap) if region else {}
+    bounds, grids = arrange(page, remaining, bounds, top, end, **options)
     backgrounds = []
     for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
@@ -307,17 +334,24 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         x, y, width, height = bounds(s)
         paint_ring(c, palette, s, i, (x, y, width, height))
 
-    if (brand or not page.heading) and not any(
+    if number_page and not any(
             s["y"] + s["h"] >= h * .96 and s["x"] <= w * .55 and s["x"] + s["w"] >= w * .45
             for s in page.elements if s["kind"] in {"text", "image"}):
         c.text(str(page.number), w * .45, h * .965, w * .10, h * .03, 14,
                palette.ink, True, "middle", minimum=14)
-    return _finish(c, page.number, len(charts) + len(page.grids), placements)
+    return _finish(c, page.number, len(charts) + len(page.grids), placements,
+                   registered=region is not None)
 
 
-def _finish(c, number, expected_objects, placements):
+def _finish(c, number, expected_objects, placements, *, registered=False):
     w, h = c.width, c.height
     tree = ET.fromstring("".join(c.parts) + "</svg>")
+    if registered:
+        # Frame composition reserves all non-body IDs. Seal native declarations
+        # with the same group IDs that survive into the final, composed tree.
+        for group in tree.iter("{http://www.w3.org/2000/svg}g"):
+            if group.get("data-native-chart") or group.get("data-native-table"):
+                group.set("id", "body-" + group.attrib["id"])
     declarations = extract_native_declarations(tree)
     for el in tree.iter():
         el.tag = el.tag.removeprefix("{http://www.w3.org/2000/svg}")
@@ -325,12 +359,18 @@ def _finish(c, number, expected_objects, placements):
         el.attrib.pop("data-native-table", None)
     tree.set("xmlns", "http://www.w3.org/2000/svg")
     svg, derivatives = encode_slide(tree)
-    validate_svg(svg, width=w, height=h)
+    validate_svg(svg, width=w, height=h, allow_image_only=registered)
     result = {"svg_content": svg, "number": number, "minimum_px": c.min_size,
               "expected_objects": expected_objects}
     if placements:
         result["backdrop_placements"] = placements
     if derivatives:
         result["image_derivatives"] = derivatives
-    bind_native_declarations(result, svg, declarations)
+    if registered:
+        # The caller will bind these once to the final SVG after frame composition.
+        result["native_declarations"] = declarations
+        if c.fits:
+            result["body_font_fits"] = c.fits
+    else:
+        bind_native_declarations(result, svg, declarations)
     return result

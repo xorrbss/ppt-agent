@@ -84,7 +84,7 @@ class _Slot:
         return self.x >= other.right - 1 or other.x >= self.right - 1
 
 
-def _separate(a, b):
+def _separate(a, b, advance=_width):
     """Reserve inline icons and split overlapping label slots at their shared edge."""
     if a.item["kind"] == "image" and b.item["kind"] == "text" and a.w < b.w / 2:
         b.w, b.x = b.right - a.right - 5, a.right + 5
@@ -101,12 +101,12 @@ def _separate(a, b):
             return
         split = b.x
         if b.right <= a.right + 2:
-            split = max(b.x, a.x + min(a.w / 2, _width(_plain(a.item["text"]), 16, True) + 8))
+            split = max(b.x, a.x + min(a.w / 2, advance(_plain(a.item["text"]), 16, True) + 8))
         a.w = split - a.x
         b.w, b.x = b.right - split, split
 
 
-def _demand(slot):
+def _demand(slot, wrap=_wrap):
     item = slot.item
     if item["kind"] == "table":
         return max(slot.h * .90, len(item["grid"].rows) * 18.5)
@@ -115,14 +115,15 @@ def _demand(slot):
     if item["kind"] == "chart":
         return slot.h
     text = _plain(item["text"])
-    lines = _wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
+    lines = wrap(text, 14, True, slot.w if "\n" in text else slot.w - 4, 100)
     if not lines:
         raise LayoutError(f"Too narrow for text {item['id']}")
     return 18.48 * len(lines) + .2
 
 
-def arrange(page, remaining, bounds, top, end):
+def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap):
     """Fit equal-height peers together, constraining only rows sharing a column."""
+    min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
     slots = [_Slot(s, *bounds(s)) for s in [*remaining, *tables]
              if s["kind"] in {"text", "image", "chart", "table"} and s.get("role") != "footer"]
@@ -130,8 +131,8 @@ def arrange(page, remaining, bounds, top, end):
         if slot.item["kind"] == "text":
             # PPTX boxes can extend beyond the slide even when their glyphs
             # are visible. Reflow the complete text in the visible interval.
-            right = min(page.width, slot.right)
-            slot.x = max(0, slot.x)
+            right = min(max_x, slot.right)
+            slot.x = max(min_x, slot.x)
             slot.w = right - slot.x
             if slot.w <= 0:
                 raise LayoutError(f"Text outside canvas {slot.item['id']}")
@@ -149,10 +150,10 @@ def arrange(page, remaining, bounds, top, end):
                 break
             if (min(a.bottom, b.bottom) - max(a.y, b.y) > min(a.h, b.h) * .65
                     and abs(a.y + a.h / 2 - b.y - b.h / 2) < max(a.h, b.h) * .35):
-                _separate(a, b)
+                _separate(a, b, advance)
     rows = []
     for s in sorted(slots, key=lambda s: (s.y, s.x)):
-        s.need = _demand(s)
+        s.need = _demand(s, wrap)
         if (not rows or abs(rows[-1][0].y - s.y) > 2 or abs(rows[-1][0].h - s.h) > 2
                 or any(not s.beside(a) for a in rows[-1])):
             rows.append([])
@@ -200,6 +201,8 @@ def arrange(page, remaining, bounds, top, end):
                 left = max(left, (b.right + s.x) / 2 + 2)
             elif b.x >= s.right:
                 right = min(right, (b.x + s.right) / 2 - 2)
+        if region:
+            left, right = max(min_x, left), min(max_x, right)
         grid = replace(table["grid"], x=left, w=right - left)
         grids.append((grid, above, below - above))
 
