@@ -11,6 +11,7 @@ from utils.svg_validation import validate_svg
 
 from .composition import Composition, LayoutError
 from .composite_flow import paint_diagram
+from .composite_images import encode_slide
 from .composite_objects import Palette, _color, _picture, _plain, paint_ring, paint_table
 from .composite_layout import arrange, body_bounds, infer_heading
 from .design import _Canvas, _NoRoom, _width, _wrap
@@ -143,6 +144,10 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus):
     parts = text.split("\n")
     if 1 < len(parts) <= lines and all(_width(t, 14, strong) <= w for t in parts):
         inset, lines = 0, len(parts)
+    elif len(parts) > 1 and not _wrap(text, 14, strong, w - 2 * inset, lines):
+        # Multiline demand uses the entire slot, including when a source
+        # line itself wraps. Only spend the optional inset if it still fits.
+        inset = 0
     try:
         c.text(text, x + inset, y, w - 2 * inset, h, px, color, strong, anchor, lines=lines, minimum=14)
     except _NoRoom as exc:
@@ -245,9 +250,11 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         el.attrib.pop("data-native-chart", None)
         el.attrib.pop("data-native-table", None)
     tree.set("xmlns", "http://www.w3.org/2000/svg")
-    svg = ET.tostring(tree, encoding="unicode")
+    svg, derivatives = encode_slide(tree)
     validate_svg(svg, width=w, height=h)
     result = {"svg_content": svg, "number": page.number, "minimum_px": c.min_size,
               "expected_objects": len(charts) + len(page.grids)}
+    if derivatives:
+        result["image_derivatives"] = derivatives
     bind_native_declarations(result, svg, declarations)
     return result

@@ -94,6 +94,11 @@ def _separate(a, b):
         else:
             a.w = b.x - a.x - 5
     elif a.item["kind"] == b.item["kind"] == "text":
+        # A small label nested at the leading edge (e.g. a numbered badge)
+        # owns that edge. Splitting at its left would invert the label box.
+        if b.right <= a.x + a.w / 2 and b.x - a.x <= b.w:
+            a.w, a.x = a.right - b.right - 5, b.right + 5
+            return
         split = b.x
         if b.right <= a.right + 2:
             split = max(b.x, a.x + min(a.w / 2, _width(_plain(a.item["text"]), 16, True) + 8))
@@ -121,6 +126,15 @@ def arrange(page, remaining, bounds, top, end):
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
     slots = [_Slot(s, *bounds(s)) for s in [*remaining, *tables]
              if s["kind"] in {"text", "image", "chart", "table"} and s.get("role") != "footer"]
+    for slot in slots:
+        if slot.item["kind"] == "text":
+            # PPTX boxes can extend beyond the slide even when their glyphs
+            # are visible. Reflow the complete text in the visible interval.
+            right = min(page.width, slot.right)
+            slot.x = max(0, slot.x)
+            slot.w = right - slot.x
+            if slot.w <= 0:
+                raise LayoutError(f"Text outside canvas {slot.item['id']}")
     inline = sorted((s for s in slots if s.item["kind"] in {"text", "image"}),
                     key=lambda s: (s.x, s.w))
     for chart in (s for s in slots if s.item["kind"] == "chart"):
