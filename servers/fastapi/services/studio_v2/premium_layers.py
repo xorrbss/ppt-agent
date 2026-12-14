@@ -192,7 +192,7 @@ def _bands(box, fill, colors):
                          height=f"{height:.3f}", fill=color)
 
 
-def _shape(scene, shape):
+def _shape(scene, shape, *, selecting=False):
     _require(isinstance(shape, dict))
     anchors = shape.get("anchors")
     _require(isinstance(anchors, list) and 1 <= len(anchors) <= 8
@@ -246,22 +246,33 @@ def _shape(scene, shape):
             _require(not _inside(box[:2], points))
     gaps = [min(_clearance(p, scene.boxes[i]) for p in points) for i in anchors]
     _require(max(gaps) <= 20)
+    # New proposals only. A single local accent must not turn into a rule
+    # across the page. Frozen layers still replay with the original geometry.
+    if selecting and len(anchors) == 1 and any(
+            _clearance(p, scene.boxes[anchors[0]]) > 48 for p in points):
+        return None
     return nodes, anchors, gaps, length, len(points)
 
 
-def _compile(scene, shapes):
+def _compile(scene, shapes, *, accepted=None):
     _require(isinstance(shapes, list) and 1 <= len(shapes) <= 24)
     root = ET.Element("g", id="body-premium-" + scene.binding[:16])
     connected, seen = set(), set()
     gaps, length, vertices = [], 0., 0
-    for i, shape in enumerate(shapes):
-        nodes, anchors, distances, size, count = _shape(scene, shape)
+    for shape in shapes:
+        built = _shape(scene, shape, selecting=accepted is not None)
+        if built is None:
+            continue
+        i = len(seen)
+        nodes, anchors, distances, size, count = built
         vertices += count
         _require(vertices <= 768 and len(root)+len(nodes) <= 96)
         signature = tuple((node.get("d"), node.get("x"), node.get("y"),
                            node.get("width"), node.get("height")) for node in nodes)
         _require(signature not in seen)
         seen.add(signature)
+        if accepted is not None:
+            accepted.append(shape)
         for j, node in enumerate(nodes):
             node.set("id", f"{root.get('id')}-{i}-{j}")
             root.append(node)
@@ -284,12 +295,13 @@ def select_layer(candidates, *, region, palette, boxes):
     valid = {}
     for shapes in candidates:
         try:
-            fragment, score, geometry = _compile(scene, shapes)
+            accepted = []
+            fragment, score, geometry = _compile(scene, shapes, accepted=accepted)
         except ValueError:
             continue
         if geometry in valid:
             raise ValueError("studio_premium_duplicate_design")
-        valid[geometry] = (score, fragment, shapes)
+        valid[geometry] = (score, fragment, accepted)
     if not valid:
         raise ValueError("studio_premium_no_safe_design")
     _, fragment, shapes = max(valid.values(), key=lambda item: item[0])

@@ -36,6 +36,9 @@ Return ONLY JSON {"candidates":[[shape,...],[shape,...]]}. Each is a complete al
 1-24 shapes in paint order. Absolute pixels. Protected boxes and region are [left,top,right,bottom].
 Each shape uses anchors, a list of 1-8 different zero-based indices into boxes, with a vertex
 within 20 pixels of EACH named box. At least one shape must relate two or more boxes.
+Use labels_by_box to associate complete ideas. Keep footnotes quiet. Confine any
+single-anchor ornament to within 48 pixels of its box. Never extend a line into
+empty space without a second anchor.
 Stay at least 2px plus half stroke width from ALL boxes and from outer region edges, even
 inside a filled contour. Open lanes are optional clear centerlines [i,j,x1,y1,x2,y2],
 not required templates. Use them for spatial reasoning. Do not cross unrelated strokes.
