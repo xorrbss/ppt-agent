@@ -9,7 +9,7 @@ type Kind = "trend" | "table" | "steps";
 type Page = {
   id: string; title: string; message: string; message_binding?: "last_vs_target" | null; kind: Kind;
   labels: string[]; values: number[]; unit: string; target: number | null;
-  columns: string[]; rows: string[][]; steps: string[];
+  columns: string[]; rows: string[][]; steps: string[]; emphasis_column?: number | null;
   layout: string | null; locked: boolean;
 };
 type Draft = Omit<Page, "values" | "target"> & { values: string[]; target: string };
@@ -28,7 +28,7 @@ const example: Draft[] = [
   { ...empty, id: "s1", title: "1분기 고객 유지율", message: "3월 실적 97% · 목표 대비 +1%p", message_binding: "last_vs_target", kind: "trend",
     labels: ["1월", "2월", "3월"], values: ["91", "94", "97"], unit: "%", target: "96" },
   { ...empty, id: "s2", title: "권역별 상담 현황", message: "상담 86건 중 수도권이 42건으로 가장 많았습니다.", kind: "table",
-    columns: ["권역", "상담", "완료", "진행 중"], rows: [["수도권", "42", "39", "3"], ["중부권", "26", "24", "2"], ["남부권", "18", "17", "1"]] },
+    emphasis_column: 1, columns: ["권역", "상담", "완료", "진행 중"], rows: [["수도권", "42", "39", "3"], ["중부권", "26", "24", "2"], ["남부권", "18", "17", "1"]] },
   { ...empty, id: "s3", title: "다음 분기 실행 계획", message: "이탈 징후를 조기에 파악하고 상담 후 변화를 추적합니다.", kind: "steps",
     steps: ["이탈 위험 고객 선별", "맞춤 상담 진행", "유지율 변화 점검"] },
 ];
@@ -103,7 +103,7 @@ function DataEditor({ page: p, edit }: { page: Draft; edit: (change: Partial<Dra
     <div className={css.row}>
       <button onClick={() => edit({ rows: [...p.rows, p.columns.map(() => "")] })}>+ 행</button>
       <button onClick={() => edit({ columns: [...p.columns, "새 열"], rows: p.rows.map(row => [...row, ""]) })}>+ 열</button>
-      <button disabled={p.columns.length <= 2} onClick={() => edit({ columns: p.columns.slice(0,-1), rows: p.rows.map(row => row.slice(0,-1)) })}>끝 열 삭제</button>
+      <button disabled={p.columns.length <= 2} onClick={() => edit({ emphasis_column: p.emphasis_column === p.columns.length-1 ? null : p.emphasis_column, columns: p.columns.slice(0,-1), rows: p.rows.map(row => row.slice(0,-1)) })}>끝 열 삭제</button>
     </div>
   </>;
 }
@@ -319,6 +319,12 @@ export default function StudioV2() {
           </label>}
           <label>핵심 메시지<textarea readOnly={!!page.message_binding} rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
           <h2>{kinds[page.kind]} 데이터</h2>
+          {page.kind === "table" && <label>강조할 데이터 열
+            <select value={page.emphasis_column ?? ""} onChange={e => edit({ emphasis_column: e.target.value === "" ? null : Number(e.target.value) })}>
+              <option value="">강조 없음</option>
+              {page.columns.map((column, i) => <option key={i} value={i}>{column || (i+1)+"열"}</option>)}
+            </select>
+          </label>}
           <DataEditor page={page} edit={edit} />
         </fieldset>
         <label className={css.lock}><input type="checkbox" checked={page.locked} disabled={!page.layout} onChange={e => edit({ locked: e.target.checked })} />현재 배치 고정</label>

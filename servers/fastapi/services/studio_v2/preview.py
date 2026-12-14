@@ -33,6 +33,7 @@ class Page(BaseModel):
     unit: str = Field(max_length=12)
     target: Number | None
     columns: list[Short] = Field(max_length=12)
+    emphasis_column: int | None = Field(default=None, ge=0, le=11)
     rows: list[Annotated[list[Short], Field(max_length=12)]] = Field(max_length=16)
     steps: list[Short] = Field(max_length=12)
     layout: str | None = Field(max_length=64)
@@ -50,6 +51,10 @@ class Page(BaseModel):
                 raise ValueError("studio_table_shape")
         elif not self.steps or not all(self.steps):
             raise ValueError("studio_steps_shape")
+        if self.emphasis_column is not None and (
+            self.kind != "table" or self.emphasis_column >= len(self.columns)
+        ):
+            raise ValueError("studio_unknown_column")
         if self.message_binding:
             if self.kind != "trend" or self.target is None:
                 raise ValueError("studio_target_required")
