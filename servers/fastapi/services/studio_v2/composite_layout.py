@@ -123,7 +123,34 @@ def _demand(slot, wrap=_wrap):
     return 18.48 * len(lines) + .2
 
 
-def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap):
+def _share_caption_space(slots, table, advance):
+    """Fit a heading with a shorter trailing source note on the same line."""
+    prior = [slot for slot in slots if slot.item["kind"] == "text" and slot.bottom <= table.y
+             and slot.x >= table.x and slot.right <= table.right]
+    if not prior:
+        return
+    baseline = max(s.bottom for s in prior)
+    labels = sorted((s for s in prior if s.y < baseline and abs(s.bottom - baseline) < 5),
+                    key=lambda s: s.x)
+    if len(labels) < 2:
+        return
+    title, note = labels[-2:]
+    if title.w < table.w * .45 or note.x < title.right or note.w > table.w * .3:
+        return
+    a, b = (_plain(s.item["text"]) for s in (title, note))
+    if "\n" in a or "\n" in b:
+        return
+    needed = advance(b, 15, True) + 10
+    free = title.w - advance(a, 20, True) - 14
+    change = min(free, needed - note.w)
+    if change > 0:
+        title.w -= change
+        note.x -= change
+        note.w += change
+
+
+def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
+            adaptive=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
     min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
@@ -138,6 +165,10 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
             slot.w = right - slot.x
             if slot.w <= 0:
                 raise LayoutError(f"Text outside canvas {slot.item['id']}")
+    if adaptive:
+        for table in slots:
+            if table.item["kind"] == "table" and table.w >= .7 * (max_x - min_x):
+                _share_caption_space(slots, table, advance)
     inline = sorted((s for s in slots if s.item["kind"] in {"text", "image"}),
                     key=lambda s: (s.x, s.w))
     for chart in (s for s in slots if s.item["kind"] == "chart"):
@@ -214,6 +245,23 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
         tuple(round(a.item[k]) for k in ("x", "y", "w", "h")): (a.item["x"], a.y, a.item["w"], a.h)
         for a in slots if a.item["kind"] == "text"
     }
+
+    if adaptive:
+        # A summary tile can own a number and an explanation in separate
+        # text boxes. Keep the common fill on their *final* row height.
+        for shape in remaining:
+            if shape["kind"] != "shape" or shape.get("primitive") not in {"rect", "roundRect"}:
+                continue
+            x, y, width, height = bounds(shape)
+            if width >= (max_x - min_x) * .5 or height < 30:
+                continue
+            owners = [a for a in slots if a.item["kind"] == "text"
+                      and abs(a.item["y"]-y) < 1 and abs(a.item["h"]-height) < 1
+                      and x <= a.item["x"] and a.item["x"]+a.item["w"] <= x+width+1]
+            if len(owners) > 1:
+                start = min(a.y for a in owners)
+                stop = max(a.bottom for a in owners)
+                backplates[tuple(round(v) for v in (x, y, width, height))] = (x, start, width, stop-start)
 
     def placed(s):
         if s["kind"] == "shape":

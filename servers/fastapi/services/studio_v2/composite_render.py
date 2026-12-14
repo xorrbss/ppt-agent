@@ -282,7 +282,9 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
                 number_page=False, region=None):
     w, h = page.width, page.height
     focus = design.get("focus")
-    options = dict(region=region, advance=c.advance, wrap=c.wrap) if region else {}
+    options = (dict(region=region, advance=c.advance, wrap=c.wrap,
+                    adaptive=design["registered_binding"].origin.body_layout == "adaptive-v1")
+               if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
     backgrounds = []
     for item in remaining:
