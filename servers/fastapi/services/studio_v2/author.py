@@ -30,9 +30,9 @@ _CREATIVE = _SYSTEM + (
     'polygon and text. Solid hex colors, absolute numeric coordinates without units. '
     'No CSS, transforms, images, links, scripts or external resources. Use the text_runs list '
     'as the entire exact text inventory, one visible text element per entry including repeats. '
-XML-escape text. Each text must have x y font-family="Pretendard" font-size (>=16) and fill.
-Use a single visible text tag per value. No xml:space, stroke-dasharray, style, tspan, rx on text, or id.
-Use explicit font-weight 400 or 700. Prefer left aligned text with generous right margins.
+    'XML-escape text. Each text must have x y font-family="Pretendard" font-size (>=16) and fill. '
+    'Use a single visible text tag per value. No xml:space, stroke-dasharray, style, tspan, rx on text, or id. '
+    'Use explicit font-weight 400 or 700. Prefer left aligned text with generous right margins. '
     'Keep everything within the canvas, legible and non-overlapping. Never add text or numbers.'
 )
 
