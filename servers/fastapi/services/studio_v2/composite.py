@@ -43,6 +43,9 @@ def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None,
     if frames is not None:
         from services.generation_core.drivers.svg.native_declarations import bind_native_declarations
 
+        if "premium_layer" in design:
+            from .premium_request import apply_layer
+            slide["svg_content"] = apply_layer(slide["svg_content"], binding, palette, design["premium_layer"])
         slide["svg_content"] = compose_registered_svg(binding, slide["svg_content"])
         bind_native_declarations(slide, slide["svg_content"], slide.pop("native_declarations"))
     wire, summary = page_native_objects(slide, pt_per_px=canvas_point_per_px(canvas))

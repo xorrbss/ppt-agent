@@ -46,7 +46,7 @@ def _materialize(data, number, overlays, revision, change):
     return merged
 
 
-async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = None):
+async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = None, *, premium=False):
     async with async_session_maker() as session:
         parent = await _source(session, scope, ticket)
         pages = (await session.execute(select(StudioPage.number, StudioPage.state)
@@ -58,14 +58,23 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         data = await read_source(session, scope, parent.source_ref)
         revision = source_revision(parent.id, sha256(data).hexdigest(), [p.number for p in pages])
         overlays = parent.settings.get("source_edits", {})
-    try:
-        result = await asyncio.to_thread(_materialize, data, number, overlays, revision, change)
-    except ValueError:
-        raise HTTPException(409, "이전 문안과 일치하지 않습니다. 원문을 다시 열어 주세요.") from None
-    if change is None:
-        return dict(revision=revision, page=number, items=result)
-    # Serialize concurrent saves on the immutable parent and replay the same ticket on retries.
-    key = canonical_json_sha256(["studio-edit/v1", ticket, change.model_dump(mode="json")])
+    protected = parent.settings.get("premium_pages", [])
+    if number in protected:
+        raise HTTPException(409, "프리미엄 구성은 고정됩니다. 문안 수정은 이전 버전에서 시작하세요.")
+    if premium:
+        if (parent.settings.get("theme") or {}).get("body_layout") != "adaptive-v2":
+            raise HTTPException(409, "등록 프레임의 최신 본문 배치에서만 프리미엄 디자인을 요청할 수 있습니다.")
+        result = overlays
+        key = canonical_json_sha256(["studio-premium/v1", ticket, number])
+    else:
+        try:
+            result = await asyncio.to_thread(_materialize, data, number, overlays, revision, change)
+        except ValueError:
+            raise HTTPException(409, "이전 문안과 일치하지 않습니다. 원문을 다시 열어 주세요.") from None
+        if change is None:
+            return dict(revision=revision, page=number, items=result)
+        key = canonical_json_sha256(["studio-edit/v1", ticket, change.model_dump(mode="json")])
+    # Serialize saves on the immutable parent and replay the same ticket on retries.
     child_ticket = urlsafe_b64encode(bytes.fromhex(key)).decode("ascii").rstrip("=")
     async with async_session_maker.begin() as session:
         doc = await _source(session, scope, ticket, lock=True)
@@ -77,7 +86,9 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
             return existing.ticket
         child = await new_document(session, scope, doc.title, len(pages), "source", canvas=doc.canvas,
                                    settings={**doc.settings, "source_edits": result,
-                                             "parent_revision": revision, "edited_page": number})
+                                             "premium_pages": [*protected, number] if premium else protected,
+                                             "premium_page": number if premium else None,
+                                             "parent_revision": revision, "edited_page": None if premium else number})
         child.ticket, child.source_ref = child_ticket, doc.source_ref
         bound = source_revision(child.id, sha256(data).hexdigest(), [p.number for p in pages])
         child.settings = {**child.settings, "reviews": {}, "source_edits":
@@ -89,9 +100,11 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         for old in rows:
             target = old.number == number
             plan = old.plan
-            if target:
+            if target and premium:
+                plan = {**(plan or {}), "premium_state": "requested"}
+            elif target:
                 plan = {**(plan or {}), "headline": None, "route": "engine"}
             session.add(StudioPage(document_id=child.id, number=old.number, position=old.position,
                                    state="pending" if target else old.state, plan=plan,
-                                   record=None if target else old.record))
+                                   record=None if target and not premium else old.record))
         return child_ticket

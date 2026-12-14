@@ -186,6 +186,21 @@ class StudioCompositionHandler:
                             page.plan = plans[pos]
                         doc.usage = _usage(doc.usage, delta, duration())
 
+            for pos, plan in list(plans.items()):
+                if "premium_state" not in plan:
+                    continue
+                from .premium_request import design_page
+
+                try:
+                    plans[pos] = await design_page(context, scope, pos, inputs[pos], plan,
+                                                   settings, theme, frames, duration)
+                except ValueError as error:
+                    errors[pos] = {
+                        "studio_premium_no_free_space": "본문에 새 벡터를 그릴 여백이 없습니다.",
+                        "studio_premium_base_changed": "검증된 원본과 현재 배치가 일치하지 않습니다.",
+                        "studio_astra_low_unavailable": "모델 응답을 확인하지 못했습니다. 중복 요청은 보내지 않습니다.",
+                    }.get(str(error), "프리미엄 디자인을 검증하지 못해 이전 버전을 유지합니다.")
+
             for first in range(0, len(window), _PARALLEL):
                 await context.raise_if_cancelled()
                 group = window[first:first + _PARALLEL]

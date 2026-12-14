@@ -197,7 +197,7 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
   role?: keyof typeof roleLabels | null;
   route?: string | null; headline?: string | null; error?: string | null;
 };
-type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number };
+type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number | null; premium_page?: number | null; premium_pages?: number[] };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
 const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
 type BodyLayout = keyof typeof layoutNames;
@@ -308,7 +308,7 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
           event.currentTarget.closest("details")?.removeAttribute("open");
           resume(item.ticket);
         }}>
-          <strong>{item.title}{item.edited_page && ` · ${item.edited_page}쪽 수정본`}</strong>
+          <strong>{item.title}{item.edited_page && ` · ${item.edited_page}쪽 수정본`}{item.premium_page && ` · ${item.premium_page}쪽 프리미엄`}</strong>
           <span>{documentLabels[item.state]} · {item.ready}/{item.count}장</span>
           <small>{new Date(item.updated_at).toLocaleString("ko-KR")}</small>
         </button>)}</div>}
@@ -516,7 +516,7 @@ function SourceWorkspace() {
   const [active, setActive] = useState<number>();
   const [error, setError] = useState("");
   const [syncError, setSyncError] = useState("");
-  const [pending, setPending] = useState<"create" | "resume" | "retry">();
+  const [pending, setPending] = useState<"create" | "resume" | "retry" | "premium">();
   const request = useRef<AbortController | null>(null);
   const polling = useRef<AbortController | null>(null);
   const { saving, setExportStatus, button, notice } = useTicketExport(
@@ -584,7 +584,7 @@ function SourceWorkspace() {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [result, running, pending]);
 
-  async function openDocument(action: "create" | "resume" | "retry", ticket?: string) {
+  async function openDocument(action: "create" | "resume" | "retry" | "premium", ticket?: string) {
     if (busy || request.current) return;
     let options: RequestInit | undefined;
     let path = ticket ? documentPath(ticket) : "";
@@ -603,7 +603,11 @@ function SourceWorkspace() {
       }
       options = { method: "POST", body: data };
     } else if (!ticket) return;
-    else if (action === "retry") {
+    else if (action === "premium") {
+      if (!current || result?.state !== "ready" || result.ticket !== ticket) return;
+      path += "/pages/" + current.number + "/premium";
+      options = { method: "POST" };
+    } else if (action === "retry") {
       if (!result || running || (!failed && result.state !== "failed") || result.ticket !== ticket) return;
       path += "/retry";
       options = { method: "POST" };
@@ -619,7 +623,10 @@ function SourceWorkspace() {
     try {
       const next = await documents<SourceResult>(path, controller.signal, options);
       if (controller.signal.aborted) return;
-      validateDocument(next, ticket, action === "retry" ? result : undefined);
+      validateDocument(next, action === "premium" ? undefined : ticket,
+        action === "retry" || action === "premium" ? result : undefined);
+      if (action === "premium" && (next.ticket === ticket || next.premium_page !== current?.number))
+        throw new Error("선택한 페이지의 새 버전을 확인하지 못했습니다.");
       if (action === "create") {
         if (!samePin(next.template_pin, pin)) throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
         if (framed && (next.frame_policy !== "registered" || next.body_layout !== layout))
@@ -627,7 +634,8 @@ function SourceWorkspace() {
         if (typeof pages === "string" || !matchesSelection(next.slides, pages))
           throw new Error("선택한 페이지와 결과가 일치하지 않습니다.");
       }
-      if (action !== "retry") setActive(next.slides.find(s => s.state === "ready")?.number);
+      if (action === "premium") setActive(current?.number);
+      else if (action !== "retry") setActive(next.premium_page ?? next.edited_page ?? next.slides.find(s => s.state === "ready")?.number);
       setResult(next);
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "문서 요청을 처리하지 못했습니다.");
@@ -712,12 +720,12 @@ function SourceWorkspace() {
       </div>
       {error && <div className={css.error} role="alert">{error}</div>}
       {pending ? <div className={css.emptyPreview} role="status">
-        <strong>{pending === "create" ? "원본 파일을 보내고 있습니다" : pending === "retry" ? "실패한 페이지만 다시 요청하고 있습니다" : "작업을 불러오고 있습니다"}</strong>
+        <strong>{pending === "premium" ? "선택한 페이지의 새 디자인을 요청하고 있습니다" : pending === "create" ? "원본 파일을 보내고 있습니다" : pending === "retry" ? "실패한 페이지만 다시 요청하고 있습니다" : "작업을 불러오고 있습니다"}</strong>
         <progress aria-label="요청 처리 중" />
       </div> : result && current ? <>
         <div className={css.progress}>
           <div className={css.toolbar}>
-            <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}</strong>
+            <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}{result.premium_page && ` · ${result.premium_page}쪽 프리미엄`}</strong>
             <span role="status">{documentLabels[result.state]} · 완료 {ready}/{result.slides.length}장{failed > 0 && ` · 실패 ${failed}장`}</span>
           </div>
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
@@ -727,7 +735,7 @@ function SourceWorkspace() {
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
           </p>}
-          {result.state === "ready" && <SourceTextEdit key={result.ticket + ":" + current.number}
+          {result.state === "ready" && !result.premium_pages?.includes(current.number) && <SourceTextEdit key={result.ticket + ":" + current.number}
             source={result} number={current.number} disabled={busy} open={next => {
               setExportStatus("idle");
               setActive(current.number);
@@ -735,9 +743,19 @@ function SourceWorkspace() {
               setSyncError("");
               setResult(next);
             }} />}
+          {result.state === "ready" && result.body_layout === "adaptive-v2" &&
+            (result.premium_pages?.includes(current.number)
+              ? <p>프리미엄 디자인이 고정됐습니다. 문안 변경은 최근 작업에서 이전 버전을 열어 진행하세요.</p>
+              : <details className={css.usage}>
+                  <summary>프리미엄 디자인 · 선택한 1쪽</summary>
+                  <p>원문과 개체는 고정하고, 본문 여백에 들어갈 벡터 구성 두 안을 비교합니다. 검사를 통과한 안을 새 버전으로 저장합니다.</p>
+                  <p>일부 문안과 배치 정보를 전송합니다. Astra 6.3 Low 최대 1회 · 입력 24,576 · 출력 4,096 토큰 한도</p>
+                  <button type="button" disabled={busy} onClick={() => void openDocument("premium", result.ticket)}>원본 {current.number}쪽 프리미엄 생성</button>
+                </details>)}
+          {result.premium_page && result.state === "partial" && <p>프리미엄 적용을 보류했습니다. 최근 작업에서 이전 버전을 열 수 있습니다.</p>}
           {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}
           {syncError && <p className={css.error} role="alert">{syncError}</p>}
-          {!running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>
+          {!result.premium_page && !running && (failed > 0 || result.state === "failed") && <div className={css.toolbar}>
             <p>{failed ? "실패한 쪽을 선택하면 원인을 볼 수 있습니다. 재시도 시 AI 사용 비용이 발생할 수 있습니다." : "모든 페이지를 만들었지만 문서 저장이 중단됐습니다."}</p>
             <button className={css.primary} disabled={busy} onClick={() => void openDocument("retry", result.ticket)}>
               {failed ? `실패한 ${failed}장만 다시 시도` : "문서 저장 마무리"}

@@ -122,6 +122,17 @@ async def request_page_review(ticket: Ticket, number: int, response: Response):
     return await inspect_page(_scope(), ticket, number, request_ai=True)
 
 
+@STUDIO_V2_ROUTER.post("/documents/{ticket}/pages/{number}/premium", status_code=202)
+async def premium_design(ticket: Ticket, number: int, response: Response):
+    from services.studio_v2.source_revisions import source_boxes
+
+    scope = _scope()
+    child = await source_boxes(scope, ticket, number, premium=True)
+    response.headers.update(_NO_STORE)
+    response.headers["Location"] = f"/api/v1/ppt/studio-v2/documents/{child}"
+    return await jobs.status(scope, child)
+
+
 @STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}/text")
 async def source_text(ticket: Ticket, number: int, response: Response):
     from services.studio_v2.source_revisions import source_boxes
