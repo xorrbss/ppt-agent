@@ -25,6 +25,27 @@ def _inside(s, box):
             and box.y - 1 <= s["y"] and s["y"] + s["h"] <= box.y + box.h + 1)
 
 
+def _lead_lines(value, size, available):
+    """Keep the designed line breaks in both SVG and editable PowerPoint text."""
+    # Office sometimes substitutes wider glyphs in a mixed-script sentence.
+    # Reserve that space before choosing the row height or the body origin.
+    safe = available * .86
+    lines = _wrap(value, size, True, safe, 6)
+    if not lines:
+        raise LayoutError("Governing statement exceeds the header area")
+    if len(lines) > 1 and "\n" not in value:
+        # Find the narrowest common measure that preserves the line count.
+        lo, hi = safe / len(lines), safe
+        for _ in range(7):
+            probe = (lo + hi) / 2
+            candidate = _wrap(value, size, True, probe, len(lines))
+            if candidate:
+                lines, hi = candidate, probe
+            else:
+                lo = probe
+    return "\n".join(lines), 12 + len(lines) * size * 1.32
+
+
 def _draw_header(c, page, p, brand, headline, focus, design):
     w, h = page.width, page.height
     margin = w * .035
@@ -73,8 +94,9 @@ def _draw_header(c, page, p, brand, headline, focus, design):
     if page.lead:
         lead = _plain(page.lead["text"])
         y, width = bar + 10, w - 2 * margin
-        lines = _wrap(lead, 18, True, width - 36, 6)
-        height = max(h * (.061 if compact else .073), 12 + 24 * (len(lines) if lines else 6))
+        lead_size = 21 if editorial else 20
+        lead, required = _lead_lines(lead, lead_size, width - 36)
+        height = max(h * (.061 if compact else .073), required)
         if editorial:
             # A short lead is an open quotation band, not another panel.
             if evidence:
@@ -85,7 +107,7 @@ def _draw_header(c, page, p, brand, headline, focus, design):
             c.rect(margin, y, 5, height, p.accent if page.lead["id"] == focus else p.blue)
         else:
             c.line(margin, y + height, w - margin, y + height, p.tint, 2)
-        c.text(lead, margin + 18, y + 4, width - 36, height - 8, 21 if editorial else 20,
+        c.text(lead, margin + 18, y + 4, width - 36, height - 8, lead_size,
                p.ink, True, "middle" if preserve else "start", lines=6, minimum=14)
         return y + height + (8 if compact else 12)
     return bar + 12
