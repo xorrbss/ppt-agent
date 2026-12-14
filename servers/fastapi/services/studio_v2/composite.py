@@ -17,6 +17,26 @@ from .composite_render import render_composition
 from .source_reader import read_pages
 
 
+def source_canvas(inputs):
+    first = inputs[0]
+    return document_canvas_from_source_slide_size(
+        width_emu=first["width_emu"], height_emu=first["height_emu"]
+    )
+
+
+def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None):
+    """One layout, SVG and native admission path for both Studio and the local CLI."""
+    page = compose(raw)
+    slide = render_composition(page, brand=brand, palette=palette, design=design)
+    wire, summary = page_native_objects(slide, pt_per_px=canvas_point_per_px(canvas))
+    count = slide["expected_objects"]
+    if ((summary or {}).get("accepted", 0) != count or (summary or {}).get("dropped")
+            or bool(wire) != bool(count)):
+        reasons = [d["reason"] for d in (summary or {}).get("dropped", [])]
+        raise LayoutError(f"Page {page.number}: native object mismatch {reasons}")
+    return page, slide, wire
+
+
 def export_composite(source: Path, pages: list[int], destination: Path, *,
                      brand: str = "", palette: Palette = Palette()) -> list[dict]:
     """Publish SVG previews and the matching editable deck into a new directory."""
@@ -25,24 +45,15 @@ def export_composite(source: Path, pages: list[int], destination: Path, *,
     if destination.exists():
         raise FileExistsError(destination)
     inputs = read_pages(source, pages)
-    first = inputs[0]
-    canvas = document_canvas_from_source_slide_size(
-        width_emu=first["width_emu"], height_emu=first["height_emu"]
-    )
+    canvas = source_canvas(inputs)
     destination.parent.mkdir(parents=True, exist_ok=True)
     paths, objects, evidence = [], [], []
     with TemporaryDirectory(dir=destination.parent) as scratch:
         stage = Path(scratch) / "review"
         stage.mkdir()
         for position, raw in enumerate(inputs, 1):
-            page = compose(raw)
-            slide = render_composition(page, brand=brand, palette=palette)
-            wire, summary = page_native_objects(slide, pt_per_px=canvas_point_per_px(canvas))
+            page, slide, wire = prepare_composite(raw, canvas, palette=palette, brand=brand)
             count = slide["expected_objects"]
-            if ((summary or {}).get("accepted", 0) != count or (summary or {}).get("dropped")
-                    or bool(wire) != bool(count)):
-                reasons = [d["reason"] for d in (summary or {}).get("dropped", [])]
-                raise LayoutError(f"Page {page.number}: native object mismatch {reasons}")
             objects.append(PageNativeObjects(sidecar=NativeObjects.from_wire(wire) if wire else None))
             svg = stage / f"slide-{position:02d}.svg"
             svg.write_text(slide["svg_content"], encoding="utf-8")

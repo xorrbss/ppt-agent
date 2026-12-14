@@ -1613,6 +1613,15 @@ async def execute_svg_workspace_export(context, *, presentation, admission, sess
         # Inclusive of identity lookup/checkpoint persistence and run_worker (nested spans above).
         stages.lap("identity_export_incl_worker")
         ref = result.artifact
+        if fmt == "pptx":
+            required = sum(((slide.content or {}).get("svgReceipt") or {}).get("requiredNativeObjects", 0)
+                           for slide in slides)
+            if required:
+                worker = result.resource_metrics.get("public_export_worker_evidence") or {}
+                delivered = (worker.get("structuralReadback") or {}).get("nativeObjects") or {}
+                if (delivered.get("native") != required or delivered.get("offered") != required
+                        or delivered.get("fellBack") != 0):
+                    raise PublicExportOperationError("svg_required_native_objects_missing")
         final_reviews = ((presentation.theme or {}).get("svg") or {}).get("finalPptxReviews") or {}
         if isinstance(final_reviews, dict) and isinstance(final_reviews.get(ref.sha256), dict):
             result.resource_metrics["final_pptx_visual_review"] = final_reviews[ref.sha256]

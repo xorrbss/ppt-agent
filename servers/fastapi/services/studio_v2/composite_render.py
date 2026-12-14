@@ -143,7 +143,30 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
     for i, g in enumerate(page.grids):
         top = vertical(g.y)
-        paint_table(c, palette, g, i, top, vertical(g.y + g.h) - top)
+        bottom = vertical(g.y + g.h)
+        # Reclaim only the free gap between a dense grid and its neighbours.
+        desired = len(g.rows) * 14 * 1.33
+        if bottom - top < desired:
+            adjacent = [s for s in page.elements if s["kind"] in {"text", "image", "chart"}
+                        and s["x"] < g.x + g.w and s["x"] + s["w"] > g.x]
+            above = max((vertical(s["y"] + s["h"]) for s in adjacent
+                         if s["y"] + s["h"] <= g.y), default=top)
+            below = min((vertical(s["y"]) for s in adjacent
+                         if s["y"] >= g.y + g.h), default=bottom)
+            for other in page.grids:
+                if other is g or other.x >= g.x + g.w or other.x + other.w <= g.x:
+                    continue
+                if other.y + other.h <= g.y:
+                    above = max(above, (vertical(other.y + other.h) + top) / 2)
+                elif other.y >= g.y + g.h:
+                    below = min(below, (bottom + vertical(other.y)) / 2)
+            room_up = max(0, top - above - 4)
+            room_down = max(0, below - 4 - bottom)
+            extra = desired - (bottom - top)
+            up = min(room_up, max(extra / 2, extra - room_down))
+            top -= up
+            bottom += min(room_down, extra - up)
+        paint_table(c, palette, g, i, top, bottom - top)
     charts = [s for s in page.elements if s["kind"] == "chart"]
     for i, s in enumerate(charts):
         x, y, width, height = bounds(s)
@@ -154,7 +177,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
         paint_ring(c, palette, s, i, (x + pad, y, min(width, right - x - 8) - pad, height))
 
     if not any(s["kind"] == "text" and s["y"] >= h * .95 for s in page.elements):
-        c.text(str(page.number), w * .45, h * .965, w * .10, h * .03, 12,
+        c.text(str(page.number), w * .45, h * .965, w * .10, h * .03, 14,
                palette.ink, True, "middle", minimum=10)
     # Extract the native evidence from the exact same tree as the SVG preview.
     tree = ET.fromstring("".join(c.parts) + "</svg>")

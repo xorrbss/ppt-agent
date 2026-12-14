@@ -53,6 +53,9 @@ def _picture(c, source, bounds):
 
 
 def _plain(value):
+    # PowerPoint's soft break may put an inline middle dot at the start of
+    # a run. Keep it with the preceding word so it cannot become a list bullet.
+    value = re.sub(r"(?<=\S)\v·(?=\S)", "·\v", value)
     return value.replace("\v", "\n").replace("\t", "    ").strip()
 
 
@@ -89,7 +92,7 @@ def _highlight(rows):
 def _column_layout(g: Grid, rows, row_height, highlight):
     # Reserve enough width for every unbroken cell, then distribute slack by
     # original column width. A narrow cell never unilaterally shrinks the row.
-    start = min(16, int(row_height / 1.33))
+    start = min(16, math.floor(row_height / 1.33 + 1e-7))
     for size in range(start, 9, -1):
         needs = [max(_width(s, size, i == 0 or j in (0, highlight))
                      for i, s in enumerate(col)) + 10
@@ -149,7 +152,7 @@ def paint_ring(c, palette, item, index, bounds):
                 valueLabels={"shown": False, "position": None},
                 series=[dict(name=item["title"], values=values, pointColors=colors[:len(values)])])
     gap, heading = 8, 25
-    diameter = min(w * .52, h - heading - 28)
+    diameter = min(w * .52, h - heading - 45)
     if diameter < 60:
         raise LayoutError("Ring plot too small")
     radius = diameter / 2
@@ -175,6 +178,7 @@ def paint_ring(c, palette, item, index, bounds):
     for j, (label, value) in enumerate(zip(labels, values)):
         span = w / len(values)
         left = x + span * j
-        c.rect(left, y + h - 25, span - 2, 3, colors[j])
-        c.text(f"{label} {value / total:.1%}", left, y + h - 22, span - 2, 22,
-               13, palette.ink, True, "middle", minimum=10)
+        c.rect(left, y + h - 44, span - 2, 3, colors[j])
+        c.text(label, left, y + h - 41, span - 2, 20, 14, palette.ink, True, "middle", minimum=14)
+        c.text(f"{value / total:.1%}", left, y + h - 21, span - 2, 21,
+               15, palette.ink, False, "middle", minimum=14)

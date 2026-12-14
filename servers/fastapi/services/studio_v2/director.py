@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import unicodedata
 
 from utils.owner_context import get_current_owner_id, get_request_scope_active
 
@@ -16,6 +17,7 @@ _SYSTEM = author._SYSTEM + (
     "takeaway headline (one line, 12 to 40 characters, maximum 48) for each page. "
     "Base the claim solely on its governing statement. Keep the subject, action, "
     "qualification and intent. Never convert plans into results or invent benefits. "
+    "Copy proper names exactly or omit them. Never shorten or combine team names. "
     "Use the title and short labels only for context. Avoid generic slogans, "
     "numbers, markup and URLs. For focus select one exact key from that page's "
     "labels that supports the takeaway, or null if none. Never output source bodies."
@@ -33,6 +35,8 @@ def _has_flow(texts: list[dict], page: Composition) -> bool:
         match = _STEP.match(item["text"].strip())
         if match:
             steps.append((int(match[1] or match[2]), item))
+        elif item["text"].strip()[:1] in "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳":
+            steps.append((int(unicodedata.numeric(item["text"].strip()[0])), item))
     if len(steps) < 2:
         return False
     steps.sort(key=lambda pair: pair[0])
@@ -54,7 +58,7 @@ def _cues(page: Composition, plan: dict) -> dict | None:
     if _has_flow(texts, page):
         plan.update(flow=True, route="creative")
     mixed = page.grids or any(s["kind"] in ("image", "chart") for s in body)
-    if not page.lead or not (mixed or plan["flow"] or len(texts) >= 4):
+    if not page.heading or not page.lead or not (mixed or plan["flow"] or len(texts) >= 4):
         return None
     governing = " ".join(page.lead["text"].split())
     if not re.search(r"[가-힣a-zA-Z]", governing):
