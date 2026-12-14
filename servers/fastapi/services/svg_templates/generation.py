@@ -617,7 +617,7 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     narrative = None
     if integrated:
         from .extraction.composition_narrative import structured_fields
-        narrative = structured_fields(content)
+        narrative = structured_fields(content, adaptive=True) if adaptive else structured_fields(content)
     governing_slots = [element for element in frame.elements
                        if element.header_field is not None and element.header_field.key == "governing"]
     if "governing" in frame.dynamic_fields and not governing_slots:
@@ -726,6 +726,15 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
             visible = (visible_fields(frame, values, rendered_frame, narrative, include_takeaway=True)
                        if adaptive else visible_fields(frame, values, rendered_frame, narrative))
         result["rendered_narrative"] = visible
+    elif adaptive and integrated:
+        # rendered_narrative opts into complete band layout. A Markdown frame
+        # witness must leave all unbound body lines with the original author.
+        from .extraction.composition_narrative import markdown_frame_fields, visible_fields
+        fields = markdown_frame_fields(content, title, governing, governing_proof)
+        if fields:
+            observed = visible_fields(frame, values, rendered_frame, fields)
+            if observed:
+                result["rendered_frame_fields"] = observed
     if source_page is not None:
         result["source_header_bindings"] = _source_header_bindings(frame, values, source_page, rendered_frame)
         result["source_page_evidence_digest"] = canonical_json_digest(source_page)

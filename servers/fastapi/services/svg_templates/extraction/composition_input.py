@@ -60,7 +60,8 @@ def _diagram(page):
     return page
 
 
-def _structured(content):
+def _structured(content, *, frame_only=False):
+    """Read a closed transfer page. Only the paint path restricts renderer choices."""
     from .transfer import _FIELDS, _OPTIONS
 
     page = json.loads(content, object_pairs_hook=_unique, parse_int=_exact_number,
@@ -68,14 +69,18 @@ def _structured(content):
     if not isinstance(page, dict):
         return None
     kind = page.get("type")
-    if kind not in ("chart", "table", "architecture", "timeline"):
+    fields = ("kicker", "title", "lead", "takeaway")
+    if not isinstance(kind, str) or kind not in _FIELDS or not set(fields) <= _FIELDS[kind]:
         return None
     if set(page) - _OPTIONS.get(kind, set()) != _FIELDS[kind]:
         return None
-    if page.get("visual", "auto") != "auto" or "merges" in page:
+    if not frame_only and (kind not in ("chart", "table", "architecture", "timeline")
+                           or page.get("visual", "auto") != "auto" or "merges" in page):
         return None
-    for key in ("kicker", "title", "lead", "takeaway"):
+    for key in fields:
         _plain(page[key], key)
+    if frame_only:
+        return {key: page[key] for key in fields}
     # Chart and table renderers validate their own data in propose().
     return page
 
