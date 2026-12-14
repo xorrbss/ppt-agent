@@ -1,7 +1,6 @@
 """Reflow a source composition on its own canvas, using Studio typography."""
 from __future__ import annotations
 
-import base64
 from xml.etree import ElementTree as ET
 
 from services.generation_core.drivers.svg.native_declarations import (
@@ -11,21 +10,9 @@ from services.generation_core.drivers.svg.native_declarations import (
 from utils.svg_validation import validate_svg
 
 from .composition import Composition, LayoutError
-from .composite_objects import Palette, paint_ring, paint_table
+from .composite_flow import paint_diagram
+from .composite_objects import Palette, _color, _picture, _plain, paint_ring, paint_table
 from .design import _Canvas, _NoRoom, _width
-
-
-def _color(value, palette):
-    if not value or value == "#FFFFFF":
-        return "#FFFFFF"
-    r, g, b = bytes.fromhex(value.lstrip("#"))
-    if r > b + 10:
-        return palette.highlight if g >= 170 else palette.strong
-    if max(r, g, b) < 155:
-        return palette.navy
-    if r < 105:
-        return palette.blue
-    return palette.tint if r < 241 else palette.stripe
 
 
 def _inside(s, box):
@@ -33,41 +20,33 @@ def _inside(s, box):
             and box.y - 1 <= s["y"] and s["y"] + s["h"] <= box.y + box.h + 1)
 
 
-def _picture(c, source, bounds):
-    if source["mime"] not in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
-        raise LayoutError("Unsupported picture type")
-    x, y, w, h = map(round, bounds)
-    if min(x, y) < 0 or min(w, h) <= 0 or x + w > c.width or y + h > c.height:
-        raise LayoutError("Picture outside the visible canvas")
-    data = base64.b64encode(source["blob"]).decode("ascii")
-    c.parts.append(f'<image x="{x}" y="{y}" width="{w}" height="{h}" '
-                   f'preserveAspectRatio="xMidYMid meet" href="data:{source["mime"]};base64,{data}"/>')
-
-
-def _plain(value):
-    return value.replace("\v", "\n").replace("\t", "    ").strip()
-
-
-def _draw_header(c, page, p, brand):
+def _draw_header(c, page, p, brand, headline, focus):
     w, h = page.width, page.height
-    margin, bar = w * .03, h * .13
+    margin, bar = w * .035, h * .13
     c.rect(0, 0, w, bar, p.navy)
-    c.parts.append(f'<path d="M {w*.81} 0 L {w} 0 L {w} {bar} L {w*.75} {bar} Z" fill="{p.blue}"/>')
+    c.parts.append(f'<path d="M {w*.86} 0 L {w} 0 L {w} {bar} L {w*.79} {bar} Z" fill="{p.blue}"/>')
     title = max(page.heading, key=lambda s: s["w"])
-    path = "   ".join(_plain(s["text"]) for s in page.heading if s is not title)
-    c.text(path, margin, bar * .07, w * .71, bar * .27, 16, "#B7DFFF", minimum=11)
-    c.text(_plain(title["text"]), margin, bar * .30, w * .71, bar * .66, 33,
+    source = _plain(title["text"])
+    subtitle = "   ".join(_plain(s["text"]) for s in page.heading if s is not title)
+    if headline and headline != source:
+        subtitle = "   ".join(filter(None, (subtitle, source)))
+    usable = w * .74
+    c.text(subtitle, margin, bar * .04, usable, bar * .31, 16,
+           p.accent if any(s["id"] == focus for s in page.heading) else p.tint,
+           lines=2, minimum=11)
+    c.text(headline or source, margin, bar * .35, usable, bar * .62, 36,
            "#FFFFFF", lines=2, minimum=17)
     label = brand or f"{page.number:02d}"
-    c.text(label, w * .81, 0, w * .16, bar, 24, "#FFFFFF", True, "end", minimum=12)
-    y, height = h * .15, h * .085
-    c.rect(margin, y, w - 2 * margin, height, p.stripe)
-    c.rect(margin, y, 5, height, p.blue)
-    c.text(_plain(page.lead["text"]), margin + 18, y, w - 2 * margin - 36, height, 20,
-           p.ink, True, "start", lines=3, minimum=13)
+    c.text(label, w * .84, 0, w * .125, bar, 24, "#FFFFFF", True, "end", lines=2, minimum=12)
+    if page.lead:
+        y, height = h * .145, h * .085
+        c.rect(margin, y, w - 2 * margin, height, p.stripe)
+        c.rect(margin, y, 5, height, p.accent if page.lead["id"] == focus else p.blue)
+        c.text(_plain(page.lead["text"]), margin + 18, y, w - 2 * margin - 36, height, 20,
+               p.ink, True, "start", lines=3, minimum=13)
 
 
-def _foreground(c, page, p, item, bounds, backgrounds, pictures):
+def _foreground(c, page, p, item, bounds, backgrounds, pictures, focus):
     x, y, w, h = bounds
     text = _plain(item["text"])
     if not text:
@@ -81,20 +60,23 @@ def _foreground(c, page, p, item, bounds, backgrounds, pictures):
     dark = bg in (p.navy, p.blue, p.strong)
     color = "#FFFFFF" if dark else p.strong if bg == p.highlight else p.ink
     metric = len(text) <= 7 and h >= 45 and any(ch.isdigit() for ch in text)
-    strong = section or dark or bg == p.highlight or metric or h >= page.height * .065
+    selected = item["id"] == focus
+    if selected:
+        color = p.accent if dark else p.strong
+    strong = selected or section or dark or bg == p.highlight or metric or h >= page.height * .065
     if y > page.height * .86 and w > page.width * .6:
-        c.rect(page.width * .03, y, page.width * .94, h, p.navy)
+        c.rect(page.width * .035, y, page.width * .93, h, p.navy)
         color, strong = "#FFFFFF", True
     # Reserve the left icon gutter before computing text fit.
     inset = max((ix + iw + 6 - x for ix, iy, iw, ih in pictures
                  if x - 1 <= ix < x + w * .32 and ix + iw < x + w / 2 and iy <= cy <= iy + ih),
                 default=0)
     x, w = x + inset, w - inset - (6 if inset else 0)
-    anchor = "start" if section or (w > page.width * .39 and len(text) <= 36 and not dark) else "middle"
+    anchor = "start" if section or (w > page.width * .39 and len(text) <= 36 and not dark and y < page.height * .86) else "middle"
     if w < 6 or h < 12:
         raise LayoutError("Text slot smaller than readable size")
     lines = max(1, min(5, int(h / 13.2)))
-    px = 28 if metric else 19 if section else 18 if strong else 16
+    px = 30 if metric else 20 if section else 18 if strong else 16
     if "\n" not in text and len(text) <= 14 and _width(text, 14, strong) <= w - 4:
         lines = 1
     try:
@@ -103,12 +85,16 @@ def _foreground(c, page, p, item, bounds, backgrounds, pictures):
         raise LayoutError(f"Insufficient text space for {item['id']}") from exc
 
 
-def render_composition(page: Composition, *, palette=Palette(), brand="") -> dict:
+def render_composition(page: Composition, *, palette=Palette(), brand="",
+                       design: dict | None = None) -> dict:
+    design = design or {}
+    headline = _plain(design.get("headline") or "")
+    focus = design.get("focus")
     c = _Canvas(page.width, page.height)
     w, h = page.width, page.height
     c.rect(0, 0, w, h, "#FFFFFF")
-    if page.lead:
-        _draw_header(c, page, palette, brand)
+    if page.heading:
+        _draw_header(c, page, palette, brand, headline, focus)
 
     def vertical(y):
         if not page.lead:
@@ -124,9 +110,11 @@ def render_composition(page: Composition, *, palette=Palette(), brand="") -> dic
         y = vertical(s["y"])
         return s["x"], y, s["w"], vertical(s["y"] + s["h"]) - y
 
-    pictures = [bounds(s) for s in page.elements if s["kind"] == "image"]
+    used = paint_diagram(c, page, palette, bounds, focus, design.get("flow", False))
+    remaining = [s for s in page.elements if s["id"] not in used]
+    pictures = [bounds(s) for s in remaining if s["kind"] == "image"]
     backgrounds = []
-    for item in page.elements:
+    for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
             continue
         if any(_inside(item, grid) for grid in page.grids):
@@ -137,19 +125,21 @@ def render_composition(page: Composition, *, palette=Palette(), brand="") -> dic
             continue
         if not item.get("fill"):
             continue
-        if page.lead and y < h * .235:
+        if page.heading and y < h * (.235 if page.lead else .13):
             continue
         fill = _color(item["fill"], palette)
-        if fill == "#FFFFFF" and width * height < w * h * .06:
+        if fill == "#FFFFFF":
+            if width * height >= w * h * .06:
+                continue
             fill = palette.stripe
         c.rect(x, y, width, height, fill)
         backgrounds.append((x, y, width, height, fill))
 
-    for s in page.elements:
+    for s in remaining:
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
         elif s["kind"] == "text":
-            _foreground(c, page, palette, s, bounds(s), backgrounds, pictures)
+            _foreground(c, page, palette, s, bounds(s), backgrounds, pictures, focus)
 
     for i, g in enumerate(page.grids):
         top = vertical(g.y)

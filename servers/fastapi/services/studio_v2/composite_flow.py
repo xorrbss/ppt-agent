@@ -1,0 +1,297 @@
+"""Reflow diagrams only when repeated edges and content ownership agree."""
+from __future__ import annotations
+
+from statistics import median
+
+from .composite_objects import _color, _picture, _plain
+from .composition import _bands, _bottom, _right
+from .design import _NoRoom, _wrap
+
+
+def _center_in(item, box):
+    return (box["x"] <= item["x"] + item["w"] / 2 <= _right(box)
+            and box["y"] <= item["y"] + item["h"] / 2 <= _bottom(box))
+
+
+def _matrix(items, kind, w, h):
+    """Look for aligned, separated cells. Never absorb native table rows."""
+    tol = w / 400
+    cells = [s for s in items if s["kind"] == kind and w * .075 <= s["w"] < w * .6
+             and h * .035 <= s["h"] < h * .25 and (kind != "text" or s.get("fill"))]
+    if kind == "shape":
+        cells = [s for s in cells if not any(b["w"] > s["w"] and b["h"] > s["h"]
+                                             and _center_in(s, b) for b in cells)]
+    rows = []
+    for band in _bands(cells, tol):
+        if len(band) < 3 or max(map(_bottom, band)) - min(map(_bottom, band)) > tol:
+            continue
+        if any(_right(a) >= b["x"] for a, b in zip(band, band[1:])):
+            continue
+        if rows and (len(rows[-1]) != len(band)
+                     or any(abs(a[k] - b[k]) > tol for a, b in zip(rows[-1], band)
+                            for k in ("x", "w"))
+                     or not 0 <= band[0]["y"] - _bottom(rows[-1][0]) <= h * .04):
+            if len(rows) >= 3:
+                break
+            rows = []
+        rows.append(band)
+    if len(rows) >= 3:
+        return rows
+
+
+def _stack(c, texts, box, color, size, *, anchor="middle", bold=False):
+    """Lay out a whole stack using measured line counts, sharing spare height."""
+    x, y, w, h = box
+    for px in range(size, 9, -1):
+        heights = []
+        for i, text in enumerate(texts):
+            font = max(10, px - 2) if i else px
+            chunks = _wrap(text, font, bold or i == 0, w, int(h / (1.32 * font)))
+            if not chunks:
+                break
+            heights.append((font, len(chunks) * 1.32 * font + .1, len(chunks)))
+        else:
+            gap = min(6, h * .05)
+            used = sum(v[1] for v in heights) + gap * (len(texts) - 1)
+            if used > h:
+                continue
+            top = y + (h - used) / 2
+            for i, (text, (font, height, lines)) in enumerate(zip(texts, heights)):
+                c.text(text, x, top, w, height, font, color, bold or i == 0, anchor,
+                       lines=lines, minimum=font)
+                top += height + gap
+            return
+    raise _NoRoom
+
+
+def _arrow(c, x, y, size, color):
+    c.parts.append(f'<path d="M {x-size} {y-size} L {x} {y-size} L {x+size} {y} '
+                   f'L {x} {y+size} L {x-size} {y+size} L {x} {y} Z" fill="{color}"/>')
+
+
+def _lanes(contents):
+    """Split side-by-side groups, allowing a caption that spans all groups."""
+    left = min(s["x"] for s in contents)
+    width = max(map(_right, contents)) - left
+    captions = [s for s in contents if s["kind"] == "text" and s["w"] > width * .85
+                and all(_bottom(other) <= s["y"] for other in contents if other is not s)]
+    lanes = []
+    for s in sorted((s for s in contents if s not in captions), key=lambda s: s["x"]):
+        if not lanes or s["x"] >= max(map(_right, lanes[-1])) - 1:
+            lanes.append([])
+        lanes[-1].append(s)
+    return [sorted(lane, key=lambda s: s["y"]) for lane in lanes], captions
+
+
+def _panels(c, p, rows, content, bounds, focus, flow):
+    # A short header band above similarly sized multi-object panels.
+    if rows[0][0]["h"] > median(row[0]["h"] for row in rows[1:]) * .65:
+        return set()
+    cells = []
+    for i, row in enumerate(rows):
+        for j, box in enumerate(row):
+            members = [s for s in content if _center_in(s, box)]
+            if not members or (not i and (len(members) != 1 or members[0]["kind"] != "text")):
+                return set()
+            lanes, captions = _lanes(members) if i else ([[members[0]]], [])
+            if not lanes or any(sum(s["kind"] == "image" for s in lane) > 1 for lane in lanes):
+                return set()
+            cells.append((i, j, box, members, lanes, captions))
+
+    consumed = set()
+    for i, j, box, members, lanes, captions in cells:
+        x, y, w, h = bounds(box)
+        last = j == len(rows[i]) - 1
+        selected = any(s["id"] == focus for s in [box, *members])
+        fill = p.navy if last or (not i and not j) else p.blue if not i else (
+            p.highlight if selected else p.stripe if i % 2 else p.tint)
+        c.rect(x, y, w, h, fill)
+        consumed.update(s["id"] for s in members)
+        if not i:
+            if selected:
+                c.rect(x, y + h - 3, w, 3, p.accent)
+            _stack(c, [_plain(members[0]["text"])], (x + 8, y, w - 16, h), "#FFFFFF", 18)
+            continue
+        if selected:
+            c.rect(x, y, 5, h, p.accent)
+        if not last and flow:
+            gap = rows[i][j + 1]["x"] - _right(box)
+            _arrow(c, x + w + gap / 2, y + h / 2, min(8, gap * .36), p.blue)
+        color = "#FFFFFF" if last else p.ink
+        if captions:
+            ch = h * .21
+            _stack(c, [_plain(s["text"]) for s in captions], (x+6, y+h-ch, w-12, ch),
+                   p.accent if last else p.blue, 15)
+            h -= ch
+        widths = [max(s["w"] for s in lane) for lane in lanes]
+        gap = min(14, w * .035)
+        cursor = x + gap
+        for k, (lane, weight) in enumerate(zip(lanes, widths)):
+            span = (w - (len(lanes) + 1) * gap) * weight / sum(widths)
+            images = [s for s in lane if s["kind"] == "image"]
+            labels = [_plain(s["text"]) for s in lane if s["kind"] == "text"]
+            top, room = y + 3, h - 6
+            badge = images and lane[0]["kind"] == "text"
+            if images:
+                side = min(span * .83, room * (.54 if badge else .37))
+                iy = y + h * .56 - side / 2 if badge else top + 2
+                if badge:
+                    c.rect(cursor, y + 5, span, h - 10, p.strong if selected else p.blue)
+                    top, room = y + 6, iy - y - 6
+                else:
+                    top = iy + side + 2
+                    room = y + h - top - 2
+                _picture(c, images[0], (cursor + (span-side)/2, iy, side, side))
+            if labels:
+                metric = last and len(labels[0]) <= 5 and any(t.isdigit() for t in labels[0])
+                if metric:
+                    c.text(labels[0], cursor, top, span, room * .48, 32, p.accent, True,
+                           "middle", minimum=13)
+                    top, room, labels = top + room * .48, room * .52, labels[1:]
+                if labels:
+                    _stack(c, labels, (cursor, top, span, room),
+                           "#FFFFFF" if images and badge else color, 16 if images else 18,
+                           anchor="start" if not images and not last and len(labels) > 1 else "middle")
+            if captions and flow and k < len(lanes) - 1:
+                _arrow(c, cursor + span + gap / 2, y + h / 2, gap * .34, p.blue)
+            cursor += span + gap
+    return consumed
+
+
+def _ribbon(c, p, steps, captions, rect, focus, flow):
+    x, y, width, h = rect
+    span = width / len(steps)
+    tip = min(span * .09, h * .18) if flow else 0
+    for i, (step, caption) in enumerate(zip(steps, captions)):
+        left = x + i * span
+        right = left + span - 3
+        inset = tip if i else 0
+        point = tip if i + 1 < len(steps) else 0
+        active = focus in (step["id"], caption["id"])
+        fill = p.strong if active else p.navy if i % 2 == 0 else p.blue
+        mid = y + h / 2
+        c.parts.append(f'<path d="M {left} {y} L {right} {y} L {right+point} {mid} '
+                       f'L {right} {y+h} L {left} {y+h} L {left+inset} {mid} Z" fill="{fill}"/>')
+        _stack(c, [_plain(step["text"]), _plain(caption["text"])],
+               (left + inset + 4, y, span - inset - 11, h), "#FFFFFF", 18)
+
+
+def _layers(c, p, rows, items, body, focus, flow):
+    """Promote side cards to a summary row and pair each step with its caption."""
+    top, bottom = rows[0][0]["y"], _bottom(rows[-1][0])
+    left, right = rows[0][0]["x"], _right(rows[0][-1])
+    cards = sorted((s for s in items if s["kind"] == "shape" and _right(s) <= left
+                    and top - 2 <= s["y"] and _bottom(s) <= bottom + 2
+                    and s["w"] > left * .5), key=lambda s: s["y"])
+    panels = [s for s in items if s["kind"] == "shape" and s["x"] >= right
+              and abs(s["y"] - top) <= 3 and abs(_bottom(s) - bottom) <= 3]
+    if len(cards) < 2 or len(panels) != 1:
+        return False
+    texts = [s for s in body if s["kind"] == "text"]
+    below = [s for s in texts if s["y"] >= bottom and s["x"] >= left - 2]
+    bands = _bands(below, c.width / 400)
+    if len(bands) != 3 or len(bands[0]) != 1:
+        return False
+    heading, steps, captions = bands
+    if len(steps) < 3 or len(captions) != len(steps) or not all(
+        s.get("fill") and abs(s["x"] - t["x"]) < s["w"] * .2
+        and abs(s["w"] - steps[0]["w"]) <= steps[0]["w"] * .1 for s, t in zip(steps, captions)
+    ):
+        return False
+
+    summaries = []
+    assigned = [s for row in rows for s in row] + below
+    for card in cards:
+        icons = [s for s in body if s["kind"] == "image" and _center_in(s, card)]
+        labels = [s for s in texts if _center_in(s, card)]
+        if len(icons) != 1 or not labels:
+            return False
+        summaries.append((icons[0], labels))
+        assigned.extend(icons + labels)
+    side = [s for s in texts if _center_in(s, panels[0])]
+    note = [s for s in texts if s["y"] >= bottom and s["x"] < left - 2]
+    assigned.extend(side + note)
+    if not side or sorted(s["id"] for s in assigned) != sorted(s["id"] for s in body):
+        return False
+
+    def labels_of(group):
+        return [_plain(s["text"]) for s in sorted(group, key=lambda s: s["y"])]
+
+    x, y = c.width * .035, c.height * .16
+    width, height = c.width - 2*x, c.height * .925 - y
+    gap = height * .018
+    card_h, ribbon_h, label_h = height * .125, height * .145, height * .06
+    card_w = (width + gap) / len(cards) - gap
+    for i, (icon, labels) in enumerate(summaries):
+        cx = x + i * (card_w + gap)
+        active = any(s["id"] == focus for s in [icon, *labels])
+        c.rect(cx, y, card_w, card_h, p.highlight if active else p.stripe)
+        size = card_h * .64
+        cy = y + (card_h - size) / 2
+        c.rect(cx + gap, cy, size, size, p.strong if active else p.blue)
+        _picture(c, icon, (cx + gap + size*.15, cy + size*.15, size*.7, size*.7))
+        _stack(c, labels_of(labels), (cx + 2*gap + size, y, card_w - size - 3*gap, card_h),
+               p.ink, 20, anchor="start")
+
+    y += card_h + gap
+    table_h = height - card_h - ribbon_h - label_h - 2*gap
+    side_w = width * min(.33, max(.22, panels[0]["w"] / (right - left + panels[0]["w"])))
+    data_w = width - side_w - gap
+    row_h = table_h / len(rows)
+    col_w = data_w / len(rows[0])
+    for i, row in enumerate(rows):
+        for j, cell in enumerate(row):
+            cx, cy = x + j * col_w, y + i * row_h
+            active = cell["id"] == focus or _color(cell["fill"], p) == p.highlight
+            fill = p.highlight if active else (_color(cell["fill"], p) if not j else
+                                                p.stripe if i % 2 else p.tint)
+            dark = fill in (p.navy, p.blue, p.strong)
+            c.rect(cx, cy, col_w - 2, row_h - 2, fill)
+            ink = "#FFFFFF" if dark else p.strong if active else p.ink
+            c.text(_plain(cell["text"]), cx + 6, cy, col_w - 14, row_h - 2, 17, ink,
+                   active or not j, "middle", lines=2, minimum=11)
+
+    sx = x + data_w + gap
+    side_h = table_h * .72 if note else table_h
+    c.rect(sx, y, side_w, side_h - 2, p.navy)
+    side_focus = any(s["id"] == focus for s in side)
+    c.rect(sx + 16, y + 14, side_w * (.5 if side_focus else .17), 4, p.accent)
+    _stack(c, labels_of(side), (sx + 16, y + 18, side_w - 32, side_h - 24),
+           "#FFFFFF", 21, anchor="start")
+    if note:
+        nh = table_h - side_h - gap
+        c.rect(sx, y + side_h + gap, side_w, nh - 2, p.highlight)
+        if any(s["id"] == focus for s in note):
+            c.rect(sx, y + side_h + gap, 4, nh - 2, p.accent)
+        _stack(c, labels_of(note), (sx + 16, y + side_h + gap, side_w - 32, nh - 2),
+               p.strong, 18, anchor="start")
+    y += table_h + gap
+    title_color = p.strong if heading[0]["id"] == focus else p.navy
+    c.text(_plain(heading[0]["text"]), x, y, width, label_h, 19, title_color, minimum=12)
+    interlocked = all(_right(a) >= b["x"] for a, b in zip(steps, steps[1:]))
+    _ribbon(c, p, steps, captions, (x, y + label_h, width, ribbon_h), focus, flow or interlocked)
+    return True
+
+
+def paint_diagram(c, page, p, bounds, focus, flow):
+    if page.grids or any(s["kind"] == "chart" for s in page.elements):
+        return set()
+    body = [s for s in page.elements if s["kind"] in {"text", "image"}
+            and s.get("role") != "footer"]
+    if page.heading and not page.lead:
+        rows = _matrix(body, "text", c.width, c.height)
+        if rows and _layers(c, p, rows, page.elements, body, focus, flow):
+            return {s["id"] for s in page.elements if s.get("role") != "footer"}
+    rows = _matrix(page.elements, "shape", c.width, c.height)
+    if not rows:
+        return set()
+    frame = dict(x=rows[0][0]["x"], y=rows[0][0]["y"],
+                 w=_right(rows[0][-1]) - rows[0][0]["x"],
+                 h=_bottom(rows[-1][0]) - rows[0][0]["y"])
+    decorations = {s["id"] for s in page.elements if s["kind"] in {"shape", "line"}
+                   and _center_in(s, frame)}
+    linked = all(any(s["kind"] == "shape" and _right(a) <= s["x"] and _right(s) <= b["x"]
+                     and a["y"] < s["y"] and _bottom(s) < _bottom(a) for s in page.elements)
+                 for row in rows[1:] for a, b in zip(row, row[1:]))
+    used = _panels(c, p, rows, body, bounds, focus, flow or linked)
+    return used | decorations if used else set()

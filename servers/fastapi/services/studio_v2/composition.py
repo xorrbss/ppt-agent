@@ -141,6 +141,18 @@ def compose(page: dict) -> Composition:
         if not heading or any(s["y"] < _bottom(lead) - 1 for s in items
                               if s["kind"] in {"image", "chart", "table"}):
             lead, heading = None, ()
+    # Some layouts supply the governing strip as decoration only. Identify a
+    # separate title band by the whitespace before the first body objects.
+    if not lead:
+        titles = [s for s in texts if s["w"] >= width * .6 and _bottom(s) < height * .25]
+        if titles:
+            edge = max(_bottom(s) for s in titles)
+            above = tuple(sorted((s for s in texts if _bottom(s) <= edge),
+                                 key=lambda s: (round(s["y"] / 4), s["x"])))
+            below = [s["y"] for s in items if s["kind"] in {"text", "chart", "table", "image"}
+                     and s not in above and s.get("role") != "footer"]
+            if below and min(below) - edge >= height * .04:
+                heading = above
     grouped.update(s["id"] for s in heading)
     if lead:
         grouped.add(lead["id"])

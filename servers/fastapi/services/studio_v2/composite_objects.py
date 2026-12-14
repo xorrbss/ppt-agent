@@ -1,6 +1,7 @@
 """Editable object painters for the Studio composite SVG pipeline."""
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
@@ -25,6 +26,34 @@ class Palette:
     def __post_init__(self):
         if not all(re.fullmatch(r"#[0-9a-fA-F]{6}", v) for v in vars(self).values()):
             raise LayoutError("Colors must be six-digit RGB values")
+
+
+def _color(value, palette):
+    if not value or value == "#FFFFFF":
+        return "#FFFFFF"
+    r, g, b = bytes.fromhex(value.lstrip("#"))
+    if r > b + 10:
+        return palette.highlight if g >= 170 else palette.strong
+    if max(r, g, b) < 155:
+        return palette.navy
+    if r < 105:
+        return palette.blue
+    return palette.tint if r < 241 else palette.stripe
+
+
+def _picture(c, source, bounds):
+    if source["mime"] not in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
+        raise LayoutError("Unsupported picture type")
+    x, y, w, h = map(round, bounds)
+    if min(x, y) < 0 or min(w, h) <= 0 or x + w > c.width or y + h > c.height:
+        raise LayoutError("Picture outside the visible canvas")
+    data = base64.b64encode(source["blob"]).decode("ascii")
+    c.parts.append(f'<image x="{x}" y="{y}" width="{w}" height="{h}" '
+                   f'preserveAspectRatio="xMidYMid meet" href="data:{source["mime"]};base64,{data}"/>')
+
+
+def _plain(value):
+    return value.replace("\v", "\n").replace("\t", "    ").strip()
 
 
 def _begin(c, kind, index, payload):
