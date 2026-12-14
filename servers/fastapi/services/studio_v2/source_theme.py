@@ -66,6 +66,18 @@ class RegisteredTheme(SourceTheme):
         return cls(**data, binding_sha256=canonical_json_sha256([pin, data]))
 
 
+class FramedTheme(RegisteredTheme):
+    """The immutable registered revision and page selection used by this job."""
+
+    schema_version: Literal["studio-source-design/v2"]
+    frame_policy: Literal["registered"]
+    selection_sha256: Digest
+
+
+def selection_digest(numbers, canvas, brand: str) -> str:
+    return canonical_json_sha256([list(numbers), canvas, brand])
+
+
 def restore_theme(settings: dict) -> SourceTheme | None:
     """Read the frozen selection only. Never look up a newer template during replay."""
     if not isinstance(settings, dict) or not {"template_pin", "theme"} <= settings.keys():
@@ -78,7 +90,8 @@ def restore_theme(settings: dict) -> SourceTheme | None:
     TemplatePin.model_validate(pin, strict=True)
     if "schema_version" not in data:
         return SourceTheme.model_validate(data)
-    saved = RegisteredTheme.model_validate(data)
+    model = FramedTheme if data["schema_version"] == "studio-source-design/v2" else RegisteredTheme
+    saved = model.model_validate(data)
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
         raise ValueError("studio_theme_binding_mismatch")
@@ -160,7 +173,7 @@ def project_theme(style: dict) -> SourceTheme:
     )
 
 
-async def registered_theme(pin: dict) -> RegisteredTheme:
+async def _load_theme(pin: dict):
     from services.database import async_session_maker
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
@@ -170,4 +183,43 @@ async def registered_theme(pin: dict) -> RegisteredTheme:
         version = await admitted_template_version(session, pin)
         material = await load_material(session, version)
         projection = project_theme(material["package"].get("component_style") or {})
-    return RegisteredTheme.bind(pin, version.package["artifact_ref"]["sha256"], projection)
+    digest = version.package["artifact_ref"]["sha256"]
+    return projection, digest, material
+
+
+async def registered_theme(pin: dict) -> RegisteredTheme:
+    projection, digest, _ = await _load_theme(pin)
+    return RegisteredTheme.bind(pin, digest, projection)
+
+
+async def registered_frame_theme(pin, numbers, source_canvas, brand):
+    from .registered_frame import prepare_frame_set
+
+    projection, digest, material = await _load_theme(pin)
+    frames = prepare_frame_set(material)
+    canvas = frames.adaptations[0].target_canvas.model_dump(mode="json", by_alias=True)
+    # Native frames own their physical dimensions. Never silently stretch another grid.
+    if source_canvas["logicalSize"] != canvas["logicalSize"]:
+        raise ValueError("studio_frame_canvas_mismatch")
+    data = {**projection.model_dump(mode="json"), "schema_version": "studio-source-design/v2",
+            "material_sha256": digest, "frame_policy": "registered",
+            "selection_sha256": selection_digest(numbers, canvas, brand)}
+    return FramedTheme(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
+
+
+async def restore_frames(session, settings, theme, *, numbers, canvas):
+    """Resolve this revision once per operation, never the latest template or untrusted assets."""
+    if not isinstance(theme, FramedTheme):
+        return None
+    from services.svg_templates.catalog import admitted_template_version
+    from services.svg_templates.storage import load_material
+    from .registered_frame import prepare_frame_set
+
+    if (settings.get("variant") != "template" or
+            selection_digest(numbers, canvas, settings["brand"]) != theme.selection_sha256):
+        raise ValueError("studio_frame_selection_changed")
+    version = await admitted_template_version(session, settings["template_pin"], allow_archived=True)
+    if version.package["artifact_ref"]["sha256"] != theme.material_sha256:
+        raise ValueError("studio_frame_material_changed")
+    material = await load_material(session, version)
+    return prepare_frame_set(material)

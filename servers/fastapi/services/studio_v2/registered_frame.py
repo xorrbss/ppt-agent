@@ -223,8 +223,6 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     canvas = DocumentCanvasMetadata.model_validate(canvas)
     if (page.number != raw["number"] or (raw["width"], raw["height"]) != (page.width, page.height)
             or (page.width, page.height) != (canvas.width_px, canvas.height_px)
-            or (raw["width_emu"], raw["height_emu"]) != (
-                canvas.physical_size.width_emu, canvas.physical_size.height_emu)
             or canvas != options.adaptations[0].target_canvas):
         raise ValueError("studio_frame_canvas_mismatch")
     if (raw.get("role") or page_role(raw, page)) not in {"body", "data", "mixed", "flow"}:

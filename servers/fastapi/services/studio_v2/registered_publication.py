@@ -4,38 +4,9 @@ from math import isfinite
 from lxml import etree
 
 from models.svg_template_frame import FrameRect
-from services.document_canvas import canvas_digest
-from services.source_content.security import secure_xml
-from services.svg_templates.frame_composition import BODY_ID, render_frame_groups, validate_body_paint
-from services.svg_templates.frame_fonts import font_validation_scope
-from services.svg_templates.frame_ooxml import svg_node, xml_digest
+from services.svg_templates.frame_composition import validate_body_paint
 from services.svg_text_defaults import _inherited
 from services.svg_text_overlap import comparison_fragments
-
-
-@font_validation_scope()
-def checked_composition(svg, canvas, binding):
-    """Compare both layers and the unmodified root of compose_frame_svg."""
-    frame = binding.frame
-    if canvas is None or canvas_digest(frame.source_canvas) != canvas_digest(canvas) or any(
-        issue.severity == "blocked" for issue in frame.issues
-    ):
-        raise ValueError("studio_frame_incompatible")
-    if frame.fixed_glyph_preview is not None:
-        # The inline renderer cannot authorize a fixed-glyph screen projection.
-        raise ValueError("studio_fixed_glyph_preview_unsupported")
-    root = secure_xml(svg.encode(), part_name="studio.svg")
-    expected = svg_node("svg", width=canvas.width_px, height=canvas.height_px,
-                        viewBox=f"0 0 {canvas.width_px} {canvas.height_px}")
-    body = svg_node("g", id=BODY_ID)
-    if (root.tag != expected.tag or root.attrib != expected.attrib or len(root) != 3
-            or root[1].tag != body.tag or root[1].attrib != body.attrib):
-        raise ValueError("studio_frame_structure_changed")
-    layers = render_frame_groups(frame, dynamic_values=binding.dynamic_values)
-    if any(xml_digest(actual) != xml_digest(wanted)
-           for actual, wanted in zip((root[0], root[2]), layers, strict=True)):
-        raise ValueError("studio_frame_changed")
-    return root
 
 
 def _paint_bounds(root, metrics):

@@ -25,7 +25,7 @@ from .jobs import KIND
 from .publication import measured_content
 from .source_preview import _render
 from .source_reader import read_deck_pages
-from .source_theme import restore_theme
+from .source_theme import restore_frames, restore_theme
 
 # These windows bound concurrent browser renders and AI context, not the document.
 _WINDOW = 6
@@ -73,13 +73,18 @@ def _read_window(presentation, rows):
     return inputs, failures
 
 
-async def _compose_page(raw, plan, settings, theme, canvas):
+async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, index=0, total=1):
     try:
-        records, _, actual = await asyncio.to_thread(_render, [raw], [plan], settings["brand"], theme)
+        records, _, actual = await asyncio.to_thread(
+            _render, [raw], [plan], settings["brand"], theme, frames=frames,
+            start_index=index, total=total,
+        )
         if actual != canvas:
             raise ValueError("studio_canvas_changed")
         record = records[0]
         record["content"] = await measured_content(record, canvas)
+        if "registered_binding" in record:
+            raise ValueError("studio_frame_not_measured")
         # Content now contains verified native declarations. Do not persist
         # a second full SVG or a mutable copy of the converter input.
         bound = record.pop("bound")
@@ -92,6 +97,10 @@ async def _compose_page(raw, plan, settings, theme, canvas):
             "studio_layout_rejected": "배치 검사에서 글자 크기 또는 겹침 문제가 발견됐습니다.",
             "studio_native_rejected": "편집 가능한 표·차트 변환을 확인해 주세요.",
         }.get(str(error), "이 페이지의 도형과 텍스트 배치를 확인해 주세요.")
+        if frames is not None:
+            code = str(error)
+            reason = code if code.isascii() and code.isidentifier() and len(code) <= 72 else "studio_frame_layout"
+            message = f"{message} ({reason})"
         return None, message
 
 
@@ -115,9 +124,15 @@ class StudioCompositionHandler:
             raise NonRetryableWorkspaceOperationError("studio_document_unbound")
         todo = [(p, n, plan) for p, n, plan, state in rows if state == "pending"]
         done = total - len(todo)
+        from fastapi import HTTPException
         try:
             theme = restore_theme(settings)
-        except ValueError:
+            async with async_session_maker() as session:
+                frames = await restore_frames(session, settings, theme,
+                                              numbers=[r[1] for r in rows], canvas=canvas)
+        except (ValueError, HTTPException) as error:
+            if isinstance(error, HTTPException) and error.status_code >= 500:
+                raise
             raise NonRetryableWorkspaceOperationError("studio_theme_unbound") from None
         async with async_session_maker() as session:
             source = await read_source(session, scope, ref)
@@ -164,7 +179,8 @@ class StudioCompositionHandler:
                 group = window[first:first + _PARALLEL]
                 valid = [p for p, _, _ in group if p not in errors]
                 results = dict(zip(valid, await asyncio.gather(*(
-                    _compose_page(inputs[p], plans[p], settings, theme, canvas) for p in valid
+                    _compose_page(inputs[p], plans[p], settings, theme, canvas,
+                                  frames=frames, index=p, total=total) for p in valid
                 )), strict=True))
                 for pos, _, _ in group:
                     record, error = results.get(pos, (None, errors.get(pos)))
