@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, ChartLine, Layers, ListOrdered, Plus, Table2, Trash2, Undo2, X } from "lucide-react";
+import { ArrowDownToLine, ChartLine, FileUp, PencilLine, Maximize2, Layers, ListOrdered, Plus, Table2, Trash2, Undo2, X } from "lucide-react";
 import css from "./studio.module.css";
 
 type Mode = "engine" | "hybrid" | "creative";
@@ -45,9 +45,10 @@ function asPage(d: Draft): Page {
   return { ...d, values: d.values.map(numeric), target: d.target.trim() ? numeric(d.target) : null };
 }
 
-async function post(action: "render" | "export", body: object, signal?: AbortSignal) {
+async function post(action: "render" | "render/source" | "export", body: object, signal?: AbortSignal) {
   const response = await fetch("/api/v1/ppt/studio-v2/" + action, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+    method: "POST", credentials: "same-origin", signal,
+    ...(body instanceof FormData ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   if (response.redirected || response.status === 401) throw new Error("로그인 후 다시 시도하세요.");
   if (!response.ok) {
@@ -57,10 +58,10 @@ async function post(action: "render" | "export", body: object, signal?: AbortSig
   return response;
 }
 
-function Slide({ svg, title }: { svg: string; title: string }) {
+function Slide({ svg, title, ratio }: { svg: string; title: string; ratio?: number }) {
   // Isolate server images from the editor DOM.
   // eslint-disable-next-line @next/next/no-img-element
-  return <img className={css.slide} alt={title} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)} />;
+  return <img className={css.slide} alt={title} style={{ aspectRatio: ratio }} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)} />;
 }
 
 function replace<T>(items: T[], i: number, item: T) {
@@ -108,19 +109,231 @@ function DataEditor({ page: p, edit }: { page: Draft; edit: (change: Partial<Dra
   </>;
 }
 
+function useTicketExport(ticket: string | undefined, setError: (message: string) => void) {
+  const [exportStatus, setExportStatus] = useState<"idle" | "saving" | "waiting" | "timeout" | "done">("idle");
+  const exportRequest = useRef<AbortController | null>(null);
+  const saving = exportStatus === "saving" || exportStatus === "waiting";
+
+  useEffect(() => () => exportRequest.current?.abort(), []);
+
+  async function download() {
+    if (!ticket || exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    const { signal } = controller;
+    const deadline = window.setTimeout(() => controller.abort(), 150000);
+    const body = { ticket };
+    setExportStatus("saving");
+    setError("");
+    try {
+      let response = await post("export", body, signal);
+      while (response.status === 202) {
+        setExportStatus("waiting");
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { window.clearTimeout(timer); reject(signal.reason); };
+          const timer = window.setTimeout(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+          }, 2000);
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+        });
+        response = await post("export", body, signal);
+      }
+      const blob = await response.blob();
+      if (!blob.size || /json|text/i.test(blob.type)) throw new Error("PPTX 파일을 받지 못했습니다.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "DevAX-Slides.pptx";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      setExportStatus("done");
+    } catch (e) {
+      setExportStatus(signal.aborted ? "timeout" : "idle");
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "다운로드에 실패했습니다.");
+    } finally {
+      window.clearTimeout(deadline);
+      exportRequest.current = null;
+    }
+  }
+
+
+  const button = <button className={css.primary} disabled={saving || !ticket} onClick={download}><ArrowDownToLine />{saving ? "준비 중…" : exportStatus === "timeout" ? "다운로드 이어받기" : "PPTX 다운로드"}</button>;
+  const notice = <p role="status">{exportStatus === "timeout" ? "150초 동안 기다렸습니다. 다운로드 이어받기를 누르면 기존 작업을 다시 확인합니다."
+          : exportStatus === "waiting" ? "PPTX를 만드는 중입니다. 2초마다 완료 여부를 확인합니다."
+          : exportStatus === "done" ? "문서 목록에 저장하고 PPTX 다운로드를 시작했습니다."
+          : "PPTX를 다운로드하면 기존 문서 목록에도 저장됩니다."}</p>;
+  return { saving, setExportStatus, button, notice };
+}
+
+type SourceSlide = {
+  number: number; svg: string; width: number; height: number;
+  route: "engine" | "hybrid" | "creative"; headline: string | null;
+};
+type SourceResult = { ticket: string; slides: SourceSlide[]; usage: Usage };
+const routeLabels = { engine: "엔진", hybrid: "하이브리드", creative: "크리에이티브" };
+
+function parseSelection(value: string) {
+  const numbers: number[] = [];
+  for (const part of value.split(",")) {
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part.trim());
+    if (!match) return "페이지 번호는 쉼표로 구분하고 범위는 하이픈으로 연결하세요.";
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start)
+      return "양의 정수를 입력하고 범위는 작은 번호부터 적어 주세요.";
+    if (end - start + 1 > 10 - numbers.length) return "한 번에 최대 10장까지 선택할 수 있습니다.";
+    for (let n = start; n <= end; n++) {
+      if (numbers.includes(n)) return "같은 페이지가 두 번 선택되었습니다.";
+      numbers.push(n);
+    }
+  }
+  return numbers;
+}
+
+function SourceWorkspace() {
+  const [file, setFile] = useState<File>();
+  const [selection, setSelection] = useState("");
+  const [brand, setBrand] = useState("");
+  const [mode, setMode] = useState<"auto" | "engine">("auto");
+  const [result, setResult] = useState<SourceResult>();
+  const [index, setIndex] = useState(0);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { saving, setExportStatus, button, notice } = useTicketExport(result?.ticket, setError);
+  const pages = parseSelection(selection);
+  const invalidFile = file && !/\.pptx$/i.test(file.name);
+  const current = result?.slides[index];
+  const usage = result?.usage;
+  const image = current && <Slide svg={current.svg} ratio={current.width / current.height}
+    title={current.headline || `원본 ${current.number}쪽`} />;
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  function invalidate() {
+    setResult(undefined);
+    setIndex(0);
+    setError("");
+    setExportStatus("idle");
+  }
+
+  async function generate() {
+    if (!file || invalidFile || typeof pages === "string" || request.current || saving) return;
+    const data = new FormData();
+    data.append("file", file);
+    data.append("pages", JSON.stringify(pages));
+    data.append("brand", brand.trim());
+    data.append("mode", mode);
+    const controller = new AbortController();
+    request.current = controller;
+    invalidate();
+    setPending(true);
+    try {
+      const response = await post("render/source", data, controller.signal);
+      const next: SourceResult = await response.json();
+      if (!next.ticket || !next.usage || !Array.isArray(next.slides) || next.slides.length !== pages.length ||
+        next.slides.some((slide, i) => slide?.number !== pages[i] || typeof slide.svg !== "string" || !slide.svg.trim() ||
+          !Number.isFinite(slide.width) || !Number.isFinite(slide.height) || slide.width <= 0 || slide.height <= 0 ||
+          !Object.prototype.hasOwnProperty.call(routeLabels, slide.route))) {
+        throw new Error("선택한 페이지와 결과가 일치하지 않거나 미리보기 정보가 부족합니다.");
+      }
+      if (!controller.signal.aborted) setResult(next);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "슬라이드를 만들지 못했습니다.");
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  return <div className={css.source}>
+    <form onSubmit={event => { event.preventDefault(); void generate(); }} onChange={invalidate}>
+      <fieldset disabled={pending || saving} className={css.settings}>
+        <legend>원본 PPTX로 만들기</legend>
+        <label className={css.upload}>
+          <FileUp aria-hidden="true" />
+          <strong>{file?.name || "PPTX 파일 선택"}</strong>
+          <span>{file ? "다른 파일 선택" : "컴퓨터에서 불러오기"}</span>
+          <input type="file" aria-label="원본 PPTX 파일" accept=".pptx" required
+            onChange={event => setFile(event.target.files?.[0])} />
+        </label>
+        {invalidFile && <p role="alert" className={css.warning}>.pptx 파일을 선택하세요.</p>}
+        <label htmlFor="source-pages">가져올 페이지</label>
+        <input id="source-pages" required value={selection} placeholder="페이지 번호 또는 범위"
+          aria-describedby="page-hint" aria-invalid={!!selection && typeof pages === "string"}
+          onChange={event => setSelection(event.target.value)} />
+        <p id="page-hint" className={selection && typeof pages === "string" ? css.warning : undefined}>
+          {!selection ? "쉼표로 구분하거나 하이픈으로 범위를 지정하세요. 입력 순서대로 최대 10장까지 만듭니다."
+            : typeof pages === "string" ? pages : `${pages.length} / 10장 · ${pages.join(" → ")}`}
+        </p>
+        <label htmlFor="source-brand">브랜드 <span>선택 사항</span></label>
+        <input id="source-brand" value={brand} placeholder="브랜드 이름" onChange={event => setBrand(event.target.value)} />
+        <fieldset className={css.choice}>
+          <legend>생성 방식</legend>
+          <label><input type="radio" name="source-mode" checked={mode === "auto"} onChange={() => setMode("auto")} />자동 <small>추천</small></label>
+          <label><input type="radio" name="source-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />엔진</label>
+        </fieldset>
+        <p>{mode === "auto" ? "페이지에 따라 AI 모델에 자료를 전송할 수 있으며 비용이 발생할 수 있습니다." : "AI 모델을 호출하지 않고 엔진으로만 만듭니다."}</p>
+        <button className={css.primary} type="submit" disabled={!file || invalidFile || typeof pages === "string"}>
+          {pending ? "슬라이드 생성 중…" : (typeof pages === "string" ? "슬라이드" : pages.length + "장") + " 생성"}
+        </button>
+      </fieldset>
+      {error && <div className={css.error} role="alert">{error}</div>}
+    </form>
+    <section className={css.preview} aria-label="생성 결과">
+      <div className={css.toolbar}>
+        <h2>미리보기 {result && <small>{index+1} / {result.slides.length}</small>}</h2>
+        {button}
+      </div>
+      <div role="status">{pending ? "선택한 페이지를 처리하고 있습니다…" : current ?
+        <div className={css.toolbar}>
+          <strong>원본 {current.number}쪽 · {routeLabels[current.route]}{current.headline && " · " + current.headline}</strong>
+          <button onClick={() => dialog.current?.showModal()}><Maximize2 />크게 보기</button>
+        </div> : null}</div>
+      {current && result ? <>
+        <div className={css.stage}>{image}</div>
+        <div className={css.strip} role="group" aria-label="슬라이드 선택">
+          {result.slides.map((slide,i) => <button key={slide.number} aria-pressed={index === i} onClick={() => setIndex(i)}>
+            <Slide svg={slide.svg} ratio={slide.width / slide.height} title={slide.headline ?? ""} />
+            원본 {slide.number}쪽
+          </button>)}
+        </div>
+        <dialog className={css.zoom} ref={dialog} aria-label="슬라이드 확대">
+          <div className={css.toolbar}><strong>원본 {current.number}쪽</strong>
+            <button onClick={() => dialog.current?.close()}><X />닫기</button>
+          </div>
+          {image}
+        </dialog>
+      </> : <div className={css.emptyPreview}>
+        <Layers aria-hidden="true" />
+        <strong>{pending ? "미리보기를 준비하고 있습니다" : "선택한 페이지가 여기에 표시됩니다"}</strong>
+        {pending ? <progress aria-label="슬라이드 생성 중" /> : <p>파일과 페이지를 선택한 뒤 생성 버튼을 누르세요.</p>}
+      </div>}
+      {notice}
+      {usage && <details open className={css.usage}>
+        <summary>생성 사용량 · 전체 {result?.slides.length}장</summary>
+        <div><span>모델 {usage.model ?? "—"}</span><span>호출 {usage.calls}회</span>
+          <span>입력 {usage.input_tokens ?? "—"} 토큰</span><span>출력 {usage.output_tokens ?? "—"} 토큰</span>
+          <span>{usage.elapsed_ms} ms</span></div>
+      </details>}
+    </section>
+  </div>;
+}
+
 export default function StudioV2() {
+  const [source, setSource] = useState(true);
   const [pages, setPages] = useState(example);
   const [index, setIndex] = useState(0);
   const [mode, setMode] = useState<Mode>("engine");
   const [result, setResult] = useState<Result>();
   const [usage, setUsage] = useState<{ mode: Mode; data: Usage }>();
-  const [pending, setPending] = useState<RenderRequest | null>({ pages: example, mode: "engine", explicit: false });
+  const [pending, setPending] = useState<RenderRequest | null>(null);
   const submitted = useRef<RenderRequest | null>(null);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(true);
-  const [exportStatus, setExportStatus] = useState<"idle" | "saving" | "waiting" | "timeout" | "done">("idle");
-  const exportRequest = useRef<AbortController | null>(null);
-  const saving = exportStatus === "saving" || exportStatus === "waiting";
+  const { saving, setExportStatus, button, notice } = useTicketExport(dirty || pending ? undefined : result?.ticket, setError);
   const [compare, setCompare] = useState(false);
   const [history, setHistory] = useState<{ pages: Draft[]; index: number; ticket?: string }[]>([]);
   const nextId = useRef(example.length+1);
@@ -191,62 +404,25 @@ export default function StudioV2() {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [pending]);
 
-  useEffect(() => () => exportRequest.current?.abort(), []);
-
-  async function download() {
-    if (!result || dirty || pending || exportRequest.current) return;
-    const controller = new AbortController();
-    exportRequest.current = controller;
-    const { signal } = controller;
-    const deadline = window.setTimeout(() => controller.abort(), 150000);
-    const body = { ticket: result.ticket };
-    setExportStatus("saving");
-    setError("");
-    try {
-      let response = await post("export", body, signal);
-      while (response.status === 202) {
-        setExportStatus("waiting");
-        await new Promise<void>((resolve, reject) => {
-          const abort = () => { window.clearTimeout(timer); reject(signal.reason); };
-          const timer = window.setTimeout(() => {
-            signal.removeEventListener("abort", abort);
-            resolve();
-          }, 2000);
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) abort();
-        });
-        response = await post("export", body, signal);
-      }
-      const blob = await response.blob();
-      if (!blob.size || /json|text/i.test(blob.type)) throw new Error("PPTX 파일을 받지 못했습니다.");
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = "DevAX-Slides.pptx";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-      setExportStatus("done");
-    } catch (e) {
-      setExportStatus(signal.aborted ? "timeout" : "idle");
-      if (!signal.aborted) setError(e instanceof Error ? e.message : "다운로드에 실패했습니다.");
-    } finally {
-      window.clearTimeout(deadline);
-      exportRequest.current = null;
-    }
-  }
-
   const u = usage?.data;
   return <main className={css.studio}>
     <header className={css.header}>
       <div className={css.brand}><span><Layers /></span>DevAX Slides <small>V2</small></div>
-      <div className={css.row}>
+      <div className={css.modes} role="group" aria-label="작업 방식">
+        <button aria-pressed={source} disabled={busy} onClick={() => setSource(true)}><FileUp />PPTX 가져오기</button>
+        <button aria-pressed={!source} onClick={() => setSource(false)}><PencilLine />직접 작성</button>
+      </div>
+      {!source && <div className={css.row}>
         <button disabled={busy || !history.length} onClick={() => {
           const previous = history[history.length - 1];
           setHistory(history.slice(0, -1));
           if (previous) update(previous.pages, previous.index, false, previous.ticket);
         }}><Undo2 />실행 취소</button>
-        <button className={css.primary} disabled={dirty || !!pending || saving || !result} onClick={download}><ArrowDownToLine />{saving ? "준비 중…" : exportStatus === "timeout" ? "다운로드 이어받기" : "PPTX 다운로드"}</button>
-      </div>
+        {button}
+      </div>}
     </header>
+    <div hidden={!source}><SourceWorkspace /></div>
+    <div hidden={source}>
     <div className={css.editor}>
       <aside className={css.rail}>
         <h2>슬라이드 <small>{pages.length} / 10</small></h2>
@@ -278,10 +454,7 @@ export default function StudioV2() {
           }}>{pending?.explicit ? "생성 중…" : pages.length+"장 생성"}</button>
         </div>
         <p>{mode === "engine" ? "모델 호출 없이 배치를 추천합니다." : "생성을 누르면 전체 자료를 AI 모델에 전송하며 비용이 발생할 수 있습니다."} 편집은 Engine으로만 반영됩니다.</p>
-        <p role="status">{exportStatus === "timeout" ? "150초 동안 기다렸습니다. 다운로드 이어받기를 누르면 기존 작업을 다시 확인합니다."
-          : exportStatus === "waiting" ? "PPTX를 만드는 중입니다. 2초마다 완료 여부를 확인합니다."
-          : exportStatus === "done" ? "문서 목록에 저장하고 PPTX 다운로드를 시작했습니다."
-          : "PPTX를 다운로드하면 기존 문서 목록에도 저장됩니다."}</p>
+        {notice}
         {error && <div role="alert" className={css.error}>{error}{dirty && <button disabled={busy} onClick={() => update(pages, index, false)}>Engine으로 다시 보기</button>}</div>}
         <div className={css.canvas}>
           <div className={css.toolbar}><strong>{index+1} / {pages.length}　{kinds[page.kind]}</strong>
@@ -332,5 +505,6 @@ export default function StudioV2() {
         <button disabled={pages.length <= 1 || (creative && page.locked)} onClick={() => update(pages.filter((_,i) => i !== index), Math.min(index,pages.length-2))}><Trash2 />이 장 삭제</button>
       </fieldset>
     </div>
+  </div>
   </main>;
 }
