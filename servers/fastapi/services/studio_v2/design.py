@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 import re
 from collections import Counter
 from html import escape
@@ -217,10 +218,20 @@ def _table(c, p, box, style):
     left = x
     for j, col in enumerate(columns):
         numeric = any(col[1:]) and all(not s or re.match(r"^[+−-]?\d", s) for s in col[1:])
+        emphasis = p.get("emphasis_column") == j
+        bars = []
+        if emphasis and all(re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?%?", v) for v in col[1:]):
+            if len({v.endswith("%") for v in col[1:]}) == 1:
+                bars = [Decimal(v.rstrip("%").replace(",", "")) for v in col[1:]]
+        peak = max(bars, default=0)
         for r, s in enumerate(col):
-            color = WHITE if r == 0 else TEAL if j == len(columns)-1 else INK
+            if emphasis and r and peak and bars[r-1] > 0:
+                amount = float(bars[r-1] / peak)
+                if (widths[j]-12)*amount >= 1:
+                    c.rect(left+6, y+r*height+3, (widths[j]-12)*amount, height-6, "#D6EFEA")
+            color = WHITE if r == 0 else TEAL if emphasis else INK
             c.text(s, left+12, y+r*height+2, widths[j]-24, height-4, 23, color,
-                   r == 0 or j in (0, len(columns)-1), "end" if numeric else "start",
+                   r == 0 or j == 0 or emphasis, "end" if numeric else "start",
                    lines=1 if numeric and r else 4)
         left += widths[j]
     c.line(x, y+h, x+w, y+h, NAVY, 2)
@@ -236,12 +247,22 @@ def _steps(c, p, box, style):
     for i, s in enumerate(p["steps"]):
         left, top = x+(i%cols)*(cw+gap), y+(i//cols)*(ch+gap)
         color = TEAL if i == n-1 else BLUE
-        c.rect(left, top, cw, ch, LIGHT)
+        active = style == "flow" and i == n-1 and n > 1 and ch >= 124
+        c.rect(left, top, cw, ch, NAVY if active else LIGHT)
         if style == "flow" and ch >= 124:
-            c.rect(left, top, cw, 5, color)
-            c.text(f"{i+1:02}", left+20, top+12, cw-40, min(70, ch*.34), 36, color)
+            foreground = WHITE if active else INK
+            marker = "#77E1D1" if active else color
+            c.rect(left, top, cw, 5, marker)
+            c.text(f"{i+1:02}", left+20, top+12, cw-40, min(70, ch*.34), 36, marker)
             offset = min(96, ch*.45)
-            c.text(s, left+20, top+offset, cw-40, ch-offset-12, 27, lines=10, minimum=17)
+            if ch >= 215 and cw >= 180:
+                mid = top+offset
+                c.line(left+22, mid, left+cw-22, mid, "#52728C" if active else RULE, 3)
+                run = (cw-44)*(i+1)/n
+                c.line(left+22, mid, left+22+run, mid, marker, 4)
+                c.parts.append(f'<circle cx="{left+22+run:.2f}" cy="{mid:.2f}" r="7" fill="{marker}"/>')
+                offset += 16
+            c.text(s, left+20, top+offset, cw-40, ch-offset-12, 27, foreground, lines=10, minimum=17)
         else:
             c.rect(left, top, 60, ch, color)
             c.text(f"{i+1:02}", left, top, 60, ch, 23, WHITE, True, "middle")
