@@ -316,7 +316,7 @@ export default function StudioV2() {
             <input type="checkbox" checked={!!page.message_binding} disabled={!page.target && !page.message_binding}
               onChange={e => edit({ message_binding: e.target.checked ? "last_vs_target" : null })} />
             마지막 실적과 목표 차이를 핵심 문장에 연결
-          </label>
+          </label>}
           <label>핵심 메시지<textarea readOnly={!!page.message_binding} rows={3} value={page.message} onChange={e => edit({ message: e.target.value })} /></label>
           <h2>{kinds[page.kind]} 데이터</h2>
           <DataEditor page={page} edit={edit} />
