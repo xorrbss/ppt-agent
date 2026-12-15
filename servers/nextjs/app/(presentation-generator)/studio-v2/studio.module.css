@@ -120,7 +120,7 @@
   grid-template-columns: clamp(310px, 28vw, 390px) minmax(0, 1fr);
   min-height: calc(100dvh - 68px);
 }
-.source form { background: white; padding: 30px 24px; border-right: 1px solid var(--line); min-width: 0 }
+.source .history { background: white; padding: 30px 24px; border-right: 1px solid var(--line); min-width: 0 }
 .settings, .choice { min-width: 0; border: 0; margin: 0; padding: 0 }
 .settings { display: flex; flex-direction: column; gap: 8px }
 .settings > legend { font-size: 20px; font-weight: 750; letter-spacing: -.6px; margin-bottom: 20px }
@@ -198,7 +198,7 @@
 .zoom img { margin-top: 12px; max-height: 78dvh; box-shadow: none }
 @media (max-width: 800px) {
   .source { display: block }
-  .source form { padding: 20px 16px; border-bottom: 1px solid var(--line) }
+  .source .history { padding: 20px 16px; border-bottom: 1px solid var(--line) }
   .settings .upload { padding: 14px 10px }
   .stage { padding: 6px }
   .preview { padding: 18px 14px }

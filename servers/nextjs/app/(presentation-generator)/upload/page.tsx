@@ -45,7 +45,12 @@ export const metadata: Metadata = {
 const page = () => {
   return (
     <GenerationPageFrame header={<Header />}>
-      <UploadPage />
+      <>
+        <UploadPage />
+        <div className="py-4 text-center text-sm text-slate-600">
+          <a className="underline underline-offset-4" href="/studio-v2/history">기존 V2 작업 열기</a>
+        </div>
+      </>
     </GenerationPageFrame>
   );
 };
