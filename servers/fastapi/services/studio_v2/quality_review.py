@@ -121,10 +121,57 @@ def local_review(record: dict) -> dict:
     return _finish(_inspect(record)[0], start)
 
 
-def _context(browser, texts):
+def _spatial_indices(browser, texts):
+    """Cover occupied parts of the slide and keep close neighbours together."""
+    if len(texts) <= _LIMIT:
+        return list(range(len(texts)))
+    width, height = (_number(browser[k]) for k in ("width", "height"))
+    if min(width, height) <= 0:
+        raise ValueError("studio_review_measurement_invalid")
+    # Reserve up to two adjacent pairs per tile. The remainder samples the
+    # unrepresented text in reading order, including long tables below the fold.
+    side = max(1, math.isqrt(_LIMIT // 4))
+    tiles = {}
+    boxes = []
+    for i, item in enumerate(texts):
+        x, y, w, h = (_number(item["bbox"][k]) for k in ("x", "y", "width", "height"))
+        cx, cy = x + w / 2, y + h / 2
+        tile = (max(0, min(side - 1, int(side * cx / width))),
+                max(0, min(side - 1, int(side * cy / height))))
+        tiles.setdefault(tile, []).append(i)
+        boxes.append((cx, cy, w, h))
+
+    selected = set()
+    for members in tiles.values():
+        for axis in (0, 1):
+            cross = 1 - axis
+            ordered = sorted(members, key=lambda i: (boxes[i][cross], boxes[i][axis]))
+            pairs = []
+            for a, b in zip(ordered, ordered[1:]):
+                u, v = boxes[a], boxes[b]
+                if abs(u[cross] - v[cross]) >= (u[cross + 2] + v[cross + 2]) / 2:
+                    continue
+                gap = abs(u[axis] - v[axis]) - (u[axis + 2] + v[axis + 2]) / 2
+                pairs.append((gap, a, b))
+            if pairs:
+                selected.update(min(pairs)[1:])
+        if not selected.intersection(members):
+            selected.add(min(members, key=lambda i: texts[i]["font_size"]))
+
+    rest = sorted((i for i in range(len(texts)) if i not in selected),
+                  key=lambda i: (boxes[i][1], boxes[i][0]))
+    slots = _LIMIT - len(selected)
+    selected.update(rest[(2 * i + 1) * len(rest) // (2 * slots)] for i in range(slots))
+    return sorted(selected)
+
+
+def _context(browser, texts, indices=None):
+    if indices is None:
+        indices = _spatial_indices(browser, texts)
     # Narrow numeric projection only. Never include SVG, text, IDs, URLs or images.
     rows = []
-    for i, element in enumerate(texts[:_LIMIT]):
+    for i, original in enumerate(indices):
+        element = texts[original]
         box = element["bbox"]
         rows.append([i, *(round(_number(box[k]), 2) for k in ("x", "y", "width", "height")),
                      round(_number(element["font_size"]), 2), len(element.get("owned_text") or "")])
@@ -175,15 +222,26 @@ async def review_page(record: dict, *, user_id: str) -> dict:
     result, browser, texts = await asyncio.to_thread(_inspect, record)
     if result["status"] == "unverified":
         return _finish(result, start)
-    context = _context(browser, texts)
+    saved = record.get("quality_review")
+    if saved is not None and (not isinstance(saved, dict) or saved.get("schema") != _SCHEMA
+                              or saved.get("digest") != result["digest"]
+                              or saved.get("status") != "completed"):
+        raise ValueError("studio_review_cache_invalid")
+    # Earlier reviews indexed the first 64 nodes. Keep their original locations
+    # when replaying a saved decision even if a new request would sample differently.
+    indices = list(range(min(len(texts), _LIMIT)))
+    if saved is None or "sample_indices" in saved:
+        indices = _spatial_indices(browser, texts)
+        if saved is not None and indices != saved["sample_indices"]:
+            raise ValueError("studio_review_cache_invalid")
+        if len(texts) > _LIMIT:
+            result["sample_indices"] = indices
+            result["limitations"].append("페이지 전역에서 서로 가까운 문구와 영역별 표본을 골랐습니다.")
+    context = _context(browser, texts, indices)
     result["limitations"].append(
         f"AI 검토 범위는 텍스트 요소 {len(texts)}개 중 {len(context['rows'])}개의 위치·크기·글자 수입니다."
     )
-    saved = record.get("quality_review")
     if saved is not None:
-        if (saved.get("schema") != _SCHEMA or saved.get("digest") != result["digest"]
-                or saved.get("status") != "completed"):
-            raise ValueError("studio_review_cache_invalid")
         pairs = [[i["index"], i["code"]] for i in saved["issues"] if i["origin"] == "ai"]
         result["issues"].extend(_suggestions(pairs, context))
         result.update(status="completed", reused=True)
