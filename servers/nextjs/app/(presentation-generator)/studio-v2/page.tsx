@@ -199,7 +199,13 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
 };
 type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number | null; premium_page?: number | null; premium_pages?: number[] };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
-const layoutNames = { "adaptive-v3": "표 구분선·배경 맞춤", "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
+const layoutNames = {
+  "adaptive-v4": "섹션에 공용 본문 허용 (v4)",
+  "adaptive-v3": "표 구분선·배경 맞춤",
+  "adaptive-v2": "문단·표 간격 개선",
+  "adaptive-v1": "본문 재배치 v1",
+  "source-v1": "원본 배치 우선",
+};
 type BodyLayout = keyof typeof layoutNames;
 type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; frame_policy?: "theme" | "registered";
   parent_ticket?: string | null; premium_strategy?: "reflow" | "vectors" | null;
@@ -688,9 +694,13 @@ function SourceWorkspace() {
                 <option key={value} value={value}>{name}</option>)}</optgroup>}
             <option value="style">스타일만 적용</option>
           </select>
-          <p id="source-layout-hint" aria-live="polite">{framed
-            ? "등록된 로고와 표어 등 고정 문구가 그대로 남습니다. 새 주제와 맞지 않으면 ‘스타일만 적용’을 선택하세요. 원본 크기와 페이지 유형에 따라 프레임 적용이 제한됩니다."
-            : "등록된 머리글과 바닥글을 가져오지 않고 제목, 표와 강조 색상에 스타일을 적용합니다."}</p>
+          <p id="source-layout-hint" aria-live="polite">
+            {layout === "adaptive-v4"
+              ? "v4는 v3의 표 구분선·배경 맞춤을 유지하며 표지와 목차에는 등록된 전용 프레임을 적용합니다. v4를 직접 선택하면 섹션 전용 프레임이 없을 때만 공용 본문 프레임 사용을 승인합니다. v4로 자동 전환되지 않습니다."
+              : framed
+                ? "등록된 로고와 표어 등 고정 문구가 그대로 남습니다. 새 주제와 맞지 않으면 ‘스타일만 적용’을 선택하세요. 원본 크기와 페이지 유형에 따라 프레임 적용이 제한됩니다."
+                : "등록된 머리글과 바닥글을 가져오지 않고 제목, 표와 강조 색상에 스타일을 적용합니다."}
+          </p>
         </>}
         {!framed && <>
         <label htmlFor="source-variant">디자인 방향</label>
@@ -706,7 +716,11 @@ function SourceWorkspace() {
         </p>
         </>}
         <label htmlFor="source-brand">브랜드 <span>선택 사항</span></label>
-        <input id="source-brand" maxLength={48} value={brand} placeholder="브랜드 이름" onChange={event => setBrand(event.target.value)} />
+        <input id="source-brand" maxLength={48} value={brand} placeholder="브랜드 이름"
+          aria-describedby={framed ? "source-brand-hint" : undefined} onChange={event => setBrand(event.target.value)} />
+        {framed && <p id="source-brand-hint">
+          비워 두면 등록된 로고와 문구를 그대로 사용합니다. 입력한 브랜드는 각 프레임의 고정 문구와 정확히 일치해야 하며 기존 문구를 덮어쓰지 않습니다.
+        </p>}
         <fieldset className={css.choice}>
           <legend>생성 방식</legend>
           <label><input type="radio" name="source-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />빠른 생성</label>
@@ -729,10 +743,10 @@ function SourceWorkspace() {
         <progress aria-label="요청 처리 중" />
       </div> : result && current ? <>
         <div className={css.progress}>
+          <div>
             <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}{result.premium_page && ` · ${result.premium_page}쪽 ${result.premium_strategy === "reflow" ? "본문 재구성" : "벡터 디자인"}`}</strong>
             {result.parent_ticket && <button type="button" disabled={busy}
               onClick={() => void openDocument("resume", result.parent_ticket ?? undefined)}>이전 버전 열기</button>}
-            <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}{result.premium_page && ` · ${result.premium_page}쪽 프리미엄`}</strong>
             <span role="status">{documentLabels[result.state]} · 완료 {ready}/{result.slides.length}장{failed > 0 && ` · 실패 ${failed}장`}</span>
           </div>
           <progress value={ready} max={result.slides.length} aria-label="생성 완료 페이지" />
@@ -752,7 +766,7 @@ function SourceWorkspace() {
               setSyncError("");
               setResult(next);
             }} />}
-          {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3") &&
+          {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3" || result.body_layout === "adaptive-v4") &&
             (result.premium_pages?.includes(current.number)
               ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
               : <details className={css.usage}>
