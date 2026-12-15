@@ -627,7 +627,25 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         raise ValueError("svg_template_governing_selection_required")
     governing_revision = snapshot.get("template_governing_source_revision", "governing-lead/v1")
     if governing_slots:
-        if adaptive and narrative:
+        if source_page is not None and source_page.get("footer_revision") == "source-callout/v1":
+            # Never parse a flattened collection of PPTX objects as a Markdown
+            # lead. The exact source ID is accounted for by _source_header_bindings.
+            footer = source_page["source_fields"].get("governing")
+            bottom = frame.body_region.y + frame.body_region.height
+            if footer and len(governing_slots) == 1 and governing_slots[0].bounds.y >= bottom:
+                governing = footer["text"]
+            else:
+                governing = ""
+            governing_proof = {
+                "revision": source_page["footer_revision"],
+                "status": "bound" if governing else "absent",
+                "reason": "exact_source_callout" if governing else "missing_lead",
+                "content_digest": source_page["content_digest"], "source_span": None,
+            }
+            if governing:
+                governing_proof.update(source_block_ids=footer["source_block_ids"],
+                                       value_digest=canonical_json_digest({"value": governing}))
+        elif adaptive and narrative:
             governing, governing_proof = _structured_governing(content, narrative, "lead", governing_revision)
         else:
             governing, governing_proof = governing_source(content, revision=governing_revision)
