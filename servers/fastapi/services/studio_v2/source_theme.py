@@ -98,6 +98,15 @@ class PackagedLayout(RegisteredLayout):
     # Omit this key on old documents: their digest covers the original payload.
     table_policy: Literal["whole-labels/v1"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    emphasis_policy: Literal["word-emphasis/v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("emphasis_policy")
+    @classmethod
+    def check_emphasis_policy(cls, value, info):
+        if value is None or info.data.get("body_layout") != GUIDED_LAYOUT:
+            raise ValueError("studio_emphasis_policy_unbound")
+        return value
 
     @field_validator("table_policy")
     @classmethod
@@ -306,6 +315,8 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
                     package_fingerprint=material.fingerprint)
         if body_layout in MEASURED_TABLE_LAYOUTS:
             data["table_policy"] = "whole-labels/v1"
+        if body_layout == GUIDED_LAYOUT:
+            data["emphasis_policy"] = "word-emphasis/v1"
         model = FrameColorLayout if frame_colors else PackagedLayout
         binding = None
         if characters:
@@ -354,4 +365,5 @@ async def restore_frames(session, settings, theme, *, numbers, canvas, scope=Non
     return replace(frames, numbers=tuple(numbers), theme_digest=theme.binding_sha256,
                    body_font_manifest=effective,
                    whole_labels=getattr(theme, "table_policy", None) == "whole-labels/v1",
+                   word_emphasis=getattr(theme, "emphasis_policy", None) == "word-emphasis/v1",
                    body_layout=theme.body_layout if isinstance(theme, RegisteredLayout) else "adaptive-v1")

@@ -127,7 +127,9 @@ def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
         if editorial and lead_palette and len(items) == 1:
             from .registered_emphasis import color_lead
 
-            canvas.parts[start:] = color_lead(canvas.parts[start:], items[0], lead_palette, fill, ink)
+            canvas.parts[start:] = color_lead(
+                canvas.parts[start:], items[0], lead_palette, fill, ink,
+                word_emphasis=bool(guided and canvas.word_emphasis))
         y += h
     return top-spacing if bottom else top+height+spacing
 

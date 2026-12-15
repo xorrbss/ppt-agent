@@ -227,6 +227,7 @@ class BodyCanvas(_Canvas):
         self.editorial = binding.origin.body_layout in EDITORIAL_LAYOUTS
         self.paired_ratios = binding.origin.body_layout in ("adaptive-v7", GUIDED_LAYOUT)
         self.guide = None
+        self.word_emphasis = getattr(binding.origin, "word_emphasis", False)
         if (binding.origin.body_layout == GUIDED_LAYOUT and binding.frame.role == "body"
                 and binding.source_role != "section"):
             from .body_guidance import source_size

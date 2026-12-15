@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from utils.color_contrast import blend, readable_ink
 
@@ -34,7 +35,35 @@ def body_ink(item, background, palette, *, dark, metric, selected):
     return readable_ink(background, preferred, dark=palette.navy)
 
 
-def color_lead(parts, source, palette, background, default):
+def _join_word_endings(text, colors, muted):
+    """Keep a short neutral ending on the same run as its accented word.
+
+    Colors are indexed by non-space source characters, before soft wrapping.
+    Leave numbers, mixed accents, compound identifiers and ties as authored.
+    """
+    offset = 0
+    for token in text.split():
+        start, offset = offset, offset + len(token)
+        accent = colors[start]
+        if accent in muted or colors[offset - 1] not in muted:
+            continue
+        cut = next(i for i in range(start + 1, offset) if colors[i] != accent)
+        if cut - start <= offset - cut or len(set(colors[cut:offset])) != 1:
+            continue
+        stem = token[:cut - start]
+        if not stem.isalpha():
+            continue
+        ending = token[cut - start:]
+        if len(ending) > 2:
+            continue
+        # Preserve changes of letter category in names, and keep separators
+        # such as underscores and hyphens distinct from terminal punctuation.
+        if all((c.isalpha() and unicodedata.category(c) == unicodedata.category(stem[-1]))
+               or unicodedata.category(c) in {"Pe", "Pf", "Po"} for c in ending):
+            colors[cut:offset] = [accent] * len(ending)
+
+
+def color_lead(parts, source, palette, background, default, *, word_emphasis=False):
     """Apply original run emphasis only when each visible character still aligns."""
     from defusedxml.ElementTree import fromstring
     from xml.etree import ElementTree as ET
@@ -55,6 +84,9 @@ def color_lead(parts, source, palette, background, default):
         colors.extend([color] * length)
     if len(set(colors)) < 2:
         return parts
+    if word_emphasis:
+        neutral = readable_ink(background, palette.navy, dark=palette.navy)
+        _join_word_endings(source["text"], colors, {default, neutral})
 
     cursor = 0
     for node in nodes:
