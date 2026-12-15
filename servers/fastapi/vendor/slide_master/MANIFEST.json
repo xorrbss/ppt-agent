@@ -1,6 +1,6 @@
 {
   "name": "slide-master-svg-converter",
-  "version": "vendored-20260916+document-canvas.2+text-advance.1+chart-furniture.16+native-fixed-text.1+xfrm-bounds.1+svg-donut-hole.1+declared-font-coverage.1+declared-chart-font-coverage.1+mixed-text-tail.1",
+  "version": "vendored-20260916+document-canvas.2+text-advance.1+chart-furniture.16+native-fixed-text.1+xfrm-bounds.1+svg-donut-hole.1+declared-font-coverage.1+declared-chart-font-coverage.1+mixed-text-tail.1+declared-bullet-glyph.1",
   "license": "MIT",
   "source": "https://github.com/byungjunjang/slide-master",
   "files": {
@@ -60,7 +60,7 @@
     "svg_to_pptx/drawingml/__init__.py": "9313e6cb2ce93064d10a3f96f65252241a95300efcbfa3de3455fc5e2d1775dd",
     "svg_to_pptx/drawingml/context.py": "96a4286fcb5100c145576d9cebece10977efbb4e48325baaebf23c8b2bf61d1a",
     "svg_to_pptx/drawingml/converter.py": "337ef9bb9b972113bedf2b14fb598379fd566935d9d626adfb3aa926681fe423",
-    "svg_to_pptx/drawingml/elements.py": "5cbda674c5513baf9a19d0536b656a9ee9744aea74b0ea17e3d4325eacc947fa",
+    "svg_to_pptx/drawingml/elements.py": "f2fffa00d4cd83814c562dabbf260b44ba40d7f7e175148d01f10484095c7ad5",
     "svg_to_pptx/drawingml/paths.py": "155496190ddb9322f577e21e5d665916635935b5a8c417a8bf73888c9ac51262",
     "svg_to_pptx/drawingml/styles.py": "bc09854175b2973621bc8669ff68ebe4bda0f285dad7b45dcc82537b05bae036",
     "svg_to_pptx/drawingml/theme_colors.py": "c632de1a8453fa60398b2f6dc3075c0d8c7ec20caf94a0089f624b08e412a573",
@@ -102,7 +102,8 @@
     "xfrm-bounds.1: axis-aligned xfrm shapes trace the exact off+ext frame their xfrm declares",
     "svg-donut-hole.1: optional V5-mapped doughnut hole_size; absent values retain the legacy 75 percent default",
     "declared-font-coverage.1: invocation-local verified font glyph coverage preserves declared East Asian typefaces",
-    "declared-chart-font-coverage.1: chart cached labels use invocation-local verified glyph coverage for East Asian typefaces"
+    "declared-chart-font-coverage.1: chart cached labels use invocation-local verified glyph coverage for East Asian typefaces",
+    "declared-bullet-glyph.1: retain the native source marker when the registered typeface covers it"
   ],
   "patches": {
     "document-canvas-1.patch": "70aa54650ee16995534d5ff7eaff6de7c24782e23970bf5c48b6a7ffcf60ab61",
@@ -112,6 +113,7 @@
     "xfrm-bounds-1.patch": "71022608ad679891b827bf09036bc7616507b7de1e7b52f425f2e42e67e25eb4",
     "svg-donut-hole-1.patch": "5f4e105454f439ee340757a9bf8681237ea30d872a1695d8db7da24699c3f2f9",
     "declared-font-coverage-1.patch": "f04aac14972639c027df0cd1f1ea94f386393e9d56500dcf9ddc790ac35f7a5e",
-    "declared-chart-font-coverage-1.patch": "848894c0cb06dd99ba8b2d4bde36554057f17cc6feb8e6bbbd14c85b7d0fb1bd"
+    "declared-chart-font-coverage-1.patch": "848894c0cb06dd99ba8b2d4bde36554057f17cc6feb8e6bbbd14c85b7d0fb1bd",
+    "declared-bullet-glyph-1.patch": "780414615e49cb99a3a96e02475b918ae84cff43dda45297a4bbc33dc9519aa5"
   }
 }

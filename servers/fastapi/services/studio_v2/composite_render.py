@@ -18,6 +18,7 @@ from .composite_objects import Palette, _color, _picture, _plain, paint_ring, pa
 from .composite_layout import arrange, body_bounds, infer_heading
 from .editorial import paint_editorial
 from .design import _Canvas, _NoRoom, _width, _wrap
+from .source_theme import PACKAGED_LAYOUTS
 
 
 def _inside(s, box):
@@ -177,7 +178,7 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
     lines = max(1, int(h / 18.48))
     px = 30 if metric else 20 if section else 18 if strong else 16
     binding = design.get("registered_binding")
-    if (binding and binding.origin.body_layout == "adaptive-v2"
+    if (binding and binding.origin.body_layout in PACKAGED_LAYOUTS
             and not (section or selected or dark or metric or bg == p.highlight)
             and page.width * .16 < w < page.width * .45 and h >= 3 * 18.48
             and len(text) >= 48):
@@ -231,7 +232,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
         with font_validation_scope():
             c = BodyCanvas(page, binding, _region(page, binding))
-            c.adaptive_v2 = binding.origin.body_layout == "adaptive-v2"
+            c.adaptive_v2 = binding.origin.body_layout in PACKAGED_LAYOUTS
             try:
                 body, layers, region, pictures = project_body(
                     page, binding, backdrops, c, palette, inherited=design.get("inherited_text", ()))
@@ -244,7 +245,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
 
                 # Reflow only recognized matrices. Native tables, charts and
                 # authored paths stay on the original geometry-preserving path.
-                if binding.origin.body_layout in ("adaptive-v1", "adaptive-v2") and not any(
+                if binding.origin.body_layout in ("adaptive-v1", *PACKAGED_LAYOUTS) and not any(
                     s.get("geometry") for s in body.elements
                 ):
                     used = paint_diagram(c, body, palette, bounds, design.get("focus"),
@@ -287,15 +288,42 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
                        number_page=bool(brand or not page.heading))
 
 
+def _large_white_fill(fill, width, height, w, h):
+    return fill == "#FFFFFF" and width * height >= w * h * .06
+
+
+def _align_paint(items, placed, top, end, w, h):
+    from .drawn_rows import align_drawn_rows
+    from .panel_bounds import align_panel_bounds
+
+    def visible(item):
+        # The renderer omits large white plates. An invisible section background
+        # cannot collide with the last row of a table in the preceding section.
+        if (item["kind"] != "shape" or item.get("primitive") not in {"rect", "roundRect"}
+                or item.get("connector") or item.get("geometry")):
+            return True
+        x, y, width, height = placed(item)
+        return not _large_white_fill(item.get("fill"), min(w, x + width) - max(0, x),
+                                     min(h, y + height) - max(top, y), w, h)
+
+    rows = align_drawn_rows((item for item in items if visible(item)), placed)
+    return align_panel_bounds(items, rows, end)
+
+
+
 def _paint_body(c, page, palette, design, remaining, placements, bounds, top, end, *,
                 number_page=False, region=None):
     w, h = page.width, page.height
     focus = design.get("focus")
     options = (dict(region=region, advance=c.advance, wrap=c.wrap,
-                    adaptive=design["registered_binding"].origin.body_layout in ("adaptive-v1", "adaptive-v2"),
+                    adaptive=design["registered_binding"].origin.body_layout in ("adaptive-v1", *PACKAGED_LAYOUTS),
                     adaptive_v2=c.adaptive_v2)
                if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
+    if (region and design["registered_binding"].origin.body_layout == "adaptive-v3"
+            and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
+                                      for s in remaining)):
+        bounds = _align_paint(remaining, bounds, top, end, w, h)
     backgrounds = []
     for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
@@ -318,7 +346,7 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             continue
         fill = _color(item.get("fill"), palette)
         if fill == "#FFFFFF" and not outlined:
-            if width * height >= w * h * .06:
+            if _large_white_fill(fill, width, height, w, h):
                 continue
             fill = palette.stripe
         if primitive == "custom" and item.get("geometry"):
