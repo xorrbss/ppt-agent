@@ -137,7 +137,7 @@ def _explicit_navigation_path(value):
     return len(parts) >= 2 and all(part and any(char.isalnum() for char in part) for part in parts)
 
 
-def source_template_page_evidence(units, *, page_height):
+def source_template_page_evidence(units, *, page_height, page_width=None):
     """Read hierarchy from source evidence, without prescribing body positions.
 
     The historical title projection above remains unchanged for saved jobs.
@@ -203,6 +203,34 @@ def source_template_page_evidence(units, *, page_height):
         item = {"role": None, "title": text(title) if title else "",
                 "title_block_ids": [selected] if selected else [], "chapter": None,
                 "section_number": "", "source_fields": {}}
+        if usable_height and isinstance(page_width, (int, float)) and math.isfinite(page_width) and page_width > 0:
+            # PPTX reading order is not paragraph order. Only a unique, wide
+            # closing callout can occupy a reviewed bottom message slot.
+            item["footer_revision"] = "source-callout/v1"
+            candidates = []
+            for block in blocks:
+                rect = box(block)
+                if (not rect or block is title or not label(block) or repeated[text(block)] != 1
+                        or block["payload"].get("visible") is False
+                        or block.get("semanticRole") not in {"body", "summary", "governing"}
+                        or not 0.84 <= rect["y"] / page_height <= 0.96
+                        or not 0 < rect["cy"] <= 0.1 * page_height
+                        or rect["cx"] < 0.6 * page_width
+                        or abs(rect["x"] + rect["cx"] / 2 - page_width / 2) > 0.08 * page_width):
+                    continue
+                backgrounds = [bounds for shape in unit["blocks"]
+                               if shape["kind"] == "shape" and shape["payload"].get("visible") is not False
+                               and (bounds := box(shape)) and rect["cx"] <= bounds["cx"] <= page_width
+                               and 0 < bounds["cy"] <= 0.12 * page_height
+                               and bounds["x"] <= rect["x"]
+                               and bounds["x"] + bounds["cx"] >= rect["x"] + rect["cx"]
+                               and abs(bounds["y"] - rect["y"]) < rect["cy"] / 3
+                               and abs(bounds["cy"] - rect["cy"]) < rect["cy"] / 2]
+                if len(backgrounds) == 1:
+                    candidates.append(block)
+            if len(candidates) == 1:
+                item["source_fields"]["governing"] = {
+                    "source_block_ids": [candidates[0]["sourceBlockId"]], "text": text(candidates[0])}
         if title is not None:
             item["source_fields"]["title"] = {"source_block_ids": [selected], "text": text(title)}
             if _legacy_source_template_title_block(unit, page_height=page_height) is None:
