@@ -3,6 +3,7 @@
 import re
 
 from utils.hashing import canonical_json_digest
+from .design_examples import component_guidance, representative_examples
 from .extraction.admission import SCHEMA
 from .extraction.composition_palette import registered_colors
 from .generation import (
@@ -32,7 +33,7 @@ def _tokens(values):
     return result
 
 
-def design_system(snapshot: dict, context: dict) -> dict:
+def design_system(snapshot: dict, context: dict, content: dict | None = None) -> dict:
     """Consume template_page_context output without replaying or exposing page copy."""
     selection = template_selection(snapshot)
     _require(selection and selection["mode"] == "template-redesign")
@@ -83,6 +84,7 @@ def design_system(snapshot: dict, context: dict) -> dict:
     registered_colors(palette, style, table=False)
     colors = {**palette["brand"], **local}
     table = max(style.get("tables", ()), key=lambda item: item["count"], default={})
+    typography, components, charts = component_guidance(package, table)
     faces = {}
     for asset in frame.font_manifest.assets:
         faces.setdefault(asset.family, set()).add(asset.weight)
@@ -99,13 +101,25 @@ def design_system(snapshot: dict, context: dict) -> dict:
             "rule": "Keep template furniture intact. Draw only inside the safe body outside exclusions.",
         },
         "safe_body": body,
+        "fixed": "Preserve the frame, exclusions, source facts, order and relationships.",
+        "flexible": "Adapt example geometry, spacing, type scale and emphasis to fit the safe body.",
+        "typography": typography,
+        "examples": representative_examples(
+            design, role, frame.source_page, content,
+            samples=(package.get("body_composition") or {}).get("exemplars", ()),
+        ),
+        "diagram": {
+            "components": components,
+            "rule": "Keep groups, connector direction and hierarchy. Reuse observed shapes for like roles.",
+        },
         "brand": brand, "local_style": local,
         "background": {key: background[key] for key in ("tone", "mean_color")},
         "fonts": {family: sorted(weights) for family, weights in faces.items()},
         "colors": {key: colors[key] for key in ("fill", "stroke", "text_color", "accent") if key in colors},
         "narrative": {
             "frame_fields": sorted(visible.intersection(("title", "lead", "kicker", "takeaway"))),
-            "governing": "Opening thesis. Never repeat a frame-rendered lead.",
+            "governing": "Main claim. Infer its function from meaning, never vertical position.",
+            "lead": "Opening context or thesis. Omit if absent or frame-rendered.",
             "takeaway": "Closing implication. Keep distinct from the lead and omit if already framed or absent.",
         },
         "table": {
@@ -114,6 +128,7 @@ def design_system(snapshot: dict, context: dict) -> dict:
             "rule": "Preserve every cell, merge and unit. Use aligned columns and contrasting headers.",
         },
         "chart": {
+            "observed_types": charts,
             "series_colors": list(dict.fromkeys(colors.get("accent", []) + colors.get("fill", []))),
             "rule": "Keep chart type, series order, values, labels and units. Use consistent series colors.",
         },
