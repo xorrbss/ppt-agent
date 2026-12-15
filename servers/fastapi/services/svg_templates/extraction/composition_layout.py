@@ -7,7 +7,8 @@ import math
 from .font_metrics import resolve
 
 _FIELDS = ("kicker", "title", "lead", "takeaway")
-EDITORIAL_REVISION = "message-and-plot/v1"
+LEGACY_EDITORIAL_REVISION = "message-and-plot/v1"
+EDITORIAL_REVISION = "message-and-plot/v2"
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ def layouts(context, area, case, page, style, floor):
             visible.add(value)
     x, y, width, height = area
     observed = _observed_box(case, area)
+    full_lead = "message_ink" in style["colors"]
     unit = min(width / 56, height / 30)
     emitted = set()
     for compact in (False, True):
@@ -104,13 +106,17 @@ def layouts(context, area, case, page, style, floor):
             if key == "kicker":
                 line = max(floor, line * .83)
             size = max(floor, round(line * (.9 if compact else 1), 2))
+            if key == "lead" and full_lead and not compact:
+                size = max(size, min(26, round(unit * 1.2, 2)))
             padding = max(8, math.ceil(size))
             available_width = width - 2 * padding
-            if key == "lead" and "message_surface" in style["colors"] and not compact:
+            if key == "lead" and not full_lead and "message_surface" in style["colors"] and not compact:
                 available_width = _lead_width(style["fonts"]["heading"], page[key], size, available_width)
                 padding = (width - available_width) / 2
             h = _measure(style["fonts"]["heading"], page[key], available_width, size)
             h += math.ceil(size * (.2 if compact else .55))
+            if key == "lead" and full_lead and not compact:
+                h = max(h, math.ceil(size * 3.4))
             top = end - h if bottom else start
             bands.append(Band(key, (x, top, width, h), size, bottom, padding))
             if bottom:
@@ -150,8 +156,11 @@ def add_bands(painter, area, layout, page):
         elif band.key in ("lead", "takeaway"):
             painter.rect(x, y, w, h, colors["soft"])
             painter.rect(x, y, max(3, round(band.size * .2)), h, colors["section"])
+        ink = colors["paper" if band.emphasis else "section"]
+        if message:
+            ink = colors.get("message_ink", ink)
         text = labels[band.key] = page[band.key]
         painter.text(band.key, text, [x + pad, y, w - 2 * pad, h], band.size,
                      weight=700, align="center" if band.emphasis or message else "left",
-                     color=colors["paper" if band.emphasis else "section"])
+                     color=ink)
     return labels

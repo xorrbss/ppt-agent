@@ -322,12 +322,16 @@ def prepare_component(content, intent, facts, snapshot, *, choice: Proposal | No
         view_box = f"0 0 {canvas[0]} {canvas[1]}"
         decision = None
         if adaptive:
-            from .composition_layout import EDITORIAL_REVISION
-            if snapshot.get("template_composition_revision") == EDITORIAL_REVISION:
+            from .composition_layout import EDITORIAL_REVISION, LEGACY_EDITORIAL_REVISION
+            editorial = snapshot.get("template_composition_revision")
+            if editorial in (LEGACY_EDITORIAL_REVISION, EDITORIAL_REVISION):
                 colors = style["colors"]
                 surface = _mix(colors["paper"], colors["section"], .085)
                 colors["message_surface"] = surface if _contrast(surface, colors["section"]) >= 4.5 else colors["soft"]
                 colors["plot_surface"] = _mix(colors["paper"], colors["section"], .055)
+                if editorial == EDITORIAL_REVISION:
+                    from .composition_palette import editorial_colors
+                    editorial_colors(colors, case, choice.page["type"])
             prepared = _adaptive_body(context, case, box, frame, style, view_box, choice, floor)
             if prepared is None:
                 return None
