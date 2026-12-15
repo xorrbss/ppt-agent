@@ -6,6 +6,7 @@ import json
 
 from utils.hashing import canonical_json_bytes, canonical_json_sha256, sha256_hex
 
+from .design_pattern_selection import SEQUENCE_EDGES, select_pattern
 from .extraction.design_patterns import structured_pattern
 
 _KINDS = {"text", "table", "chart", "shape", "image", "source_note"}
@@ -16,7 +17,6 @@ _SUPPORT = {
     "source", "source_note", "footer", "decoration", "decorative", "background", "logo",
 }
 _SUPPORT_EDGES = {"supports", "caption_of", "annotates", "note_for", "source_for"}
-_SEQUENCE_EDGES = {"next", "precedes", "sequence", "flow"}
 
 
 def _label(value: object) -> bool:
@@ -94,16 +94,10 @@ def _layout(main: list[dict], support: list[dict], relations: list[dict]) -> str
     if not main:
         return "freeform"
 
-    sequence = {
-        (edge["source_id"], edge["target_id"])
-        for edge in relations if edge["kind"] in _SEQUENCE_EDGES
-    }
-    if sequence:
-        # A path must already follow the source. Never sort blocks to fit it.
-        path = {(a["id"], b["id"]) for a, b in zip(main, main[1:])}
-        if sequence == path and all(b["kind"] in {"text", "shape"} for b in main):
-            flow = {"type": "flow", "items": main}
-            return structured_pattern(flow, None, repeated_cards=False) or "freeform"
+    pattern = select_pattern(main, relations)
+    if pattern:
+        return pattern
+    if any(edge["kind"] in SEQUENCE_EDGES for edge in relations):
         return "freeform"
 
     visuals = [b for b in main if b["kind"] != "text"]
@@ -164,6 +158,11 @@ def build_design_plan(content: dict, *, mode: str, template_digest: str) -> dict
     if focus.intersection(supporting):
         layout = "freeform"
     strategy = "free-svg" if mode == "premium" else "rules"
+    if mode == "fast" and layout in {
+        "comparison_lanes", "timeline", "hierarchy", "process_flow",
+        "complex_text_table", "complex_native_table",
+    }:
+        strategy = "structured"
     if layout == "freeform":
         # A native table or chart in a composite page is a local anchor, not the whole layout.
         native = {b["kind"] for b in groups.get("main", []) if b["kind"] in {"table", "chart"}}
