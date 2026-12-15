@@ -7,7 +7,7 @@ import uuid
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select
+from sqlalchemy import and_, case, select
 
 from models.document_canvas import DocumentCanvasMetadata
 from models.sql.svg_template import SvgTemplate, SvgTemplateVersion, SvgTemplateFrameAdaptation
@@ -131,7 +131,13 @@ async def list_templates(session) -> list[dict]:
     package = SvgTemplateVersion.package
     profile = SvgTemplateVersion.style_projection
     # Check presence in SQL so even the first font's embedded bytes stay in the database.
-    first_font = package["font_manifest", "assets", 0].as_string()
+    draft = WorkspaceOperation.result
+    use_draft = and_(SvgTemplate.head_revision == 0, SvgTemplateVersion.revision.is_(None),
+                     WorkspaceOperation.state == "succeeded")
+    first_font = case(
+        (use_draft, draft["package", "font_manifest", "assets", 0].as_string()),
+        else_=package["font_manifest", "assets", 0].as_string(),
+    )
     rows = await session.execute(
         select(
             SvgTemplate,
@@ -139,8 +145,9 @@ async def list_templates(session) -> list[dict]:
             SvgTemplateVersion.digest,
             SvgTemplateVersion.kind,
             first_font.is_not(None).label("has_font_assets"),
-            package["issues"].label("issues"),
-            package["source_canvas"].label("source_canvas"),
+            case((use_draft, draft["package", "issues"]), else_=package["issues"]).label("issues"),
+            case((use_draft, draft["package", "source_canvas"]),
+                 else_=package["source_canvas"]).label("source_canvas"),
             profile["design_instructions", "text"].as_string().label("design_text"),
             profile["references", "content", 0].label("first_example"),
             WorkspaceOperation.state.label("draft_state"),
@@ -160,20 +167,24 @@ async def list_templates(session) -> list[dict]:
     )
     for row in rows:
         version = None
+        summary = {
+            "font_manifest": {"assets": row.has_font_assets},
+            "issues": row.issues or [],
+            "source_canvas": row.source_canvas,
+        }
         if row.revision is not None:
             version = SimpleNamespace(
                 revision=row.revision, digest=row.digest, kind=row.kind,
-                package={
-                    "font_manifest": {"assets": row.has_font_assets},
-                    "issues": row.issues or [],
-                    "source_canvas": row.source_canvas,
-                },
+                package=summary,
                 style_projection={
                     "design_instructions": {"text": row.design_text or ""},
                     "references": {"content": [row.first_example] if row.first_example is not None else []},
                 },
             )
-        card = template_card(row.SvgTemplate, version)
+        draft_summary = None
+        if row.SvgTemplate.head_revision == 0 and version is None and row.draft_state == "succeeded":
+            draft_summary = {"package": summary}
+        card = template_card(row.SvgTemplate, version, draft=draft_summary)
         if row.draft_state in {"failed", "cancelled"}:
             card["registrationState"] = "failed"
         cards.append(card)
