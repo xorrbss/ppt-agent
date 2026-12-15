@@ -24,6 +24,7 @@ from .composite_layout import infer_heading
 from .composition import Composition
 from .registered_fields import field_text, fields, split_number
 from .registered_roles import NATIVE_ROLES, role_page
+from .source_theme import PACKAGED_LAYOUTS
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class FrameSet:
     def includes(self, adaptation: SvgTemplateFrameAdaptation) -> bool:
         if adaptation.frame.role == "body":
             return any(adaptation is a for a in self.adaptations)
-        return (self.body_layout == "adaptive-v2" and adaptation.frame.role in NATIVE_ROLES
+        return (self.body_layout in PACKAGED_LAYOUTS and adaptation.frame.role in NATIVE_ROLES
                 and any(adaptation is a for a in self.roles))
 
 
@@ -376,7 +377,7 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
         page = infer_heading(page)
         adaptation = _select_body(options, page)
     else:
-        if options.body_layout != "adaptive-v2":
+        if options.body_layout not in PACKAGED_LAYOUTS:
             raise ValueError("studio_frame_role_unsupported")
         adaptation = _lookup_role(options.roles, role)
         if role != adaptation.frame.role:

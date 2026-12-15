@@ -17,6 +17,7 @@ from .assets import read_source
 from .documents import StudioPage, get_document
 from .jobs import _enqueue, _source, new_document
 from .source_edits import SourceEditBatch, apply_edits, editable_items, source_revision
+from .source_theme import PACKAGED_LAYOUTS
 from .source_reader import read_deck_pages
 
 
@@ -63,7 +64,7 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
     if number in protected:
         raise HTTPException(409, "프리미엄 구성은 고정됩니다. 문안 수정은 이전 버전에서 시작하세요.")
     if premium:
-        if (parent.settings.get("theme") or {}).get("body_layout") != "adaptive-v2":
+        if (parent.settings.get("theme") or {}).get("body_layout") not in PACKAGED_LAYOUTS:
             raise HTTPException(409, "등록 프레임의 최신 본문 배치에서만 프리미엄 디자인을 요청할 수 있습니다.")
         result = overlays
         schema = "studio-premium-layout/v1" if free_layout else "studio-premium/v1"

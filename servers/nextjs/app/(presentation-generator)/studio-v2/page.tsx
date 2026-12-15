@@ -199,7 +199,7 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
 };
 type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number | null; premium_page?: number | null; premium_pages?: number[] };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
-const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
+const layoutNames = { "adaptive-v3": "표 구분선·배경 맞춤", "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
 type BodyLayout = keyof typeof layoutNames;
 type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; frame_policy?: "theme" | "registered";
   parent_ticket?: string | null; premium_strategy?: "reflow" | "vectors" | null;
@@ -752,7 +752,7 @@ function SourceWorkspace() {
               setSyncError("");
               setResult(next);
             }} />}
-          {result.state === "ready" && result.body_layout === "adaptive-v2" &&
+          {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3") &&
             (result.premium_pages?.includes(current.number)
               ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
               : <details className={css.usage}>

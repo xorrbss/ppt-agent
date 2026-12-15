@@ -34,6 +34,8 @@ PATCHES = (
      "declared-font-coverage.1: invocation-local verified font glyph coverage preserves declared East Asian typefaces"),
     (HERE / "patches/declared-chart-font-coverage-1.patch", "declared-chart-font-coverage.1",
      'declared-chart-font-coverage.1: chart cached labels use invocation-local verified glyph coverage for East Asian typefaces'),
+    (HERE / "patches/declared-bullet-glyph-1.patch", "declared-bullet-glyph.1",
+     'declared-bullet-glyph.1: retain the native source marker when the registered typeface covers it'),
 )
 
 

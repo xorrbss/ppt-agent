@@ -17,7 +17,7 @@ from utils.upload_limits import get_single_upload_limit_bytes, stream_upload_to_
 from services.document_canvas import document_canvas_from_source_slide_size
 
 from .art_direction import Variant
-from .source_theme import SourceTheme
+from .source_theme import PACKAGED_LAYOUTS, SourceTheme
 
 
 class SourceSelection(BaseModel):
@@ -139,14 +139,14 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
             await stream_upload_to_file(upload, path, limit_bytes=get_single_upload_limit_bytes(), label="PPTX")
             numbers, canvas, characters = await asyncio.to_thread(
                 _inspect_upload, path, pages,
-                collect_fonts=frame_policy == "registered" and body_layout == "adaptive-v2")
+                collect_fonts=frame_policy == "registered" and body_layout in PACKAGED_LAYOUTS)
             choice = SourceSelection(pages=numbers, mode=mode, brand=brand, variant=variant)
             font_binding = None
             if frame_policy not in ("registered", "theme") or (
                     frame_policy == "registered" and (pin is None or choice.variant != "template")):
                 raise ValueError("studio_frame_selection_required")
             if body_layout is not None and (frame_policy != "registered" or
-                                            body_layout not in {"source-v1", "adaptive-v1", "adaptive-v2"}):
+                                            body_layout not in {"source-v1", "adaptive-v1", *PACKAGED_LAYOUTS}):
                 raise ValueError("studio_body_layout_invalid")
             if frame_policy == "registered":
                 theme, canvas, font_binding = await registered_frame_theme(

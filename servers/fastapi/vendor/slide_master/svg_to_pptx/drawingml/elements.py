@@ -1869,10 +1869,18 @@ def _extract_text_bullet(
     marker = match.group('marker')
     marker_run = _first_nonspace_run(runs) or {}
     prefix_runs = _take_leading_chars_from_runs(runs, match.end())
-    replacement_prefix = _TEXT_BULLET_MARKERS.get(marker, marker) + (match.group('space') or ' ')
+    # Keep the source marker when the registered face proves coverage.
+    # Generic conversions still use the established Office substitution.
+    bullet_char = _TEXT_BULLET_MARKERS.get(marker, marker)
+    if marker != bullet_char and marker_run.get('font_family'):
+        fonts = parse_font_family(marker_run['font_family'])
+        coverage = current_conversion_context().declared_font_coverage.get(fonts['latin'].casefold())
+        if coverage is not None and ord(marker) in coverage:
+            bullet_char = marker
+    replacement_prefix = bullet_char + (match.group('space') or ' ')
     replacement_runs = [{**marker_run, 'text': replacement_prefix}] if marker_run else []
     bullet = {
-        'char': _TEXT_BULLET_MARKERS.get(marker, marker),
+        'char': bullet_char,
         'fill': marker_run.get('fill'),
         'fill_raw': marker_run.get('fill_raw'),
         'opacity': marker_run.get('opacity'),

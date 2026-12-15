@@ -14,6 +14,7 @@ from .composite_layout import infer_heading
 from .composite_objects import _plain
 from .composition import LayoutError
 from .design import _Canvas, _NoRoom
+from .source_theme import PACKAGED_LAYOUTS
 from .registered_bands import reserve_bands
 from .registered_fields import fields as _fields, source_fields
 
@@ -127,7 +128,7 @@ class BodyCanvas(_Canvas):
         self.family = binding.body_font
         self.manifest = binding.frame.font_manifest
         self.body_font_manifest = getattr(binding.origin, "body_font_manifest", None)
-        self.balance_tail = binding.origin.body_layout == "adaptive-v2"
+        self.balance_tail = binding.origin.body_layout in PACKAGED_LAYOUTS
         self.region = region
         self.widths = {}
         self._faces = {}

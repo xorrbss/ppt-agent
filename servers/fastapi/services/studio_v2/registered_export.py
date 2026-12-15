@@ -18,7 +18,7 @@ from utils.hashing import canonical_json_digest
 from .documents import StudioPage
 from .registered_publication import frame_evidence
 from .registered_roles import NATIVE_ROLES
-from .source_theme import FramedTheme, restore_theme, selection_digest
+from .source_theme import PACKAGED_LAYOUTS, FramedTheme, restore_theme, selection_digest
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             or not full["adaptations"] or not full["package"]["font_manifest"]["digest"]):
         raise ValueError("studio_frame_selection_changed")
     role_frames = ()
-    if getattr(theme, "body_layout", None) == "adaptive-v2":
+    if getattr(theme, "body_layout", None) in PACKAGED_LAYOUTS:
         role_frames = _role_frames(roles, full, version.review_evidence)
     # The measured context names each selected frame. There is no authoring
     # outline, synthetic source-content binding, or mutable frame override.

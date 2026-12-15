@@ -75,7 +75,8 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2"]
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3"]
+PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3")
 
 
 class RegisteredLayout(FramedTheme):
@@ -272,8 +273,8 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
                                  characters=()):
     from .registered_frame import prepare_frame_set
 
-    projection, digest, material, frame_colors = await _load_theme(pin, packaged=body_layout == "adaptive-v2")
-    frames = material.body_frames() if body_layout == "adaptive-v2" else prepare_frame_set(material)
+    projection, digest, material, frame_colors = await _load_theme(pin, packaged=body_layout in PACKAGED_LAYOUTS)
+    frames = material.body_frames() if body_layout in PACKAGED_LAYOUTS else prepare_frame_set(material)
     canvas = frames.adaptations[0].target_canvas.model_dump(mode="json", by_alias=True)
     # Native frames own their physical dimensions. Never silently stretch another grid.
     if source_canvas["logicalSize"] != canvas["logicalSize"]:
@@ -282,7 +283,7 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
             "body_layout": body_layout,
             "material_sha256": digest, "frame_policy": "registered",
             "selection_sha256": selection_digest(numbers, canvas, brand)}
-    if body_layout == "adaptive-v2":
+    if body_layout in PACKAGED_LAYOUTS:
         data.update(schema_version="studio-source-design/v5" if frame_colors else "studio-source-design/v4",
                     package_fingerprint=material.fingerprint)
         model = FrameColorLayout if frame_colors else PackagedLayout
