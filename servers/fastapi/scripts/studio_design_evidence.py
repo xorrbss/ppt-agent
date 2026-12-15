@@ -92,6 +92,7 @@ class Inventory:
         self.sizes = []
         self.tables = []
         self.cells = []
+        self.cell_paragraphs = []
         self.series = []
         self.values = []
         self.stats = Counter(charts=0, png=0, unresolved_images=0, undecoded_images=0,
@@ -205,6 +206,13 @@ def slide(z, part):
             for cell in row.findall("a:tc", NS):
                 content = paragraph(cell)
                 result.cells.append(content)
+                # Run boundaries may differ with font fallback. Paragraphs,
+                # explicit breaks and literal spaces still carry information.
+                result.cell_paragraphs.append(tuple(
+                    "".join("\n" if node.tag == ET.QName(NS["a"], "br") else node.text or ""
+                            for node in para.iter() if node.tag in {
+                                ET.QName(NS["a"], "br"), ET.QName(NS["a"], "t")})
+                    for para in cell.iterfind("./a:txBody/a:p", NS)))
                 cells.append((content, *(cell.get(k, "1" if k.endswith("Span") else "0")
                                          for k in ("gridSpan", "rowSpan", "hMerge", "vMerge"))))
             rows.append(cells)
@@ -247,6 +255,10 @@ def compare(a, b, cross=False):
             result[name] = delta(getattr(a, name), getattr(b, name))
         result["series_order_equal"] = int(a.series == b.series)
         result["table_order_equal"] = int(a.tables == b.tables)
+        if a.cell_paragraphs or b.cell_paragraphs:
+            result["literal_cell_changes"] = (
+                sum(x != y for x, y in zip(a.cell_paragraphs, b.cell_paragraphs))
+                + abs(len(a.cell_paragraphs) - len(b.cell_paragraphs)))
     return result
 
 
@@ -310,6 +322,9 @@ def inspect(folder):
         "slide_count_equal": same(len(reported) if reported else None, len(ppt) if exists else None),
         "pin_present": int(bool(pin)), "pin_equal": same(pin, current.get("template_pin")),
         "variant_equal": same(request.get("variant"), current.get("variant")),
+        "layout_equal": same(request.get("body_layout"), current.get("body_layout")),
+        "frame_policy_equal": same(request.get("frame_policy"), current.get("frame_policy")),
+        "ready_pages": sum(s.get("state") == "ready" for s in current.get("slides", [])),
         "operation_present": int(bool(download.get("operation"))),
         "artifact_present": int(bool(download.get("artifact"))),
         "sha_equal": same(digest(download.get("sha")), actual),
@@ -322,12 +337,43 @@ def inspect(folder):
     }
     identity = {"source": digest(started.get("src")), "pages": pages or None,
                 "mode": request.get("mode"), "brand": request.get("brand"),
+                "frame_policy": request.get("frame_policy"), "body_layout": request.get("body_layout"),
                 "variant": request.get("variant"), "pin": pin, "model": usage.get("model"),
                 "operation": download.get("operation") or None,
                 "artifact": download.get("artifact") or None, "sha": actual}
     # Match by reported source page only when the position mapping is unambiguous.
     linked = dict(zip(reported, ppt)) if unique and len(ppt) == len(reported) else {}
     return summary, identity, vectors, linked
+
+
+def resource_comparison(old, new, equal):
+    """Compare like-for-like requests, allowing a change of body algorithm.
+
+    These ratios describe a single pair. Server elapsed time excludes client
+    wait, and subscription charges cannot be reconstructed from token usage.
+    """
+    matched = all(equal[k] == 1 for k in ("source", "pages", "mode", "brand",
+                                          "variant", "frame_policy", "pin"))
+    fields = ("order_equal", "reported_unique", "pin_equal", "variant_equal",
+              "layout_equal", "frame_policy_equal", "ready")
+    complete = all(all(s[k] == 1 for k in fields)
+                   and s["ready_pages"] == len(s["requested_pages"])
+                   and not any(s["svg_pages"].values()) for s in (old, new))
+    result = {"same_inputs": int(matched), "complete_pair": int(complete),
+              "server_time_ratio_pct": -1, "token_ratio_pct": -1,
+              "zero_calls_preserved": -1}
+    if not matched or not complete:
+        return result
+    if old["elapsed_ms"] > 0 and new["elapsed_ms"] >= 0:
+        result["server_time_ratio_pct"] = round(100 * new["elapsed_ms"] / old["elapsed_ms"], 2)
+    if old["calls"] == 0 and new["calls"] >= 0:
+        result["zero_calls_preserved"] = int(new["calls"] == 0)
+    counts = ("input_tokens", "output_tokens")
+    if equal["model"] == 1 and all(s[k] >= 0 for k in counts for s in (old, new)):
+        before, after = (sum(s[k] for k in counts) for s in (old, new))
+        if before:
+            result["token_ratio_pct"] = round(100 * after / before, 2)
+    return result
 
 
 def report(folder, baseline):
@@ -337,6 +383,7 @@ def report(folder, baseline):
         old, prior, old_vectors, old_ppt = inspect(baseline)
         result["baseline"] = old
         result["equal"] = {k: same(prior[k], v) for k, v in identity.items()}
+        result["resources"] = resource_comparison(old, summary, result["equal"])
         result["baseline_to_candidate"] = [
             {"number": n, "svg": compare(old_vectors.get(n), vectors.get(n)),
              "pptx": compare(old_ppt.get(n), ppt.get(n))}
