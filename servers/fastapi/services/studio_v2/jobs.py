@@ -171,6 +171,7 @@ async def history(scope):
 
 
 def _summary(number, state, plan, error, canvas, *, interrupted=False):
+    from .premium_balance import has_open_space
     from .premium_edit import editable_targets
     if interrupted and state == "pending":
         state = "failed"
@@ -180,6 +181,7 @@ def _summary(number, state, plan, error, canvas, *, interrupted=False):
             error = "생성이 중단됐습니다. 완료된 페이지를 유지한 채 다시 시도할 수 있습니다."
     return dict(number=number, state=state, role=(plan or {}).get("role"), route=(plan or {}).get("route"),
                 premium_editable=state == "ready" and bool(editable_targets(plan)),
+                premium_balance_available=state == "ready" and has_open_space(plan),
                 headline=(plan or {}).get("headline"), error=error,
                 width=canvas.width_px, height=canvas.height_px)
 

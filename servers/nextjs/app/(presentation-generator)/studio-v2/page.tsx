@@ -195,6 +195,7 @@ const roleLabels = {
 type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
   state: "pending" | "failed" | "ready";
   premium_editable?: boolean;
+  premium_balance_available?: boolean;
   role?: keyof typeof roleLabels | null;
   route?: string | null; headline?: string | null; error?: string | null;
 };
@@ -584,7 +585,7 @@ function SourceWorkspace() {
   const [active, setActive] = useState<number>();
   const [error, setError] = useState("");
   const [syncError, setSyncError] = useState("");
-  const [pending, setPending] = useState<"create" | "resume" | "retry" | "premium">();
+  const [pending, setPending] = useState<"create" | "resume" | "retry" | "premium" | "balance">();
   const [premiumStrategy, setPremiumStrategy] = useState<"reflow" | "vectors">("reflow");
   const request = useRef<AbortController | null>(null);
   const polling = useRef<AbortController | null>(null);
@@ -653,7 +654,7 @@ function SourceWorkspace() {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [result, running, pending]);
 
-  async function openDocument(action: "create" | "resume" | "retry" | "premium", ticket?: string) {
+  async function openDocument(action: "create" | "resume" | "retry" | "premium" | "balance", ticket?: string) {
     if (busy || request.current) return;
     let options: RequestInit | undefined;
     let path = ticket ? documentPath(ticket) : "";
@@ -672,7 +673,11 @@ function SourceWorkspace() {
       }
       options = { method: "POST", body: data };
     } else if (!ticket) return;
-    else if (action === "premium") {
+    else if (action === "balance") {
+      if (!current?.premium_balance_available || result?.state !== "ready" || result.ticket !== ticket) return;
+      path += "/pages/" + current.number + "/balance";
+      options = { method: "POST" };
+    } else if (action === "premium") {
       if (!current || result?.state !== "ready" || result.ticket !== ticket) return;
       path += "/pages/" + current.number + "/premium?strategy=" + premiumStrategy;
       options = { method: "POST" };
@@ -692,8 +697,12 @@ function SourceWorkspace() {
     try {
       const next = await documents<SourceResult>(path, controller.signal, options);
       if (controller.signal.aborted) return;
-      validateDocument(next, action === "premium" ? undefined : ticket,
-        action === "retry" || action === "premium" ? result : undefined);
+      const child = action === "premium" || action === "balance";
+      validateDocument(next, child ? undefined : ticket,
+        action === "retry" || child ? result : undefined);
+      if (action === "balance" && (!current || next.ticket === ticket || next.edited_page !== current.number ||
+          next.parent_ticket !== ticket || !next.premium_pages?.includes(current.number)))
+        throw new Error("여백을 조정한 버전과 원본 페이지가 일치하지 않습니다.");
       if (action === "premium" && (next.ticket === ticket || next.premium_page !== current?.number ||
           next.premium_strategy !== premiumStrategy || next.parent_ticket !== ticket))
         throw new Error("선택한 페이지의 새 버전을 확인하지 못했습니다.");
@@ -704,7 +713,7 @@ function SourceWorkspace() {
         if (typeof pages === "string" || !matchesSelection(next.slides, pages))
           throw new Error("선택한 페이지와 결과가 일치하지 않습니다.");
       }
-      if (action === "premium" || (action === "resume" && ticket === result?.parent_ticket &&
+      if (child || (action === "resume" && ticket === result?.parent_ticket &&
           current && next.slides.some(slide => slide.number === current.number))) setActive(current?.number);
       else if (action !== "retry") setActive(next.premium_page ?? next.edited_page ?? next.slides.find(s => s.state === "ready")?.number);
       setResult(next);
@@ -804,7 +813,7 @@ function SourceWorkspace() {
       </div>
       {error && <div className={css.error} role="alert">{error}</div>}
       {pending ? <div className={css.emptyPreview} role="status">
-        <strong>{pending === "premium" ? "선택한 페이지의 새 디자인을 요청하고 있습니다" : pending === "create" ? "원본 파일을 보내고 있습니다" : pending === "retry" ? "실패한 페이지만 다시 요청하고 있습니다" : "작업을 불러오고 있습니다"}</strong>
+          <strong>{pending === "balance" ? "문구와 도형의 여백을 조정하고 있습니다" : pending === "premium" ? "선택한 페이지의 새 디자인을 요청하고 있습니다" : pending === "create" ? "원본 파일을 보내고 있습니다" : pending === "retry" ? "실패한 페이지만 다시 요청하고 있습니다" : "작업을 불러오고 있습니다"}</strong>
         <progress aria-label="요청 처리 중" />
       </div> : result && current ? <>
         <div className={css.progress}>
@@ -828,6 +837,12 @@ function SourceWorkspace() {
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
           </p>}
+          {result.state === "ready" && current.premium_balance_available && <div className={css.toolbar}>
+            <button type="button" disabled={busy} onClick={() => void openDocument("balance", result.ticket)}>
+              여백을 정리한 새 버전 만들기
+            </button>
+            <small>관련 문구와 도형을 함께 조정합니다. AI 호출 없음</small>
+          </div>}
           {result.state === "ready" && (!result.premium_pages?.includes(current.number) || current.premium_editable) && <SourceTextEdit key={result.ticket + ":" + current.number}
             source={result} number={current.number} disabled={busy} open={next => {
               setExportStatus("idle");
