@@ -1,7 +1,6 @@
 """Bounded server layout and font resolution within a selected template.
 
-Source geometry is consulted only to associate furniture with content. It never
-supplies output coordinates. All emitted characters come from the source page.
+Complete source geometry can anchor related blocks within the target slots. All emitted characters come from the source page.
 """
 from __future__ import annotations
 
@@ -310,6 +309,90 @@ def _needed_height(block, p, size, template):
         return row_height * len(rows)
     return measured_text_height(len(wrap_source_text(block.payload["text"], p.width, size, font,
         policy=template.get("text_wrap_policy"))),size,font)
+
+
+def _source_frames(blocks, *, allow_lines=False):
+    """Require one coherent coordinate system. Never invent an unanchored object."""
+    frames = {}
+    for block in blocks:
+        if block.kind == "source_note":
+            continue
+        g = block.payload.get("geometry") or {}
+        values = tuple(g.get(key) for key in ("x", "y", "cx", "cy"))
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+            return {}
+        x, y, w, h = values
+        line = allow_lines and block.kind == "shape" and block.payload.get("preset") in {"line", "straightConnector1"}
+        if min(w, h) < 0 or (min(w, h) == 0 and not line):
+            return {}
+        frames[block.source_block_id] = (x, y, w, h)
+    return frames
+
+
+def _project_blocks(blocks, frames, box):
+    rects = [frames[b.source_block_id] for b in blocks]
+    left, top = min(r[0] for r in rects), min(r[1] for r in rects)
+    right = max(x + w for x, y, w, h in rects)
+    bottom = max(y + h for x, y, w, h in rects)
+    if right <= left or bottom <= top:
+        raise ValueError("svg_source_layout_candidate_unavailable:bounds")
+    sx, sy = box["width"] / (right - left), box["height"] / (bottom - top)
+    for block, (x, y, w, h) in zip(blocks, rects, strict=True):
+        _check_local_budget()
+        bx, by = box["x"] + (x - left) * sx, box["y"] + (y - top) * sy
+        bw, bh = w * sx, h * sy
+        if block.kind == "image":
+            scale = min(sx, sy)
+            iw, ih = math.floor(w * scale), math.floor(h * scale)
+            if min(iw, ih) < 1:
+                raise ValueError("svg_source_layout_candidate_unavailable:image")
+            bx, by = bx + (bw - iw) / 2, by + (bh - ih) / 2
+            bw, bh = iw, ih
+        yield block, (bx, by, bw, bh)
+
+
+def _anchored_candidate(manifest, page_index, template, layout, width, height, frames):
+    """Map each slot as a unit so labels, containers and image anchors move together."""
+    page = manifest.units[page_index]
+    roles = page_roles(manifest, page_index)
+    free = layout["id"] == "free-svg"
+    slots = {}
+    for block in page.blocks:
+        if block.kind != "source_note":
+            slot = "title_box" if not free and _role(block, roles) == "heading" else "body_box"
+            slots.setdefault(slot, []).append(block)
+    membership = source_group_membership(manifest, page_index, parallel_only=
+        layout.get("allowed_variations", {}).get("requires_same_source_parallel_group", False))
+    placed = []
+    for name, blocks in slots.items():
+        box = layout.get(name)
+        if not box:
+            raise ValueError("svg_source_layout_candidate_unavailable:slot")
+        projected = {}
+        for block, (bx, by, bw, bh) in _project_blocks(blocks, frames, box):
+            sid = block.source_block_id
+            projected[sid] = _placement(block, template, role=roles[sid], x=bx, y=by,
+                width=bw, height=bh)
+        for block in blocks:
+            _check_local_budget()
+            p = projected[block.source_block_id]
+            if block.kind == "text":
+                # PPTX text can extend past its nominal frame. Only use whitespace
+                # before the next object and inside any proven source container.
+                end = box["y"] + box["height"]
+                for other in blocks:
+                    q = projected[other.source_block_id]
+                    if other.kind == "shape":
+                        if q.block_id in membership.get(p.block_id, ()):
+                            end = min(end, q.y + q.height)
+                    elif q.y > p.y and min(p.x+p.width, q.x+q.width) > max(p.x, q.x):
+                        end = min(end, q.y - required_content_gap(p.block_id, q.block_id, layout, membership))
+                if end > p.y + p.height:
+                    p = p.model_copy(update={"height": end - p.y})
+            placed.append(p)
+    return _layout_plan(manifest, page_index, template, layout, width, height, placed)
+
+
 def _candidate(manifest, page_index, template, layout, width, height, minimum_px, pass_index):
     blocks = [b for b in manifest.units[page_index].blocks if b.kind != "source_note"]
     membership = source_group_membership(manifest,page_index,parallel_only=
@@ -424,6 +507,10 @@ def _candidate(manifest, page_index, template, layout, width, height, minimum_px
         elif block.semantic_role == "connector" or geom.get("cx",0) > 8*max(1,geom.get("cy",0)):
             right,bottom = x+min(80,right-x),sy+.5
         placed.append(_placement(block, template, x=x, y=sy, width=right-x, height=bottom-sy))
+    return _layout_plan(manifest, page_index, template, layout, width, height, placed)
+
+
+def _layout_plan(manifest, page_index, template, layout, width, height, placed):
     return SvgLayoutPlan(source_unit_id=manifest.units[page_index].source_unit_id,
         page_digest=page_digest(manifest, page_index), width=width, height=height,
         background=template["tokens"]["background"], template_digest=template["digest"], layout_id=layout["id"],
@@ -436,7 +523,8 @@ def _try_template_source_layout(manifest, page_index, style_snapshot, *, source_
     analysis_started = time.monotonic()
     if _validated_pages is not None and _validated_pages is not manifest.units:
         raise ValueError("svg_source_validated_pages_identity_mismatch")
-    validated_pages = source_pages(manifest) if _validated_pages is None else _validated_pages
+    validated_pages = (source_pages(manifest, chart_contract=style_snapshot.get("source_chart_contract"))
+                       if _validated_pages is None else _validated_pages)
     template = selected_template(style_snapshot)
     validate_page_font_coverage(manifest, page_index, template)
     from utils.svg_template_fonts import measure_font
@@ -452,20 +540,39 @@ def _try_template_source_layout(manifest, page_index, style_snapshot, *, source_
     _LOCAL_CANCEL.set(check_cancelled)
     attempts, violations, repairs = [], [], 0
     reason = "layout_candidate_unavailable"
-    for layout in applicable_layouts(template,manifest,page_index)[:max_layout_candidates]:
+    page = validated_pages[page_index]
+    frames = _source_frames(page.blocks)
+    free = template.get("composition_mode") == "free-svg"
+    if free:
+        margin = min(width, height) * .04
+        layouts = [dict(id="free-svg", min_gap=0, body_box=dict(
+            x=margin, y=margin, width=width-2*margin, height=height-2*margin))]
+    else:
+        layouts = applicable_layouts(template, manifest, page_index)
+    # The placement assembler has no native chart declaration channel.
+    # Only the whole-page author can bind and verify the admitted chart facts.
+    if any(b.kind == "chart" for b in page.blocks):
+        layouts = []
+    for layout in layouts[:max_layout_candidates]:
         if check_cancelled is not None:
             check_cancelled()
         if time.monotonic() >= limit:
             reason = "layout_search_budget_exhausted"
             break
         attempts.append(layout["id"])
-        for pass_index in range(3):
+        passes = [-1] if frames else []
+        if not free:
+            passes.extend(range(3))
+        for pass_index in passes:
             if time.monotonic() >= limit:
                 reason = "layout_search_budget_exhausted"
                 break
             repairs += pass_index > 0
             try:
-                plan = _candidate(manifest, page_index, template, layout, width, height, fit_minimum_px, pass_index)
+                if pass_index == -1:
+                    plan = _anchored_candidate(manifest, page_index, template, layout, width, height, frames)
+                else:
+                    plan = _candidate(manifest, page_index, template, layout, width, height, fit_minimum_px, pass_index)
                 if pass_index == 2:
                     low, high = fit_minimum_px, min(template["fonts"]["body"]["size"],
                         template["fonts"]["table"]["size"])
@@ -492,29 +599,41 @@ def _try_template_source_layout(manifest, page_index, style_snapshot, *, source_
                     attempted_layout_ids=attempts, repair_count=repairs,
                     deterministic_repaired_placements=adjusted, analysis_ms=
                         analysis_ms, elapsed_ms=(time.monotonic()-started)*1000)
+                if pass_index == -1:
+                    receipt["layout_strategy"] = "source_geometry"
                 return SvgAuthorResult(assembled.svg_content, "", receipt)
             except ValueError as error:
                 code = str(error)
                 if code == "svg_source_layout_search_budget_exhausted":
                     reason = "layout_search_budget_exhausted"
                     break
-                if not any(x in code for x in ("text_box_unfit", "boxes_overlap", "layout_candidate_unavailable")):
+                candidate_conflict = code in {"svg_source_master_furniture_collision",
+                    "svg_source_template_title_hierarchy_violation", "svg_source_placement_off_canvas"}
+                if not candidate_conflict and not any(x in code for x in ("text_box_unfit", "boxes_overlap", "layout_candidate_unavailable")):
                     raise
                 violations.append(code)
                 reason = "layout_collision_unresolved" if "overlap" in code else (
                     "layout_candidate_unavailable" if "candidate_unavailable" in code else "layout_overflow_unresolved")
     return dict(escalation_reason=reason, attempted_layout_ids=attempts, repair_count=repairs,
         violations=violations[-6:], analysis_ms=analysis_ms, elapsed_ms=(time.monotonic()-started)*1000, model_calls=0,
-        model_layout_allowed=any(x.get("allowed_variations",
+        model_layout_allowed=free or any(x.get("allowed_variations",
             {}).get("model_layout", False) for x in template["layouts"]))
-def try_template_source_layout(manifest, page_index, style_snapshot, **kwargs):
+
+
+def try_template_source_layout(manifest, page_index, style_snapshot, *, template_page_context=None, **kwargs):
     """Isolate cancellation/deadline context, including when a candidate fails."""
-    if (style_snapshot.get("source_template") or {}).get("composition_mode") == "free-svg":
+    whole = style_snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
+    free = (style_snapshot.get("source_template") or {}).get("composition_mode") == "free-svg"
+    if ((whole and template_page_context is None) or
+            (not whole and free and not _source_frames(manifest.units[page_index].blocks))):
         return dict(escalation_reason="layout_candidate_unavailable", model_layout_allowed=True,
                     model_calls=0, composition_mode="free-svg", attempted_layout_ids=[])
     limit_token = _LOCAL_LIMIT.set(None)
     cancel_token = _LOCAL_CANCEL.set(None)
     try:
+        if whole:
+            from services.svg_source_anchored_page import anchored_page
+            return anchored_page(manifest, page_index, style_snapshot, template_page_context, **kwargs)
         return _try_template_source_layout(manifest, page_index, style_snapshot, **kwargs)
     finally:
         _LOCAL_LIMIT.reset(limit_token)

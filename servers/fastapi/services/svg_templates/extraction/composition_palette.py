@@ -88,6 +88,48 @@ def _adaptive_roles(palette, candidates):
     )
 
 
+def editorial_colors(colors, case, kind):
+    """Current adaptive snapshots only. Leave frame and header paints intact."""
+    paper, section = colors["paper"], colors["section"]
+    pole = max(("#000000", "#FFFFFF"), key=lambda c: _contrast(c, paper))
+    surface = _mix(paper, section, .10)
+    if _contrast(pole, surface) >= 4.5:
+        colors["message_surface"] = surface
+    colors["message_ink"] = _readable(section, pole, colors["message_surface"])
+    if kind not in ("chart", "table"):
+        return
+
+    # Prefer an observed contrasting hue over another shade of the brand.
+    sources = (case.get("brand") or {}, case.get("local_style") or {})
+    hues = dict.fromkeys(c for source in sources for key in ("accent", "fill", "stroke", "text_color")
+                         for value in source.get(key, ()) if (c := _color(value))
+                         and rgb_to_hsv(*_rgb(c))[1] >= .2)
+    hue = max(hues, key=lambda c: _distance(c, section), default=section)
+    if _distance(hue, section) < .08:
+        hue = section
+    focus = _mix(paper, hue, .13)
+    if min(_contrast(focus, c) for c in (section, colors["text"], colors["muted"])) >= 4.5:
+        colors["focus_surface"] = focus
+    surfaces = paper, colors["soft"], colors["focus_surface"], colors["plot_surface"]
+    colors["focus_ink"] = _readable(hue, pole, *surfaces)
+    track = _mix(paper, section, .10)
+    backgrounds = (*surfaces, track)
+
+    def visible(color):
+        return all(_contrast(color, bg) >= 3 for bg in backgrounds)
+
+    # Preserve hue as far as the mark and stroke contrast budgets allow.
+    shades = (_mix(hue, target, i / 40) for i in range(41) for target in (pole, paper))
+    mark = next((c for c in shades if visible(c) and _contrast(c, section) >= 2), colors["accent"])
+    # Separate the three ranks even when the source has only one hue.
+    tones = (_mix(section, paper, i / 40) for i in range(41))
+    series = max(filter(visible, tones),
+                 key=lambda c: min(_contrast(c, section), _contrast(c, mark)),
+                 default=section)
+    colors.update(accent=mark, series=series,
+                  track=track if min(_contrast(track, c) for c in (mark, series)) >= 3 else paper)
+
+
 def role_colors(base, case=None, *, adaptive=False):
     """Return a new palette. Explicit transfer roles take priority over heuristics."""
     paper = base["paper"]

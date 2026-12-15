@@ -147,6 +147,61 @@ def _approve_dispatch(state, index) -> bool:
     return True
 
 
+def _try_registered_source_layout(ctx, index, content, role, saved_context, **kwargs):
+    """Use the same admitted page as render. Only a verified body can skip dispatch."""
+    from services.source_content.retention import retention_policy
+    from services.source_content.template_composition import FRAME_CONTENT, source_frame_content
+    from services.svg_contract import SVG_CONTRACT_VERSION, source_digest
+    from services.svg_source_layout import verify_source_receipt
+    from services.svg_source_template_layout import try_template_source_layout
+    from services.svg_templates.generation import template_page_context
+
+    snapshot, manifest = ctx.snapshot, ctx.source_document
+    binding = snapshot["source_template_binding"]
+    selection = snapshot["svg_template"]
+    if (binding.get("version") != "svg-source-registered-template/v1"
+            or binding.get("templatePin") != selection.get("template_pin")
+            or binding.get("selectionDigest") != selection.get("digest")
+            or binding.get("manifestDigest") != manifest.manifest_digest
+            or binding.get("sourceDigest") != manifest.source_digest
+            or binding.get("pageIds") != [page.source_unit_id for page in ctx.source_units]):
+        raise ValueError("svg_source_template_binding_mismatch")
+    context = template_page_context(snapshot, index, ctx.count, content, role=role,
+                                    chapter=page_chapter(ctx, index), saved_context=saved_context)
+    if context is None or (saved_context is not None and context != saved_context):
+        raise ValueError("svg_template_page_context_changed")
+    result = try_template_source_layout(manifest, index, snapshot, template_page_context=context, **kwargs)
+    if isinstance(result, dict):
+        return result
+
+    receipt = result.receipt
+    body = receipt.get("source_preservation") or {}
+    retention = body.get("source_content_retention") or {}
+    contract = snapshot["source_authoring_contract"]
+    if (result.raw_response != "" or receipt.get("model_calls") != 0
+            or receipt.get("authoring_path") != "server_template_layout"
+            or receipt.get("contract_version") != SVG_CONTRACT_VERSION
+            or receipt.get("validation_error") is not None
+            or receipt.get("source_digest") != source_digest(result.svg_content)
+            or receipt.get("style_digest") != snapshot["digest"]
+            or receipt.get("source_authoring_contract") != contract
+            or body.get("source_authoring_contract") != contract
+            or body.get("style_digest") != snapshot["digest"]
+            or body.get("source_chart_contract") != snapshot.get("source_chart_contract")
+            or body.get("layout_schema_version") is not None
+            or body.get("rendering_verified") is not False
+            or body.get("canvas") != {"width": kwargs["width"], "height": kwargs["height"]}
+            or (body.get("font_policy") or {}).get("minimum_px") != kwargs["min_font_size_px"]
+            or retention.get("policy") != retention_policy(snapshot)
+            # Source flags can prove invisible shapes. A local solver cannot
+            # attest a visual review to discard a source image.
+            or any(item.get("review") != "source_flags" for item in retention.get("excluded_blocks", []))
+            or body.get(FRAME_CONTENT) != source_frame_content(manifest, index, snapshot, context)):
+        raise ValueError("svg_source_receipt_input_mismatch")
+    verify_source_receipt(result.svg_content, body, manifest, index, _validated_pages=ctx.source_units)
+    return result
+
+
 async def attempt_author(*, ctx, request, index, content, role, count, payload, ordinal,
                          provider_ordinal, job, state, checkpoint, async_session_maker,
                          receipt_attempt_ordinal=None) -> AuthorAttempt:
@@ -268,8 +323,20 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
         else:
             payload.pop("nativeRequirements", None)
     whole_page_source = ctx.snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
-    free_source_composition = whole_page_source or (ctx.snapshot.get("source_template") or {}).get("composition_mode") == "free-svg"
-    if ctx.source_reflow and not free_source_composition and not payload.get("local_layout_attempted"):
+    free_svg = (ctx.snapshot.get("source_template") or {}).get("composition_mode") == "free-svg"
+    fast = ctx.snapshot.get("generation_quality") == "fast"
+    registered_local = False
+    if (ctx.source_reflow and fast and whole_page_source and free_svg
+            and ctx.snapshot.get("source_template_binding") and ctx.snapshot.get("svg_template")
+            and ordinal == 0 and receipt_attempt_ordinal == 1 and not payload.get("attempts")
+            and not hint and not correction_mode and not author_identity and not icon_requirement
+            and not payload.get("partial_recovery") and not payload.get("inflight")
+            and not payload.get("local_layout_attempted")):
+        from models.generate_presentation_request import uses_registered_source_template
+        registered_local = uses_registered_source_template(request)
+    legacy_local = (ctx.source_reflow and not whole_page_source and not free_svg
+                    and not payload.get("local_layout_attempted"))
+    if registered_local or legacy_local:
         from services.svg_source_template_layout import try_template_source_layout
         page_task = asyncio.current_task()
 
@@ -280,8 +347,10 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
         image_slots = {candidate.occurrence_id: slot for slot, candidate in ctx.planned[index].items()}
         min_font_size_px = source_floor
         try:
+            layout_call = ((_try_registered_source_layout, ctx, index, content, role, payload.get("svg_template_page"))
+                           if registered_local else (try_template_source_layout, ctx.source_document, index, ctx.snapshot))
             local_result = await asyncio.to_thread(
-                try_template_source_layout, ctx.source_document, index, ctx.snapshot,
+                *layout_call,
                 source_images=offered_images,
                 image_slots=image_slots,
                 min_font_size_px=min_font_size_px,
@@ -304,19 +373,22 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
                 raise AuthoredStageError(slide_index=index, stage="author",
                     code="svg_source_template_layout_unavailable", retryable=False)
             payload["local_layout"] = local_result
-            hint = json.dumps(local_result, ensure_ascii=False)[:3000]
-            payload["repair_hint"] = hint
+            if not registered_local:
+                hint = json.dumps(local_result, ensure_ascii=False)[:3000]
+                payload["repair_hint"] = hint
         else:
             local_authored = local_result
             payload["local_layout"] = {"model_calls": 0, "status": "resolved"}
-        await checkpoint(job, index, payload=payload)
+        # Save a resolved whole-page attempt together with its SVG and receipt
+        # below. A resume between checkpoints must not purchase the same page.
+        if not registered_local or local_authored is None:
+            await checkpoint(job, index, payload=payload)
 
     # A frozen, never-approved page stops before provider admission, so it
     # takes no reservation; ``before_dispatch`` below stays the authoritative
     # check for a freeze that lands while admission is awaited.
     offer_receipt = getattr(offer, "receipt", None) or {}
     proofs = offer_receipt.get("templatePageDigests")
-    fast = ctx.snapshot.get("generation_quality") == "fast"
     if fast and offer_receipt.get("status") == "template_layout" and proofs is None:
         raise AuthoredStageError(slide_index=index, stage="author",
                                  code="svg_template_page_context_changed", retryable=False)

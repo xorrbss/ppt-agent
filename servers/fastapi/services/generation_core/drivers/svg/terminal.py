@@ -181,6 +181,9 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
             except (ValueError, TypeError, KeyError, IndexError):
                 intact = False
         if not intact:
+            # Outline bullets and title-only placeholders cannot preserve source objects.
+            if getattr(ctx, "source_reflow", False):
+                return None
             return await template_rescue(ctx=ctx, request=request, index=index, content=content,
                                             payload=payload, error=error, job=job, checkpoint=checkpoint,
                                             write_png=write_png, presentation_id=presentation_id,
@@ -203,6 +206,8 @@ async def rescue_terminal_page(*, ctx, request, index, content, payload, error, 
     if kept is not None:
         return kept
     if template_redesign:
+        if getattr(ctx, "source_reflow", False):
+            return None  # No measured render with both frame and source proofs.
         # A generic substitute has no framed body/furniture preservation proof;
         # the template fallback earns one through the same template checks.
         return await template_rescue(ctx=ctx, request=request, index=index, content=content,
