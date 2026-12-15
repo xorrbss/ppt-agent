@@ -62,12 +62,16 @@ def _usage(previous, delta, elapsed):
 
 def _read_window(presentation, rows, overlays=None, revision=None, *, text_runs=False):
     inputs, failures = {}, {}
-    for pos, number, _ in rows:
+    for pos, number, plan in rows:
         try:
             raw = read_deck_pages(presentation, [number], text_runs=text_runs)[0]
+            original = raw
             if overlays:
                 from .source_revisions import replay
                 raw = replay(raw, overlays, revision)
+            if plan and "premium_edit_base" in plan:
+                from .premium_edit import bind_edits
+                raw = bind_edits(original, raw, plan)
             # Reject malformed layouts before a shared planning request can fail its peers.
             raw["role"] = page_role(raw, compose(raw))
             inputs[pos] = raw
@@ -89,7 +93,7 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
         layer = plan.get("premium_layer") or {}
         if layer.get("free_layout") is True:
             from .premium_request import verify_composition
-            await asyncio.to_thread(verify_composition, record, layer)
+            await asyncio.to_thread(verify_composition, record, layer, edited=raw.get("premium_text_edits", {}))
         if "registered_binding" in record:
             raise ValueError("studio_frame_not_measured")
         # Content now contains verified native declarations. Do not persist
@@ -111,6 +115,7 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
             "studio_native_rejected": "편집 가능한 표·차트 변환을 확인해 주세요.",
             "studio_premium_collision": "재구성한 문구가 다른 개체와 겹쳐 이 페이지를 보류했습니다.",
             "studio_premium_paint_changed": "실제 글꼴로 표시한 위치가 설계 범위를 벗어났습니다.",
+            "studio_premium_edit_fit": "수정 문구가 기존 문단 영역을 벗어납니다. 이전 버전에서 길이나 줄 수를 조정하세요.",
         }.get(str(error), "이 페이지의 도형과 텍스트 배치를 확인해 주세요.")
         if frames is not None:
             code = str(error)

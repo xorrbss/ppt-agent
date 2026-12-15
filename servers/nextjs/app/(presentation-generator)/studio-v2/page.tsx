@@ -194,6 +194,7 @@ const roleLabels = {
 };
 type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
   state: "pending" | "failed" | "ready";
+  premium_editable?: boolean;
   role?: keyof typeof roleLabels | null;
   route?: string | null; headline?: string | null; error?: string | null;
 };
@@ -331,7 +332,9 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
   </details>;
 }
 
-type BoxList = { page: number; revision: string; items: { item_id: string; digest: string; text: string }[] };
+type BoxList = { page: number; revision: string; items: {
+  item_id: string; digest: string; text: string; line_count?: number;
+}[] };
 
 function SourceTextEdit({ source, number, disabled, open }: {
   source: SourceResult; number: number; disabled: boolean; open: (next: SourceResult) => void;
@@ -339,6 +342,7 @@ function SourceTextEdit({ source, number, disabled, open }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const [boxes, setBoxes] = useState<BoxList>();
+  const premium = source.premium_pages?.includes(number);
   const [changes, setChanges] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState("");
   const [saving, setSaving] = useState(false);
@@ -347,6 +351,8 @@ function SourceTextEdit({ source, number, disabled, open }: {
       item_id: item.item_id, expected_digest: item.digest, text: changes[item.item_id],
     })) ?? [];
   const invalid = edits.some(item => !item.text.trim() || item.text !== item.text.trim());
+  const tooManyLines = boxes?.items.some(item => item.line_count && changes[item.item_id] !== undefined &&
+    changes[item.item_id].split("\n").length > item.line_count);
   useEffect(() => () => request.current?.abort(), []);
 
   async function load() {
@@ -366,7 +372,7 @@ function SourceTextEdit({ source, number, disabled, open }: {
   }
 
   async function save() {
-    if (!boxes || saving || !edits.length || invalid) return;
+    if (!boxes || saving || !edits.length || invalid || tooManyLines) return;
     setFailure("");
     setSaving(true);
     const controller = new AbortController();
@@ -389,28 +395,32 @@ function SourceTextEdit({ source, number, disabled, open }: {
   }
 
   return <>
-    <button type="button" disabled={disabled} onClick={() => void load()}><PencilLine />이 페이지 문안 수정</button>
+    <button type="button" disabled={disabled} onClick={() => void load()}><PencilLine />
+      {premium ? "배치 유지하고 문구 수정" : "이 페이지 문안 수정"}</button>
     <dialog className={css.textEdit} ref={dialog} aria-label="원본 문안 수정"
       onCancel={e => { if (saving) e.preventDefault(); }} onClose={() => request.current?.abort()}>
       <div className={css.toolbar}>
         <h2>원본 {number}쪽 문안</h2>
         <button disabled={saving} type="button" onClick={() => dialog.current?.close()}><X />닫기</button>
       </div>
-      <p>수정한 페이지만 다시 그립니다. 원본은 최근 작업에 남고 프레임, 표, 차트와 이미지는 고정됩니다.</p>
+      <p>{premium
+        ? "재배치된 문구만 수정할 수 있습니다. 기존 글자 크기와 줄 수에 맞춰 주세요. 공간을 넘으면 수정본 적용을 보류하고 이전 버전을 유지합니다."
+        : "수정한 페이지만 다시 그립니다. 원본은 최근 작업에 남고 프레임, 표, 차트와 이미지는 고정됩니다."}</p>
       {!boxes && !failure && <p role="status">문안을 불러오는 중…</p>}
       {boxes && !boxes.items.length && <p>이 페이지에 수정 가능한 텍스트 상자가 없습니다.</p>}
       <div className={css.boxList}>
         {boxes?.items.map((item, index) => <label key={item.item_id}>
-          <span>{index + 1}</span>
+          <span>{index + 1}{item.line_count ? ` · ${item.line_count}줄` : ""}</span>
           <textarea aria-label={`문안 ${index + 1}`} disabled={saving} value={changes[item.item_id] ?? item.text}
             rows={Math.min(7, Math.max(2, item.text.split("\n").length, Math.ceil(item.text.length / 44)))}
             onChange={e => setChanges({ ...changes, [item.item_id]: e.target.value })} />
         </label>)}
       </div>
       {(failure || invalid) && <p className={css.error} role="alert">{failure || "빈 문안이나 양끝 공백을 제거해 주세요."}</p>}
+      {tooManyLines && <p className={css.error} role="alert">표시된 줄 수에 맞게 줄바꿈을 줄여 주세요.</p>}
       <div className={css.toolbar}>
         <span>{edits.length}개 변경 · AI 호출 없음</span>
-        <button type="button" className={css.primary} disabled={saving || !edits.length || invalid}
+        <button type="button" className={css.primary} disabled={saving || !edits.length || invalid || tooManyLines}
           onClick={() => void save()}>{saving ? "저장 중…" : "새 버전으로 저장"}</button>
       </div>
     </dialog>
@@ -818,7 +828,7 @@ function SourceWorkspace() {
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
           </p>}
-          {result.state === "ready" && !result.premium_pages?.includes(current.number) && <SourceTextEdit key={result.ticket + ":" + current.number}
+          {result.state === "ready" && (!result.premium_pages?.includes(current.number) || current.premium_editable) && <SourceTextEdit key={result.ticket + ":" + current.number}
             source={result} number={current.number} disabled={busy} open={next => {
               setExportStatus("idle");
               setActive(current.number);
@@ -830,7 +840,8 @@ function SourceWorkspace() {
             result.body_layout === "adaptive-v4" || result.body_layout === "adaptive-v5" || result.body_layout === "adaptive-v6" ||
             result.body_layout === "adaptive-v7" || result.body_layout === "guided-v1") &&
             (result.premium_pages?.includes(current.number)
-              ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
+              ? <p>{current.premium_editable ? "프리미엄 배치와 도형을 유지한 채 독립 문구를 수정할 수 있습니다."
+                : "이 페이지의 구성은 고정되어 있습니다. 문안은 이전 버전에서 수정하세요."}</p>
               : <details className={css.usage}>
                 <summary>프리미엄 디자인 · 원본 {current.number}쪽</summary>
                 <label htmlFor="premium-strategy">디자인 범위</label>

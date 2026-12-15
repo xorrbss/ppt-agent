@@ -117,16 +117,21 @@ def _reflow_objects(base, raw, body):
     return roles, {pictures[i] for i in indices}
 
 
-def _apply_composition(svg, palette, saved):
+def _apply_composition(svg, palette, saved, *, edits=None, canvas=None):
     from .premium_layout import replay_composition
 
     boxes, layout = saved["boxes"], saved["layer"]
     _, vector = replay_composition(layout, region=saved["region"], palette=palette, boxes=boxes)
     root = secure_xml(svg.encode(), part_name="body.svg")
     used = set()
+    pending = dict(edits or {})
     for index, x, y, px, ink in layout["moves"]:
         box = boxes[index]
         first = box["node_index"]
+        replacement = pending.pop(box.get("source_id"), None)
+        if replacement is not None:
+            from .premium_edit import replacement_lines
+            parts = replacement_lines(replacement, box, root[first], canvas)
         for pos in range(first, first + box.get("line_count", 1)):
             if (not box.get("movable") or pos in used or not 0 <= pos < len(root)
                     or etree.QName(root[pos]).localname != "text"):
@@ -135,6 +140,10 @@ def _apply_composition(svg, palette, saved):
             node = root[pos]
             if float(node.get("font-size")) != box["px"]:
                 raise ValueError("studio_premium_base_changed")
+            if replacement is not None:
+                if len(node):
+                    raise ValueError("studio_premium_edit_locked")
+                node.text = parts[pos-first]
             # Preserve the registered face and original text anchor. The model
             # places the ink box, whereas SVG needs an anchor and baseline.
             factor = px / box["px"]
@@ -143,16 +152,19 @@ def _apply_composition(svg, palette, saved):
                 node.set(key, f"{value:.3f}")
             node.set("font-size", f"{px:.3f}")
             node.set("fill", palette[ink] if isinstance(palette, dict) else getattr(palette, ink))
+    if pending:
+        raise ValueError("studio_premium_edit_locked")
     return etree.tostring(root, encoding="unicode"), vector
 
 
-def verify_composition(record, saved):
+def verify_composition(record, saved, *, edited=None):
     """Re-check actual browser ink before publishing the reflowed page."""
     quality = record["content"]["svgReceipt"]["quality"]
     root = secure_xml(record["svg"].encode(), part_name="studio.svg")
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
     actual = []
+    edits = edited or {}
     for box in saved["boxes"]:
         first = box["node_index"]
         lines = []
@@ -165,14 +177,24 @@ def verify_composition(record, saved):
             if lines and lines[-1]["y"] + lines[-1]["h"] >= b["y"]:
                 raise ValueError("studio_premium_collision")
             lines.append(dict(x=b["x"], y=b["y"], w=b["width"], h=b["height"]))
+        if box.get("source_id") in edits:
+            value = "".join(root[1][first + i].text or "" for i in range(len(lines)))
+            if value != edits[box["source_id"]].replace("\n", ""):
+                raise ValueError("studio_premium_edit_fit")
         union = envelope(lines) if len(lines) > 1 else lines[0]
         actual.append(union)
     for i, x, y, px, ink in saved["layer"]["moves"]:
         rect = actual[i]
-        if abs(rect["x"] - x) > 3 or abs(rect["y"] - y) > 3:
-            raise ValueError("studio_premium_paint_changed")
         box = saved["boxes"][i]
-        if "line_count" in box:
+        if box.get("source_id") in edits:
+            # With middle/end anchors a shorter line changes the ink origin.
+            # Permit only ink inside the already approved reservation.
+            if any(rect[axis] < start - 1 or rect[axis] + rect[size] > start + box[size] * px / box["px"] + 1
+                   for axis, size, start in (("x", "w", x), ("y", "h", y))):
+                raise ValueError("studio_premium_edit_fit")
+        elif abs(rect["x"] - x) > 3 or abs(rect["y"] - y) > 3:
+            raise ValueError("studio_premium_paint_changed")
+        elif "line_count" in box:
             if any(abs(rect[k] - box[k] * px / box["px"]) > 3 for k in ("w", "h")):
                 raise ValueError("studio_premium_paint_changed")
             l, t, r, b = saved["region"]
@@ -285,12 +307,21 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     return scene
 
 
-def apply_layer(svg, binding, palette, saved):
+def apply_layer(svg, binding, palette, saved, *, page=None, edits=None):
     from .registered_frame import compose_registered_svg
 
     if source_digest(compose_registered_svg(binding, svg)) != saved["base"]:
         raise ValueError("studio_premium_base_changed")
-    if saved.get("free_layout") is True:
+    if edits:
+        from services.svg_templates.frame_fonts import font_validation_scope
+        from .registered_body import BodyCanvas
+
+        if saved.get("free_layout") is not True or page is None:
+            raise ValueError("studio_premium_edit_locked")
+        with font_validation_scope():
+            canvas = BodyCanvas(page, binding, saved["region"])
+            svg, fragment = _apply_composition(svg, palette, saved, edits=edits, canvas=canvas)
+    elif saved.get("free_layout") is True:
         svg, fragment = _apply_composition(svg, palette, saved)
     else:
         fragment = render_layer(saved["layer"], region=saved["region"], palette=palette, boxes=saved["boxes"])
