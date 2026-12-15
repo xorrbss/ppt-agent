@@ -215,7 +215,7 @@ def _balance_columns(rows, remaining, placed, end, page_height, advance):
 
 
 def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
-            adaptive=False, adaptive_v2=False, dense_table=False):
+            adaptive=False, adaptive_v2=False, dense_table=False, whole_labels=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
     min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
@@ -336,7 +336,8 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
             from .table_layout import ReadingGrid, row_floor
 
             if below - above < len(grid.rows) * row_floor(16):
-                grid = ReadingGrid(**vars(grid), extra_gutter=12)
+                grid = ReadingGrid(**vars(grid), extra_gutter=12,
+                                   whole_labels=dense_table and whole_labels)
         grids.append((grid, above, below - above))
 
     # Track the new row height but keep the entire horizontal backplate.

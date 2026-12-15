@@ -339,7 +339,8 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
     focus = design.get("focus")
     options = (dict(region=region, advance=c.advance, wrap=c.wrap,
                     adaptive=design["registered_binding"].origin.body_layout in ("adaptive-v1", *PACKAGED_LAYOUTS),
-                    adaptive_v2=c.adaptive_v2, dense_table=c.dense_table)
+                    adaptive_v2=c.adaptive_v2, dense_table=c.dense_table,
+                    whole_labels=design["registered_binding"].origin.whole_labels)
                if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
     if (region and design["registered_binding"].origin.body_layout in ("adaptive-v3", *SHARED_SECTION_LAYOUTS)
