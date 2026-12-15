@@ -69,7 +69,7 @@ def measured_frame(root, frame, quality, *, manifest_digest: str):
 
 
 def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, number, index, count,
-                   manifest_digest: str):
+                   manifest_digest: str, shared_section=False):
     keys = set(frame.dynamic_fields)
     for element in frame.elements:
         if element.dynamic_key and element.header_field:
@@ -88,6 +88,10 @@ def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, num
         "frame_id": frame.frame_id, "adaptation_id": adaptation["adaptation_id"],
         "adaptation_digest": adaptation["digest"], "dynamic_values": values,
     }
+    if shared_section:
+        if frame.role != "body":
+            raise ValueError("studio_frame_role_mismatch")
+        evidence.update(source_role="section", frame_role="body", assignment="declared-shared")
     return {**evidence, "digest": canonical_json_digest(evidence)}
 
 
@@ -98,6 +102,11 @@ def measured_binding(record, canvas, quality, manifest_digest: str):
             or not frames.includes(binding.adaptation)
             or canvas != binding.adaptation.target_canvas):
         raise ValueError("studio_frame_measurement_unbound")
+    shared = getattr(binding, "source_role", None) == "section"
+    if shared and (frames.body_layout != "adaptive-v4"
+                   or binding.frame.frame_id != frames.shared_body_frame_id
+                   or any(item.frame.role == "section" for item in frames.roles)):
+        raise ValueError("studio_frame_role_mismatch")
     number = frames.numbers[index]
     if record["page"]["id"] != f"source-{number}":
         raise ValueError("studio_frame_page_unbound")
@@ -106,4 +115,5 @@ def measured_binding(record, canvas, quality, manifest_digest: str):
         {"adaptation_id": binding.adaptation.adaptation_id, "digest": binding.adaptation.digest},
         binding.dynamic_values, theme_digest=frames.theme_digest, number=number,
         index=index, count=len(frames.numbers), manifest_digest=manifest_digest,
+        shared_section=shared,
     )

@@ -102,6 +102,9 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
     except (ValueError, TypeError, IndexError, KeyError, ArithmeticError) as error:
         message = {
             "studio_frame_role_unavailable": "등록한 템플릿에 이 페이지 유형의 승인된 프레임이 없습니다.",
+            "studio_frame_brand_conflict": "프레임의 고정 문구에 입력한 브랜드가 없습니다. 등록본을 그대로 쓰려면 브랜드를 비워 주세요.",
+            "studio_frame_shared_missing": "등록본에 구분 페이지에 쓸 공용 본문 프레임이 지정되지 않았습니다.",
+            "studio_frame_shared_invalid": "공용 본문 프레임의 지정과 승인된 프레임이 일치하지 않습니다.",
             "studio_frame_role_unsupported": "선택한 배치 버전에서 지원하지 않는 페이지 유형입니다.",
             "studio_frame_title_ambiguous": "대표 제목을 구분할 수 없어 이 페이지를 보류했습니다.",
             "studio_layout_rejected": "배치 검사에서 글자 크기 또는 겹침 문제가 발견됐습니다.",

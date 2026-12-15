@@ -51,7 +51,7 @@ def _region(page, binding):
     return ceil(box.x) + 1, ceil(box.y) + 1, floor(box.x + box.width) - 1, floor(box.y + box.height) - 1
 
 
-def project_body(page, binding, backdrops, canvas, palette, *, inherited=()):
+def project_body(page, binding, backdrops, canvas, palette, *, inherited=(), opening=False):
     """Reserve measured bands, then project every remaining object into their inner rectangle."""
     page = infer_heading(page)
     fields = _fields(page)
@@ -114,6 +114,13 @@ def project_body(page, binding, backdrops, canvas, palette, *, inherited=()):
                    elements=tuple(project(s, mapping) for s in items))
     projected = []
     for layer in layers:
+        if (opening and not layer.get("required") and layer.get("role") != "content"
+                and layer["w"] >= .9 * page.width and layer["h"] >= .9 * page.height):
+            # Outlying source text boxes must not shrink a slide-wide background.
+            # Apply the same transform to the picture and its attached fills.
+            sx, sy = (right-left) / layer["w"], (end-top) / layer["h"]
+            projected.append(project(layer, (left-layer["x"]*sx, top-layer["y"]*sy, sx, sy)))
+            continue
         limits = transform(min(x0, layer["x"]), min(y0, layer["y"]),
                            max(x1, layer["x"]+layer["w"]), max(y1, layer["y"]+layer["h"]))
         projected.append(project(layer, limits))

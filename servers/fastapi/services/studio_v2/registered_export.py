@@ -110,6 +110,10 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             "selection_digest": selection["digest"],
         },
     }
+    if body_layout == "adaptive-v4":
+        snapshot["studio_registered_export"]["assignment_digest"] = canonical_json_digest(
+            [[number, role, role_frames[i] if role_frames else None]
+             for i, (number, role) in enumerate(zip(numbers, roles, strict=True))])
     effective = await attach_export_fonts(session, scope, doc.settings, snapshot)
     saved = deck.theme["svg"].get("styleSnapshot")
     if (deck.lifecycle_status == "published" or saved is not None) and saved != snapshot:
@@ -160,6 +164,7 @@ def registered_content(export: RegisteredExport, record, page, index: int):
         svg, receipt["quality"], frame, adaptation, context["dynamic_values"],
         theme_digest=snapshot["studio_registered_export"]["theme_binding_sha256"],
         number=number, index=index, count=count,
+        shared_section=bool(assigned and assigned[0] == "section"),
         manifest_digest=(export.body_font_manifest_digest if export.body_font_manifest_digest is not None
                          else frame.font_manifest.digest),
     )

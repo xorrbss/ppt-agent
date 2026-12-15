@@ -9,6 +9,25 @@ from .composition import Composition
 NATIVE_ROLES = frozenset({"cover", "contents"})
 
 
+def shared_section_id(candidates, shared_body_frame_id):
+    """Only an opt-in caller may project a section onto the declared common frame."""
+    from services.svg_templates.generation import automatic_frame_id
+
+    candidates = tuple(candidates)
+    if any(item["role"] == "section" for item in candidates):
+        raise ValueError("studio_frame_role_unsupported")
+    if not isinstance(shared_body_frame_id, str) or not shared_body_frame_id.strip():
+        raise ValueError("studio_frame_shared_missing")
+    matches = [f for f in candidates if f["frame_id"] == shared_body_frame_id]
+    if len(matches) != 1 or matches[0]["role"] != "body":
+        raise ValueError("studio_frame_shared_invalid")
+    selected = automatic_frame_id(candidates, 0, role="section",
+                                  shared_body_frame_id=shared_body_frame_id)
+    if selected != shared_body_frame_id:
+        raise ValueError("studio_frame_shared_invalid")
+    return selected
+
+
 def _heading(rows, role):
     from .feature_pages import _source_size
 
@@ -17,7 +36,7 @@ def _heading(rows, role):
         raise ValueError("studio_frame_title_ambiguous")
     if explicit:
         title = explicit[0]
-    elif role == "cover":
+    elif role in {"cover", "section"}:
         # The title may be centred well below the top heading band. Do not
         # mistake the widest line, the date or the position in the deck for it.
         candidates = [item for row in rows for item in row if not item["text"].strip().isdecimal()]
@@ -64,7 +83,7 @@ def _pairs(rows):
 
 def role_page(page: Composition, role: str) -> Composition:
     """Move exact original occurrences between heading and body, keeping all IDs."""
-    if role not in NATIVE_ROLES:
+    if role not in NATIVE_ROLES and role != "section":
         return page
     from .feature_pages import _rows
 

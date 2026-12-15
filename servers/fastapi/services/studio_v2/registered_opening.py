@@ -6,12 +6,22 @@ backdrop placement and final admission. Unsupported scenes leave the canvas inta
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import replace
 from math import ceil, isfinite
 
 from .composite_objects import _color, _picture
 from .composition import LayoutError
 from .design import _NoRoom
 from .feature_pages import _Cell, _center, _height, _paint_row, _rows, _source_size
+
+
+def opening_palette(palette, dark):
+    """Use a light foreground only on the region measured as dark."""
+    if not dark:
+        return palette
+    from .source_theme import _mix
+    return replace(palette, navy="#FFFFFF", ink=_mix(palette.navy, "#FFFFFF", .94),
+                   blue=_mix(palette.blue, "#FFFFFF", .68), tint=palette.navy)
 
 
 def _cell(c, item, x, width, size, color, bold, *, anchor="start", extra=0):
@@ -44,7 +54,7 @@ def _contents(c, rows, p, left, width, scale):
         else:
             yield [_cell(c, row[0], left, column, label, p.navy, True, extra=1),
                    _cell(c, row[1], left+column+gap, width-column-gap,
-                         detail, p.ink, False, extra=1)]
+                         detail, p.ink, False, extra=2)]
 
 
 def _inline_picture(rows, items):
@@ -152,6 +162,35 @@ def _graphic(item):
     return None
 
 
+def _place_rules(items, graphics, positions, region):
+    """Keep horizontal dividers between their original rows after fitting."""
+    left, top, right, bottom = region
+    texts = [s for s in items if s["id"] in positions]
+    placed = []
+    for s in items:
+        if (graphics.get(s["id"]) != "line" or s["h"] > 1
+                or s["w"] < .25 * (right-left) or s.get("connector")):
+            placed.append(s)
+            continue
+        y = _center(s)
+        above, below = [], []
+        for t in texts:
+            _, start, height = positions[t["id"]]
+            (above if _center(t) < y else below).append((start, start+height))
+        lo = max((end for _, end in above), default=top)
+        hi = min((start for start, _ in below), default=bottom)
+        if lo + 8 > hi:
+            raise _NoRoom
+        y = (lo+hi)/2 if above and below else max(lo+1, min(hi-1, y))
+        x = max(left+1, s["x"])
+        width = min(right-1, s["x"]+s["w"]) - x
+        if width <= 1:
+            raise _NoRoom
+        placed.append(dict(s, x=x, w=width, y=y-s["h"]/2))
+    return placed
+
+
+
 def _clear(item, kind, occupied, region):
     x, y, w, h = (item[key] for key in ("x", "y", "w", "h"))
     if kind == "image":
@@ -192,7 +231,7 @@ def _paint(c, items, positions, graphics, palette):
     c.min_size = stage.min_size
 
 
-def paint_registered_opening(c, body, palette, role, region) -> bool:
+def paint_registered_opening(c, body, palette, role, region, *, artwork=False) -> bool:
     """Paint all remaining source occurrences once, or yield to registered body layout."""
     if role not in ("cover", "contents", "section") or body.grids or body.heading or body.lead:
         return False
@@ -235,13 +274,28 @@ def paint_registered_opening(c, body, palette, role, region) -> bool:
     elif pairs and (role != "cover" or len(pairs) > 1):
         return False
     picture = _inline_picture(rows, body.elements) if role == "cover" else None
+    if role == "cover" and artwork and not picture and set(graphics.values()) <= {"line"}:
+        # Leave the picture visible beside short attribution lines. Retain all
+        # original occurrences, including paired source labels, in reading order.
+        column = [[item] for row in rows for item in row]
+        narrow = (left, top, left + (right-left)*.53, end)
+        try:
+            positions, occupied = _layout(c, column, palette, role, narrow, 1., None)
+            items = _place_rules(body.elements, graphics, positions, region)
+            if all(_clear(s, graphics[s["id"]], occupied, region)
+                   for s in items if s["id"] in graphics):
+                _paint(c, items, positions, graphics, palette)
+                return True
+        except (_NoRoom, LayoutError):
+            pass
     for factor in (1., .92, .84, .76, .68, .60):
         try:
             positions, occupied = _layout(c, rows, palette, role, region, factor, picture)
+            items = _place_rules(body.elements, graphics, positions, region)
             if any(not _clear(item, graphics[item["id"]], occupied, region)
-                   for item in body.elements if item["id"] in graphics):
+                   for item in items if item["id"] in graphics):
                 continue
-            _paint(c, body.elements, positions, graphics, palette)
+            _paint(c, items, positions, graphics, palette)
             return True
         except _NoRoom:
             continue
