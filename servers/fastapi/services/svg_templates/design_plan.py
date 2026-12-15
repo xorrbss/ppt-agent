@@ -121,10 +121,16 @@ def _layout(main: list[dict], support: list[dict], relations: list[dict]) -> str
 
     # Use the visual-intent density bands only when text is available.
     texts = [b.get("text") for b in main]
-    if not all(map(_label, texts)):
-        return "narrative"
-    characters = sum(map(len, texts))
-    lines = sum(len(text.splitlines()) for text in texts)
+    if all(map(_label, texts)):
+        characters = sum(map(len, texts))
+        lines = sum(len(text.splitlines()) for text in texts)
+    else:
+        measures = [b.get("metadata", {}) for b in main]
+        if not all(type(m.get(k)) is int and m[k] >= 0 for m in measures
+                   for k in ("character_count", "line_count")):
+            return "narrative"
+        characters = sum(m["character_count"] for m in measures)
+        lines = sum(m["line_count"] for m in measures)
     if characters > 900 or lines > 16:
         return "dense_narrative"
     if characters < 240 and lines < 6:
@@ -157,7 +163,16 @@ def build_design_plan(content: dict, *, mode: str, template_digest: str) -> dict
     layout = _layout(groups.get("main", []), groups.get("support", []), relations)
     if focus.intersection(supporting):
         layout = "freeform"
-    strategy = "rules" if mode == "fast" else "structured"
+    strategy = "free-svg" if mode == "premium" else "rules"
+    if layout == "freeform":
+        # A native table or chart in a composite page is a local anchor, not the whole layout.
+        native = {b["kind"] for b in groups.get("main", []) if b["kind"] in {"table", "chart"}}
+        if native:
+            layout = "composite_" + "_".join(sorted(native))
+        elif any(edge["kind"] in {"parent_of", "same_group"} for edge in relations):
+            layout = "grouped"
+        if mode == "fast":
+            strategy = "structured" if layout != "freeform" else "free-svg"
     plan = {
         "schema": "page-design/v1",
         "unit_id": content["unit_id"],
@@ -165,7 +180,7 @@ def build_design_plan(content: dict, *, mode: str, template_digest: str) -> dict
         "template_digest": template_digest,
         "mode": mode,
         "layout": layout,
-        "strategy": "free-svg" if layout == "freeform" else strategy,
+        "strategy": strategy,
         "regions": [
             {"role": role, "block_ids": [block["id"] for block in blocks]}
             for role, blocks in groups.items()

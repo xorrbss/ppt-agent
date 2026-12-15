@@ -116,6 +116,8 @@ def freeze_policy(snapshot, request):
         frame_digest=adaptation["frame"]["digest"], adaptation_digest=adaptation["digest"])
     policy["digest"] = canonical_json_digest(policy)
     snapshot[KEY] = policy
+    from services.svg_templates.source_design import REVISION
+    snapshot["page_design_revision"] = REVISION
     # Canonical original IDs are the selected output protocol. Historical
     # snapshots keep their independently frozen compact/aliased output views.
     snapshot.pop("source_output_view", None)
@@ -288,6 +290,9 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
         "Source-backed document orientation only, not additional page content. "
         "Use it to understand the page's subject and chapter; preserve this page's "
         "required source facts and verified frame bindings without importing other pages' facts.")
+    if "page_design_revision" in snapshot:
+        from services.svg_templates.source_design import author_guidance
+        payload["page_design"] = author_guidance(snapshot, source_manifest, index, context, facts)
     payload.update(template_exemplar_facts(snapshot, context, content,
                                           body_floor=minimum_font_px, source_preserved=True))
     from services.source_content.governing_copy import governing_request

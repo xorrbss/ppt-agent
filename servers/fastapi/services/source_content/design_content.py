@@ -56,6 +56,10 @@ def _metadata(block: SourceContentBlock) -> dict[str, Any]:
     if "shapeId" in payload:
         result["shape_id"] = _shape_id(payload["shapeId"])
     if block.kind in ("text", "source_note"):
+        text = payload.get("text")
+        if isinstance(text, str):
+            result["character_count"] = len(text)
+            result["line_count"] = max(1, len(text.splitlines()))
         paragraphs = payload.get("paragraphs")
         if isinstance(paragraphs, (list, tuple)):
             result["paragraph_count"] = len(paragraphs)
