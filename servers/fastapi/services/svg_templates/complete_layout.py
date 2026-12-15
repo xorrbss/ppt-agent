@@ -26,9 +26,16 @@ def materialize_body(component):
 
 def _complete_page(snapshot, content, index, count, role, intent, chapter=None):
     from services.svg_authoring_profile import read_quality_recovery_policy
-    from .generation import template_authoring_inputs, template_page_context
+    from .generation import template_authoring_inputs, template_page_context, template_page_role
 
-    if role != "body" or not content.lstrip().startswith("{"):
+    if not content.lstrip().startswith("{"):
+        return None
+    # V1 also supplies "content" and explicit role aliases. Resolve them just
+    # as the registered frame does, without changing historical eligibility.
+    if snapshot.get("generation_quality") == "fast":
+        if not role or template_page_role(role, index, count, content) != "body":
+            return None
+    elif role != "body":
         return None
     context = template_page_context(snapshot, index, count, content, role=role, chapter=chapter)
     if not context or "rendered_narrative" not in context:
@@ -46,8 +53,17 @@ def _complete_page(snapshot, content, index, count, role, intent, chapter=None):
 
 
 def complete_deck_plan(request, outline, roles, snapshot, has_source_assets, intents):
-    """No optional illustration planning if the exact supplied deck is already covered."""
-    selection = (snapshot or {}).get("svg_template") or {}
+    """Freeze complete layouts only for exact supplied pages.
+
+    Fast decks can leave individual pages to the original V1 author. A null
+    entry means no complete fit, never a partial replacement of source text.
+    """
+    fast = (snapshot or {}).get("generation_quality") == "fast"
+    if fast:
+        from .generation import template_selection
+        selection = template_selection(snapshot) or {}
+    else:
+        selection = (snapshot or {}).get("svg_template") or {}
     if (selection.get("comparison_guidance") != ADAPTIVE_REVISION
             or selection.get("mode") != "template-redesign" or not selection.get("approved_design")
             or has_source_assets is not False or not getattr(request, "slides_markdown", None)
@@ -64,19 +80,24 @@ def complete_deck_plan(request, outline, roles, snapshot, has_source_assets, int
         return None
     proofs = []
     for index, content in enumerate(contents):
-        result = _complete_page(snapshot, content, index, len(contents), roles[index], intents[index])
-        if not result:
+        chapter = getattr(outline.slides[index], "chapter", None) if fast else None
+        result = _complete_page(snapshot, content, index, len(contents), roles[index], intents[index], chapter)
+        if not result and not fast:
             return None
-        proofs.append(result[-1])
-    return proofs
+        proofs.append(result[-1] if result else None)
+    return proofs if any(proofs) else None
 
 
 def compose_planned_page(snapshot, content, index, count, role, intent, chapter, proofs):
     from services.generation_core.authoring.author_slide_svg import SvgAuthorResult
     from services.svg_contract import SVG_CONTRACT_VERSION, source_digest
 
+    if not isinstance(proofs, list) or len(proofs) != count or not 0 <= index < count:
+        raise ValueError("svg_template_page_context_changed")
     result = _complete_page(snapshot, content, index, count, role, intent, chapter)
-    if not result or not isinstance(proofs, list) or len(proofs) != count or result[-1] != proofs[index]:
+    if result is None and proofs[index] is None and snapshot.get("generation_quality") == "fast":
+        return None
+    if not result or result[-1] != proofs[index]:
         raise ValueError("svg_template_page_context_changed")
     svg, native, pattern, proof = result
     receipt = dict(contract_version=SVG_CONTRACT_VERSION, style_digest=snapshot["digest"],

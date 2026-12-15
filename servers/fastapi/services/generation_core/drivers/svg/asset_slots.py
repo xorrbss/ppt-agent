@@ -298,16 +298,33 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
     )
     revision = asset_projection_revision(style_snapshot)
 
-    if job is not None and not durable:
+    fast = (style_snapshot or {}).get("generation_quality") == "fast"
+    inline = job is not None and not durable
+    seed = (await checkpoint(job, 0) or {}) if job is not None and durable else {}
+    replay = seed.get(SEED_KEY) or seed.get("source_manifest_ref")
+    complete = None
+    if ((fast or (not inline and not replay)) and (style_snapshot or {}).get("svg_template")
+            and getattr(request, "slides_markdown", None)):
+        from services.svg_templates.complete_layout import complete_deck_plan
+        complete = await asyncio.to_thread(complete_deck_plan, request, outline, roles,
+                                           style_snapshot, has_source_assets, visual_intents)
+    if inline and not complete:
         # A non-durable job replays inline checkpoints whose digest pins the
         # offered bytes; without a durable seed a resume would buy new ones.
         return AssetOffer(receipt={"status": "non_durable_job"})
-    seed = (await checkpoint(job, 0) or {}) if job is not None else {}
     if seed.get(SEED_KEY):
         offer = AssetOffer.from_json(seed[SEED_KEY], root=get_app_data_directory_env())
         validate_offer_projection(offer, style_snapshot)
+        # Reprove the whole routing decision before *any* resumed page buys
+        # a call. Removing a local proof must not silently authorize AI.
+        if fast and (offer.receipt.get("templatePageDigests") != complete
+                     or (offer.receipt.get("status") == "template_layout") != bool(complete)
+                     or (complete and offer.slots)):
+            raise ValueError("svg_template_page_context_changed")
         return offer
     if seed.get("source_manifest_ref"):
+        if complete:
+            raise ValueError("svg_template_page_context_changed")
         # An attempt sealed before offers existed must resume with its plan.
         return AssetOffer(receipt={"status": "sealed_without_offer"})
     from services.generation_core.drivers.svg.icon_use_policy import icon_use_policy
@@ -320,11 +337,6 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
         figure_kwargs["record_figure_advice"] = True
     from services.svg_templates.picture_policy import template_picture_policy
     picture_policy = template_picture_policy(request, style_snapshot)
-    complete = None
-    if (style_snapshot or {}).get("svg_template") and getattr(request, "slides_markdown", None):
-        from services.svg_templates.complete_layout import complete_deck_plan
-        complete = await asyncio.to_thread(complete_deck_plan, request, outline, roles,
-                                           style_snapshot, has_source_assets, visual_intents)
     if complete:
         offer = AssetOffer(receipt={"status": "template_layout", "templatePageDigests": complete})
     elif picture_policy is not None:
@@ -371,7 +383,7 @@ async def resolve_offer(request, outline, roles, job, *, profile, checkpoint, du
                                  **figure_kwargs)
     if revision == ASSET_PROJECTION_CURRENT:
         offer = replace(offer, receipt={**offer.receipt, ASSET_PROJECTION_KEY: revision})
-    if job is not None:
+    if job is not None and durable:
         seed = await checkpoint(job, 0) or {}
         seed[SEED_KEY] = offer.to_json(root=get_app_data_directory_env())
         await checkpoint(job, 0, payload=seed)
