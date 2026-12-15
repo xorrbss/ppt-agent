@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 
 from lxml import etree
 
@@ -31,12 +32,88 @@ def _text_owners(items):
 
 def _independent_text(node, source):
     """Only move plain, unambiguous text. Grouped, rotated and locked runs stay put."""
-    if (not source or source.get("role") in {"footer", "page_number", "running_label"}
+    if (not source or source.get("role") not in (None, "body", "content", "text")
+            or source.get("group_id") is not None or source.get("connector")
+            or source.get("geometry") or source.get("primitive") not in (None, "rect")
             or source.get("locked") or source.get("rotation") or source.get("fill")
             or len(node) or any(k in node.attrib for k in (
                 "transform", "rotate", "style", "dx", "dy", "textLength", "clip-path", "filter"))):
         return False
     return all(node.get(k) for k in ("x", "y", "font-size", "font-family"))
+
+
+def _reflow_sources(raw, page, binding, root, owners):
+    """Restrict movement to complete single occurrences in the actual registered body."""
+    from .composite_layout import infer_heading
+    from .feature_pages import _rows
+    from .registered_bands import _backplate
+    from .registered_body import _footer_ids
+    from .registered_fields import fields
+    from .registered_roles import _pairs
+
+    # Reuse the renderer's occurrence partition. Drawn grid cells are no
+    # longer in elements, and reserved header, lead and footer bands stay put.
+    body = infer_heading(binding.body_page(page))
+    reserved = _footer_ids(body, binding)
+    reserved.update(s["id"] for group in fields(body).values() for s in group)
+    texts = [s for s in body.elements if s["kind"] == "text"
+             and s["id"] not in reserved and s.get("role") != "footer"]
+    role = binding.source_role or binding.frame.role
+    if role == "contents":
+        reserved.update(_pairs(_rows(texts)))
+    elif role == "cover":
+        from .registered_opening import _inline_picture
+
+        rows = _rows(texts)
+        if _inline_picture(rows, body.elements) is not None:
+            reserved.update(s["id"] for row in rows if len(row) == 2 for s in row)
+    plates = [s for s in body.elements if s["kind"] == "shape" and s.get("fill")]
+    free = {s["id"] for s in texts if s["id"] not in reserved
+            and not any(_backplate(plate, s) for plate in plates)}
+
+    # A standalone node can also be a wrapped fragment, an inherited run,
+    # or a duplicate of a label inside a native group. Never guess by proximity.
+    counts = Counter(" ".join("".join(node.itertext()).split())
+                     for node in root.iter() if etree.QName(node).localname == "text")
+    # Check possible fragments of split or ambiguous labels without
+    # disqualifying a short word merely repeated in another intact line.
+    fragments = [key for key, source in owners.items() if not source or not counts[key]]
+    fragments.extend(" ".join(s["text"].split()) for s in raw.get("inherited_text", ()) if s.get("text"))
+    unique = {key: source for key, source in owners.items()
+              if source and counts[key] == 1 and not any(key in text for text in fragments)}
+    # A shared source group proves a relationship, but never a new source ID.
+    groups = {}
+    for item in raw["items"]:
+        if item.get("group_id") and item["kind"] in ("chart", "table", "image"):
+            groups.setdefault(item["group_id"], set()).add(item["kind"])
+    hints = {key: f"{next(iter(kinds))}_group_text" for key, kinds in groups.items()
+             if len(kinds) == 1}
+    return unique, free, hints
+
+
+def _reflow_objects(base, raw, body):
+    """Bind fixed group roles to the verified base, never to an ID prefix."""
+    from services.generation_core.drivers.svg.native_declarations import bound_declarations
+
+    payload = base["bound"]
+    declarations, current = bound_declarations(payload, base["svg"])
+    roles = {}
+    if current:
+        roles = {obj["id"]: obj["kind"] for obj in declarations["objects"]
+                 if obj["kind"] in ("table", "chart")}
+    group_ids = {n.get("id") for n in body if etree.QName(n).localname == "g"}
+    if len(roles) != payload["expected_objects"] or not roles.keys() <= group_ids:
+        raise ValueError("studio_premium_layout_ambiguous")
+    # Only the renderer's own non-content backdrop placements can explain
+    # a page-sized image. A large foreground picture remains an obstacle.
+    backgrounds = {s["id"] for s in raw.get("backdrops", ())
+                   if not s.get("required") and s.get("role") != "content"}
+    indices = {p["image_index"] for p in payload.get("backdrop_placements", ())
+               if p["id"] in backgrounds}
+    pictures = [n for n in body if etree.QName(n).localname == "image"]
+    if any(type(i) is not int or not 0 <= i < len(pictures) for i in indices):
+        raise ValueError("studio_premium_layout_ambiguous")
+    return roles, {pictures[i] for i in indices}
 
 
 def _apply_composition(svg, palette, saved):
@@ -104,7 +181,8 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     if source_digest(base[0]["svg"]) != digest:
         raise ValueError("studio_premium_base_changed")
     binding = base[0]["registered_binding"]
-    region = _region(compose(raw), binding)
+    page = compose(raw)
+    region = _region(page, binding)
     root = secure_xml(record["svg"].encode(), part_name="studio.svg")
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
@@ -112,8 +190,18 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     owners = _text_owners(raw["items"])
     left, top, right, bottom = region
     reflow = plan.get("free_layout") is True
+    chart_tail = False
+    if reflow:
+        if raw.get("locked"):
+            raise ValueError("studio_premium_layout_unavailable")
+        owners, free, hints = _reflow_sources(raw, page, binding, root, owners)
+        native, backdrops = _reflow_objects(base[0], raw, root[1])
     for position_in_body, node in enumerate(root[1]):
         tag = etree.QName(node).localname
+        if reflow and tag == "g" and native.get(node.get("id")) == "chart":
+            # Composite paints charts last. Ring value labels follow their
+            # group as ordinary sibling text, never as source text items.
+            chart_tail = True
         metric = measured[qids[node]]
         if not metric["css_visible"] or metric["effective_opacity"] <= 0:
             continue
@@ -121,28 +209,43 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
         x, y, w, h = (rect[k] for k in ("x", "y", "width", "height"))
         # Do not use the whole-page decorative wash as a content anchor.
         if tag in ("image", "rect") and w >= .85 * (right-left) and h >= .8 * (bottom-top):
-            continue
+            if not reflow or tag == "rect" or node in backdrops:
+                continue
         if x >= right or y >= bottom or x+w <= left or y+h <= top:
             continue
         box = dict(kind=tag, x=x, y=y, w=max(w, 1), h=max(h, 1))
         if reflow:
             box["node_index"] = position_in_body
-        if tag == "text":
-            source = owners.get(" ".join("".join(node.itertext()).split()))
-            if source:
+            if tag == "image":
+                box["role"] = "locked_image"
+            elif tag == "g" and node.get("id") in native:
+                box["role"] = "locked_" + native[node.get("id")]
+        if tag == "text" and not chart_tail:
+            value = "".join(node.itertext())
+            source = owners.get(" ".join(value.split()))
+            if source and (not reflow or value == source["text"]):
                 box["source_id"] = source["id"]
                 if source.get("role"):
                     box["role"] = source["role"]
-                if reflow and _independent_text(node, source):
+                elif reflow and source.get("group_id") in hints:
+                    box["role"] = hints[source["group_id"]]
+                if reflow and source["id"] in free and _independent_text(node, source):
                     box.update(movable=True, px=float(node.get("font-size")))
         boxes.append(box)
     scene = dict(base=digest, region=list(region), boxes=boxes)
     if reflow:
-        # The same label can appear in multiple painted fragments. Do not
-        # detach an occurrence if the visual binding is ambiguous.
+        # Explicitly enclosed ink is not free-standing, even if the source
+        # had no group. Never infer ownership from nearby or aligned objects.
+        surfaces = [b for b in boxes if b["kind"] == "image"
+                    or (b["kind"] == "rect" and root[1][b["node_index"]].get("fill") != "none")]
         seen = set()
         for b in boxes:
             if b.get("movable"):
+                if any(s["x"] <= b["x"] and s["y"] <= b["y"]
+                       and b["x"] + b["w"] <= s["x"] + s["w"]
+                       and b["y"] + b["h"] <= s["y"] + s["h"] for s in surfaces):
+                    del b["movable"], b["px"]
+                    continue
                 if b["source_id"] in seen:
                     raise ValueError("studio_premium_layout_ambiguous")
                 seen.add(b["source_id"])

@@ -22,6 +22,8 @@ from .documents import StudioDocument, StudioPage, get_document, recent_document
 
 KIND = "studio.compose"
 TERMINAL_FAILURES = {"failed", "cancelled", "deadline_exceeded", "dead_letter"}
+_PREMIUM_HELD = ("reserved", "rejected")
+_PREMIUM_HELD_MESSAGE = "이미 예약되거나 거절된 프리미엄 요청은 중복 호출을 막기 위해 다시 보내지 않습니다."
 
 
 def empty_usage():
@@ -129,9 +131,24 @@ async def retry_document(scope, ticket):
         if (op_state not in TERMINAL_FAILURES | {"succeeded"}
                 or await _state(session, doc, op_state) not in {"partial", "failed"}):
             raise HTTPException(409, "진행 중이거나 완료된 문서입니다.")
-        await session.execute(update(StudioPage).where(
-            StudioPage.document_id == doc.id, StudioPage.state != "ready"
-        ).values(state="pending", error=None))
+        # A reservation may have reached the provider even if the worker lost
+        # its lease. Keep the original plan, usage and failure evidence intact.
+        unfinished = (StudioPage.document_id == doc.id, StudioPage.state != "ready")
+        rows = (await session.execute(select(
+            StudioPage.position, StudioPage.plan["premium_state"].as_string()
+        ).where(*unfinished))).all()
+        held = [position for position, state in rows if state in _PREMIUM_HELD]
+        if held:
+            if len(held) == len(rows):
+                raise HTTPException(409, _PREMIUM_HELD_MESSAGE)
+            # Interrupted reservations may still be pending. Keep them out of
+            # the new worker's pending queue while retrying independent pages.
+            await session.execute(update(StudioPage).where(
+                StudioPage.document_id == doc.id, StudioPage.position.in_(held),
+                StudioPage.state == "pending",
+            ).values(state="failed", error=func.coalesce(StudioPage.error, _PREMIUM_HELD_MESSAGE)))
+            unfinished += (StudioPage.position.not_in(held),)
+        await session.execute(update(StudioPage).where(*unfinished).values(state="pending", error=None))
         await _enqueue(session, doc)
 
 
@@ -156,7 +173,10 @@ async def history(scope):
 def _summary(number, state, plan, error, canvas, *, interrupted=False):
     if interrupted and state == "pending":
         state = "failed"
-        error = "생성이 중단됐습니다. 완료된 페이지를 유지한 채 다시 시도할 수 있습니다."
+        if (plan or {}).get("premium_state") in _PREMIUM_HELD:
+            error = error or _PREMIUM_HELD_MESSAGE
+        else:
+            error = "생성이 중단됐습니다. 완료된 페이지를 유지한 채 다시 시도할 수 있습니다."
     return dict(number=number, state=state, role=(plan or {}).get("role"), route=(plan or {}).get("route"),
                 headline=(plan or {}).get("headline"), error=error,
                 width=canvas.width_px, height=canvas.height_px)
