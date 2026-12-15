@@ -25,7 +25,7 @@ from .jobs import KIND
 from .publication import measured_content
 from .source_preview import _render
 from .source_reader import read_deck_pages
-from .source_theme import restore_frames, restore_theme
+from .source_theme import EDITORIAL_LAYOUTS, restore_frames, restore_theme
 
 # These windows bound concurrent browser renders and AI context, not the document.
 _WINDOW = 6
@@ -168,7 +168,7 @@ class StudioCompositionHandler:
             window = todo[offset:offset + _WINDOW]
             inputs, errors = await asyncio.to_thread(
                 _read_window, presentation, window, overlays, revision,
-                text_runs=getattr(theme, "body_layout", None) == "adaptive-v6",
+                text_runs=getattr(theme, "body_layout", None) in EDITORIAL_LAYOUTS,
             )
             plans = {p: plan for p, _, plan in window if plan and p in inputs}
             pending = [p for p in inputs if p not in plans]

@@ -75,8 +75,9 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5", "adaptive-v6"]
-MEASURED_TABLE_LAYOUTS = ("adaptive-v5", "adaptive-v6")
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5", "adaptive-v6", "adaptive-v7"]
+EDITORIAL_LAYOUTS = ("adaptive-v6", "adaptive-v7")
+MEASURED_TABLE_LAYOUTS = ("adaptive-v5", *EDITORIAL_LAYOUTS)
 SHARED_SECTION_LAYOUTS = ("adaptive-v4", *MEASURED_TABLE_LAYOUTS)
 PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", *SHARED_SECTION_LAYOUTS)
 
