@@ -14,6 +14,8 @@ from services.svg_text_defaults import _inherited
 from services.svg_text_overlap import comparison_fragments
 from utils.hashing import canonical_json_digest
 
+from .source_theme import SHARED_SECTION_LAYOUTS
+
 
 def _paint_bounds(root, metrics):
     """Project browser ink and visible strokes onto the registered body region."""
@@ -103,7 +105,7 @@ def measured_binding(record, canvas, quality, manifest_digest: str):
             or canvas != binding.adaptation.target_canvas):
         raise ValueError("studio_frame_measurement_unbound")
     shared = getattr(binding, "source_role", None) == "section"
-    if shared and (frames.body_layout != "adaptive-v4"
+    if shared and (frames.body_layout not in SHARED_SECTION_LAYOUTS
                    or binding.frame.frame_id != frames.shared_body_frame_id
                    or any(item.frame.role == "section" for item in frames.roles)):
         raise ValueError("studio_frame_role_mismatch")

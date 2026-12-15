@@ -75,8 +75,9 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4"]
-PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", "adaptive-v4")
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5"]
+SHARED_SECTION_LAYOUTS = ("adaptive-v4", "adaptive-v5")
+PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", *SHARED_SECTION_LAYOUTS)
 
 
 class RegisteredLayout(FramedTheme):
@@ -127,6 +128,9 @@ def restore_theme(settings: dict) -> SourceTheme | None:
              "studio-source-design/v5": FrameColorLayout,
              "studio-source-design/v6": SupplementalLayout}.get(data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
+    # The new layout has no legacy, fingerprint-free representation.
+    if model is RegisteredLayout and saved.body_layout == "adaptive-v5":
+        raise ValueError("studio_theme_unbound")
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
         raise ValueError("studio_theme_binding_mismatch")

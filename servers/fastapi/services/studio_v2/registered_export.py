@@ -18,7 +18,9 @@ from utils.hashing import canonical_json_digest
 from .documents import StudioPage
 from .registered_publication import frame_evidence
 from .registered_roles import NATIVE_ROLES
-from .source_theme import PACKAGED_LAYOUTS, FramedTheme, restore_theme, selection_digest
+from .source_theme import (
+    PACKAGED_LAYOUTS, SHARED_SECTION_LAYOUTS, FramedTheme, restore_theme, selection_digest,
+)
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,7 @@ class RegisteredExport:
 def _role_frames(roles, full, evidence, *, body_layout=None):
     """Bind each requested role to its sole approved frame, never by position."""
     section = "section" in roles
-    if "ending" in roles or (section and body_layout != "adaptive-v4"):
+    if "ending" in roles or (section and body_layout not in SHARED_SECTION_LAYOUTS):
         raise ValueError("studio_frame_role_unsupported")
     if not section and not any(role in NATIVE_ROLES for role in roles):
         return ()
@@ -110,7 +112,7 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             "selection_digest": selection["digest"],
         },
     }
-    if body_layout == "adaptive-v4":
+    if body_layout in SHARED_SECTION_LAYOUTS:
         snapshot["studio_registered_export"]["assignment_digest"] = canonical_json_digest(
             [[number, role, role_frames[i] if role_frames else None]
              for i, (number, role) in enumerate(zip(numbers, roles, strict=True))])
@@ -144,13 +146,14 @@ def registered_content(export: RegisteredExport, record, page, index: int):
         "studio_binding_digest": canonical_json_digest(snapshot["studio_registered_export"]),
     }
     assigned = export.role_frames[index] if export.role_frames else None
-    if export.body_layout == "adaptive-v4" and page.plan.get("role") == "section" and not assigned:
+    if (export.body_layout in SHARED_SECTION_LAYOUTS
+            and page.plan.get("role") == "section" and not assigned):
         raise ValueError("studio_frame_role_mismatch")
     if assigned:
         role, frame_id = assigned
         if proof["frame_id"] != frame_id or page.plan.get("role") != role:
             raise ValueError("studio_frame_role_mismatch")
-        if role == "section" and export.body_layout != "adaptive-v4":
+        if role == "section" and export.body_layout not in SHARED_SECTION_LAYOUTS:
             raise ValueError("studio_frame_role_unsupported")
         context["role"] = "body" if role == "section" else role
     context["digest"] = canonical_json_digest(context)
