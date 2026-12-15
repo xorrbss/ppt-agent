@@ -200,6 +200,7 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
 type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number | null; premium_page?: number | null; premium_pages?: number[] };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
 const layoutNames = {
+  "adaptive-v5": "밀집 표 여백 개선 (v5)",
   "adaptive-v4": "섹션에 공용 본문 허용 (v4)",
   "adaptive-v3": "표 구분선·배경 맞춤",
   "adaptive-v2": "문단·표 간격 개선",
@@ -695,11 +696,13 @@ function SourceWorkspace() {
             <option value="style">스타일만 적용</option>
           </select>
           <p id="source-layout-hint" aria-live="polite">
-            {layout === "adaptive-v4"
-              ? "v4는 v3의 표 구분선·배경 맞춤을 유지하며 표지와 목차에는 등록된 전용 프레임을 적용합니다. v4를 직접 선택하면 섹션 전용 프레임이 없을 때만 공용 본문 프레임 사용을 승인합니다. v4로 자동 전환되지 않습니다."
-              : framed
-                ? "등록된 로고와 표어 등 고정 문구가 그대로 남습니다. 새 주제와 맞지 않으면 ‘스타일만 적용’을 선택하세요. 원본 크기와 페이지 유형에 따라 프레임 적용이 제한됩니다."
-                : "등록된 머리글과 바닥글을 가져오지 않고 제목, 표와 강조 색상에 스타일을 적용합니다."}
+            {layout === "adaptive-v5"
+              ? "v5를 선택하면 v4와 같이 섹션 전용 프레임이 없을 때만 공용 본문 프레임 사용을 승인합니다. 밀집된 표가 페이지 대부분을 차지하면 가능한 경우 핵심 요약 문구와 하단 로고를 재배치해 표 여백을 확보합니다. 페이지 구성에 따라 여백이 그대로일 수 있습니다."
+              : layout === "adaptive-v4"
+                ? "v4는 v3의 표 구분선·배경 맞춤을 유지하며 표지와 목차에는 등록된 전용 프레임을 적용합니다. v4를 직접 선택하면 섹션 전용 프레임이 없을 때만 공용 본문 프레임 사용을 승인합니다. v4로 자동 전환되지 않습니다."
+                : framed
+                  ? "등록된 로고와 표어 등 고정 문구가 그대로 남습니다. 새 주제와 맞지 않으면 ‘스타일만 적용’을 선택하세요. 원본 크기와 페이지 유형에 따라 프레임 적용이 제한됩니다."
+                  : "등록된 머리글과 바닥글을 가져오지 않고 제목, 표와 강조 색상에 스타일을 적용합니다."}
           </p>
         </>}
         {!framed && <>
@@ -766,7 +769,8 @@ function SourceWorkspace() {
               setSyncError("");
               setResult(next);
             }} />}
-          {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3" || result.body_layout === "adaptive-v4") &&
+          {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3" ||
+            result.body_layout === "adaptive-v4" || result.body_layout === "adaptive-v5") &&
             (result.premium_pages?.includes(current.number)
               ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
               : <details className={css.usage}>
