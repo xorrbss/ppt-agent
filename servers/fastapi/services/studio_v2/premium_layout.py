@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from math import hypot
 
+from .premium_balance import balance, reading_area
 from .premium_layers import _compile, _digest, _num, _scene
 
 _VERSION = "studio-premium-layout/v1"
@@ -132,7 +133,7 @@ def _evaluate(candidate, scene, boxes, movable):
     return final, accepted, fragment, alignment, vector_score
 
 
-def _score(region, boxes, final, movable, alignment, vector_score):
+def _score(region, boxes, final, movable, alignment, vector_score, shapes):
     """Reward clear type hierarchy and a readable spread without rewarding excess ink."""
     left, top, right, bottom = region
     width, height = right - left, bottom - top
@@ -143,10 +144,7 @@ def _score(region, boxes, final, movable, alignment, vector_score):
         original = boxes[next(iter(movable))]["px"]
         emphasis = min(1., sizes[0] / min(96, original * 12 / 5))
     # Existing fixed artwork should not dominate the silhouette of a new text layout.
-    group = [final[i] for i in movable] if len(movable) > 1 else final
-    centers = [(box["x"] + box["w"] / 2, box["y"] + box["h"] / 2) for box in group]
-    xs, ys = zip(*centers)
-    span = min(1., hypot((max(xs) - min(xs)) / width, (max(ys) - min(ys)) / height))
+    span = reading_area(region, boxes, final, shapes)
     coverage, neg_gap, neg_length = vector_score
     proximity = 1 + neg_gap / 20
     economy = 1 / (1 - neg_length / hypot(width, height))
@@ -157,6 +155,40 @@ def _seal(binding, moves, shapes, fragment, version=_VERSION):
     return _digest([version, binding, moves, shapes, fragment])
 
 
+def _sealed(boxes, binding, moves, shapes, fragment):
+    moves = sorted(moves, key=lambda move: move[0])
+    version = _version(boxes)
+    return dict(version=version, binding=binding, moves=moves, shapes=shapes,
+                digest=_seal(binding, moves, shapes, fragment, version))
+
+
+def _refine(scene, boxes, movable, binding, result):
+    final, shapes, _, _, vectors = result
+    candidate = balance(scene.region, boxes, final, shapes, -vectors[1])
+    if not candidate:
+        return None
+    try:
+        adjusted = _evaluate(candidate, scene, boxes, movable)
+    except ValueError:
+        return None
+    placed, accepted, fragment, _, _ = adjusted
+    if (len(accepted) != len(shapes)
+            or reading_area(scene.region, boxes, placed, accepted)
+            <= reading_area(scene.region, boxes, final, shapes)):
+        return None
+    return _sealed(boxes, binding, candidate["moves"], accepted, fragment), adjusted
+
+
+def rebalance_saved(saved, palette):
+    """Only an explicit new revision may replace a previously sealed design."""
+    _check(saved.get("free_layout") is True)
+    boxes, region, layer = saved["boxes"], saved["region"], saved["layer"]
+    scene, movable, binding = _inputs(region, palette, boxes)
+    result = _verified(layer, scene, boxes, movable, binding)
+    refined = _refine(scene, boxes, movable, binding, result)
+    return {**saved, "layer": refined[0]} if refined else None
+
+
 def select_composition(candidates, *, region, palette, boxes):
     """Choose one of two proposals. Never substitute an unchanged baseline."""
     _check(isinstance(candidates, list) and len(candidates) == 2)
@@ -164,17 +196,20 @@ def select_composition(candidates, *, region, palette, boxes):
     valid = []
     for candidate in candidates:
         try:
-            final, shapes, fragment, alignment, vectors = _evaluate(candidate, scene, boxes, movable)
+            result = _evaluate(candidate, scene, boxes, movable)
         except ValueError:
             continue
-        if valid and not _distinct(valid[0][1], final, scene.region):
+        original = result[0]
+        if valid and not _distinct(valid[0][1], original, scene.region):
             raise ValueError("studio_premium_duplicate_composition")
-        moves = sorted(candidate["moves"], key=lambda move: move[0])
-        version = _version(boxes)
-        digest = _seal(binding, moves, shapes, fragment, version)
-        selected = dict(version=version, binding=binding, moves=moves, shapes=shapes, digest=digest)
-        score = _score(scene.region, boxes, final, movable, alignment, vectors)
-        valid.append(((score, digest), final, selected))
+        refined = _refine(scene, boxes, movable, binding, result)
+        if refined:
+            selected, result = refined
+        else:
+            selected = _sealed(boxes, binding, candidate["moves"], result[1], result[2])
+        final, shapes, _, alignment, vectors = result
+        score = _score(scene.region, boxes, final, movable, alignment, vectors, shapes)
+        valid.append(((score, selected["digest"]), original, selected))
     if not valid:
         raise ValueError("studio_premium_no_safe_composition")
     return deepcopy(max(valid, key=lambda proposal: proposal[0])[2])
@@ -183,14 +218,20 @@ def select_composition(candidates, *, region, palette, boxes):
 def replay_composition(composition, *, region, palette, boxes):
     """Revalidate the sealed proposal against the original measured input."""
     scene, movable, binding = _inputs(region, palette, boxes)
+    final, _, fragment, _, _ = _verified(composition, scene, boxes, movable, binding)
+    return final, fragment
+
+
+def _verified(composition, scene, boxes, movable, binding):
     _check(isinstance(composition, dict)
            and composition.keys() == {"version", "binding", "moves", "shapes", "digest"})
     version = _version(boxes)
     _check(composition["version"] == version and composition["binding"] == binding)
     moves, shapes = composition["moves"], composition["shapes"]
     candidate = {"moves": moves, "shapes": shapes}
-    final, accepted, fragment, _, _ = _evaluate(candidate, scene, boxes, movable)
+    result = _evaluate(candidate, scene, boxes, movable)
+    _, accepted, fragment, _, _ = result
     _check(len(shapes) == len(accepted) and [move[0] for move in moves] == sorted(movable))
     _check(composition["digest"] == _seal(binding, moves, shapes, fragment, version))
-    return final, fragment
+    return result
 

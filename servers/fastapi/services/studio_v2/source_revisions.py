@@ -49,7 +49,7 @@ def _materialize(data, number, overlays, revision, change):
 
 
 async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = None, *,
-                       premium=False, free_layout=False):
+                       premium=False, free_layout=False, rebalance=False):
     async with async_session_maker() as session:
         parent = await _source(session, scope, ticket)
         pages = (await session.execute(select(StudioPage.number, StudioPage.state)
@@ -71,7 +71,22 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
                 raise HTTPException(409, "이 페이지의 구성은 고정되어 있습니다. 이전 버전에서 수정하세요.")
             if change and (change.page != number or any(e.item_id not in targets for e in change.edits)):
                 raise HTTPException(409, "재배치된 독립 문구만 수정할 수 있습니다.")
-    if premium:
+    if rebalance:
+        from .premium_layout import rebalance_saved
+        from .source_theme import restore_theme
+
+        if targets is None or premium or change is not None:
+            raise HTTPException(409, "이미 구성된 독립 문구만 정리할 수 있습니다.")
+        try:
+            updated = await asyncio.to_thread(rebalance_saved, pinned_plan["premium_layer"],
+                                              restore_theme(parent.settings).palette)
+        except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+            raise HTTPException(409, "저장된 배치를 확인할 수 없습니다. 이전 버전을 유지합니다.") from None
+        if updated is None:
+            raise HTTPException(409, "기존 배치를 유지하는 편이 안전합니다. 새 버전을 만들지 않았습니다.")
+        result = overlays
+        key = canonical_json_sha256(["studio-balance/v1", ticket, number, updated["layer"]["digest"]])
+    elif premium:
         if (parent.settings.get("theme") or {}).get("body_layout") not in PACKAGED_LAYOUTS:
             raise HTTPException(409, "등록 프레임의 최신 본문 배치에서만 프리미엄 디자인을 요청할 수 있습니다.")
         result = overlays
@@ -123,7 +138,10 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
             elif target and targets is not None:
                 if plan != pinned_plan:
                     raise HTTPException(409, "프리미엄 버전이 변경됐습니다. 다시 열어 주세요.")
-                plan = {**plan, "premium_edit_base": plan.get("premium_edit_base", overlays.get(str(number)))}
+                if rebalance:
+                    plan = {**plan, "premium_layer": updated}
+                else:
+                    plan = {**plan, "premium_edit_base": plan.get("premium_edit_base", overlays.get(str(number)))}
             elif target:
                 plan = {**(plan or {}), "headline": None, "route": "engine"}
             session.add(StudioPage(document_id=child.id, number=old.number, position=old.position,
