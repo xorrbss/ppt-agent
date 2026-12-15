@@ -129,4 +129,6 @@ def apply_edits(raw: dict, batch: SourceEditBatch | dict, *, revision: str) -> d
     for item in result["items"]:
         if item["id"] in replacements:
             item["text"] = replacements[item["id"]]
+            # Offsets from the original runs cannot be applied to replacement copy.
+            item.pop("color_runs", None)
     return result

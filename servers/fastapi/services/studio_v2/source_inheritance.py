@@ -54,7 +54,8 @@ def overridden(layer: PictureLayer, shape) -> bool:
 class SlideInheritance(PptxTypographyResolver):
     """Adapt the package resolver's two lookup methods to already-open PPTX parts."""
 
-    def __init__(self, deck, slide, px_per_pt: float):
+    def __init__(self, deck, slide, px_per_pt: float, *, text_runs=False):
+        self.text_runs = text_runs
         self.slide = slide
         self.layout = slide.slide_layout
         self.master = self.layout.slide_master
@@ -147,19 +148,30 @@ class SlideInheritance(PptxTypographyResolver):
         scale = context.text_body_layout(shape)["fontScalePct"] or 100.0
         result = {"font_px": size * self.px_per_pt * scale / 100.0}
         counts = {"bold": Counter(), "font_color": Counter(), "font_family": Counter()}
+        runs = []
         for weight, style, run, paragraph in styles:
+            if self.text_runs:
+                color = self._text_color(context, run, paragraph)
+                if runs and runs[-1][1] == color:
+                    runs[-1][0] += weight
+                else:
+                    runs.append([weight, color])
             if style["sizePt"] != size:
                 continue
             counts["bold"][style["bold"]] += weight
             family = style["fontFamily"]
             if family and not family.startswith("+"):
                 counts["font_family"][family] += weight
-            color = self._text_color(context, run, paragraph)
+            if not self.text_runs:
+                color = self._text_color(context, run, paragraph)
             if color:
                 counts["font_color"][color] += weight
         for key, counter in counts.items():
             if counter and max(counter.values()) > sizes[size] / 2:
                 result[key] = counter.most_common(1)[0][0]
+        # Non-space offsets survive wrapping. Keep one copy of each source string.
+        if len(runs) > 1:
+            result["color_runs"] = runs
         return result
 
     def _text_color(self, context, run, paragraph):

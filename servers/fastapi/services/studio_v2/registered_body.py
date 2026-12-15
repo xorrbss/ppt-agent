@@ -14,7 +14,7 @@ from .composite_layout import infer_heading
 from .composite_objects import _plain
 from .composition import LayoutError
 from .design import _Canvas, _NoRoom
-from .source_theme import PACKAGED_LAYOUTS
+from .source_theme import MEASURED_TABLE_LAYOUTS, PACKAGED_LAYOUTS
 from .table_layout import row_floor
 from .registered_bands import reserve_bands
 from .registered_opening import cover_column_items
@@ -154,14 +154,14 @@ def project_body(page, binding, backdrops, canvas, palette, *, inherited=(), ope
     # Source table pitch and the registered area's measured capacity are
     # independent. Keep multi-panel and already spacious pages unchanged.
     canvas.dense_table = False
-    if (binding.origin.body_layout in ("adaptive-v5", "adaptive-v6")
+    if (binding.origin.body_layout in MEASURED_TABLE_LAYOUTS
             and not opening and len(page.grids) == 1):
         grid = page.grids[0]
         demand = len(grid.rows) * row_floor(16)
         canvas.dense_table = (grid.w >= .7 * page.width and grid.h < demand
                               and demand >= .5 * (canvas.region[3] - canvas.region[1]))
     items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette,
-                                            running=running, compact=canvas.dense_table)
+                                            running=running, compact=canvas.dense_table, opening=opening)
     if subtitles:
         items = (*subtitles, *items)
         canvas.cover_subtitles = frozenset(s["id"] for s in subtitles)

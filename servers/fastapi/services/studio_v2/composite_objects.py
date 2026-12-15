@@ -198,6 +198,11 @@ def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, 
         if editorial and i:
             fill, color, anchor, emphasize = _editorial_cell(
                 cell, rows[0][j], identifiers, palette, fill, width, grid.w)
+            # Compact status columns mix counts, short labels and dash markers.
+            # Give every row a single visual axis, clear of adjacent amounts.
+            if (width <= grid.w * .085 and j not in identifiers and len(cell.text) <= 4
+                    and not _QUANTITY.fullmatch(cell.text.strip())):
+                anchor = "middle"
         elif cell.text:
             if i and re.fullmatch(r"[+-]?\d[\d,.]+%?", cell.text) and len(cell.text) >= 5:
                 anchor = "end"

@@ -65,7 +65,7 @@ def _editorial_fit(canvas, values, measured, width, size, gap, bottom):
 
 
 def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
-           bottom=False, vertical=None, editorial=False, compact=False):
+           bottom=False, vertical=None, editorial=False, compact=False, lead_palette=None):
     """Measure with the registered face before committing either edge of the body."""
     values = [text for s in items if (text := _plain(s["text"]))]
     if not values:
@@ -92,8 +92,13 @@ def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
             canvas.parts[-1] = ET.tostring(bar, encoding="unicode")
     y = top + padding
     for text, (h, lines) in zip(values, measured):
+        start = len(canvas.parts)
         canvas.text(text, left+inset, y, width-2*inset, h, size, ink,
                     anchor="middle" if fill else "start", lines=lines, minimum=size)
+        if editorial and lead_palette and len(items) == 1:
+            from .registered_emphasis import color_lead
+
+            canvas.parts[start:] = color_lead(canvas.parts[start:], items[0], lead_palette, fill, ink)
         y += h
     return top-spacing if bottom else top+height+spacing
 
@@ -171,9 +176,9 @@ def _shared_footer(canvas, pictures, takeaway, size, gap, padding):
     return start, width, centered
 
 
-def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact=False):
+def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact=False, opening=False):
     left, top, right, end = canvas.region
-    editorial = getattr(canvas, "editorial", False)
+    editorial = not opening and getattr(canvas, "editorial", False)
     width = right-left
     gap = max(4, round((end-top)*.009))
     unit = max(14, min(18, round(min(width/74, (end-top)/40))))
@@ -236,7 +241,7 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact
                  palette.navy, vertical=vertical)
     top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap,
                  palette.navy if editorial else palette.ink, palette.tint, vertical=vertical,
-                 editorial=editorial, compact=compact)
+                 editorial=editorial, compact=compact, lead_palette=palette)
     end = _strip(canvas, groups["takeaway"], bar_left, end, bar_width, unit+2, gap, "#FFFFFF",
                  palette.tint if palette.navy == "#FFFFFF" else palette.navy,
                  bottom=True, vertical=vertical, editorial=editorial, compact=compact)

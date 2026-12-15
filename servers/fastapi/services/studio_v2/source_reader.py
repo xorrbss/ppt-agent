@@ -189,7 +189,7 @@ def read_pages(path: str | Path, pages: list[int]) -> list[dict]:
     return read_deck_pages(Presentation(str(path)), pages)
 
 
-def read_deck_pages(deck, pages: list[int]) -> list[dict]:
+def read_deck_pages(deck, pages: list[int], *, text_runs=False) -> list[dict]:
     """Read a bounded window from an already preflighted, open deck."""
     width, height = deck.slide_width, deck.slide_height
     canvas = document_canvas_from_source_slide_size(width_emu=width, height_emu=height)
@@ -202,7 +202,7 @@ def read_deck_pages(deck, pages: list[int]) -> list[dict]:
         if type(number) is not int or slide_ids is None or not 1 <= number <= len(slide_ids):
             raise ValueError(f"Invalid 1-based slide number: {number!r}")
         slide = deck.part.related_slide(slide_ids[number - 1].rId)
-        inheritance = SlideInheritance(deck, slide, 12_700 * h / height)
+        inheritance = SlideInheritance(deck, slide, 12_700 * h / height, text_runs=text_runs)
         items, backdrops, inherited_text = [], [], []
         try:
             background = inheritance.background()
