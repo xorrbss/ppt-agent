@@ -171,7 +171,7 @@ def _brief(raw, plan, scene, *, movable=None):
     tails = {i for group in groups for i in group[1:]}
     for i, box in enumerate(plan["body_boxes"]):
         if isinstance(box, dict):
-            role = box.get("role", box.get("kind"))
+            role = "paragraph" if "line_count" in box else box.get("role", box.get("kind"))
             if isinstance(role, str) and role:
                 roles[str(i)] = role[:24]
             key = box.get("source_id", box.get("id"))
