@@ -314,18 +314,32 @@ async def attempt_author(*, ctx, request, index, content, role, count, payload, 
     # A frozen, never-approved page stops before provider admission, so it
     # takes no reservation; ``before_dispatch`` below stays the authoritative
     # check for a freeze that lands while admission is awaited.
-    proofs = (getattr(offer, "receipt", None) or {}).get("templatePageDigests")
+    offer_receipt = getattr(offer, "receipt", None) or {}
+    proofs = offer_receipt.get("templatePageDigests")
+    fast = ctx.snapshot.get("generation_quality") == "fast"
+    if fast and offer_receipt.get("status") == "template_layout" and proofs is None:
+        raise AuthoredStageError(slide_index=index, stage="author",
+                                 code="svg_template_page_context_changed", retryable=False)
     if (proofs is not None and ordinal == 0 and not hint and not correction_mode
             and not ctx.source_reflow and not ctx.raster_reconstruction):
         from services.svg_templates.complete_layout import compose_planned_page
         if offered_images or vector_icons or icon_requirement or figure_advice or author_identity:
             raise AuthoredStageError(slide_index=index, stage="author",
                                      code="svg_template_page_context_changed", retryable=False)
-        local_authored = await asyncio.to_thread(
-            compose_planned_page, ctx.snapshot, content, index, ctx.count, role,
-            intent_kwargs.get("visual_intent"), page_chapter(ctx, index), proofs,
-        )
-        payload["local_layout"] = {"model_calls": 0, "status": "resolved"}
+        try:
+            local_authored = await asyncio.to_thread(
+                compose_planned_page, ctx.snapshot, content, index, ctx.count, role,
+                intent_kwargs.get("visual_intent"), page_chapter(ctx, index), proofs,
+            )
+        except ValueError as error:
+            if not fast:
+                raise
+            raise AuthoredStageError(slide_index=index, stage="author",
+                                     code="svg_template_page_context_changed", retryable=False) from error
+        # An unfit fast page continues to the normal V1 dispatch below with
+        # its original content, attempt ordinal and provider budget.
+        if local_authored is not None:
+            payload["local_layout"] = {"model_calls": 0, "status": "resolved"}
     if (local_authored is None and getattr(state, "dispatch_frozen", False)
             and index not in getattr(state, "dispatch_approved", ())):
         raise PageDispatchFrozen(index)
