@@ -18,8 +18,8 @@ def compile_source_design(snapshot, manifest, index, context):
             or binding["pageIds"] != [u.source_unit_id for u in manifest.units]
             or context["page_index"] != index or context["page_count"] != len(manifest.units)):
         raise ValueError("svg_source_design_binding_mismatch")
-    system = design_system(snapshot, context)
-    content = project_content(manifest.units[index])
+    content = project_content(manifest.units[index], slide_size=manifest.slide_size)
+    system = design_system(snapshot, context, content=content)
     plan = build_design_plan(content, mode=snapshot["generation_quality"],
                              template_digest=system["template_digest"])
     return system, content, plan
@@ -45,7 +45,11 @@ def author_guidance(snapshot, manifest, index, context, facts):
         "direction": ("Compose freely using the source relationships; use custom vector graphics when useful."
                       if plan["mode"] == "premium" else
                       "Prefer a clear hierarchy, aligned comparisons and direct data labels."),
-        "message": ("Place an existing lead above the evidence and a distinct conclusion below it "
+        "message": ("Use the existing lead and distinct conclusion according to their meaning "
                     "only when present in body facts. Never duplicate frame text or invent copy."),
         "tables": "Use consistent header fill across columns. Emphasize key values in the body.",
+        "table_colors": system["table"]["colors"],
+        "chart_colors": system["chart"]["series_colors"][:5],
+        "diagram": system["diagram"]["rule"],
+        "example": system["examples"][:1],
     }
