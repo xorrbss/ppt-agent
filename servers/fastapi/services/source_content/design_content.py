@@ -11,7 +11,12 @@ from collections import defaultdict
 from collections.abc import Iterator
 from typing import Any, NoReturn
 
-from services.source_content.contracts import SourceContentBlock, SourceContentUnit
+from services.source_content.contracts import (
+    SourceContentBlock,
+    SourceContentUnit,
+    SourceSlideSize,
+)
+from services.source_content.design_features import add_layout_features, semantic_features
 from services.source_content.errors import MANIFEST_INVALID, SourceContentError
 
 _Box = tuple[int, int, int, int]
@@ -53,6 +58,7 @@ def _shape_path(block: SourceContentBlock) -> tuple[int, ...]:
 def _metadata(block: SourceContentBlock) -> dict[str, Any]:
     payload = block.payload
     result: dict[str, Any] = {"layer": _layer(block)}
+    result.update(semantic_features(block))
     if "shapeId" in payload:
         result["shape_id"] = _shape_id(payload["shapeId"])
     if block.kind in ("text", "source_note"):
@@ -137,7 +143,9 @@ def _inferred_parents(
             yield titles[0].source_block_id, block.source_block_id, "title_role"
 
 
-def project_content(unit: SourceContentUnit) -> dict[str, Any]:
+def project_content(
+    unit: SourceContentUnit, *, slide_size: SourceSlideSize | None = None
+) -> dict[str, Any]:
     """Return a JSON-safe design-content/v1 index with block-only endpoints.
 
     A same_group edge joins the first member to each sibling at a given
@@ -213,9 +221,16 @@ def project_content(unit: SourceContentUnit) -> dict[str, Any]:
                 "provenance": "inference", "basis": basis,
             })
 
+    anchors = {
+        block.source_block_id: box
+        for block in layers.get("slide", ())
+        if block.kind != "source_note" and (box := _bounds(block)) is not None
+    }
+    structure = add_layout_features(blocks, anchors, slide_size, ordered)
     return {
         "schema": "design-content/v1",
         "unit_id": unit_id,
         "blocks": blocks,
         "relations": relations,
+        "structure": structure,
     }
