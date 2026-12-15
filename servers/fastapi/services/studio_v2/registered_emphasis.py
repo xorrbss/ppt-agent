@@ -1,0 +1,126 @@
+"""Map source hierarchy to the registered palette after measuring the final layout."""
+from __future__ import annotations
+
+import re
+
+from utils.color_contrast import blend, readable_ink
+
+
+def _pigment(color, palette):
+    # Source chroma identifies emphasis only. All paint comes from the design.
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        return None
+    r, g, b = bytes.fromhex(color[1:])
+    if max(r, g, b) - min(r, g, b) < 45:
+        return None
+    if r > max(g, b):
+        return palette.strong
+    return palette.navy if max(r, g, b) < 155 else palette.blue
+
+
+def body_ink(item, background, palette, *, dark, metric, selected):
+    """Preserve secondary labels, highlighted values and numeric hierarchy."""
+    source = _pigment(item.get("font_color"), palette)
+    if dark:
+        preferred = "#FFFFFF"
+        if selected:
+            preferred = palette.accent
+        elif metric or source:
+            preferred = blend(palette.blue, "#FFFFFF", .28)
+    elif selected or background == palette.highlight:
+        preferred = palette.strong
+    else:
+        preferred = source or (palette.blue if metric else palette.ink)
+    return readable_ink(background, preferred, dark=palette.navy)
+
+
+def color_lead(parts, source, palette, background, default):
+    """Apply original run emphasis only when each visible character still aligns."""
+    from defusedxml.ElementTree import fromstring
+    from xml.etree import ElementTree as ET
+
+    runs = source.get("color_runs")
+    if not runs:
+        return parts
+    nodes = [fromstring(line) for line in parts]
+    raw = "".join(source["text"].split())
+    if (sum(count for count, _ in runs) != len(raw)
+            or "".join("".join((node.text or "").split()) for node in nodes) != raw):
+        return parts
+
+    colors = []
+    for length, rgb in runs:
+        pigment = _pigment(rgb, palette)
+        color = readable_ink(background, pigment, dark=palette.navy) if pigment else default
+        colors.extend([color] * length)
+    if len(set(colors)) < 2:
+        return parts
+
+    cursor = 0
+    for node in nodes:
+        spans = []
+        for ch in node.text or "":
+            if ch.isspace() and spans:
+                ink = spans[-1][0]
+            else:
+                ink = colors[cursor] if cursor < len(colors) else default
+            if not ch.isspace():
+                cursor += 1
+            if not spans or spans[-1][0] != ink:
+                spans.append((ink, []))
+            spans[-1][1].append(ch)
+        if len(spans) == 1:
+            node.set("fill", spans[0][0])
+        elif spans:
+            node.text = None
+            for ink, chars in spans:
+                ET.SubElement(node, "tspan", fill=ink).text = "".join(chars)
+    return [ET.tostring(node, encoding="unicode") for node in nodes]
+
+
+def section_bands(canvas, palette, items, bounds, backgrounds):
+    """Join an aligned index and an adjacent section heading inside their original row."""
+    labels = [(s, bounds(s)) for s in items if s["kind"] == "text"]
+    media = [bounds(s) for s in items if s["kind"] in ("image", "chart")]
+    markers = {}
+    for badge, (x, y, w, h) in labels:
+        if (not re.fullmatch(r"\d{1,2}", badge["text"].strip())
+                or w > canvas.width * .05 or h < 18 or w > 2.8*h):
+            continue
+        cx, cy = x+w/2, y+h/2
+        plate = next((b for b in backgrounds if b[4] in (palette.navy, palette.blue)
+                      and abs(b[0]+b[2]/2-cx) < w*.15 and abs(b[1]+b[3]/2-cy) < h*.2
+                      and .7*w <= b[2] <= 1.35*w and .65*h <= b[3] <= 1.35*h), None)
+        if plate is None:
+            continue
+        candidates = [(s, box) for s, box in labels if 0 <= box[0]-x-w <= w*.65
+                      and box[2] >= max(3.5*w, canvas.width*.10) and h*.75 <= box[3] <= h*1.8
+                      and abs(box[1]+box[3]/2-cy) < h*.25 and s["text"].strip()]
+        if len(candidates) != 1:
+            continue
+        label, (lx, ly, lw, lh) = candidates[0]
+        left, right = plate[0], lx + lw
+        top, bottom = min(ly, plate[1]), max(ly+lh, plate[1]+plate[3])
+        if not (canvas.region[0] <= left < right <= canvas.region[2]
+                and canvas.region[1] <= top < bottom <= canvas.region[3]):
+            continue
+
+        def crosses(box):
+            bx, by, bw, bh = box
+            return (min(right, bx+bw) - max(left, bx) > 1 and
+                    min(bottom, by+bh) - max(top, by) > 1)
+
+        # Never cover a chart, picture or a neighbouring label. Overlaid side
+        # notes keep their original plate and need the occupied width reserved.
+        if any(crosses(box) for box in media):
+            continue
+        notes = [box for s, box in labels if s["id"] not in (badge["id"], label["id"]) and crosses(box)]
+        if notes:
+            right = min(box[0] for box in notes) - 5
+        if (right-lx < canvas.advance(label["text"], 14, True) + 5
+                or "\n" in label["text"] or "\v" in label["text"]):
+            continue
+        canvas.rect(left, top, right-left, bottom-top, palette.navy)
+        markers[badge["id"]] = ("number", (x, top, w, bottom-top))
+        markers[label["id"]] = ("heading", (lx, top, right-lx, bottom-top))
+    return markers

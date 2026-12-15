@@ -100,6 +100,59 @@ def _opening(c, rows, p, left, width, scale, cover, picture):
                    _cell(c, row[1], left+width-side, side, size, p.blue, bold)]
 
 
+def _cover_column(c, rows, p, region, factor):
+    """Set the cover context, paired attribution and detached closing line on one axis."""
+    left, top, right, bottom = region
+    width, height = right-left, bottom-top
+    em = min(c.height * .04, width / 14, height / 7, 42) * factor
+    subtitles = getattr(c, "cover_subtitles", ())
+    # Recognize a closing line by its separation from the main block. A date
+    # need not use a particular language, calendar or punctuation.
+    closing = False
+    if len(rows) > 1 and len(rows[-1]) == 1:
+        last = rows[-1][0]
+        previous = rows[-2]
+        gap = last["y"] - max(s["y"] + s["h"] for s in previous)
+        closing = gap > max(s["h"] for s in previous) and last["id"] not in subtitles
+
+    blocks = []
+    for i, row in enumerate(rows):
+        if closing and i == len(rows)-1:
+            size, color, bold = max(18, round(.62 * em)), p.ink, False
+        elif any(s["id"] in subtitles for s in row):
+            size, color, bold = max(23, round(em)), p.blue, True
+        else:
+            size, color, bold = max(21, round(.82 * em)), p.navy, True
+        if len(row) == 1:
+            blocks.append([_cell(c, row[0], left, width, size, color, bold, extra=1)])
+        else:
+            # Keep a pair together rather than expanding a short line to the
+            # whole body width. The original left and right occurrences remain distinct.
+            first = ceil(max(c.advance(line, size, bold) for line in row[0]["text"].split("\n"))) + 1
+            offset = first + size * .8
+            if offset >= width:
+                raise _NoRoom
+            blocks.append([_cell(c, row[0], left, first, size, color, bold),
+                           _cell(c, row[1], left+offset, width-offset, size, p.blue, bold)])
+
+    heights = [_height([cell for cell, _ in block]) for block in blocks]
+    free = height - sum(heights)
+    if free < max(10, em * .42) * (len(blocks)+1):
+        raise _NoRoom
+    margin = min(free / (len(blocks)+1), em * .42)
+    y = top + margin
+    gap = min(2 * em, (free - 2*margin) / max(1, len(blocks)-1))
+    positions, occupied = {}, []
+    for i, (block, h) in enumerate(zip(blocks, heights, strict=True)):
+        if closing and i == len(blocks)-1:
+            y = bottom - margin - h
+        for cell, ink in block:
+            positions[cell.item["id"]] = cell, y, h
+            occupied.append((cell.left, y, cell.left+ink, y+h))
+        y += h + gap
+    return positions, occupied
+
+
 def _layout(c, rows, p, role, region, factor, picture):
     left, top, right, end = region
     width, height = right-left, end-top
@@ -160,6 +213,20 @@ def _graphic(item):
                 and all(c in "0123456789abcdefABCDEF" for c in fill[1:])):
             return "rect"
     return None
+
+
+def cover_column_items(items):
+    """Limit cover reflow to plain text and movable horizontal separators."""
+    for s in items:
+        if s.get("role") == "footer":
+            continue
+        if s.get("group_id") or s.get("geometry") or s.get("overlays"):
+            return False
+        if s["kind"] == "text" and not s.get("fill"):
+            continue
+        if _graphic(s) != "line" or s.get("connector") or s["h"] > 1:
+            return False
+    return True
 
 
 def _place_rules(items, graphics, positions, region):
@@ -288,9 +355,14 @@ def paint_registered_opening(c, body, palette, role, region, *, artwork=False) -
                 return True
         except (_NoRoom, LayoutError):
             pass
+    editorial = (role == "cover" and getattr(c, "editorial", False)
+                 and not artwork and cover_column_items(body.elements))
     for factor in (1., .92, .84, .76, .68, .60):
         try:
-            positions, occupied = _layout(c, rows, palette, role, region, factor, picture)
+            if editorial:
+                positions, occupied = _cover_column(c, rows, palette, region, factor)
+            else:
+                positions, occupied = _layout(c, rows, palette, role, region, factor, picture)
             items = _place_rules(body.elements, graphics, positions, region)
             if any(not _clear(item, graphics[item["id"]], occupied, region)
                    for item in items if item["id"] in graphics):

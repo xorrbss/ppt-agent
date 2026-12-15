@@ -60,11 +60,11 @@ def _usage(previous, delta, elapsed):
     return result
 
 
-def _read_window(presentation, rows, overlays=None, revision=None):
+def _read_window(presentation, rows, overlays=None, revision=None, *, text_runs=False):
     inputs, failures = {}, {}
     for pos, number, _ in rows:
         try:
-            raw = read_deck_pages(presentation, [number])[0]
+            raw = read_deck_pages(presentation, [number], text_runs=text_runs)[0]
             if overlays:
                 from .source_revisions import replay
                 raw = replay(raw, overlays, revision)
@@ -166,7 +166,10 @@ class StudioCompositionHandler:
         for offset in range(0, len(todo), _WINDOW):
             await context.raise_if_cancelled()
             window = todo[offset:offset + _WINDOW]
-            inputs, errors = await asyncio.to_thread(_read_window, presentation, window, overlays, revision)
+            inputs, errors = await asyncio.to_thread(
+                _read_window, presentation, window, overlays, revision,
+                text_runs=getattr(theme, "body_layout", None) == "adaptive-v6",
+            )
             plans = {p: plan for p, _, plan in window if plan and p in inputs}
             pending = [p for p in inputs if p not in plans]
             if pending:

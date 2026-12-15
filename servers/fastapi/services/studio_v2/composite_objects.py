@@ -91,7 +91,54 @@ def _highlight(rows):
     return None
 
 
-def _cell_text(c, cell, x, y, w, h, px, color, anchor):
+_NUMBER = r"[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?"
+_QUANTITY = re.compile(rf"(?:[$€£₩¥]\s*)?{_NUMBER}(?:\s*[~–]\s*{_NUMBER})?(?:\s*\([^()]+\))?")
+_CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*[-_]\d+(?=\s|$)")
+_INDEX = re.compile(r"(?:no\.?|#|index|pages?|p\.|쪽(?:수)?|페이지|순번|번호|연번)", re.I)
+
+
+def _identifier_columns(rows):
+    """Require a declared identifier or repeated structured codes in the same track."""
+    identifiers = set()
+    for col, header in enumerate(rows[0]):
+        if re.search(r"(?<![a-z])(?:id|code)(?![a-z])|식별자|코드", header, re.I):
+            identifiers.add(col)
+            continue
+        values = [row[col].strip() for row in rows[1:] if row[col].strip()]
+        if len(values) >= 2 and all(_CODE.match(v) for v in values):
+            identifiers.add(col)
+    return identifiers
+
+
+def _editorial_cell(cell, header, identifiers, palette, fill, width, table_width):
+    """Use the source column's role, never the magnitude or digit count, as emphasis."""
+    from utils.color_contrast import blend, readable_ink
+
+    value = cell.text.strip()
+    numeric = _QUANTITY.fullmatch(value)
+    index = (cell.colspan == 1 and _INDEX.fullmatch(header.strip())
+             and re.fullmatch(r"\d+(?:\s*[-–,]\s*\d+)*", value))
+    link = re.match(r"(?:https?://|www\.|mailto:)", value, re.I)
+    identifier = cell.col in identifiers and cell.colspan == 1
+    emphasize = False
+    if index or link:
+        ink, anchor, emphasize = palette.blue, "middle" if index else "start", bool(index)
+    elif identifier:
+        fill = blend(palette.tint, fill, .45)
+        ink, anchor = palette.blue, "start"
+    elif cell.active:
+        ink, anchor = palette.strong, "end"
+    elif cell.col == 0 and not numeric:
+        fill = blend(palette.navy, fill, .05)
+        ink = palette.navy
+        anchor = "middle" if cell.rowspan > 1 or width <= table_width * .24 else "start"
+    else:
+        ink = palette.ink
+        anchor = "end" if numeric else "middle" if value in {"-", "–", "—"} else "start"
+    return fill, readable_ink(fill, ink, dark=palette.navy), anchor, emphasize
+
+
+def _cell_text(c, cell, x, y, w, h, px, color, anchor, *, emphasize=False):
     start = len(c.parts)
     limit = int(h / (1.32 * px))
     # A near-full first line and a short tail can wrap again when Office
@@ -99,17 +146,25 @@ def _cell_text(c, cell, x, y, w, h, px, color, anchor):
     # changing the source, or moving the alignment anchor.
     advance = getattr(c, "advance", _width)
     wrap = getattr(c, "wrap", _wrap)
-    if limit >= 2 and "\n" not in cell.text and advance(cell.text, px, cell.bold) > w:
-        drawn = wrap(cell.text, px, cell.bold, w, limit)
+    bold = cell.bold
+    if emphasize and "\n" not in cell.text and advance(cell.text, px, True) <= w:
+        bold = True
+    if limit >= 2 and "\n" not in cell.text and advance(cell.text, px, bold) > w:
+        drawn = wrap(cell.text, px, bold, w, limit)
         if drawn:
             for factor in (.70, .80, .90):
-                if wrap(cell.text, px, cell.bold, w * factor, len(drawn)):
+                if wrap(cell.text, px, bold, w * factor, len(drawn)):
                     x += w * (1 - factor) * {"middle": .5, "start": 0, "end": 1}[anchor]
                     w *= factor
                     break
-    c.text(cell.text, x, y, w, h, px, color, cell.bold, anchor,
+    c.text(cell.text, x, y, w, h, px, color, bold, anchor,
            lines=limit, minimum=px)
     if len(c.parts) <= start + 1:
+        # SVG normally collapses adjacent spaces even when the source,
+        # measurement and native declaration all retain them.
+        if (getattr(c, "editorial", False) and cell.row and len(c.parts) == start + 1
+                and re.search(r"\S {2,}\S", cell.text)):
+            c.parts[start] = c.parts[start].replace("<text ", '<text xml:space="preserve" ', 1)
         return
     # Keep one editable text per cell. Explicit paragraphs stay in the
     # declaration, while measured wraps exist only in the SVG line positions.
@@ -127,6 +182,8 @@ def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, 
     cells, sizes, xs, ys, pad = table_layout(
         grid, rows, _highlight(rows), y, height,
         advance=getattr(c, "advance", _width), wrap=getattr(c, "wrap", _wrap))
+    editorial = getattr(c, "editorial", False)
+    identifiers = _identifier_columns(rows) if editorial else set()
     _begin(c, "table", index, {"rows": rows, "headerRows": 1})
     for cell in cells:
         i, j = cell.row, cell.col
@@ -137,15 +194,24 @@ def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, 
             else style.get("body", "#FFFFFF") if i % 2 else style.get("band", palette.stripe)
         )
         color = "#FFFFFF" if not i else palette.strong if cell.active else palette.ink
-        c.rect(xs[j], ys[i], width, row_h, fill)
-        if cell.text:
-            anchor = "middle"
+        anchor, emphasize = "middle", False
+        if editorial and i:
+            fill, color, anchor, emphasize = _editorial_cell(
+                cell, rows[0][j], identifiers, palette, fill, width, grid.w)
+            # Compact status columns mix counts, short labels and dash markers.
+            # Give every row a single visual axis, clear of adjacent amounts.
+            if (width <= grid.w * .085 and j not in identifiers and len(cell.text) <= 4
+                    and not _QUANTITY.fullmatch(cell.text.strip())):
+                anchor = "middle"
+        elif cell.text:
             if i and re.fullmatch(r"[+-]?\d[\d,.]+%?", cell.text) and len(cell.text) >= 5:
                 anchor = "end"
             elif i and width > grid.w * .24 and cell.rowspan == 1:
                 anchor = "start"
+        c.rect(xs[j], ys[i], width, row_h, fill)
+        if cell.text:
             _cell_text(c, cell, xs[j] + pad, ys[i], width - 2 * pad, row_h,
-                       sizes[i], color, anchor)
+                       sizes[i], color, anchor, emphasize=emphasize)
     c.parts.append("</g>")
 
 

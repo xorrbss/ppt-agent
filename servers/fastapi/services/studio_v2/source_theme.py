@@ -75,8 +75,9 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5"]
-SHARED_SECTION_LAYOUTS = ("adaptive-v4", "adaptive-v5")
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5", "adaptive-v6"]
+MEASURED_TABLE_LAYOUTS = ("adaptive-v5", "adaptive-v6")
+SHARED_SECTION_LAYOUTS = ("adaptive-v4", *MEASURED_TABLE_LAYOUTS)
 PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", *SHARED_SECTION_LAYOUTS)
 
 
@@ -99,7 +100,7 @@ class PackagedLayout(RegisteredLayout):
     @field_validator("table_policy")
     @classmethod
     def check_table_policy(cls, value, info):
-        if value is None or info.data.get("body_layout") != "adaptive-v5":
+        if value is None or info.data.get("body_layout") not in MEASURED_TABLE_LAYOUTS:
             raise ValueError("studio_table_policy_unbound")
         return value
 
@@ -139,7 +140,7 @@ def restore_theme(settings: dict) -> SourceTheme | None:
              "studio-source-design/v6": SupplementalLayout}.get(data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
     # The new layout has no legacy, fingerprint-free representation.
-    if model is RegisteredLayout and saved.body_layout == "adaptive-v5":
+    if model is RegisteredLayout and saved.body_layout in MEASURED_TABLE_LAYOUTS:
         raise ValueError("studio_theme_unbound")
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
@@ -300,7 +301,7 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
     if body_layout in PACKAGED_LAYOUTS:
         data.update(schema_version="studio-source-design/v5" if frame_colors else "studio-source-design/v4",
                     package_fingerprint=material.fingerprint)
-        if body_layout == "adaptive-v5":
+        if body_layout in MEASURED_TABLE_LAYOUTS:
             data["table_policy"] = "whole-labels/v1"
         model = FrameColorLayout if frame_colors else PackagedLayout
         binding = None

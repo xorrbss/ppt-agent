@@ -150,10 +150,20 @@ def _sparse(c, page, p, focus):
     return set()
 
 
-def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
+def _foreground(c, page, p, item, bounds, backgrounds, focus, design, *, band=None):
     x, y, w, h = bounds
     text = _plain(item["text"])
     if not text:
+        return
+    if band:
+        from utils.color_contrast import blend, readable_ink
+
+        kind, (bx, by, bw, bh) = band
+        number = kind == "number"
+        ink = readable_ink(p.navy, blend("#FFFFFF", p.accent, .2) if number else "#FFFFFF")
+        c.text(text, bx, by, bw if number else bw - 5, bh,
+               18 if number else 19, ink, True, "middle" if number else "start",
+               lines=1, minimum=14)
         return
     cx, cy = x + w / 2, y + h / 2
     boxes = [b for b in backgrounds if b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]]
@@ -169,6 +179,15 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
     if selected:
         color = p.accent if dark else p.strong
     strong = selected or section or dark or bg == p.highlight or metric or h >= page.height * .065
+    if getattr(c, "editorial", False):
+        from .registered_emphasis import body_ink
+
+        # The hierarchy of short source labels survives proportional compression.
+        metric = metric or (item.get("font_px", 0) >= 20 and len(text) <= 8
+                            and any(ch.isdigit() for ch in text) and h >= 25)
+        strong = selected or section or metric or (dark and item.get("font_px", 0) >= 14) or (
+            item.get("bold") or item.get("font_px", 0) >= 16)
+        color = body_ink(item, bg, p, dark=dark, metric=metric, selected=selected)
     if y > page.height * .86 and w > page.width * .6 and not dark and design.get("registered_binding") is None:
         c.rect(x, y, w, h, p.navy)
         color, strong = "#FFFFFF", True
@@ -207,6 +226,14 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design):
         if advance(text, 14, strong) <= right - left - 12:
             x, w, inset = left, right - left, 6
             lines = 1
+        elif getattr(c, "editorial", False) and right - left > 18:
+            # Keep the text on its own plate after reserving the pictogram.
+            # Use the available second line instead of a label touching the edge.
+            inner = right - left - 8
+            rows = max(1, int(h / 18.48))
+            if wrap(text, 14, strong, inner, rows):
+                x, w, inset = left, right - left, 4
+                lines = 1 if advance(text, 14, strong) <= inner else rows
     # Preserve deliberate line breaks when a second wrap would orphan the
     # last glyph. The measured width already includes a 5% safety margin.
     parts = text.split("\n")
@@ -347,6 +374,7 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
                                       for s in remaining)):
         bounds = _align_paint(remaining, bounds, top, end, w, h)
+    editorial = getattr(c, "editorial", False)
     backgrounds = []
     for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
@@ -372,6 +400,10 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             if _large_white_fill(fill, width, height, w, h):
                 continue
             fill = palette.stripe
+        if (editorial and primitive in {"leftArrow", "rightArrow"} and width <= w*.09
+                and height <= h*.08 and fill in (palette.stripe, palette.tint)):
+            # Small connectors must remain legible on a pale panel.
+            fill = palette.blue
         if primitive == "custom" and item.get("geometry"):
             from services.source_content.pptx_custom_geometry import flatten_custom_geometry
             geometry = item["geometry"]
@@ -380,7 +412,10 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
                 raise LayoutError("Unsupported custom path fill")
             c.parts.append(f'<path d="{path}" fill="{fill}"/>')
             continue
-        if primitive in {"rightArrow", "leftArrow", "chevron"}:
+        if editorial and primitive == "diamond":
+            c.parts.append(f'<path d="M {x + width/2} {y} L {x + width} {y + height/2} '
+                           f'L {x + width/2} {y + height} L {x} {y + height/2} Z" fill="{fill}"/>')
+        elif primitive in {"rightArrow", "leftArrow", "chevron"} or (editorial and primitive == "homePlate"):
             tip = min(width * .32, height * .5)
             inset = tip if primitive == "chevron" else 0
             left, right = x, x + width
@@ -402,11 +437,17 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             c.rect(x, y, width, height, fill)
         backgrounds.append((x, y, width, height, fill))
 
+    bands = {}
+    if editorial:
+        from .registered_emphasis import section_bands
+
+        bands = section_bands(c, palette, remaining, bounds, backgrounds)
     for s in remaining:
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
         elif s["kind"] == "text":
-            _foreground(c, page, palette, s, bounds(s), backgrounds, focus, design)
+            _foreground(c, page, palette, s, bounds(s), backgrounds, focus, design,
+                        band=bands.get(s["id"]))
 
     for i, (grid, y, height) in enumerate(grids):
         paint_table(c, palette, grid, i, y, height, style=design.get("table_style"))
