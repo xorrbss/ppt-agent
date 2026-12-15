@@ -205,7 +205,7 @@ def _roles(frames, shared, *, native=True):
 
 
 @font_validation_scope()
-def _compile(material, identity, evidence, design) -> DesignPackage:
+def _compile(material, identity, evidence, design, *, guided=False) -> DesignPackage:
     package = validated_package(material)
     ids = tuple(frame.frame_id for frame in package.frames)
     validate_frame_review(package, evidence, selected_frame_ids=ids)
@@ -235,14 +235,21 @@ def _compile(material, identity, evidence, design) -> DesignPackage:
         "substitutions": [a.model_dump(mode="json") for a in package.font_substitutions],
         "images": _images(package, frames), "body_rules": rules,
     }
-    encoded = canonical_json_bytes(description)
     body = (body_frame_set(package, adaptations, preferred)
             if any(frame.role == "body" for frame in package.frames) else None)
+    if guided and body is not None:
+        from dataclasses import asdict
+        from .body_guidance import approved_guides
+
+        guides = approved_guides(frames, rules, package, material["style_projection"])
+        description["body_guidance_v1"] = [asdict(guide) for guide in guides]
+        body = replace(body, guides=guides)
+    encoded = canonical_json_bytes(description)
     return DesignPackage(bytes_digest(encoded), encoded, adaptations, body)
 
 
 async def build_design_package(session, pin: dict, version, material: dict, *,
-                               expected_fingerprint: str | None = None) -> DesignPackage:
+                               expected_fingerprint: str | None = None, guided=False) -> DesignPackage:
     """Reuse server-owned admitted_template_version and load_material results in the same scope."""
     pin = TemplatePin.model_validate(pin, strict=True).model_dump(mode="json", by_alias=True)
     if (version.kind != "framed" or (version.owner_id, version.tenant_id) != principal()
@@ -268,7 +275,7 @@ async def build_design_package(session, pin: dict, version, material: dict, *,
                                     layout_profile=True)
         if design is None:
             raise ValueError("studio_design_analysis_missing")
-    result = await asyncio.to_thread(_compile, material, identity, evidence, design)
+    result = await asyncio.to_thread(_compile, material, identity, evidence, design, guided=guided)
     if expected_fingerprint is not None and result.fingerprint != expected_fingerprint:
         # Earlier packages described opening roles as inventory only. Admit
         # that exact projection for replay, never an arbitrary changed package.
@@ -282,7 +289,7 @@ async def build_design_package(session, pin: dict, version, material: dict, *,
 
 
 async def load_design_package(session, pin: dict, *,
-                              expected_fingerprint: str | None = None) -> DesignPackage:
+                              expected_fingerprint: str | None = None, guided=False) -> DesignPackage:
     """Rebuild from the exact scoped revision. Only a saved fingerprint permits archived replay."""
     pin = TemplatePin.model_validate(pin, strict=True).model_dump(mode="json", by_alias=True)
     version = await admitted_template_version(session, pin, allow_archived=expected_fingerprint is not None)
@@ -290,4 +297,4 @@ async def load_design_package(session, pin: dict, *,
         raise ValueError("studio_design_frame_approval_missing")
     material = await load_material(session, version)
     return await build_design_package(session, pin, version, material,
-                                      expected_fingerprint=expected_fingerprint)
+                                      expected_fingerprint=expected_fingerprint, guided=guided)

@@ -48,7 +48,7 @@ async def _save(session, scope, operation_id, payload, format_pair):
     return ref.model_dump(mode="json", by_alias=True)
 
 
-async def _load(session, scope, raw, formats):
+async def _resolve(session, scope, raw, formats):
     owner, tenant = _principal(scope)
     try:
         ref = ArtifactRef.model_validate(raw)
@@ -67,6 +67,14 @@ async def _load(session, scope, raw, formats):
         )
         if current != ref:
             raise ValueError(_INVALID)
+        return service, current
+    except ArtifactStoreError:
+        raise ValueError("studio_v2_asset_unavailable") from None
+
+
+async def _load(session, scope, raw, formats):
+    service, current = await _resolve(session, scope, raw, formats)
+    try:
         payload, _ = await service.read_verified_ref_bytes(current, max_bytes=max(1, current.size_bytes))
     except ArtifactStoreError:
         raise ValueError("studio_v2_asset_unavailable") from None
@@ -80,6 +88,12 @@ async def save_source(session, scope, operation_id, path: Path) -> dict:
 
 async def read_source(session, scope, ref: dict) -> bytes:
     return await _load(session, scope, ref, {_SOURCE})
+
+
+async def saved_source_digest(session, scope, ref: dict) -> str:
+    """Resolve the immutable source identity without downloading the deck again."""
+    _, source = await _resolve(session, scope, ref, {_SOURCE})
+    return source.sha256
 
 
 def _decode(encoded):

@@ -75,8 +75,9 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5", "adaptive-v6", "adaptive-v7"]
-EDITORIAL_LAYOUTS = ("adaptive-v6", "adaptive-v7")
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4", "adaptive-v5", "adaptive-v6", "adaptive-v7", "guided-v1"]
+GUIDED_LAYOUT = "guided-v1"
+EDITORIAL_LAYOUTS = ("adaptive-v6", "adaptive-v7", GUIDED_LAYOUT)
 MEASURED_TABLE_LAYOUTS = ("adaptive-v5", *EDITORIAL_LAYOUTS)
 SHARED_SECTION_LAYOUTS = ("adaptive-v4", *MEASURED_TABLE_LAYOUTS)
 PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", *SHARED_SECTION_LAYOUTS)
@@ -260,7 +261,7 @@ def project_theme(style: dict, *, frame_colors=None) -> SourceTheme:
     )
 
 
-async def _load_theme(pin: dict, *, packaged=False):
+async def _load_theme(pin: dict, *, packaged=False, guided=False):
     from services.database import async_session_maker
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
@@ -273,7 +274,7 @@ async def _load_theme(pin: dict, *, packaged=False):
         colors = None
         if packaged:
             from .design_package import build_design_package
-            material = await build_design_package(session, pin, version, material)
+            material = await build_design_package(session, pin, version, material, guided=guided)
             if not style.get("components") and not style.get("tables"):
                 colors = _frame_colors(material.body_frames())
         projection = project_theme(style, frame_colors=colors)
@@ -289,7 +290,8 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
                                  characters=()):
     from .registered_frame import prepare_frame_set
 
-    projection, digest, material, frame_colors = await _load_theme(pin, packaged=body_layout in PACKAGED_LAYOUTS)
+    projection, digest, material, frame_colors = await _load_theme(
+        pin, packaged=body_layout in PACKAGED_LAYOUTS, guided=body_layout == GUIDED_LAYOUT)
     frames = material.body_frames() if body_layout in PACKAGED_LAYOUTS else prepare_frame_set(material)
     canvas = frames.adaptations[0].target_canvas.model_dump(mode="json", by_alias=True)
     # Native frames own their physical dimensions. Never silently stretch another grid.
@@ -337,7 +339,8 @@ async def restore_frames(session, settings, theme, *, numbers, canvas, scope=Non
     if isinstance(theme, PackagedLayout):
         from .design_package import build_design_package
         package = await build_design_package(session, settings["template_pin"], version, material,
-                                             expected_fingerprint=theme.package_fingerprint)
+                                             expected_fingerprint=theme.package_fingerprint,
+                                             guided=theme.body_layout == GUIDED_LAYOUT)
         frames = package.body_frames()
     else:
         frames = prepare_frame_set(material)

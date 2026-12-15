@@ -187,6 +187,12 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design, *, band=No
                             and any(ch.isdigit() for ch in text) and h >= 25)
         strong = selected or section or metric or (dark and item.get("font_px", 0) >= 14) or (
             item.get("bold") or item.get("font_px", 0) >= 16)
+        if getattr(c, "guide", None) and not (selected or section or metric or dark or item.get("bold")):
+            # Preserve the contrast of the existing section bands. A longer
+            # label in the same band must not become lighter than its peers.
+            relative = (item.get("font_px") or 0) / (c.source_body_size or 16)
+            threshold = c.guide.scale or (1.25 if c.guide.regular_body else 1.15)
+            strong = relative >= threshold
         color = body_ink(item, bg, p, dark=dark, metric=metric, selected=selected)
     if y > page.height * .86 and w > page.width * .6 and not dark and design.get("registered_binding") is None:
         c.rect(x, y, w, h, p.navy)

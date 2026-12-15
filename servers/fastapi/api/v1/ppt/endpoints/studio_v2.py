@@ -22,6 +22,7 @@ from services.studio_v2.documents import get_document
 from services.studio_v2.preview import ExportRequest, PreviewRequest, Ticket, preview
 from services.studio_v2.publication import publish_for_export
 from services.studio_v2.source_edits import SourceEditBatch
+from services.studio_v2.source_history import prior_presentations
 from utils.owner_context import get_current_owner_id, get_current_tenant_id
 
 STUDIO_V2_ROUTER = APIRouter(prefix="/studio-v2", tags=["Studio V2"])
@@ -99,6 +100,13 @@ async def recent_studio_documents(response: Response):
 async def studio_document(ticket: Ticket, response: Response):
     response.headers.update(_NO_STORE)
     return await jobs.status(_scope(), ticket)
+
+
+@STUDIO_V2_ROUTER.get("/documents/{ticket}/prior-presentations")
+async def prior_source_presentations(ticket: Ticket, response: Response,
+                                     session: AsyncSession = Depends(get_async_session)):
+    response.headers.update(_NO_STORE)
+    return {"documents": await prior_presentations(session, _scope(), ticket)}
 
 
 @STUDIO_V2_ROUTER.get("/documents/{ticket}/pages/{number}")

@@ -64,6 +64,24 @@ def _editorial_fit(canvas, values, measured, width, size, gap, bottom):
     return 0, size, measured
 
 
+def _lead_rows(canvas, source, text, width, height, size):
+    """Preserve explicit hard breaks and the original measured footprint."""
+    lines = text.split("\n")
+    if len(lines) != 2 or not all(line.strip() for line in lines):
+        return None
+    guide = canvas.guide
+    base = canvas.source_body_size
+    ratio = guide.scale or ((source.get("font_px") or size) / base if base else 1.2)
+    support = max(16, min(size - 2, round(size / max(1.1, ratio))))
+    space = min(round((canvas.region[3] - canvas.region[1]) * (guide.heading_gap or 0)), 6)
+    for smaller in range(support, 15, -1):
+        h1, h2 = ceil(size * 1.32), ceil(smaller * 1.32)
+        if (h1 + h2 <= height and canvas.wrap(lines[0], size, True, width, 1)
+                and canvas.wrap(lines[1], smaller, False, width, 1)):
+            return ((lines[0], size, h1, True), (lines[1], smaller, h2, False)), min(space, height-h1-h2)
+    return None
+
+
 def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
            bottom=False, vertical=None, editorial=False, compact=False, lead_palette=None):
     """Measure with the registered face before committing either edge of the body."""
@@ -93,8 +111,19 @@ def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
     y = top + padding
     for text, (h, lines) in zip(values, measured):
         start = len(canvas.parts)
-        canvas.text(text, left+inset, y, width-2*inset, h, size, ink,
-                    anchor="middle" if fill else "start", lines=lines, minimum=size)
+        guided = editorial and lead_palette and getattr(canvas, "guide", None) and len(items) == 1
+        rows = _lead_rows(canvas, items[0], text, width-2*inset, h, size) if guided else None
+        if rows:
+            from utils.color_contrast import readable_ink
+            entries, space = rows
+            offset = y + (h - sum(row[2] for row in entries) - space) / 2
+            for line, px, pitch, bold in entries:
+                color = readable_ink(fill, ink if bold else lead_palette.ink, dark=lead_palette.navy)
+                canvas.text(line, left+inset, offset, width-2*inset, pitch, px, color, bold, minimum=px)
+                offset += pitch + space
+        else:
+            canvas.text(text, left+inset, y, width-2*inset, h, size, ink,
+                        anchor="middle" if fill and not guided else "start", lines=lines, minimum=size)
         if editorial and lead_palette and len(items) == 1:
             from .registered_emphasis import color_lead
 
@@ -202,6 +231,15 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact
     remaining = tuple(s for s in page.elements if s["id"] not in reserved)
     for key, items in groups.items():
         groups[key] = [s for s in items if s["id"] not in omitted]
+    if (editorial and getattr(canvas, "guide", None) and not compact
+            and not groups["title"] and not groups["lead"] and not page.lead):
+        # A chapter label may already fill the frame. Keep an unbound,
+        # full-width leaf heading visible instead of burying it in the breadcrumb.
+        from .registered_fields import split_number
+        candidates = [s for s in groups["subtitle"] if s["w"] >= page.width * .6
+                      and (s.get("role") == "title" or "." in split_number(s["text"].strip())[0].rstrip(".)"))]
+        if len(candidates) == 1 and candidates[0] is groups["subtitle"][-1]:
+            groups["title"].append(groups["subtitle"].pop())
     end, pictures = _footer(canvas, footers, page, canvas.region, palette, gap)
     bar_left, bar_width = left, width
     vertical = None

@@ -20,6 +20,7 @@ from services.svg_templates.generation import automatic_frame_id, template_page_
 from services.svg_templates.header_fields import field_dependencies
 
 from .art_direction import page_role
+from .body_guidance import BodyGuide
 from .composite_layout import infer_heading
 from .composition import Composition
 from .registered_fields import field_text, fields, split_number
@@ -44,6 +45,7 @@ class FrameSet:
     roles: tuple[SvgTemplateFrameAdaptation, ...] = ()
     body_font_manifest: SvgTemplateFontManifest | None = field(default=None, repr=False)
     whole_labels: bool = False
+    guides: tuple[BodyGuide, ...] = ()
 
     def __post_init__(self):
         # Verify frozen bytes once here. The compositor checks the superset
