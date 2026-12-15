@@ -605,7 +605,12 @@ def pin_svg_style(request: object) -> dict:
                 )
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
+        frozen["generation_quality"] = getattr(request, "generation_quality", "premium")
+        frozen["digest"] = canonical_json_digest(
+            {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen
+    elif frozen.get("generation_quality", "premium") != getattr(request, "generation_quality", "premium"):
+        raise HTTPException(status_code=409, detail="svg_generation_quality_mismatch")
     try:
         from services.svg_design_skill_policy import validate_skill_selection
         validate_skill_selection(frozen, request)

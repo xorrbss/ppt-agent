@@ -220,12 +220,15 @@ class GeneratePresentationRequest(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def validate_provider_cost_cap_aliases(cls, value: Any) -> Any:
+    def validate_request_aliases(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "generation_quality" in value and "generationQuality" in value:
+            raise ValueError("generation_quality_alias_conflict")
         if (isinstance(value, dict) and "provider_cost_cap_microunits" in value
                 and "providerCostCapMicrounits" in value):
             raise ValueError("provider_cost_cap_alias_conflict")
         return value
 
+    generation_quality: Literal["fast", "premium"] = Field(default="premium", alias="generationQuality")
     content: str = Field(..., description="The content for generating the presentation")
     # Server-pinned at new generation admission. An omitted value on a restored
     # durable request means the job predates this policy and retains its prompt.

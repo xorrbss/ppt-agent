@@ -297,6 +297,7 @@ async def get_presentation_generation_info(
     presentation = await require_supported_live_presentation(sql_session, id)
 
     prompt = presentation.content
+    generation_quality = (presentation.theme or {}).get("generationQuality", "premium")
     generation_operation = await sql_session.scalar(
         select(WorkspaceOperation)
         .where(
@@ -317,6 +318,9 @@ async def get_presentation_generation_info(
         # as though it were the original prompt.
         prompt = ""
         original_prompt = generation_operation.request_payload.get("prompt")
+        generation_request = generation_operation.request_payload.get("generation_request")
+        if isinstance(generation_request, dict):
+            generation_quality = generation_request.get("generation_quality", generation_quality)
         if (
             isinstance(original_prompt, str)
             and original_prompt.strip()
@@ -353,6 +357,7 @@ async def get_presentation_generation_info(
         prompt=prompt,
         attachment_file_names=attachment_file_names,
         settings=PresentationGenerationSettings(
+            generation_quality=generation_quality,
             svg_design_skill_pin=(presentation.theme or {}).get("svgDesignSkillPin"),
             n_slides=presentation.n_slides,
             language=presentation.language,
@@ -411,6 +416,8 @@ async def create_presentation(
     source_mode: Annotated[Optional[Literal["source_content_restyle", "raster_reconstruction"]], Body(alias="sourceMode")] = None,
     source_content_manifest_pin: Annotated[Optional[SourceContentManifestPinInput], Body(alias="sourceContentManifestPin")] = None,
     content_policy: Annotated[Optional[SourceContentPolicy], Body(alias="contentPolicy")] = None,
+    generation_quality: Annotated[Optional[Literal["fast", "premium"]], Body()] = None,
+    quality_alias: Annotated[Optional[Literal["fast", "premium"]], Body(alias="generationQuality")] = None,
     http_request: Request = None,
     idempotency_key: Annotated[
         Optional[str], Header(alias="Idempotency-Key")
@@ -424,6 +431,9 @@ async def create_presentation(
         # Authored generation was removed on 2026-11-09; never mint a staging
         # authored deck shell that no generation could fill.
         raise HTTPException(status_code=422, detail=AUTHORED_STRATEGY_REMOVED)
+    if generation_quality is not None and quality_alias is not None:
+        raise HTTPException(status_code=422, detail="generation_quality_alias_conflict")
+    generation_quality = generation_quality or quality_alias or "premium"
     create_canvas = await admitted_create_canvas(
         http_request, page_size, orientation, aspect_ratio,
         strategy=strategy, svg_canvas=svg_canvas,
@@ -533,6 +543,7 @@ async def create_presentation(
         instructions=instructions, web_search=web_search,
     )
     if source_request is not None:
+        source_request.generation_quality = generation_quality
         n_slides = source_request.n_slides
         include_title_slide = include_table_of_contents = False
 
@@ -631,10 +642,14 @@ async def create_presentation(
                               common_header_design.model_dump(mode="json", by_alias=True)}
     # Idempotency comparisons and workspace settings must use the same
     # server-issued theme identity that will be persisted.
+    # Missing quality on older create identities already means premium.
+    if generation_quality != "premium":
+        presentation.theme = {**(presentation.theme or {}), "generationQuality": generation_quality}
     resolved_theme = presentation.theme
 
     if chat_first_enabled:
         settings = {
+            "generation_quality": generation_quality,
             "n_slides": n_slides,
             "language": language,
             "tone": tone.value,
