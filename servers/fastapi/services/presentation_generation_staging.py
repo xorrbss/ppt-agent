@@ -138,6 +138,8 @@ def _durable_request_payload(
             from services.svg_generation_admission import pin_svg_style
 
             payload["_internal_svg_style_snapshot"] = pin_svg_style(request)
+            if "generation_quality" not in payload["_internal_svg_style_snapshot"]:
+                payload.pop("generation_quality", None)  # Preserve a pre-quality job on retry.
             # Fresh admission can pin the default after the initial DTO dump.
             # Persist the same actual choice the immutable design plan hashes.
             if request.common_header_mode is not None:
@@ -401,6 +403,9 @@ def _request_from_durable_payload(payload: dict) -> GeneratePresentationRequest:
     request._svg_header_title_plan = header_title_plan
     request._svg_header_design_plan = header_design_plan
     request._generation_strategy_reason = strategy_reason
+    if (svg_style_snapshot is not None
+            and svg_style_snapshot.get("generation_quality", "premium") != request.generation_quality):
+        raise ValueError("svg_generation_quality_mismatch")
     request._svg_style_snapshot = svg_style_snapshot
     if isinstance(svg_style_snapshot, dict) and "svg_template" in svg_style_snapshot:
         from services.svg_templates.generation import template_selection

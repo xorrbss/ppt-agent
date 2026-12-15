@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -7,6 +7,7 @@ from templates.native_ui.constants import LEGACY_PRESENTATION_VERSION
 
 
 class PresentationGenerationSettings(BaseModel):
+    generation_quality: Literal["fast", "premium"] = "premium"
     n_slides: int
     language: str
     tone: Optional[str] = None

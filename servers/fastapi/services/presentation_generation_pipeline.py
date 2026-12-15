@@ -1760,6 +1760,8 @@ async def _bootstrap_generation_workspace(
     presentation.theme = merge_presentation_canvas(
         presentation.theme, request_canvas_metadata(request)
     )
+    if request.generation_quality == "fast":
+        presentation.theme = {**(presentation.theme or {}), "generationQuality": "fast"}
     if getattr(request, "svg_design_skill_pin", None) is not None:
         presentation.theme = {**(presentation.theme or {}), "svgDesignSkillPin":
                               request.svg_design_skill_pin.model_dump(mode="json", by_alias=True)}
@@ -1778,6 +1780,7 @@ async def _bootstrap_generation_workspace(
                     else DEFAULT_ATTACHMENT_GENERATION_PROMPT
                 ),
                 generation_settings={
+                    "generation_quality": request.generation_quality,
                     "n_slides": request.n_slides,
                     "language": request.language,
                     "tone": request.tone.value,
@@ -2314,6 +2317,15 @@ async def queue_presentation_generation(
     # not exist yet.
     chat_first_enabled = _chat_first_generation_enabled()
     if resolve_generation_strategy(request) == "svg":
+        # Upload/create and outline generation are separate requests.
+        if (chat_first_enabled and request.presentation_id is not None
+                and "generation_quality" not in request.model_fields_set):
+            created = await sql_session.get(PresentationModel, request.presentation_id)
+            if created is not None and created.owner_id == get_current_owner_id():
+                selected = (created.theme or {}).get("generationQuality", "premium")
+                if selected not in ("fast", "premium"):
+                    raise HTTPException(status_code=409, detail="generation_quality_invalid")
+                request.generation_quality = selected
         from services.svg_authoring_profile import seal_new_quality_recovery_plan
         source_count = (await _source_content_admission_slide_count(request, sql_session)
                         if request.source_mode in {SOURCE_CONTENT_RESTYLE_MODE, "raster_reconstruction"}
@@ -2339,34 +2351,52 @@ async def queue_presentation_generation(
         await prepare_private_svg_recovery_authority(request, sql_session)
     submitted_payload = _durable_request_payload(request)
     fingerprint = request_sha256(submitted_payload)
-    # A caller replaying a key created before the policy rollout must still
-    # reach that job. Its stored request remains unpinned and runs as before.
-    legacy_payload = dict(submitted_payload)
-    legacy_payload.pop("writing_policy", None)
-    legacy_fingerprint = request_sha256(legacy_payload)
-    from services.svg_common_header_title_budget import INTERNAL_HEADER_TITLE_PLAN_KEY
-    title_legacy_fingerprints = {
-        request_sha256({key: value for key, value in candidate.items()
-                        if key != INTERNAL_HEADER_TITLE_PLAN_KEY})
-        for candidate in (submitted_payload, legacy_payload)
-    } if INTERNAL_HEADER_TITLE_PLAN_KEY in submitted_payload else set()
-    header_legacy_payloads = []
-    if (getattr(request, "_common_header_defaulted", False)
-            and (not getattr(request, "common_header_cover_exception", False)
-                 or getattr(request, "_common_header_cover_defaulted", False))):
-        for candidate in (submitted_payload, legacy_payload):
-            candidate = dict(candidate)
-            candidate.pop("common_header_mode", None)
-            candidate.pop("common_header_cover_exception", None)
-            header_legacy_payloads.append(request_sha256(candidate))
-
     def matches_existing_job(existing_job: PresentationGenerationJob) -> bool:
         if existing_job.request_sha256 == fingerprint:
             return True
+        candidate_payload = submitted_payload
+        previous = existing_job.request_payload
+        snapshot_key = "_internal_svg_style_snapshot"
+        # Only historical premium requests can match a job predating quality.
+        if (isinstance(previous, dict) and "generation_quality" not in previous
+                and "generation_quality" not in (previous.get(snapshot_key) or {})
+                and submitted_payload.get("generation_quality") == "premium"):
+            from utils.hashing import canonical_json_digest
+            candidate_payload = dict(submitted_payload)
+            candidate_payload.pop("generation_quality")
+            if snapshot_key in submitted_payload:
+                style = dict(submitted_payload[snapshot_key])
+                style.pop("generation_quality", None)
+                style["digest"] = canonical_json_digest(
+                    {k: v for k, v in style.items() if k != "digest"}, allow_nan=True)
+                candidate_payload[snapshot_key] = style
+            if existing_job.request_sha256 == request_sha256(candidate_payload):
+                return True
+        # A caller replaying a key created before the policy rollout must still
+        # reach that job. Its stored request remains unpinned and runs as before.
+        legacy_payload = dict(candidate_payload)
+        legacy_payload.pop("writing_policy", None)
+        legacy_fingerprint = request_sha256(legacy_payload)
+        from services.svg_common_header_title_budget import INTERNAL_HEADER_TITLE_PLAN_KEY
+        title_legacy_fingerprints = {
+            request_sha256({key: value for key, value in candidate.items()
+                            if key != INTERNAL_HEADER_TITLE_PLAN_KEY})
+            for candidate in (candidate_payload, legacy_payload)
+        } if INTERNAL_HEADER_TITLE_PLAN_KEY in candidate_payload else set()
+        header_legacy_payloads = []
+        if (getattr(request, "_common_header_defaulted", False)
+                and (not getattr(request, "common_header_cover_exception", False)
+                     or getattr(request, "_common_header_cover_defaulted", False))):
+            for candidate in (candidate_payload, legacy_payload):
+                candidate = dict(candidate)
+                candidate.pop("common_header_mode", None)
+                candidate.pop("common_header_cover_exception", None)
+                header_legacy_payloads.append(request_sha256(candidate))
+
         if (isinstance(existing_job.request_payload, dict)
                 and request_sha256(existing_job.request_payload) == existing_job.request_sha256):
             from services.svg_common_header_design_replay import matches_header_design_replay
-            if matches_header_design_replay(existing_job.request_payload, submitted_payload):
+            if matches_header_design_replay(existing_job.request_payload, candidate_payload):
                 return True
         if (title_legacy_fingerprints and isinstance(existing_job.request_payload, dict)
                 and INTERNAL_HEADER_TITLE_PLAN_KEY not in existing_job.request_payload
@@ -2382,6 +2412,7 @@ async def queue_presentation_generation(
             and "writing_policy" not in existing_job.request_payload
             and existing_job.request_sha256 == legacy_fingerprint
         )
+
     key_error: HTTPException | None = None
     try:
         key_hash = (
