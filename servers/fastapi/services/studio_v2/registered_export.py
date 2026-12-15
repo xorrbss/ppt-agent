@@ -28,18 +28,27 @@ class RegisteredExport:
     numbers: tuple[int, ...]
     role_frames: tuple[tuple[str, str] | None, ...] = ()
     body_font_manifest_digest: str | None = None
+    body_layout: str | None = None
 
 
-def _role_frames(roles, full, evidence):
-    """Bind each requested opening to its sole approved frame, never by position."""
-    if any(role in {"section", "ending"} for role in roles):
+def _role_frames(roles, full, evidence, *, body_layout=None):
+    """Bind each requested role to its sole approved frame, never by position."""
+    section = "section" in roles
+    if "ending" in roles or (section and body_layout != "adaptive-v4"):
         raise ValueError("studio_frame_role_unsupported")
-    if not any(role in NATIVE_ROLES for role in roles):
+    if not section and not any(role in NATIVE_ROLES for role in roles):
         return ()
     approved = full["package"]["frames"]
     validate_frame_review(full["package"], evidence,
                           selected_frame_ids=tuple(item["frame_id"] for item in approved))
     by_role = {}
+    if section:
+        from .registered_roles import shared_section_id
+
+        # Keep the requested role for plan verification. Only the attested
+        # frame projects to body, using the reviewed package's explicit ID.
+        shared = shared_section_id(approved, full["package"].get("shared_body_frame_id"))
+        by_role["section"] = ("section", shared)
     for role in set(roles) & NATIVE_ROLES:
         candidates = [item["frame_id"] for item in approved if item["role"] == role]
         if not candidates:
@@ -85,8 +94,9 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             or not full["adaptations"] or not full["package"]["font_manifest"]["digest"]):
         raise ValueError("studio_frame_selection_changed")
     role_frames = ()
-    if getattr(theme, "body_layout", None) in PACKAGED_LAYOUTS:
-        role_frames = _role_frames(roles, full, version.review_evidence)
+    body_layout = getattr(theme, "body_layout", None)
+    if body_layout in PACKAGED_LAYOUTS:
+        role_frames = _role_frames(roles, full, version.review_evidence, body_layout=body_layout)
     # The measured context names each selected frame. There is no authoring
     # outline, synthetic source-content binding, or mutable frame override.
     selection = compact_selection({**full, "canvas": doc.canvas, "frame_map": {}})
@@ -105,7 +115,8 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
     if (deck.lifecycle_status == "published" or saved is not None) and saved != snapshot:
         raise ValueError("studio_registered_snapshot_mismatch")
     return RegisteredExport(snapshot, canvas, numbers, role_frames,
-                            body_font_manifest_digest=effective.digest if effective is not None else None)
+                            body_font_manifest_digest=effective.digest if effective is not None else None,
+                            body_layout=body_layout)
 
 
 def registered_content(export: RegisteredExport, record, page, index: int):
@@ -129,11 +140,15 @@ def registered_content(export: RegisteredExport, record, page, index: int):
         "studio_binding_digest": canonical_json_digest(snapshot["studio_registered_export"]),
     }
     assigned = export.role_frames[index] if export.role_frames else None
+    if export.body_layout == "adaptive-v4" and page.plan.get("role") == "section" and not assigned:
+        raise ValueError("studio_frame_role_mismatch")
     if assigned:
         role, frame_id = assigned
         if proof["frame_id"] != frame_id or page.plan.get("role") != role:
             raise ValueError("studio_frame_role_mismatch")
-        context["role"] = role
+        if role == "section" and export.body_layout != "adaptive-v4":
+            raise ValueError("studio_frame_role_unsupported")
+        context["role"] = "body" if role == "section" else role
     context["digest"] = canonical_json_digest(context)
     frame = context_frame(snapshot, context)
     adaptation = template_adaptations(snapshot["svg_template"])[frame.frame_id]
