@@ -200,6 +200,7 @@ type PageInfo = Pick<SourceSlide, "number" | "width" | "height"> & {
 type DocumentSummary = { ticket: string; title: string; state: DocumentState; edited_page?: number | null; premium_page?: number | null; premium_pages?: number[] };
 type Recent = DocumentSummary & { count: number; ready: number; updated_at: string };
 const layoutNames = {
+  "guided-v1": "제목과 본문 위계 적용 (시험)",
   "adaptive-v7": "도넛 차트 범례와 비율 정렬 (v7 · 시험)",
   "adaptive-v6": "표지와 본문 강조 복원 (v6 · 시험)",
   "adaptive-v5": "밀집 표 여백 개선 (v5)",
@@ -741,7 +742,9 @@ function SourceWorkspace() {
             <option value="style">스타일만 적용</option>
           </select>
           <p id="source-layout-hint" aria-live="polite">
-            {layout === "adaptive-v7"
+            {layout === "guided-v1"
+              ? "등록된 프레임과 글꼴을 유지하면서 핵심 문장과 설명을 구분합니다. 확인된 본문 예시가 없으면 원본의 제목 구조와 글자 크기를 따릅니다."
+              : layout === "adaptive-v7"
               ? "v6의 표지와 본문 강조를 유지하고, 공간이 충분한 도넛 차트에서 각 항목과 비율을 한 줄에 표시합니다."
               : layout === "adaptive-v6"
               ? "등록된 표지와 본문 색을 바탕으로 제목, 핵심 수치와 단계 구분을 강조합니다. 섹션 전용 프레임이 없을 때만 공용 본문 프레임을 사용합니다. 등록된 고정 문구는 유지됩니다."
@@ -825,7 +828,7 @@ function SourceWorkspace() {
             }} />}
           {result.state === "ready" && (result.body_layout === "adaptive-v2" || result.body_layout === "adaptive-v3" ||
             result.body_layout === "adaptive-v4" || result.body_layout === "adaptive-v5" || result.body_layout === "adaptive-v6" ||
-            result.body_layout === "adaptive-v7") &&
+            result.body_layout === "adaptive-v7" || result.body_layout === "guided-v1") &&
             (result.premium_pages?.includes(current.number)
               ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
               : <details className={css.usage}>

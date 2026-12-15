@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 from defusedxml import ElementTree
 
+from services.studio_v2.body_guidance import BodyGuide, approved_guides
 from services.studio_v2.composite_flow import _support_ink
+from services.studio_v2.registered_bands import _lead_rows
 from services.studio_v2.registered_body import BodyCanvas
 from services.studio_v2.source_theme import _luminance
 from services.svg_templates.frame_fonts import build_font_manifest, font_asset_from_bytes
@@ -16,6 +18,30 @@ from services.svg_templates.frame_fonts import build_font_manifest, font_asset_f
 def regular_face():
     fonts = Path(__file__).resolve().parents[3] / "nextjs/public/fonts/pretendard"
     return font_asset_from_bytes((fonts / "Pretendard-Regular.ttf").read_bytes())
+
+
+def test_body_type_is_local_to_replayed_frame_and_never_grants_new_slots():
+    frames = [
+        {"role": "body", "frame_id": key, "source_page": i, "unavailable_reason": None}
+        for i, key in enumerate(("one", "two"))
+    ]
+    profile = {"heading_body_scale": 1.28, "body": {"font_weight": 400}}
+    cases = [{"frame_id": key, "eligible_for_guidance": key == "one",
+              "guidance": {"layout_profile": profile}} for key in ("two", "one")]
+    result = approved_guides(frames, {"status": "guidance", "cases": cases}, None, None)
+    assert result == (BodyGuide("one", scale=1.28, regular_body=True), BodyGuide("two"))
+
+
+def test_two_line_lead_respects_source_break_and_measured_height():
+    canvas = SimpleNamespace(guide=BodyGuide("body", 1.25, .02), source_body_size=16,
+                             region=(0, 0, 800, 500), wrap=lambda *args: True)
+    text = "결정 사항\n세부 근거"
+    rows, space = _lead_rows(canvas, {}, text, 800, 52, 20)
+    assert [r[0] for r in rows] == text.splitlines()
+    assert rows[0][1] > rows[1][1] and rows[0][3] and not rows[1][3]
+    assert sum(r[2] for r in rows) + space <= 52
+    assert _lead_rows(canvas, {}, text, 800, 40, 20) is None
+    assert _lead_rows(canvas, {}, text.replace("\n", " "), 800, 52, 20) is None
 
 
 def render_lines(regular_face, layout, text):

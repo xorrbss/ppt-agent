@@ -14,7 +14,7 @@ from .composite_layout import infer_heading
 from .composite_objects import _plain
 from .composition import LayoutError
 from .design import _Canvas, _NoRoom
-from .source_theme import EDITORIAL_LAYOUTS, MEASURED_TABLE_LAYOUTS, PACKAGED_LAYOUTS
+from .source_theme import EDITORIAL_LAYOUTS, GUIDED_LAYOUT, MEASURED_TABLE_LAYOUTS, PACKAGED_LAYOUTS
 from .table_layout import row_floor
 from .registered_bands import reserve_bands
 from .registered_opening import cover_column_items
@@ -225,7 +225,16 @@ class BodyCanvas(_Canvas):
         self.body_font_manifest = getattr(binding.origin, "body_font_manifest", None)
         self.balance_tail = binding.origin.body_layout in PACKAGED_LAYOUTS
         self.editorial = binding.origin.body_layout in EDITORIAL_LAYOUTS
-        self.paired_ratios = binding.origin.body_layout == "adaptive-v7"
+        self.paired_ratios = binding.origin.body_layout in ("adaptive-v7", GUIDED_LAYOUT)
+        self.guide = None
+        if (binding.origin.body_layout == GUIDED_LAYOUT and binding.frame.role == "body"
+                and binding.source_role != "section"):
+            from .body_guidance import source_size
+            matches = [g for g in binding.origin.guides if g.frame_id == binding.frame.frame_id]
+            if len(matches) != 1:
+                raise LayoutError("Registered body guidance is not bound to this frame")
+            self.guide = matches[0]
+            self.source_body_size = source_size(page)
         self.cover_subtitles = frozenset()
         self.region = region
         self.widths = {}
