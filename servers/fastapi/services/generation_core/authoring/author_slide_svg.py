@@ -1299,6 +1299,10 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                     "Source-backed document orientation only, not additional page content. "
                     "Use it to understand the page's subject and chapter; preserve this page's "
                     "required source facts and verified frame bindings without importing other pages' facts.")}
+            if "body_design_revision" in style_snapshot:
+                from services.svg_templates.source_design import body_guidance
+                document_context["page_design"] = body_guidance(
+                    style_snapshot, source_retention_context[0], index)
         # Exact-duplicate removal, pinned per deck (author_input_dedup); unpinned decks keep their bytes.
         input_dedup = snapshot_input_dedup(style_snapshot) if source_preserved else None
         input_dedup_counts = {}

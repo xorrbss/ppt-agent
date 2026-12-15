@@ -35,7 +35,10 @@ CODEX_GENERATION_PRESETS: dict[str, tuple[str, str]] = {
 
 # These require an operator-supplied rate card. Check it on explicit selection
 # so installations using only the bundled presets retain their boot contract.
-_CATALOG_REQUIRED_PRESETS = {"astra63-low": ("gpt-6.3-astra", "low")}
+_CATALOG_REQUIRED_PRESETS = {
+    "astra63-low": ("gpt-6.3-astra", "low"),
+    "astra63-medium": ("gpt-6.3-astra", "medium"),
+}
 
 
 def generation_model_settings(
