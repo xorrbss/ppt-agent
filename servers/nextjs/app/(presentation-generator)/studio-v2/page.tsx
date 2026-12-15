@@ -282,8 +282,8 @@ function validateDocument(next: SourceResult, ticket?: string, previous?: Source
   }
 }
 
-function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (ticket: string) => void }) {
-  const [items, setItems] = useState<Recent[]>();
+function useDocumentList<T>(path: string) {
+  const [items, setItems] = useState<T[]>();
   const [failed, setFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -296,7 +296,7 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
     const controller = new AbortController();
     request.current = controller;
     try {
-      const data = await documents<{ documents: Recent[] }>("", controller.signal);
+      const data = await documents<{ documents: T[] }>(path, controller.signal);
       if (!Array.isArray(data.documents)) throw new Error();
       if (!controller.signal.aborted) setItems(data.documents);
     } catch {
@@ -304,6 +304,11 @@ function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (tic
     }
   }
 
+  return { items, failed, load };
+}
+
+function RecentDocuments({ disabled, resume }: { disabled: boolean; resume: (ticket: string) => void }) {
+  const { items, failed, load } = useDocumentList<Recent>("");
   return <details className={css.recent} onToggle={event => void load(event.currentTarget.open)}>
     <summary>최근 작업 이어보기</summary>
     <div className={css.toolbar}>
@@ -509,6 +514,43 @@ function PageReview({ ticket, number }: { ticket: string; number: number }) {
   </details>;
 }
 
+type PriorDeck = {
+  id: string; title: string | null; count: number; updated_at: string;
+  driver: "svg-v1"; template_name: string; pin: DesignPin;
+};
+
+function PriorPresentations({ source, designs, disabled, select }: {
+  source: SourceResult; designs: SourceDesign[]; disabled: boolean; select: (id: string) => void;
+}) {
+  const { items, failed, load } = useDocumentList<PriorDeck>(documentPath(source.ticket) + "/prior-presentations");
+  return <details className={css.prior} onToggle={event => void load(event.currentTarget.open)}>
+    <summary>같은 원본으로 만든 V1 문서 찾기</summary>
+    {failed ? <p role="alert">이전 문서를 확인할 수 없습니다. <button type="button" onClick={() => void load(true)}>다시 조회</button></p>
+      : !items ? <p role="status">이전 문서를 찾는 중…</p>
+      : !items.length ? <p>이 원본의 최근 문서에서 등록본을 확인할 수 있는 V1 문서를 찾지 못했습니다.</p>
+      : <>
+        <p>같은 PPTX에서 시작한 최근 20건 중 등록본을 확인한 문서입니다. 페이지 범위와 편집 내용은 다를 수 있습니다.
+          V1 편집기에서 저장하면 해당 문서에 반영됩니다. 새 작업에는 템플릿만 선택되며 본문은 V2가 배치합니다.</p>
+        <ul>{items.map(deck => {
+          const candidate = designs.find(d => d.pin.templateId === deck.pin.templateId);
+          const available = samePin(candidate?.pin, deck.pin) && canUseFrame(candidate);
+          return <li key={deck.id}>
+            <strong>{deck.title || "제목 없는 문서"} · {deck.count}장</strong>
+            <small>{deck.template_name} · v{deck.pin.revision} · {samePin(source.template_pin, deck.pin)
+              ? "현재 결과와 같은 등록본" : "현재 결과와 다른 등록본"} · {new Date(deck.updated_at).toLocaleDateString("ko-KR")}</small>
+            <div className={css.toolbar}>
+              <a href={`/presentation?id=${encodeURIComponent(deck.id)}&driver=${encodeURIComponent(deck.driver)}`}
+                target="_blank" rel="noopener noreferrer" aria-label={`${deck.title || "이 문서"} V1 편집기에서 열기 (새 탭)`}>V1 편집기 열기 ↗</a>
+              {available ? <button type="button" disabled={disabled}
+                onClick={() => select(deck.pin.templateId)}>새 작업에 이 템플릿 선택</button>
+                : <small>현재 목록에서 이 등록본을 사용할 수 없습니다.</small>}
+            </div>
+          </li>;
+        })}</ul>
+      </>}
+  </details>;
+}
+
 function SourceWorkspace() {
   const [file, setFile] = useState<File>();
   const [selection, setSelection] = useState("");
@@ -520,6 +562,11 @@ function SourceWorkspace() {
   const pin = design?.pin;
   const [variant, setVariant] = useState<Variant>("editorial");
   const [layout, setLayout] = useState<BodyLayout | "style">("style");
+  const designSelect = useRef<HTMLSelectElement>(null);
+  function selectDesign(id: string, body: BodyLayout = "adaptive-v2") {
+    setDesignId(id);
+    setLayout(canUseFrame(designs.find(item => item.pin.templateId === id)) ? body : "style");
+  }
   const framed = !!pin && layout !== "style";
   const [mode, setMode] = useState<"auto" | "engine">("engine");
   const [result, setResult] = useState<SourceResult>();
@@ -679,11 +726,7 @@ function SourceWorkspace() {
           {typeof pages === "string" ? pages : pages.count ? `입력 순서대로 ${pages.count}장 생성` : "비워 두거나 ‘전체’를 입력하면 모든 페이지를 만듭니다."}
         </p>
         <label htmlFor="source-design">템플릿</label>
-        <select id="source-design" value={designId} onChange={event => {
-          const id = event.target.value;
-          setDesignId(id);
-          setLayout(canUseFrame(designs.find(item => item.pin.templateId === id)) ? "adaptive-v2" : "style");
-        }}>
+        <select id="source-design" ref={designSelect} value={designId} onChange={event => selectDesign(event.target.value)}>
           <option value="">Studio 기본</option>
           {designs.map(({ name, pin: item }) =>
             <option key={item.templateId} value={item.templateId}>{name} · v{item.revision}</option>)}
@@ -763,6 +806,11 @@ function SourceWorkspace() {
           {result.frame_policy === "registered" && <small>프레임 적용 · {result.body_layout ? layoutNames[result.body_layout] : "이전 방식"}</small>}
           {result.frame_colors && <small>표와 구성 요소의 색상 정보가 없어 승인된 프레임의 제목색과 강조색을 적용했습니다.</small>}
           {result.supplemental_fonts && <small>등록 글꼴에 없는 문자는 보조 글꼴로 표시합니다. 원문은 그대로 유지됩니다.</small>}
+          <PriorPresentations key={result.ticket} source={result} designs={designs} disabled={busy}
+            select={id => {
+              selectDesign(id, layout === "style" ? result.body_layout ?? "adaptive-v2" : layout);
+              designSelect.current?.focus();
+            }} />
           {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}

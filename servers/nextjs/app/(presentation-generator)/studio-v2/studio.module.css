@@ -174,6 +174,13 @@
 .appliedDirection { display: flex; flex-wrap: wrap; gap: 4px 16px }
 .progress progress { width: 100%; height: 8px; accent-color: var(--accent) }
 .progress .toolbar span { font-weight: 650; color: var(--accent) }
+.prior { padding-top: 10px; border-top: 1px solid var(--line) }
+.prior summary, .prior a { cursor: pointer; font-weight: 650; color: var(--accent) }
+.prior a { text-decoration: underline; text-underline-offset: 3px }
+.prior p { margin: 8px 0; color: var(--muted); font-size: 13px }
+.prior ul { padding: 0; margin: 0; max-height: 300px; overflow: auto; list-style: none }
+.prior li { display: grid; gap: 4px; padding: 10px 4px; border-top: 1px solid var(--line) }
+.prior .toolbar { justify-content: flex-start; gap: 16px; flex-wrap: wrap; font-size: 13px }
 .preview { overflow-wrap: anywhere }
 .zoom { width: 96vw; max-width: none; padding: 14px; margin: auto; border-radius: 16px; color: inherit; background: white }
 .zoom::backdrop { background: #0e183acc }
