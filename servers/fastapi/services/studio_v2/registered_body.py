@@ -17,6 +17,7 @@ from .design import _Canvas, _NoRoom
 from .source_theme import PACKAGED_LAYOUTS
 from .table_layout import row_floor
 from .registered_bands import reserve_bands
+from .registered_opening import cover_column_items
 from .registered_fields import fields as _fields, source_fields
 
 
@@ -52,6 +53,65 @@ def _region(page, binding):
     return ceil(box.x) + 1, ceil(box.y) + 1, floor(box.x + box.width) - 1, floor(box.y + box.height) - 1
 
 
+def _cover_background(binding):
+    """A registered background must actually paint the available body region."""
+    region = binding.body_region
+    for element in binding.frame.elements:
+        if element.layer != "background" or element.kind not in {"rect", "image"}:
+            continue
+        box = element.bounds
+        if (box.x > region.x + .5 or box.y > region.y + .5
+                or box.x + box.width < region.x + region.width - .5
+                or box.y + box.height < region.y + region.height - .5):
+            continue
+        node = ET.fromstring(element.svg)
+        if not regex.fullmatch(r"1(?:\.0+)?|100%", node.get("opacity", "1")):
+            continue
+        if (element.kind == "rect" and regex.fullmatch(r"1(?:\.0+)?|100%", node.get("fill-opacity", "1"))
+                and regex.fullmatch(r"#[0-9a-fA-F]{6}", node.get("fill", ""))):
+            return True
+        if element.kind == "image" and any(
+                n.tag.rsplit("}", 1)[-1] == "image" and n.get("href", "").startswith("data:image/")
+                for n in node.iter()):
+            return True
+    return False
+
+
+def _inherited_photo(page, layer):
+    """Recognize only ungrouped master/layout photographs with decorative evidence."""
+    # The reader gives slide pictures and direct background fills different IDs.
+    # Do not infer inheritance from coverage or a background role alone.
+    owner = regex.fullmatch(rf"p{page.number}-(layout|master)-[0-9]+-[0-9]+", layer.get("id", ""))
+    if (not owner or layer.get("kind") != "image" or layer.get("mime") != "image/jpeg"
+            or layer.get("primitive") not in (None, "rect")):
+        return False
+
+    def plain(item):
+        return (not item.get("required") and item.get("role") in (None, "background", "decorative")
+                and not any(item.get(k) for k in ("group_id", "text", "geometry", "connector")))
+
+    def full_bleed(item):
+        # Permit a small registration offset and bleed, never a partial panel.
+        tolerance = min(page.width, page.height) * .01
+        return all(-extent * .1 <= start <= tolerance
+                   and extent-tolerance <= start+length <= extent * 1.1
+                   for start, length, extent in ((item["x"], item["w"], page.width),
+                                                 (item["y"], item["h"], page.height)))
+
+    if not plain(layer) or not full_bleed(layer):
+        return False
+    decorative = layer.get("role") in {"background", "decorative"}
+    for fill in layer.get("overlays", ()):
+        if (fill.get("kind") != "overlay" or not plain(fill)
+                or not regex.fullmatch(rf"p{page.number}-{owner[1]}-[0-9]+-[0-9]+", fill.get("id", ""))):
+            return False
+        # Unlabelled pictures need a full-page contrast scrim as independent
+        # evidence. Plain pictures, logos and isolated fills remain artwork.
+        if full_bleed(fill) and len({rgba[3] for _, rgba in fill.get("stops", ())}) > 1:
+            decorative = True
+    return decorative
+
+
 def project_body(page, binding, backdrops, canvas, palette, *, inherited=(), opening=False):
     """Reserve measured bands, then project every remaining object into their inner rectangle."""
     page = infer_heading(page)
@@ -73,26 +133,44 @@ def project_body(page, binding, backdrops, canvas, palette, *, inherited=(), ope
         page = replace(page, elements=(*others, *page.elements))
     omitted = _footer_ids(page, binding)
     omitted.update(s["id"] for key, items in fields.items() if key in binding.bound_fields for s in items)
+    cover = opening and getattr(canvas, "editorial", False) and binding.frame.role == "cover"
+    subtitles = ()
+    if cover:
+        # Keep ambiguous layers, including full-canvas images with no proof
+        # of decorative inheritance. Never filter slide or inline pictures.
+        replace_photo = _cover_background(binding)
+        layers = [s for s in backdrops if not (replace_photo and _inherited_photo(page, s))]
+        if (not layers and not page.grids and "title" in binding.bound_fields
+                and cover_column_items(page.elements)):
+            # Reserve running and footer occurrences normally. Rejoin only
+            # unbound cover context to the body for measured display type.
+            subtitles = tuple(s for s in fields.get("subtitle", ()) if s["id"] not in omitted)
+            omitted.update(s["id"] for s in subtitles)
+    else:
+        layers = [s for s in backdrops if s.get("required") or s.get("role") == "content"
+                  or (s.get("role") not in {"background", "decorative"}
+                      and not (s["x"] <= 0 and s["y"] <= 0 and s["x"]+s["w"] >= page.width
+                               and s["y"]+s["h"] >= page.height))]
     # Source table pitch and the registered area's measured capacity are
     # independent. Keep multi-panel and already spacious pages unchanged.
     canvas.dense_table = False
-    if binding.origin.body_layout == "adaptive-v5" and not opening and len(page.grids) == 1:
+    if (binding.origin.body_layout in ("adaptive-v5", "adaptive-v6")
+            and not opening and len(page.grids) == 1):
         grid = page.grids[0]
         demand = len(grid.rows) * row_floor(16)
         canvas.dense_table = (grid.w >= .7 * page.width and grid.h < demand
                               and demand >= .5 * (canvas.region[3] - canvas.region[1]))
     items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette,
                                             running=running, compact=canvas.dense_table)
+    if subtitles:
+        items = (*subtitles, *items)
+        canvas.cover_subtitles = frozenset(s["id"] for s in subtitles)
     left, top, right, end = region
     canvas.region = region
 
     # Only foreground objects and required source layers determine diagram extents.
     # An inherited illustration may extend beyond those bounds; keep its pixels
     # inside the usable area without making the diagram pay for those margins.
-    layers = [s for s in backdrops if s.get("required") or s.get("role") == "content"
-              or (s.get("role") not in {"background", "decorative"}
-                  and not (s["x"] <= 0 and s["y"] <= 0 and s["x"]+s["w"] >= page.width
-                           and s["y"]+s["h"] >= page.height))]
     boxes = [(s["x"], s["y"], s["w"], s["h"]) for s in items]
     boxes.extend((g.x, g.y, g.w, g.h) for g in page.grids)
     boxes.extend((s["x"], s["y"], s["w"], s["h"]) for s in layers
@@ -146,6 +224,8 @@ class BodyCanvas(_Canvas):
         self.manifest = binding.frame.font_manifest
         self.body_font_manifest = getattr(binding.origin, "body_font_manifest", None)
         self.balance_tail = binding.origin.body_layout in PACKAGED_LAYOUTS
+        self.editorial = binding.origin.body_layout == "adaptive-v6"
+        self.cover_subtitles = frozenset()
         self.region = region
         self.widths = {}
         self._faces = {}
