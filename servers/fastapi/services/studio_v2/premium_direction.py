@@ -96,6 +96,8 @@ def design_direction(raw, plan):
                if type(s.get("id")) in (int, str) and counts[s["id"]] == 1}
     keys = [b.get("source_id", b.get("id")) if isinstance(b, dict) else None for b in boxes]
     occurrences = Counter(k for k in keys if type(k) in (int, str))
+    group_sizes = {g[0]: len(g) for g in plan.get("fixed_text_groups", ())
+                   if g and all(keys[i] == keys[g[0]] for i in g)}
     blocks, native = [], []
     for i, (box, key) in enumerate(zip(boxes, keys)):
         if not isinstance(box, dict):
@@ -103,7 +105,7 @@ def design_direction(raw, plan):
         if box.get("role") in ("locked_chart", "locked_table"):
             native.append(i)
             continue
-        if type(key) not in (int, str) or occurrences[key] != 1:
+        if type(key) not in (int, str) or occurrences[key] != group_sizes.get(i, 1):
             continue
         s = sources.get(key)
         if (not s or s.get("kind") != "text" or box.get("kind") != "text"

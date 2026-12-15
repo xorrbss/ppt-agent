@@ -263,7 +263,7 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design, *, band=No
 
 
 def render_composition(page: Composition, *, palette=Palette(), brand="",
-                       design: dict | None = None, backdrops=()) -> dict:
+                       design: dict | None = None, backdrops=(), on_body_text=None) -> dict:
     design = design or {}
     binding = design.get("registered_binding")
     if binding is not None:
@@ -318,7 +318,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
                             raise LayoutError("Unassigned registered diagram content")
                         return _finish(c, body.number, 0, placements, registered=True)
                 return _paint_body(c, body, palette, design, body.elements, placements,
-                                   bounds, region[1], region[3], region=region)
+                                   bounds, region[1], region[3], region=region, on_body_text=on_body_text)
             except _NoRoom as exc:
                 raise LayoutError("Registered body cannot fit at readable size") from exc
 
@@ -374,7 +374,7 @@ def _align_paint(items, placed, top, end, w, h):
 
 
 def _paint_body(c, page, palette, design, remaining, placements, bounds, top, end, *,
-                number_page=False, region=None):
+                number_page=False, region=None, on_body_text=None):
     w, h = page.width, page.height
     focus = design.get("focus")
     options = (dict(region=region, advance=c.advance, wrap=c.wrap,
@@ -493,8 +493,11 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
         elif s["kind"] == "text":
+            start = len(c.parts)
             _foreground(c, page, palette, s, bounds(s), backgrounds, focus, design,
                         band=bands.get(s["id"]))
+            if on_body_text is not None:
+                on_body_text(s["id"], c.parts[start:])
 
     for i, (grid, y, height) in enumerate(grids):
         paint_table(c, palette, grid, i, y, height, style=design.get("table_style"))

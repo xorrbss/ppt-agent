@@ -95,7 +95,7 @@ def _inspect_upload(path: Path, pages: str, *, collect_fonts=False):
 
 
 def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
-            frames=None, start_index=0, total=None):
+            frames=None, start_index=0, total=None, on_body_text=None):
     from .composite import prepare_composite, source_canvas
     from .composite_objects import Palette
 
@@ -108,6 +108,7 @@ def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
         page, payload, _ = prepare_composite(
             raw, canvas, brand=brand, design=plan, palette=palette,
             frames=frames, index=index, total=total if total is not None else len(inputs),
+            on_body_text=on_body_text,
         )
         title = plan.get("headline") or (max(page.heading, key=lambda el: el["w"])["text"]
                                          if page.heading else f"{page.number}쪽")

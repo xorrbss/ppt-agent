@@ -26,7 +26,7 @@ def source_canvas(inputs):
 
 
 def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None,
-                      frames=None, index=0, total=1):
+                      frames=None, index=0, total=1, on_body_text=None):
     """One layout, SVG and native admission path for both Studio and the local CLI."""
     page = compose(raw)
     design = design or {}
@@ -39,7 +39,7 @@ def prepare_composite(raw, canvas, *, palette=Palette(), brand="", design=None,
         projection["registered_binding"] = binding
         projection["inherited_text"] = raw.get("inherited_text", ())
     slide = render_composition(page, brand=brand, palette=palette, design=projection,
-                               backdrops=raw.get("backdrops", ()))
+                               backdrops=raw.get("backdrops", ()), on_body_text=on_body_text)
     if frames is not None:
         from services.generation_core.drivers.svg.native_declarations import bind_native_declarations
 

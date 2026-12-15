@@ -14,6 +14,7 @@ from .composition import compose
 from .documents import get_page
 from .premium_author import PremiumAuthorError, author_layer
 from .premium_layers import render_layer
+from .premium_text import BodyTextTrace, bind_lines
 from .registered_body import _region
 from .source_preview import _render
 
@@ -176,8 +177,9 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
             or receipt["studio_frame"]["svg_digest"] != digest):
         raise ValueError("studio_premium_measurement_missing")
     clean = {k: v for k, v in plan.items() if k not in ("premium_state", "premium_layer")}
+    trace = BodyTextTrace()
     base, _, _ = _render([raw], [clean], settings["brand"], theme, frames=frames,
-                         start_index=position, total=len(frames.numbers))
+                         start_index=position, total=len(frames.numbers), on_body_text=trace.capture)
     if source_digest(base[0]["svg"]) != digest:
         raise ValueError("studio_premium_base_changed")
     binding = base[0]["registered_binding"]
@@ -187,6 +189,8 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
     boxes = []
+    groups, wrapped = trace.match(raw["items"], root[1])
+    visible = {}
     owners = _text_owners(raw["items"])
     left, top, right, bottom = region
     reflow = plan.get("free_layout") is True
@@ -222,10 +226,12 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
                 box["role"] = "locked_image"
         if tag == "g" and node.get("id") in native:
             box["role"] = "locked_" + native[node.get("id")]
-        if tag == "text" and not chart_tail:
+        if position_in_body in wrapped and not chart_tail:
+            visible[position_in_body] = len(boxes)
+        elif tag == "text" and not chart_tail:
             value = "".join(node.itertext())
             source = owners.get(" ".join(value.split()))
-            if source and (not reflow or value == source["text"]):
+            if source and source["id"] not in trace.lines and (not reflow or value == source["text"]):
                 box["source_id"] = source["id"]
                 if source.get("role"):
                     box["role"] = source["role"]
@@ -235,6 +241,9 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
                     box.update(movable=True, px=float(node.get("font-size")))
         boxes.append(box)
     scene = dict(base=digest, region=list(region), boxes=boxes)
+    lines = bind_lines(groups, visible, boxes)
+    if lines:
+        scene["fixed_text_groups"] = lines
     if reflow:
         # Explicitly enclosed ink is not free-standing, even if the source
         # had no group. Never infer ownership from nearby or aligned objects.
@@ -289,7 +298,9 @@ async def design_page(context, scope, position, raw, plan, settings, theme, fram
     try:
         scene = await asyncio.to_thread(_scene_data, raw, plan, record, settings, theme, frames, position)
         await context.raise_if_cancelled()
-        layer, usage = await author_layer(raw, {**plan, "premium": True, "body_boxes": scene["boxes"]},
+        request = {**plan, "premium": True, "body_boxes": scene["boxes"],
+                   "fixed_text_groups": scene.get("fixed_text_groups", [])}
+        layer, usage = await author_layer(raw, request,
                                           region=scene["region"], palette=theme.palette, user_id=str(scope[0]))
         result = {**plan, "premium_state": "completed", "route": "creative",
                   "premium_layer": {**scene, "layer": layer}}

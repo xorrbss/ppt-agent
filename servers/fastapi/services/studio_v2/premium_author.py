@@ -167,19 +167,22 @@ def _brief(raw, plan, scene, *, movable=None):
     texts = {s["id"]: s["text"] for s in items if s.get("kind") == "text"
              and isinstance(s.get("text"), str) and s["text"].strip()}
     labels, roles = {}, {}
+    groups = plan.get("fixed_text_groups", ())
+    tails = {i for group in groups for i in group[1:]}
     for i, box in enumerate(plan["body_boxes"]):
         if isinstance(box, dict):
             role = box.get("role", box.get("kind"))
             if isinstance(role, str) and role:
                 roles[str(i)] = role[:24]
             key = box.get("source_id", box.get("id"))
-            if key in texts and len(labels) < 24:
+            if key in texts and i not in tails and len(labels) < 24:
                 labels[str(i)] = texts[key][:48]
     cues = {key: plan[key][:80] for key in ("role", "focus", "emphasis", "density", "variant")
             if isinstance(plan.get(key), str)}
     structure = design_direction(raw, plan)
     context = [s[:64] for s in list(texts.values())[:6] if s not in labels.values()]
     return {"direction": cues, "flow": plan.get("flow") is True,
+            **({"fixed_text_groups": groups} if groups else {}),
             **({"structure": structure} if structure else {}), "context": context,
             "labels_by_box": labels, "roles_by_box": roles,
             "region": scene.region, "palette": scene.colors,
@@ -231,14 +234,19 @@ async def author_layer(raw, plan, *, region, palette, user_id):
         # plus framing reserve. Provider usage is recorded separately from this cap.
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
         # Optional design guidance must never displace the scene or raise its budget.
-        if len(system.encode()) + len(encoded) + 256 > INPUT_TOKEN_BUDGET and "structure" in payload:
+        remaining = INPUT_TOKEN_BUDGET - len(system.encode()) - 256
+        if len(encoded) > remaining and "fixed_text_groups" in payload:
+            for group in payload.pop("fixed_text_groups"):
+                payload["labels_by_box"].pop(str(group[0]), None)
+            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+        if len(encoded) > remaining and "structure" in payload:
             del payload["structure"]
             encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
     except PremiumAuthorError:
         raise
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         raise PremiumAuthorError("studio_premium_input_invalid", usage) from None
-    if len(system.encode()) + len(encoded) + 256 > INPUT_TOKEN_BUDGET:
+    if len(encoded) > remaining:
         raise PremiumAuthorError("studio_premium_input_budget_exceeded", usage)
     if free_layout:
         from .premium_layout import select_composition
