@@ -96,7 +96,7 @@ class PackagedLayout(RegisteredLayout):
     schema_version: Literal["studio-source-design/v4"]
     package_fingerprint: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
     # Omit this key on old documents: their digest covers the original payload.
-    table_policy: Literal["whole-labels/v1"] | None = Field(
+    table_policy: Literal["whole-labels/v1", "whole-labels/v2"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
     emphasis_policy: Literal["word-emphasis/v1"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
@@ -112,6 +112,8 @@ class PackagedLayout(RegisteredLayout):
     @classmethod
     def check_table_policy(cls, value, info):
         if value is None or info.data.get("body_layout") not in MEASURED_TABLE_LAYOUTS:
+            raise ValueError("studio_table_policy_unbound")
+        if value == "whole-labels/v2" and info.data["body_layout"] != GUIDED_LAYOUT:
             raise ValueError("studio_table_policy_unbound")
         return value
 
@@ -313,10 +315,11 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
     if body_layout in PACKAGED_LAYOUTS:
         data.update(schema_version="studio-source-design/v5" if frame_colors else "studio-source-design/v4",
                     package_fingerprint=material.fingerprint)
-        if body_layout in MEASURED_TABLE_LAYOUTS:
-            data["table_policy"] = "whole-labels/v1"
         if body_layout == GUIDED_LAYOUT:
+            data["table_policy"] = "whole-labels/v2"
             data["emphasis_policy"] = "word-emphasis/v1"
+        elif body_layout in MEASURED_TABLE_LAYOUTS:
+            data["table_policy"] = "whole-labels/v1"
         model = FrameColorLayout if frame_colors else PackagedLayout
         binding = None
         if characters:
@@ -364,6 +367,7 @@ async def restore_frames(session, settings, theme, *, numbers, canvas, scope=Non
             session, scope, settings, frames.adaptations[0].frame.font_manifest)
     return replace(frames, numbers=tuple(numbers), theme_digest=theme.binding_sha256,
                    body_font_manifest=effective,
-                   whole_labels=getattr(theme, "table_policy", None) == "whole-labels/v1",
+                   whole_labels=getattr(theme, "table_policy", None) in ("whole-labels/v1", "whole-labels/v2"),
+                   align_inset_rules=getattr(theme, "table_policy", None) == "whole-labels/v2",
                    word_emphasis=getattr(theme, "emphasis_policy", None) == "word-emphasis/v1",
                    body_layout=theme.body_layout if isinstance(theme, RegisteredLayout) else "adaptive-v1")

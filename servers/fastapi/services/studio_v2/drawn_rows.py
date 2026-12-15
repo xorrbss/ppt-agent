@@ -158,6 +158,59 @@ def _align(rows, items, final):
     return changes
 
 
+def _inset_lane(lane, labels, obstacles, placed):
+    """Prove the two owners of every divider before moving the series."""
+    changes = {}
+    previous = None
+    for rule in lane:
+        if rule.get("connector") or rule.get("primitive") != "line":
+            return {}
+        middle = _center(rule)
+        above = [s for s in labels if abs(_bottom(s) - middle) <= _EDGE]
+        below = [s for s in labels if abs(s["y"] - middle) <= _EDGE]
+        if len(above) != 1 or len(below) != 1:
+            return {}
+        a, b = above[0], below[0]
+        if a is b or (previous is not None and a is not previous) or not _same_span(a, b):
+            return {}
+        previous = b
+        x, y, w, h = placed(rule)
+        before, after = placed(a), placed(b)
+        if not all(_valid(box) for box in ((x, y, w, h), before, after)):
+            return {}
+        if any(left > x or left + width < x + w for left, _, width, _ in (before, after)):
+            return {}
+        start, stop = before[1] + before[3], after[1]
+        if stop - start < h or stop - start > min(before[3], after[3]) / 2:
+            return {}
+        target = (start + stop - h) / 2
+        # Never move through an independent label, picture or native object.
+        top, bottom = min(target, y), max(target, y) + h
+        for item, (ox, oy, ow, oh) in obstacles:
+            if item is not a and item is not b and ox < x + w and ox + ow > x and oy < bottom and oy + oh > top:
+                return {}
+        changes[id(rule)] = (x, target, w, h)
+    return changes
+
+
+def align_inset_rules(remaining, placed, grids):
+    """Follow one-column text rows even when a native table shares the page."""
+    items = tuple(remaining)
+    lanes = list(_lanes(items))
+    if not lanes:
+        return placed
+    obstacles = [(s, placed(s)) for s in items if s["kind"] in ("text", "image", "chart")]
+    obstacles.extend((None, (grid.x, y, grid.w, height)) for grid, y, height in grids)
+    changes = {}
+    for lane in lanes:
+        # A rule must sit strictly inside both edges of every source label.
+        left, right = lane[0]["x"], _right(lane[0])
+        labels = [s for s in items if s["kind"] == "text"
+                  and s["x"] < left - _EDGE and _right(s) > right + _EDGE]
+        changes.update(_inset_lane(lane, labels, obstacles, placed))
+    return _adjusted(items, changes, placed)
+
+
 def align_drawn_rows(remaining, placed):
     """Wrap final placement for proven drawn rows only. Never mutate source items."""
     items = tuple(remaining)
@@ -179,6 +232,10 @@ def align_drawn_rows(remaining, placed):
                 if updates.keys() & changes.keys():
                     return placed
                 changes.update(updates)
+    return _adjusted(items, changes, placed)
+
+
+def _adjusted(items, changes, placed):
     if not changes:
         return placed
 

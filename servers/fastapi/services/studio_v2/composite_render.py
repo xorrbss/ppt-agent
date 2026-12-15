@@ -380,6 +380,10 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
                                       for s in remaining)):
         bounds = _align_paint(remaining, bounds, top, end, w, h)
+    if region and getattr(design["registered_binding"].origin, "align_inset_rules", False):
+        from .drawn_rows import align_inset_rules
+
+        bounds = align_inset_rules(remaining, bounds, grids)
     editorial = getattr(c, "editorial", False)
     backgrounds = []
     for item in remaining:

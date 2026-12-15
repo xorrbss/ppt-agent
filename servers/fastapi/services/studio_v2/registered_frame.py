@@ -47,6 +47,7 @@ class FrameSet:
     whole_labels: bool = False
     guides: tuple[BodyGuide, ...] = ()
     word_emphasis: bool = False
+    align_inset_rules: bool = False
 
     def __post_init__(self):
         # Verify frozen bytes once here. The compositor checks the superset
