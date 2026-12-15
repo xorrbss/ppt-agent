@@ -25,6 +25,7 @@ export type RasterReviewRecovery = {
   analysisMode?: RasterAnalysisMode;
   svgDesignReferenceSnapshotId?: string;
   commonHeaderDesign?: import("@/lib/common-header-design").CommonHeaderDesign;
+  generationQuality?: import("../../../services/api/presentation-generation-options").GenerationQuality;
   commonHeaderMode?: import("@/lib/common-header-design").CommonHeaderMode;
   commonHeaderCoverException?: boolean;
   aspectRatio?: import("../../type").PresentationConfig["aspectRatio"];

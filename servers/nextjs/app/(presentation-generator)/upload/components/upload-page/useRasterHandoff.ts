@@ -80,6 +80,7 @@ export const useRasterHandoff = (
           instructions: recovery.instructions,
           authoredStyle: recovery.authoredStyle,
           svgDesignReferenceSnapshotId: recovery.svgDesignReferenceSnapshotId,
+          generationQuality: recovery.generationQuality ?? "premium",
           commonHeaderMode: recovery.commonHeaderMode ?? "uniform",
           commonHeaderDesign: commonHeaderDesignForConfig(recovery),
           commonHeaderCoverException: recovery.commonHeaderMode !== undefined && hasCommonHeader(recovery.commonHeaderMode) && (recovery.commonHeaderCoverException ?? false),

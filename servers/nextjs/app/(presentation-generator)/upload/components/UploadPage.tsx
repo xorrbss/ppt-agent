@@ -468,6 +468,33 @@ const UploadComposer = ({
               )}
             </div>
             <div className="flex flex-col gap-3">
+              <fieldset className="min-w-0">
+                <legend className="mb-2 text-sm font-semibold text-slate-800">{t("simplify.generationQuality")}</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {(["premium", "fast"] as const).map((quality) => {
+                    const selected = (config.generationQuality ?? "premium") === quality;
+                    return (
+                      <label key={quality} className={cn(
+                        "flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-sm",
+                        selected ? "border-violet-500 bg-violet-50 text-violet-900" : "border-slate-200 text-slate-700 hover:bg-slate-50",
+                      )}>
+                        <input
+                          type="radio"
+                          name="generation_quality"
+                          value={quality}
+                          checked={selected}
+                          onChange={() => handleConfigChange("generationQuality", quality)}
+                          className="devax-focus mt-1 accent-violet-700"
+                        />
+                        <span>
+                          <span className="font-semibold">{t(`simplify.${quality}Quality`)}</span>
+                          <span className="block text-xs text-slate-600">{t(`simplify.${quality}QualityDescription`)}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
               <div className="min-w-0">
                   <ConfigurationSelects
                     config={config}

@@ -295,6 +295,7 @@ export const usePresentationGeneration = (
       ...(isSourceContentGeneration
         ? { instructions: sourceContentInstructions || null }
         : {}),
+      generationQuality: generationConfig?.generationQuality ?? "premium",
       commonHeaderMode: generationConfig?.commonHeaderMode ?? "uniform",
       commonHeaderDesign: commonHeaderDesignForConfig(generationConfig ?? {}),
       commonHeaderCoverException: hasCommonHeader(generationConfig?.commonHeaderMode) && (generationConfig?.commonHeaderCoverException ?? false),
@@ -385,6 +386,7 @@ export const usePresentationGeneration = (
             : requestAspectRatio ? { aspect_ratio: requestAspectRatio }
             : authoredRequest.sourceMode === "source_content_restyle" && authoredRequest.strategy === "svg" ? {}
             : { aspect_ratio: "16:9" }),
+        generation_quality: authoredRequest.generationQuality,
         codex_generation_preset: authoredRequest.codexGenerationPreset,
         masterPin: authoredRequest.masterPin,
         sourceMode: authoredRequest.sourceMode,

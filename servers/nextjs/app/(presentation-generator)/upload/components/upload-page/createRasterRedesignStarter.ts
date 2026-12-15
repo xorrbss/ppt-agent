@@ -115,6 +115,7 @@ export function createRasterRedesignStarter({
         referenceSnapshotId: admitted.documentAdmission.referenceSnapshotId,
         analysisMode,
         svgDesignReferenceSnapshotId: config.svgDesignReferenceSnapshotId,
+        generationQuality: config.generationQuality ?? "premium",
         commonHeaderMode: config.commonHeaderMode ?? "uniform",
         commonHeaderDesign: commonHeaderDesignForConfig(config),
         commonHeaderCoverException: hasCommonHeader(config.commonHeaderMode) && (config.commonHeaderCoverException ?? false),

@@ -941,6 +941,11 @@
     "simplify": {
       "createPresentation": "Create presentation",
       "reviewBeforeCreate": "Review slide order before creating",
+      "generationQuality": "Generation quality",
+      "premiumQuality": "Premium",
+      "premiumQualityDescription": "Uses AI first.",
+      "fastQuality": "Fast",
+      "fastQualityDescription": "Applies rules first and automatically uses AI for unsupported cases.",
       "reviewBeforeCreateDescription": "Check and edit the slide order first.",
       "title": "What are you presenting?",
       "description": "Add a topic or source material and we’ll shape the story and design.",
