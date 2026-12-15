@@ -24,7 +24,7 @@ from .composite_layout import infer_heading
 from .composition import Composition
 from .registered_fields import field_text, fields, split_number
 from .registered_roles import NATIVE_ROLES, role_page, shared_section_id
-from .source_theme import PACKAGED_LAYOUTS
+from .source_theme import PACKAGED_LAYOUTS, SHARED_SECTION_LAYOUTS
 
 
 @dataclass(frozen=True)
@@ -377,7 +377,7 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     if role in {"body", "data", "mixed", "flow"}:
         page = infer_heading(page)
         adaptation = _select_body(options, page)
-    elif role == "section" and options.body_layout == "adaptive-v4":
+    elif role == "section" and options.body_layout in SHARED_SECTION_LAYOUTS:
         candidates = ({"frame_id": a.frame.frame_id, "role": a.frame.role}
                       for a in (*options.adaptations, *options.roles))
         shared = shared_section_id(candidates, options.shared_body_frame_id)

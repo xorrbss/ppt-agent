@@ -47,14 +47,17 @@ def _context(canvas, items, left, top, width, palette, size, gap):
     return top + height
 
 
-def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *, bottom=False):
+def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
+           bottom=False, vertical=None):
     """Measure with the registered face before committing either edge of the body."""
     values = [text for s in items if (text := _plain(s["text"]))]
     if not values:
         return edge
     inset = 2*gap if fill else 0
     measured = [_height(canvas, text, size, width-2*inset, True) for text in values]
-    padding = gap if fill else 0
+    spacing, padding = vertical if vertical is not None else (gap, gap)
+    if not fill:
+        padding = 0
     height = sum(h for h, _ in measured) + padding*2
     top = edge-height if bottom else edge
     if fill:
@@ -64,7 +67,7 @@ def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *, botto
         canvas.text(text, left+inset, y, width-2*inset, h, size, ink,
                     anchor="middle" if fill else "start", lines=lines, minimum=size)
         y += h
-    return top-gap if bottom else top+height+gap
+    return top-spacing if bottom else top+height+spacing
 
 
 def _footer(canvas, items, page, region, palette, gap):
@@ -110,7 +113,37 @@ def _footer(canvas, items, page, region, palette, gap):
     return end-height-gap, pictures
 
 
-def reserve_bands(canvas, page, fields, omitted, palette, *, running=()):
+def _shared_footer(canvas, pictures, takeaway, size, gap, padding):
+    """Reserve the clear span between the original logo slots without adding lines."""
+    left, top, right, end = canvas.region
+    middle = (left + right) / 2
+    start, stop = left, right
+    for _, (x, _, w, _) in pictures:
+        if x+w <= middle:
+            start = max(start, x+w+2*gap)
+        elif x >= middle:
+            stop = min(stop, x-2*gap)
+        else:
+            return None
+
+    text = _plain(takeaway["text"])
+    width = stop-start
+    if not text or not start < middle < stop or width <= 4*gap:
+        return None
+    height, count = _height(canvas, text, size, right-left-4*gap, True)
+    lines = canvas.wrap(text, size, True, width-4*gap, count)
+    if not lines or len(lines) != count:
+        return None
+
+    band = height + 2*padding
+    if band >= end-top or any(h > band-2 for _, (_, _, _, h) in pictures):
+        return None
+    centered = [(item, (x, end-band+(band-h)//2, w, h))
+                for item, (x, _, w, h) in pictures]
+    return start, width, centered
+
+
+def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact=False):
     left, top, right, end = canvas.region
     width = right-left
     gap = max(4, round((end-top)*.009))
@@ -136,6 +169,18 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=()):
     for key, items in groups.items():
         groups[key] = [s for s in items if s["id"] not in omitted]
     end, pictures = _footer(canvas, footers, page, canvas.region, palette, gap)
+    bar_left, bar_width = left, width
+    vertical = None
+    if compact and pictures and len(pictures) == len(footers) and len(groups["takeaway"]) == 1:
+        # Keep horizontal insets and measured line boxes. Only trim vertical whitespace.
+        spacing = max(4, round(gap * 2 / 3))
+        padding = spacing // 2
+        shared = _shared_footer(canvas, pictures, groups["takeaway"][0], unit+2, gap, padding)
+        if shared is not None:
+            bar_left, bar_width, pictures = shared
+            end = canvas.region[3]
+            vertical = spacing, padding
+
     if groups["subtitle"] or running:
         content_width = width - 2*gap
         identity = "   ".join(_plain(s["text"]) for s in running)
@@ -156,11 +201,14 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=()):
         if groups["subtitle"]:
             bottom = max(bottom, _context(canvas, groups["subtitle"], left+gap, top,
                                           title_width, palette, unit, gap))
-        top = bottom + gap
-    top = _strip(canvas, groups["title"], left+gap, top, width-2*gap, unit+7, gap, palette.navy)
-    top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap, palette.ink, palette.tint)
-    end = _strip(canvas, groups["takeaway"], left, end, width, unit+2, gap, "#FFFFFF",
-                 palette.tint if palette.navy == "#FFFFFF" else palette.navy, bottom=True)
+        top = bottom + (vertical[0] if vertical else gap)
+    top = _strip(canvas, groups["title"], left+gap, top, width-2*gap, unit+7, gap,
+                 palette.navy, vertical=vertical)
+    top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap, palette.ink,
+                 palette.tint, vertical=vertical)
+    end = _strip(canvas, groups["takeaway"], bar_left, end, bar_width, unit+2, gap, "#FFFFFF",
+                 palette.tint if palette.navy == "#FFFFFF" else palette.navy,
+                 bottom=True, vertical=vertical)
     if top >= end:
         raise LayoutError("Registered bands exceed the available body")
     return remaining, (left, top, right, end), pictures

@@ -215,7 +215,7 @@ def _balance_columns(rows, remaining, placed, end, page_height, advance):
 
 
 def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, wrap=_wrap,
-            adaptive=False, adaptive_v2=False):
+            adaptive=False, adaptive_v2=False, dense_table=False):
     """Fit equal-height peers together, constraining only rows sharing a column."""
     min_x, max_x = (region[0], region[2]) if region else (0, page.width)
     tables = [dict(kind="table", grid=g, x=g.x, y=g.y, w=g.w, h=g.h) for g in page.grids]
@@ -264,13 +264,36 @@ def arrange(page, remaining, bounds, top, end, *, region=None, advance=_width, w
     # Prefer tighter gaps to taking space from native cells or clipping text.
     captions = {i for i, row in enumerate(rows) if adaptive_v2 and any(
         s.item["kind"] == "table" and s.w >= .7 * (max_x - min_x) for s in row)}
-    for gap in ((7, 5, 3, 1) if captions else (1,)):
+    def deadlines(gap):
         latest = [end] * len(rows)
         for i in reversed(range(len(rows))):
             for j in before[i]:
                 latest[j] = min(latest[j], latest[i] - required[i] - gap)
+        return latest
+
+    gaps = (5, 4, 3, 1) if dense_table else (7, 5, 3, 1)
+    for gap in (gaps if captions else (1,)):
+        latest = deadlines(gap)
         if all(bound - need >= top for bound, need in zip(latest, required)):
             break
+
+    if dense_table and len(captions) == 1:
+        # Reinvest space recovered from the bands in the dominant grid before
+        # scaling unrelated tiles. Keep the measured minimum of every neighbor.
+        from .table_layout import row_floor
+
+        index = next(iter(captions))
+        earliest = []
+        for i in range(index + 1):
+            earliest.append(max([earliest[j] + required[j] + gap for j in before[i]] + [top]))
+        grid = next(s.item["grid"] for s in rows[index] if s.item["kind"] == "table")
+        # Size for a 15px body with a little separation beyond the line box.
+        target = len(grid.rows) * (row_floor(15) + .8)
+        available = latest[index] - earliest[index]
+        if min(target, available) > required[index]:
+            required[index] = min(target, available)
+            latest = deadlines(gap)
+
     used = []
     for i, row in enumerate(rows):
         lo = max([used[j] + gap for j in before[i]] + [top])

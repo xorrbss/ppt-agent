@@ -18,7 +18,7 @@ from .composite_objects import Palette, _color, _picture, _plain, paint_ring, pa
 from .composite_layout import arrange, body_bounds, infer_heading
 from .editorial import paint_editorial
 from .design import _Canvas, _NoRoom, _width, _wrap
-from .source_theme import PACKAGED_LAYOUTS
+from .source_theme import PACKAGED_LAYOUTS, SHARED_SECTION_LAYOUTS
 
 
 def _inside(s, box):
@@ -234,7 +234,7 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
             c = BodyCanvas(page, binding, _region(page, binding))
             c.adaptive_v2 = binding.origin.body_layout in PACKAGED_LAYOUTS
             try:
-                opening = binding.origin.body_layout == "adaptive-v4" and design.get("role") in FEATURES
+                opening = binding.origin.body_layout in SHARED_SECTION_LAYOUTS and design.get("role") in FEATURES
                 ink = palette
                 if opening:
                     from services.svg_templates.frame_composition import body_background
@@ -339,10 +339,10 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
     focus = design.get("focus")
     options = (dict(region=region, advance=c.advance, wrap=c.wrap,
                     adaptive=design["registered_binding"].origin.body_layout in ("adaptive-v1", *PACKAGED_LAYOUTS),
-                    adaptive_v2=c.adaptive_v2)
+                    adaptive_v2=c.adaptive_v2, dense_table=c.dense_table)
                if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
-    if (region and design["registered_binding"].origin.body_layout in ("adaptive-v3", "adaptive-v4")
+    if (region and design["registered_binding"].origin.body_layout in ("adaptive-v3", *SHARED_SECTION_LAYOUTS)
             and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
                                       for s in remaining)):
         bounds = _align_paint(remaining, bounds, top, end, w, h)

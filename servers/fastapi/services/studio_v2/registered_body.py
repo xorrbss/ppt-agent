@@ -15,6 +15,7 @@ from .composite_objects import _plain
 from .composition import LayoutError
 from .design import _Canvas, _NoRoom
 from .source_theme import PACKAGED_LAYOUTS
+from .table_layout import row_floor
 from .registered_bands import reserve_bands
 from .registered_fields import fields as _fields, source_fields
 
@@ -72,7 +73,16 @@ def project_body(page, binding, backdrops, canvas, palette, *, inherited=(), ope
         page = replace(page, elements=(*others, *page.elements))
     omitted = _footer_ids(page, binding)
     omitted.update(s["id"] for key, items in fields.items() if key in binding.bound_fields for s in items)
-    items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette, running=running)
+    # Source table pitch and the registered area's measured capacity are
+    # independent. Keep multi-panel and already spacious pages unchanged.
+    canvas.dense_table = False
+    if binding.origin.body_layout == "adaptive-v5" and not opening and len(page.grids) == 1:
+        grid = page.grids[0]
+        demand = len(grid.rows) * row_floor(16)
+        canvas.dense_table = (grid.w >= .7 * page.width and grid.h < demand
+                              and demand >= .5 * (canvas.region[3] - canvas.region[1]))
+    items, region, pictures = reserve_bands(canvas, page, fields, omitted, palette,
+                                            running=running, compact=canvas.dense_table)
     left, top, right, end = region
     canvas.region = region
 
