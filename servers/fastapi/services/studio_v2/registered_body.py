@@ -227,7 +227,9 @@ class BodyCanvas(_Canvas):
         self.editorial = binding.origin.body_layout in EDITORIAL_LAYOUTS
         self.paired_ratios = binding.origin.body_layout in ("adaptive-v7", GUIDED_LAYOUT)
         self.guide = None
-        self.word_emphasis = getattr(binding.origin, "word_emphasis", False)
+        policy = getattr(binding.origin, "emphasis_policy", None)
+        self.word_emphasis = policy in ("word-emphasis/v1", "body-hierarchy/v1")
+        self.section_hierarchy = policy == "body-hierarchy/v1" and binding.frame.role == "body"
         if (binding.origin.body_layout == GUIDED_LAYOUT and binding.frame.role == "body"
                 and binding.source_role != "section"):
             from .body_guidance import source_size
@@ -303,6 +305,15 @@ class BodyCanvas(_Canvas):
     def _balance_tail(self, chunks, px, bold, width):
         """Move a soft break earlier without changing the fitted height or the source."""
         head, tail = chunks[-2:]
+        if self.section_hierarchy and regex.match(r"[A-Za-z0-9]", tail):
+            # A soft break inside a product identifier may leave a single
+            # glyph on the following line. Preserve it as a unit if it fits.
+            suffix = regex.search(r"[A-Za-z0-9]+$", head)
+            if suffix and head[:suffix.start()].strip():
+                whole = suffix.group() + tail
+                if self.advance(whole, px, bold) <= width:
+                    chunks[-2:] = head[:suffix.start()], whole
+                    return
         if " " not in head.rstrip() or not tail.strip():
             return
         first = self.advance(head, px, bold)

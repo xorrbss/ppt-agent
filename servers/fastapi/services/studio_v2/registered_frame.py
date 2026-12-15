@@ -46,7 +46,7 @@ class FrameSet:
     body_font_manifest: SvgTemplateFontManifest | None = field(default=None, repr=False)
     whole_labels: bool = False
     guides: tuple[BodyGuide, ...] = ()
-    word_emphasis: bool = False
+    emphasis_policy: str | None = None
     align_inset_rules: bool = False
 
     def __post_init__(self):
