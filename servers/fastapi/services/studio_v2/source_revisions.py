@@ -16,6 +16,7 @@ from utils.hashing import canonical_json_sha256
 from .assets import read_source
 from .documents import StudioPage, get_document
 from .jobs import _enqueue, _source, new_document
+from .premium_edit import editable_targets
 from .source_edits import SourceEditBatch, apply_edits, editable_items, source_revision
 from .source_theme import PACKAGED_LAYOUTS
 from .source_reader import read_deck_pages
@@ -60,9 +61,16 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         data = await read_source(session, scope, parent.source_ref)
         revision = source_revision(parent.id, sha256(data).hexdigest(), [p.number for p in pages])
         overlays = parent.settings.get("source_edits", {})
-    protected = parent.settings.get("premium_pages", [])
-    if number in protected:
-        raise HTTPException(409, "프리미엄 구성은 고정됩니다. 문안 수정은 이전 버전에서 시작하세요.")
+        protected = parent.settings.get("premium_pages", [])
+        targets = None
+        if number in protected:
+            pinned_plan = await session.scalar(select(StudioPage.plan).where(
+                StudioPage.document_id == parent.id, StudioPage.number == number))
+            targets = editable_targets(pinned_plan)
+            if premium or not targets:
+                raise HTTPException(409, "이 페이지의 구성은 고정되어 있습니다. 이전 버전에서 수정하세요.")
+            if change and (change.page != number or any(e.item_id not in targets for e in change.edits)):
+                raise HTTPException(409, "재배치된 독립 문구만 수정할 수 있습니다.")
     if premium:
         if (parent.settings.get("theme") or {}).get("body_layout") not in PACKAGED_LAYOUTS:
             raise HTTPException(409, "등록 프레임의 최신 본문 배치에서만 프리미엄 디자인을 요청할 수 있습니다.")
@@ -75,6 +83,9 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         except ValueError:
             raise HTTPException(409, "이전 문안과 일치하지 않습니다. 원문을 다시 열어 주세요.") from None
         if change is None:
+            if targets is not None:
+                result = [{**item, "line_count": targets[item["item_id"]]} for item in result
+                          if item["item_id"] in targets]
             return dict(revision=revision, page=number, items=result)
         key = canonical_json_sha256(["studio-edit/v1", ticket, change.model_dump(mode="json")])
     # Serialize saves on the immutable parent and replay the same ticket on retries.
@@ -109,6 +120,10 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
             plan = old.plan
             if target and premium:
                 plan = {**(plan or {}), "premium_state": "requested", "free_layout": free_layout}
+            elif target and targets is not None:
+                if plan != pinned_plan:
+                    raise HTTPException(409, "프리미엄 버전이 변경됐습니다. 다시 열어 주세요.")
+                plan = {**plan, "premium_edit_base": plan.get("premium_edit_base", overlays.get(str(number)))}
             elif target:
                 plan = {**(plan or {}), "headline": None, "route": "engine"}
             session.add(StudioPage(document_id=child.id, number=old.number, position=old.position,

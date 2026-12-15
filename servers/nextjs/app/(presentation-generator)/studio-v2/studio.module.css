@@ -191,7 +191,7 @@
 .textEdit::backdrop { background: #0e183a99 }
 .textEdit > p { margin: 10px 0 16px; line-height: 1.55 }
 .boxList { max-height: 53dvh; overflow: auto; padding: 4px 8px 4px 4px; margin-bottom: 14px }
-.boxList label { display: grid; grid-template-columns: 30px 1fr; align-items: baseline; margin-bottom: 10px }
+.boxList label { display: grid; grid-template-columns: minmax(30px, max-content) minmax(0, 1fr); column-gap: 8px; align-items: baseline; margin-bottom: 10px }
 .boxList label > span { color: var(--accent); font-variant-numeric: tabular-nums }
 .boxList textarea { width: 100%; line-height: 1.55; padding: 8px 12px; resize: vertical; font: inherit }
 

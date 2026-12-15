@@ -14,6 +14,7 @@ from .composition import compose
 from .documents import get_page
 from .premium_author import PremiumAuthorError, author_layer
 from .premium_layers import render_layer
+from .premium_text import BodyTextTrace, bind_lines, collect_paragraphs, envelope
 from .registered_body import _region
 from .source_preview import _render
 
@@ -116,55 +117,93 @@ def _reflow_objects(base, raw, body):
     return roles, {pictures[i] for i in indices}
 
 
-def _apply_composition(svg, palette, saved):
+def _apply_composition(svg, palette, saved, *, edits=None, canvas=None):
     from .premium_layout import replay_composition
 
     boxes, layout = saved["boxes"], saved["layer"]
     _, vector = replay_composition(layout, region=saved["region"], palette=palette, boxes=boxes)
     root = secure_xml(svg.encode(), part_name="body.svg")
     used = set()
+    pending = dict(edits or {})
     for index, x, y, px, ink in layout["moves"]:
         box = boxes[index]
-        pos = box["node_index"]
-        if (not box.get("movable") or pos in used or not 0 <= pos < len(root)
-                or etree.QName(root[pos]).localname != "text"):
-            raise ValueError("studio_premium_base_changed")
-        used.add(pos)
-        node = root[pos]
-        if float(node.get("font-size")) != box["px"]:
-            raise ValueError("studio_premium_base_changed")
-        # Preserve the registered face and original text anchor. The model
-        # places the ink box, whereas SVG needs an anchor and baseline.
-        factor = px / box["px"]
-        for key, start in (("x", x), ("y", y)):
-            value = start + (float(node.get(key)) - box[key]) * factor
-            node.set(key, f"{value:.3f}")
-        node.set("font-size", f"{px:.3f}")
-        node.set("fill", palette[ink] if isinstance(palette, dict) else getattr(palette, ink))
+        first = box["node_index"]
+        replacement = pending.pop(box.get("source_id"), None)
+        if replacement is not None:
+            from .premium_edit import replacement_lines
+            parts = replacement_lines(replacement, box, root[first], canvas)
+        for pos in range(first, first + box.get("line_count", 1)):
+            if (not box.get("movable") or pos in used or not 0 <= pos < len(root)
+                    or etree.QName(root[pos]).localname != "text"):
+                raise ValueError("studio_premium_base_changed")
+            used.add(pos)
+            node = root[pos]
+            if float(node.get("font-size")) != box["px"]:
+                raise ValueError("studio_premium_base_changed")
+            if replacement is not None:
+                if len(node):
+                    raise ValueError("studio_premium_edit_locked")
+                node.text = parts[pos-first]
+            # Preserve the registered face and original text anchor. The model
+            # places the ink box, whereas SVG needs an anchor and baseline.
+            factor = px / box["px"]
+            for key, start in (("x", x), ("y", y)):
+                value = start + (float(node.get(key)) - box[key]) * factor
+                node.set(key, f"{value:.3f}")
+            node.set("font-size", f"{px:.3f}")
+            node.set("fill", palette[ink] if isinstance(palette, dict) else getattr(palette, ink))
+    if pending:
+        raise ValueError("studio_premium_edit_locked")
     return etree.tostring(root, encoding="unicode"), vector
 
 
-def verify_composition(record, saved):
+def verify_composition(record, saved, *, edited=None):
     """Re-check actual browser ink before publishing the reflowed page."""
     quality = record["content"]["svgReceipt"]["quality"]
     root = secure_xml(record["svg"].encode(), part_name="studio.svg")
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
     actual = []
+    edits = edited or {}
     for box in saved["boxes"]:
-        node = root[1][box["node_index"]]
-        m = measured[qids[node]]
-        if not m["css_visible"] or m["effective_opacity"] <= 0:
-            raise ValueError("studio_premium_hidden_content")
-        actual.append(m["bbox"])
+        first = box["node_index"]
+        lines = []
+        for pos in range(first, first + box.get("line_count", 1)):
+            node = root[1][pos]
+            m = measured[qids[node]]
+            if not m["css_visible"] or m["effective_opacity"] <= 0:
+                raise ValueError("studio_premium_hidden_content")
+            b = m["bbox"]
+            if lines and lines[-1]["y"] + lines[-1]["h"] >= b["y"]:
+                raise ValueError("studio_premium_collision")
+            lines.append(dict(x=b["x"], y=b["y"], w=b["width"], h=b["height"]))
+        if box.get("source_id") in edits:
+            value = "".join(root[1][first + i].text or "" for i in range(len(lines)))
+            if value != edits[box["source_id"]].replace("\n", ""):
+                raise ValueError("studio_premium_edit_fit")
+        union = envelope(lines) if len(lines) > 1 else lines[0]
+        actual.append(union)
     for i, x, y, px, ink in saved["layer"]["moves"]:
         rect = actual[i]
-        if abs(rect["x"] - x) > 3 or abs(rect["y"] - y) > 3:
+        box = saved["boxes"][i]
+        if box.get("source_id") in edits:
+            # With middle/end anchors a shorter line changes the ink origin.
+            # Permit only ink inside the already approved reservation.
+            if any(rect[axis] < start - 1 or rect[axis] + rect[size] > start + box[size] * px / box["px"] + 1
+                   for axis, size, start in (("x", "w", x), ("y", "h", y))):
+                raise ValueError("studio_premium_edit_fit")
+        elif abs(rect["x"] - x) > 3 or abs(rect["y"] - y) > 3:
             raise ValueError("studio_premium_paint_changed")
+        elif "line_count" in box:
+            if any(abs(rect[k] - box[k] * px / box["px"]) > 3 for k in ("w", "h")):
+                raise ValueError("studio_premium_paint_changed")
+            l, t, r, b = saved["region"]
+            if rect["x"] < l or rect["y"] < t or rect["x"] + rect["w"] > r or rect["y"] + rect["h"] > b:
+                raise ValueError("studio_premium_paint_changed")
         for j, other in enumerate(actual):
             if i != j and all(rect[key] < other[key] + other[size] + 1 and
                               other[key] < rect[key] + rect[size] + 1
-                              for key, size in (("x", "width"), ("y", "height"))):
+                              for key, size in (("x", "w"), ("y", "h"))):
                 raise ValueError("studio_premium_collision")
 
 
@@ -176,8 +215,9 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
             or receipt["studio_frame"]["svg_digest"] != digest):
         raise ValueError("studio_premium_measurement_missing")
     clean = {k: v for k, v in plan.items() if k not in ("premium_state", "premium_layer")}
+    trace = BodyTextTrace()
     base, _, _ = _render([raw], [clean], settings["brand"], theme, frames=frames,
-                         start_index=position, total=len(frames.numbers))
+                         start_index=position, total=len(frames.numbers), on_body_text=trace.capture)
     if source_digest(base[0]["svg"]) != digest:
         raise ValueError("studio_premium_base_changed")
     binding = base[0]["registered_binding"]
@@ -187,18 +227,22 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
     qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
     boxes = []
+    groups, wrapped = trace.match(raw["items"], root[1])
+    visible = {}
     owners = _text_owners(raw["items"])
     left, top, right, bottom = region
     reflow = plan.get("free_layout") is True
     chart_tail = False
+    native = {}
     if reflow:
         if raw.get("locked"):
             raise ValueError("studio_premium_layout_unavailable")
         owners, free, hints = _reflow_sources(raw, page, binding, root, owners)
+    if reflow or (base[0].get("bound") or {}).get("expected_objects"):
         native, backdrops = _reflow_objects(base[0], raw, root[1])
     for position_in_body, node in enumerate(root[1]):
         tag = etree.QName(node).localname
-        if reflow and tag == "g" and native.get(node.get("id")) == "chart":
+        if tag == "g" and native.get(node.get("id")) == "chart":
             # Composite paints charts last. Ring value labels follow their
             # group as ordinary sibling text, never as source text items.
             chart_tail = True
@@ -218,12 +262,14 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
             box["node_index"] = position_in_body
             if tag == "image":
                 box["role"] = "locked_image"
-            elif tag == "g" and node.get("id") in native:
-                box["role"] = "locked_" + native[node.get("id")]
-        if tag == "text" and not chart_tail:
+        if tag == "g" and node.get("id") in native:
+            box["role"] = "locked_" + native[node.get("id")]
+        if position_in_body in wrapped and not chart_tail:
+            visible[position_in_body] = len(boxes)
+        elif tag == "text" and not chart_tail:
             value = "".join(node.itertext())
             source = owners.get(" ".join(value.split()))
-            if source and (not reflow or value == source["text"]):
+            if source and source["id"] not in trace.lines and (not reflow or value == source["text"]):
                 box["source_id"] = source["id"]
                 if source.get("role"):
                     box["role"] = source["role"]
@@ -233,6 +279,12 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
                     box.update(movable=True, px=float(node.get("font-size")))
         boxes.append(box)
     scene = dict(base=digest, region=list(region), boxes=boxes)
+    lines = bind_lines(groups, visible, boxes)
+    if reflow and lines:
+        sources = {s["id"]: s for s in raw["items"] if s["id"] in free}
+        lines = collect_paragraphs(boxes, lines, root[1], sources, _independent_text)
+    if lines:
+        scene["fixed_text_groups"] = lines
     if reflow:
         # Explicitly enclosed ink is not free-standing, even if the source
         # had no group. Never infer ownership from nearby or aligned objects.
@@ -255,12 +307,21 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     return scene
 
 
-def apply_layer(svg, binding, palette, saved):
+def apply_layer(svg, binding, palette, saved, *, page=None, edits=None):
     from .registered_frame import compose_registered_svg
 
     if source_digest(compose_registered_svg(binding, svg)) != saved["base"]:
         raise ValueError("studio_premium_base_changed")
-    if saved.get("free_layout") is True:
+    if edits:
+        from services.svg_templates.frame_fonts import font_validation_scope
+        from .registered_body import BodyCanvas
+
+        if saved.get("free_layout") is not True or page is None:
+            raise ValueError("studio_premium_edit_locked")
+        with font_validation_scope():
+            canvas = BodyCanvas(page, binding, saved["region"])
+            svg, fragment = _apply_composition(svg, palette, saved, edits=edits, canvas=canvas)
+    elif saved.get("free_layout") is True:
         svg, fragment = _apply_composition(svg, palette, saved)
     else:
         fragment = render_layer(saved["layer"], region=saved["region"], palette=palette, boxes=saved["boxes"])
@@ -287,7 +348,9 @@ async def design_page(context, scope, position, raw, plan, settings, theme, fram
     try:
         scene = await asyncio.to_thread(_scene_data, raw, plan, record, settings, theme, frames, position)
         await context.raise_if_cancelled()
-        layer, usage = await author_layer(raw, {**plan, "premium": True, "body_boxes": scene["boxes"]},
+        request = {**plan, "premium": True, "body_boxes": scene["boxes"],
+                   "fixed_text_groups": scene.get("fixed_text_groups", [])}
+        layer, usage = await author_layer(raw, request,
                                           region=scene["region"], palette=theme.palette, user_id=str(scope[0]))
         result = {**plan, "premium_state": "completed", "route": "creative",
                   "premium_layer": {**scene, "layer": layer}}

@@ -13,8 +13,13 @@ from math import hypot
 from .premium_layers import _compile, _digest, _num, _scene
 
 _VERSION = "studio-premium-layout/v1"
+_PARAGRAPH_VERSION = "studio-premium-layout/v2"
 _INKS = ("navy", "blue", "ink", "strong")
-_FIELDS = {"x", "y", "w", "h", "kind", "movable", "px", "source_id", "role", "node_index"}
+_FIELDS = {"x", "y", "w", "h", "kind", "movable", "px", "source_id", "role", "node_index", "line_count"}
+
+
+def _version(boxes):
+    return _PARAGRAPH_VERSION if any("line_count" in box for box in boxes) else _VERSION
 
 
 def _check(ok):
@@ -29,10 +34,16 @@ def _inputs(region, palette, boxes):
         _check(isinstance(box, dict) and box.keys() <= _FIELDS)
         _check(isinstance(box.get("kind"), str) and box["kind"].strip())
         _check(type(box.get("movable", False)) is bool)
+        if "line_count" in box:
+            _check(box.get("movable") and "node_index" in box and "source_id" in box
+                   and type(box["line_count"]) is int and 2 <= box["line_count"] <= 512)
         if "node_index" in box:
             node = box["node_index"]
-            _check(type(node) is int and node >= 0 and node not in nodes)
-            nodes.add(node)
+            _check(type(node) is int and node >= 0)
+            span = range(node, node + box.get("line_count", 1))
+            _check(nodes.isdisjoint(span))
+            nodes.update(span)
+            _check(len(nodes) <= 512)
         if "source_id" in box:
             _check(type(box["source_id"]) in (str, int))
         if "role" in box:
@@ -46,7 +57,7 @@ def _inputs(region, palette, boxes):
     scene = _scene(region, palette, boxes)
     # The vector scene alone does not cover typography, locks, or SVG node order.
     colors = palette if isinstance(palette, dict) else scene.colors
-    binding = _digest([_VERSION, scene.binding, region, colors, boxes])
+    binding = _digest([_version(boxes), scene.binding, region, colors, boxes])
     return scene, movable, binding
 
 
@@ -142,8 +153,8 @@ def _score(region, boxes, final, movable, alignment, vector_score):
     return 2*emphasis + 2*alignment + span + proximity + economy + coverage / len(final)
 
 
-def _seal(binding, moves, shapes, fragment):
-    return _digest([_VERSION, binding, moves, shapes, fragment])
+def _seal(binding, moves, shapes, fragment, version=_VERSION):
+    return _digest([version, binding, moves, shapes, fragment])
 
 
 def select_composition(candidates, *, region, palette, boxes):
@@ -159,8 +170,9 @@ def select_composition(candidates, *, region, palette, boxes):
         if valid and not _distinct(valid[0][1], final, scene.region):
             raise ValueError("studio_premium_duplicate_composition")
         moves = sorted(candidate["moves"], key=lambda move: move[0])
-        digest = _seal(binding, moves, shapes, fragment)
-        selected = dict(version=_VERSION, binding=binding, moves=moves, shapes=shapes, digest=digest)
+        version = _version(boxes)
+        digest = _seal(binding, moves, shapes, fragment, version)
+        selected = dict(version=version, binding=binding, moves=moves, shapes=shapes, digest=digest)
         score = _score(scene.region, boxes, final, movable, alignment, vectors)
         valid.append(((score, digest), final, selected))
     if not valid:
@@ -173,11 +185,12 @@ def replay_composition(composition, *, region, palette, boxes):
     scene, movable, binding = _inputs(region, palette, boxes)
     _check(isinstance(composition, dict)
            and composition.keys() == {"version", "binding", "moves", "shapes", "digest"})
-    _check(composition["version"] == _VERSION and composition["binding"] == binding)
+    version = _version(boxes)
+    _check(composition["version"] == version and composition["binding"] == binding)
     moves, shapes = composition["moves"], composition["shapes"]
     candidate = {"moves": moves, "shapes": shapes}
     final, accepted, fragment, _, _ = _evaluate(candidate, scene, boxes, movable)
     _check(len(shapes) == len(accepted) and [move[0] for move in moves] == sorted(movable))
-    _check(composition["digest"] == _seal(binding, moves, shapes, fragment))
+    _check(composition["digest"] == _seal(binding, moves, shapes, fragment, version))
     return final, fragment
 
