@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
@@ -123,11 +124,12 @@ async def request_page_review(ticket: Ticket, number: int, response: Response):
 
 
 @STUDIO_V2_ROUTER.post("/documents/{ticket}/pages/{number}/premium", status_code=202)
-async def premium_design(ticket: Ticket, number: int, response: Response):
+async def premium_design(ticket: Ticket, number: int, response: Response,
+                         strategy: Literal["vectors", "reflow"] = "vectors"):
     from services.studio_v2.source_revisions import source_boxes
 
     scope = _scope()
-    child = await source_boxes(scope, ticket, number, premium=True)
+    child = await source_boxes(scope, ticket, number, premium=True, free_layout=strategy == "reflow")
     response.headers.update(_NO_STORE)
     response.headers["Location"] = f"/api/v1/ppt/studio-v2/documents/{child}"
     return await jobs.status(scope, child)

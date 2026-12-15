@@ -57,11 +57,15 @@ async def _enqueue(session, doc):
     doc.updated_at = get_current_utc_datetime()
 
 
-async def create_source(scope, path, title, canvas, settings, numbers):
+async def create_source(scope, path, title, canvas, settings, numbers, *, font_binding=None):
     async with async_session_maker.begin() as session:
         doc = await new_document(session, scope, title, len(numbers), "source",
                                  canvas=canvas, settings=settings)
         await _enqueue(session, doc)
+        if font_binding is not None:
+            from .source_fonts import store_binding
+            ref = await store_binding(session, scope, doc.operation_id, font_binding)
+            doc.settings = {**doc.settings, "body_fonts_ref": ref}
         doc.source_ref = await save_source(session, scope, doc.operation_id, path)
         session.add_all(StudioPage(document_id=doc.id, position=i, number=n)
                         for i, n in enumerate(numbers))
@@ -171,9 +175,13 @@ async def status(scope, ticket):
                     edited_page=doc.settings.get("edited_page"),
                     premium_page=doc.settings.get("premium_page"),
                     premium_pages=doc.settings.get("premium_pages", []),
+                    premium_strategy=doc.settings.get("premium_strategy"),
+                    parent_ticket=doc.settings.get("parent_ticket"),
                     frame_policy=(doc.settings.get("theme") or {}).get("frame_policy", "theme"),
                     body_layout=(doc.settings.get("theme") or {}).get("body_layout"),
-                    frame_colors=(doc.settings.get("theme") or {}).get("schema_version") == "studio-source-design/v5",
+                    frame_colors=((doc.settings.get("theme") or {}).get("schema_version") == "studio-source-design/v5"
+                                  or (doc.settings.get("theme") or {}).get("frame_colors") is True),
+                    supplemental_fonts=bool(doc.settings.get("body_fonts_ref")),
                     usage=doc.usage,
                     slides=[_summary(*row, cv, interrupted=state == "failed") for row in pages])
 

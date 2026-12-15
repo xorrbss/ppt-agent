@@ -46,7 +46,8 @@ def _materialize(data, number, overlays, revision, change):
     return merged
 
 
-async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = None, *, premium=False):
+async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = None, *,
+                       premium=False, free_layout=False):
     async with async_session_maker() as session:
         parent = await _source(session, scope, ticket)
         pages = (await session.execute(select(StudioPage.number, StudioPage.state)
@@ -65,7 +66,8 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         if (parent.settings.get("theme") or {}).get("body_layout") != "adaptive-v2":
             raise HTTPException(409, "등록 프레임의 최신 본문 배치에서만 프리미엄 디자인을 요청할 수 있습니다.")
         result = overlays
-        key = canonical_json_sha256(["studio-premium/v1", ticket, number])
+        schema = "studio-premium-layout/v1" if free_layout else "studio-premium/v1"
+        key = canonical_json_sha256([schema, ticket, number])
     else:
         try:
             result = await asyncio.to_thread(_materialize, data, number, overlays, revision, change)
@@ -84,11 +86,15 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
         existing = await get_document(session, scope, ticket=child_ticket)
         if existing:
             return existing.ticket
-        child = await new_document(session, scope, doc.title, len(pages), "source", canvas=doc.canvas,
-                                   settings={**doc.settings, "source_edits": result,
-                                             "premium_pages": [*protected, number] if premium else protected,
-                                             "premium_page": number if premium else None,
-                                             "parent_revision": revision, "edited_page": None if premium else number})
+        settings = {
+            **doc.settings, "source_edits": result, "parent_ticket": doc.ticket,
+            "premium_pages": [*protected, number] if premium else protected,
+            "premium_page": number if premium else None,
+            "premium_strategy": ("reflow" if free_layout else "vectors") if premium else None,
+            "parent_revision": revision, "edited_page": None if premium else number,
+        }
+        child = await new_document(session, scope, doc.title, len(pages), "source",
+                                   canvas=doc.canvas, settings=settings)
         child.ticket, child.source_ref = child_ticket, doc.source_ref
         bound = source_revision(child.id, sha256(data).hexdigest(), [p.number for p in pages])
         child.settings = {**child.settings, "reviews": {}, "source_edits":
@@ -101,7 +107,7 @@ async def source_boxes(scope, ticket, number, change: SourceEditBatch | None = N
             target = old.number == number
             plan = old.plan
             if target and premium:
-                plan = {**(plan or {}), "premium_state": "requested"}
+                plan = {**(plan or {}), "premium_state": "requested", "free_layout": free_layout}
             elif target:
                 plan = {**(plan or {}), "headline": None, "route": "engine"}
             session.add(StudioPage(document_id=child.id, number=old.number, position=old.position,

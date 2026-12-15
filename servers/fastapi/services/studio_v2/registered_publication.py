@@ -7,6 +7,8 @@ from models.svg_template_frame import FrameRect
 from services.source_content.security import secure_xml
 from services.svg_contract import source_digest
 from services.svg_templates.frame_composition import validate_body_paint
+from services.svg_templates.frame_fonts import font_validation_scope
+from services.svg_templates.glyph_fallback import checked_superset
 from services.svg_templates.header_fields import field_dependencies
 from services.svg_text_defaults import _inherited
 from services.svg_text_overlap import comparison_fragments
@@ -49,16 +51,25 @@ def _paint_bounds(root, metrics):
             yield FrameRect(x=x - margin, y=y - margin, width=w + 2 * margin, height=h + 2 * margin)
 
 
-def measured_frame(root, frame, quality):
+@font_validation_scope()
+def measurement_manifest(binding):
+    primary = binding.frame.font_manifest
+    effective = getattr(binding.origin, "body_font_manifest", None)
+    return primary if effective is None else checked_superset(primary, effective)
+
+
+def measured_frame(root, frame, quality, *, manifest_digest: str):
     fonts = quality.get("trusted_font_materialization") or {}
-    if (quality.get("measurement_complete") is not True or fonts.get("worker_materialized") is not True
-            or fonts.get("manifest_digest") != frame.font_manifest.digest):
+    if (not manifest_digest or quality.get("measurement_complete") is not True
+            or fonts.get("worker_materialized") is not True
+            or fonts.get("manifest_digest") != manifest_digest):
         raise ValueError("studio_frame_measurement_unverified")
     proof = validate_body_paint(frame, tuple(_paint_bounds(root, quality["browser_metrics"])))
-    return {**proof, "font_manifest_digest": frame.font_manifest.digest}
+    return {**proof, "font_manifest_digest": manifest_digest}
 
 
-def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, number, index, count):
+def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, number, index, count,
+                   manifest_digest: str):
     keys = set(frame.dynamic_fields)
     for element in frame.elements:
         if element.dynamic_key and element.header_field:
@@ -69,7 +80,7 @@ def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, num
             or ("page_number" in values and values["page_number"] != str(number))):
         raise ValueError("studio_frame_measurement_unverified")
     root = secure_xml(svg.encode(), part_name="studio.svg")
-    proof = measured_frame(root, frame, quality)
+    proof = measured_frame(root, frame, quality, manifest_digest=manifest_digest)
     evidence = {
         **proof, "schema_version": "studio-registered-measurement/v1",
         "theme_binding_sha256": theme_digest, "svg_digest": quality["source_digest"],
@@ -80,7 +91,7 @@ def frame_evidence(svg, quality, frame, adaptation, values, *, theme_digest, num
     return {**evidence, "digest": canonical_json_digest(evidence)}
 
 
-def measured_binding(record, canvas, quality):
+def measured_binding(record, canvas, quality, manifest_digest: str):
     binding = record["registered_binding"]
     frames, index = binding.origin, binding.page_index
     if (not frames.theme_digest or not 0 <= index < len(frames.numbers)
@@ -94,5 +105,5 @@ def measured_binding(record, canvas, quality):
         record["svg"], quality, binding.frame,
         {"adaptation_id": binding.adaptation.adaptation_id, "digest": binding.adaptation.digest},
         binding.dynamic_values, theme_digest=frames.theme_digest, number=number,
-        index=index, count=len(frames.numbers),
+        index=index, count=len(frames.numbers), manifest_digest=manifest_digest,
     )

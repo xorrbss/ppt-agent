@@ -126,6 +126,7 @@ class BodyCanvas(_Canvas):
         super().__init__(page.width, page.height)
         self.family = binding.body_font
         self.manifest = binding.frame.font_manifest
+        self.body_font_manifest = getattr(binding.origin, "body_font_manifest", None)
         self.balance_tail = binding.origin.body_layout == "adaptive-v2"
         self.region = region
         self.widths = {}
@@ -144,7 +145,14 @@ class BodyCanvas(_Canvas):
     def advance(self, value, px, bold):
         key = (value, px, bold)
         if key not in self.widths:
-            self.widths[key] = measure_text(self.face(bold), value, px)[0] * 1.05
+            asset = self.face(bold)
+            if self.body_font_manifest is None:
+                width = measure_text(asset, value, px)[0]
+            else:
+                from services.svg_templates.glyph_fallback import measure_body_text
+
+                width = measure_body_text(asset, value, px, self.manifest, self.body_font_manifest)
+            self.widths[key] = width * 1.05
         return self.widths[key]
 
     def wrap(self, value, px, bold, width, limit, *, balance=False):

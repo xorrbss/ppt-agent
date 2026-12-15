@@ -25,17 +25,20 @@ async def measured_content(record, canvas_json):
     binding = record.get("registered_binding")
     options = {"physical_canvas": canvas} if canvas else {}
     if binding is not None:
-        from .registered_publication import measured_binding
+        from .registered_publication import measured_binding, measurement_manifest
 
         options["inline_template"] = (binding.frame, binding.dynamic_values)
-        options["font_manifest"] = binding.frame.font_manifest
+        options["font_manifest"] = measurement_manifest(binding)
+        if binding.origin.body_font_manifest is not None:
+            options["inline_body_font_digest"] = options["font_manifest"].digest
     measured = await render_svg_with_metrics(
         svg, width=canvas.width_px if canvas else 1280, height=canvas.height_px if canvas else 720,
         **options)
     if not measured.quality.get("passed"):
         raise ValueError("studio_layout_rejected")
     if binding is not None:
-        bound = {**bound, "studio_frame": measured_binding(record, canvas, measured.quality)}
+        proof = measured_binding(record, canvas, measured.quality, options["font_manifest"].digest)
+        bound = {**bound, "studio_frame": proof}
     content = svg_slide_content(
         {**bound, "quality": measured.quality, "png_sha256": sha256(measured.png).hexdigest()},
         role="content", source=record["page"]["title"],

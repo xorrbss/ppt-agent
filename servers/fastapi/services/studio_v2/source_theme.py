@@ -1,6 +1,7 @@
 """Project a published component style onto the source deck's own canvas."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import fields, replace
 import re
 from typing import Annotated, Literal
@@ -96,6 +97,13 @@ class FrameColorLayout(PackagedLayout):
     schema_version: Literal["studio-source-design/v5"]
 
 
+class SupplementalLayout(PackagedLayout):
+    """Pin the exact V1 body font extension and palette origin on a new request."""
+    schema_version: Literal["studio-source-design/v6"]
+    body_fonts_digest: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+    frame_colors: StrictBool
+
+
 
 def selection_digest(numbers, canvas, brand: str) -> str:
     return canonical_json_sha256([list(numbers), canvas, brand])
@@ -115,7 +123,8 @@ def restore_theme(settings: dict) -> SourceTheme | None:
         return SourceTheme.model_validate(data)
     model = {"studio-source-design/v2": FramedTheme, "studio-source-design/v3": RegisteredLayout,
              "studio-source-design/v4": PackagedLayout,
-             "studio-source-design/v5": FrameColorLayout}.get(data["schema_version"], RegisteredTheme)
+             "studio-source-design/v5": FrameColorLayout,
+             "studio-source-design/v6": SupplementalLayout}.get(data["schema_version"], RegisteredTheme)
     saved = model.model_validate(data)
     payload = saved.model_dump(mode="json", exclude={"binding_sha256"})
     if canonical_json_sha256([pin, payload]) != saved.binding_sha256:
@@ -259,7 +268,8 @@ async def registered_theme(pin: dict) -> RegisteredTheme:
     return RegisteredTheme.bind(pin, digest, projection)
 
 
-async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_layout: BodyLayout):
+async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_layout: BodyLayout,
+                                 characters=()):
     from .registered_frame import prepare_frame_set
 
     projection, digest, material, frame_colors = await _load_theme(pin, packaged=body_layout == "adaptive-v2")
@@ -276,11 +286,19 @@ async def registered_frame_theme(pin, numbers, source_canvas, brand, *, body_lay
         data.update(schema_version="studio-source-design/v5" if frame_colors else "studio-source-design/v4",
                     package_fingerprint=material.fingerprint)
         model = FrameColorLayout if frame_colors else PackagedLayout
-        return model(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
-    return RegisteredLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas
+        binding = None
+        if characters:
+            from .source_fonts import admission_binding
+            binding = await asyncio.to_thread(admission_binding, frames, pin, characters)
+            if binding is not None:
+                data.update(schema_version="studio-source-design/v6",
+                            body_fonts_digest=binding["digest"], frame_colors=frame_colors)
+                model = SupplementalLayout
+        return model(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas, binding
+    return RegisteredLayout(**data, binding_sha256=canonical_json_sha256([pin, data])), canvas, None
 
 
-async def restore_frames(session, settings, theme, *, numbers, canvas):
+async def restore_frames(session, settings, theme, *, numbers, canvas, scope=None):
     """Resolve this revision once per operation, never the latest template or untrusted assets."""
     if not isinstance(theme, FramedTheme):
         return None
@@ -304,5 +322,13 @@ async def restore_frames(session, settings, theme, *, numbers, canvas):
         frames = package.body_frames()
     else:
         frames = prepare_frame_set(material)
+    effective = None
+    if isinstance(theme, SupplementalLayout) or settings.get("body_fonts_ref") is not None:
+        from .source_fonts import resolve_body_fonts
+        if scope is None or not isinstance(theme, SupplementalLayout):
+            raise ValueError("studio_body_font_unbound")
+        effective = await resolve_body_fonts(
+            session, scope, settings, frames.adaptations[0].frame.font_manifest)
     return replace(frames, numbers=tuple(numbers), theme_digest=theme.binding_sha256,
+                   body_font_manifest=effective,
                    body_layout=theme.body_layout if isinstance(theme, RegisteredLayout) else "adaptive-v1")

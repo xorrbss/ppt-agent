@@ -69,20 +69,29 @@ def selected_numbers(selection: str, total: int) -> list[int]:
     return result
 
 
-def _inspect_upload(path: Path):
+def _inspect_upload(path: Path, pages: str, *, collect_fonts=False):
     package = PptxPackageReader(path)
     package.preflight()
-    for name in package.member_names:
-        if name.lower().endswith((".xml", ".rels")):
-            package.read_xml(name)
     root = package.read_xml("ppt/presentation.xml")
     total = len(root.findall("./{*}sldIdLst/{*}sldId"))
     size = root.find("./{*}sldSz")
     if not total or size is None:
         raise ValueError("studio_source_file")
+    numbers = selected_numbers(pages, total)
+    parts, characters = set(), set()
+    if collect_fonts:
+        from .source_fonts import font_parts
+        parts = font_parts(package, root, numbers)
+    for name in package.member_names:
+        if name.lower().endswith((".xml", ".rels")):
+            element = package.read_xml(name)
+            if name in parts:
+                for node in element.iter():
+                    if node.text and node.tag.rsplit("}", 1)[-1] in {"t", "v"}:
+                        characters.update(node.text)
     canvas = document_canvas_from_source_slide_size(
         width_emu=int(size.get("cx", "0")), height_emu=int(size.get("cy", "0")))
-    return total, canvas.model_dump(mode="json", by_alias=True)
+    return numbers, canvas.model_dump(mode="json", by_alias=True), characters
 
 
 def _render(inputs, plans, brand, theme: SourceTheme | None = None, *,
@@ -128,8 +137,11 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
         with TemporaryDirectory(prefix="studio-source-") as scratch:
             path = Path(scratch) / "source.pptx"
             await stream_upload_to_file(upload, path, limit_bytes=get_single_upload_limit_bytes(), label="PPTX")
-            total, canvas = await asyncio.to_thread(_inspect_upload, path)
-            choice = SourceSelection(pages=selected_numbers(pages, total), mode=mode, brand=brand, variant=variant)
+            numbers, canvas, characters = await asyncio.to_thread(
+                _inspect_upload, path, pages,
+                collect_fonts=frame_policy == "registered" and body_layout == "adaptive-v2")
+            choice = SourceSelection(pages=numbers, mode=mode, brand=brand, variant=variant)
+            font_binding = None
             if frame_policy not in ("registered", "theme") or (
                     frame_policy == "registered" and (pin is None or choice.variant != "template")):
                 raise ValueError("studio_frame_selection_required")
@@ -137,13 +149,15 @@ async def submit_source(upload: UploadFile, pages: str, mode: str, brand: str, s
                                             body_layout not in {"source-v1", "adaptive-v1", "adaptive-v2"}):
                 raise ValueError("studio_body_layout_invalid")
             if frame_policy == "registered":
-                theme, canvas = await registered_frame_theme(
-                    pin, choice.pages, canvas, choice.brand, body_layout=body_layout or "adaptive-v1")
+                theme, canvas, font_binding = await registered_frame_theme(
+                    pin, choice.pages, canvas, choice.brand, body_layout=body_layout or "adaptive-v1",
+                    characters=characters)
             else:
                 theme = await registered_theme(pin) if pin is not None else None
             settings = {"mode": choice.mode, "variant": choice.variant, "brand": choice.brand, "template_pin": pin,
                         "theme": theme.model_dump(mode="json") if theme is not None else None}
             title = Path(upload.filename.replace("\\", "/")).stem.strip()[:160] or "Studio V2"
-            return await create_source(scope, path, title, canvas, settings, choice.pages)
+            return await create_source(scope, path, title, canvas, settings, choice.pages,
+                                       font_binding=font_binding)
     finally:
         await upload.close()

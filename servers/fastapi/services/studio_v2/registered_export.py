@@ -27,6 +27,7 @@ class RegisteredExport:
     canvas: DocumentCanvasMetadata
     numbers: tuple[int, ...]
     role_frames: tuple[tuple[str, str] | None, ...] = ()
+    body_font_manifest_digest: str | None = None
 
 
 def _role_frames(roles, full, evidence):
@@ -51,6 +52,8 @@ def _role_frames(roles, full, evidence):
 
 async def registered_export(session, doc, deck, scope) -> RegisteredExport:
     """Resolve the exact approved material once. Never upgrade a legacy Studio record."""
+    from .source_fonts import attach_export_fonts
+
     theme = restore_theme(doc.settings)
     if (not isinstance(theme, FramedTheme) or doc.settings["variant"] != "template"
             or (doc.owner_id, doc.tenant_id) != scope or principal() != scope
@@ -97,10 +100,12 @@ async def registered_export(session, doc, deck, scope) -> RegisteredExport:
             "selection_digest": selection["digest"],
         },
     }
+    effective = await attach_export_fonts(session, scope, doc.settings, snapshot)
     saved = deck.theme["svg"].get("styleSnapshot")
     if (deck.lifecycle_status == "published" or saved is not None) and saved != snapshot:
         raise ValueError("studio_registered_snapshot_mismatch")
-    return RegisteredExport(snapshot, canvas, numbers, role_frames)
+    return RegisteredExport(snapshot, canvas, numbers, role_frames,
+                            body_font_manifest_digest=effective.digest if effective is not None else None)
 
 
 def registered_content(export: RegisteredExport, record, page, index: int):
@@ -140,9 +145,12 @@ def registered_content(export: RegisteredExport, record, page, index: int):
         svg, receipt["quality"], frame, adaptation, context["dynamic_values"],
         theme_digest=snapshot["studio_registered_export"]["theme_binding_sha256"],
         number=number, index=index, count=count,
+        manifest_digest=(export.body_font_manifest_digest if export.body_font_manifest_digest is not None
+                         else frame.font_manifest.digest),
     )
     if proof != expected:
         raise ValueError("studio_frame_measurement_mismatch")
+    # V1 compares the original furniture before rebinding it to the export manifest.
     furniture = template_furniture_receipt(
         svg, snapshot, width=canvas.width_px, height=canvas.height_px,
         index=index, count=count, page_context=context,
