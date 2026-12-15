@@ -29,6 +29,68 @@ def _text_owners(items):
     return owners
 
 
+def _independent_text(node, source):
+    """Only move plain, unambiguous text. Grouped, rotated and locked runs stay put."""
+    if (not source or source.get("role") in {"footer", "page_number", "running_label"}
+            or source.get("locked") or source.get("rotation") or source.get("fill")
+            or len(node) or any(k in node.attrib for k in (
+                "transform", "rotate", "style", "dx", "dy", "textLength", "clip-path", "filter"))):
+        return False
+    return all(node.get(k) for k in ("x", "y", "font-size", "font-family"))
+
+
+def _apply_composition(svg, palette, saved):
+    from .premium_layout import replay_composition
+
+    boxes, layout = saved["boxes"], saved["layer"]
+    _, vector = replay_composition(layout, region=saved["region"], palette=palette, boxes=boxes)
+    root = secure_xml(svg.encode(), part_name="body.svg")
+    used = set()
+    for index, x, y, px, ink in layout["moves"]:
+        box = boxes[index]
+        pos = box["node_index"]
+        if (not box.get("movable") or pos in used or not 0 <= pos < len(root)
+                or etree.QName(root[pos]).localname != "text"):
+            raise ValueError("studio_premium_base_changed")
+        used.add(pos)
+        node = root[pos]
+        if float(node.get("font-size")) != box["px"]:
+            raise ValueError("studio_premium_base_changed")
+        # Preserve the registered face and original text anchor. The model
+        # places the ink box, whereas SVG needs an anchor and baseline.
+        factor = px / box["px"]
+        for key, start in (("x", x), ("y", y)):
+            value = start + (float(node.get(key)) - box[key]) * factor
+            node.set(key, f"{value:.3f}")
+        node.set("font-size", f"{px:.3f}")
+        node.set("fill", palette[ink] if isinstance(palette, dict) else getattr(palette, ink))
+    return etree.tostring(root, encoding="unicode"), vector
+
+
+def verify_composition(record, saved):
+    """Re-check actual browser ink before publishing the reflowed page."""
+    quality = record["content"]["svgReceipt"]["quality"]
+    root = secure_xml(record["svg"].encode(), part_name="studio.svg")
+    measured = {m["qid"]: m for m in quality["browser_metrics"]["elements"]}
+    qids = {node: f"svg-{i}" for i, node in enumerate(root.iter())}
+    actual = []
+    for box in saved["boxes"]:
+        node = root[1][box["node_index"]]
+        m = measured[qids[node]]
+        if not m["css_visible"] or m["effective_opacity"] <= 0:
+            raise ValueError("studio_premium_hidden_content")
+        actual.append(m["bbox"])
+    for i, x, y, px, ink in saved["layer"]["moves"]:
+        rect = actual[i]
+        if abs(rect["x"] - x) > 3 or abs(rect["y"] - y) > 3:
+            raise ValueError("studio_premium_paint_changed")
+        for j, other in enumerate(actual):
+            if i != j and all(rect[key] < other[key] + other[size] + 1 and
+                              other[key] < rect[key] + rect[size] + 1
+                              for key, size in (("x", "width"), ("y", "height"))):
+                raise ValueError("studio_premium_collision")
+
+
 def _scene_data(raw, plan, record, settings, theme, frames, position):
     receipt = record["content"]["svgReceipt"]
     quality = receipt["quality"]
@@ -49,7 +111,8 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     boxes = []
     owners = _text_owners(raw["items"])
     left, top, right, bottom = region
-    for node in root[1]:
+    reflow = plan.get("free_layout") is True
+    for position_in_body, node in enumerate(root[1]):
         tag = etree.QName(node).localname
         metric = measured[qids[node]]
         if not metric["css_visible"] or metric["effective_opacity"] <= 0:
@@ -62,14 +125,31 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
         if x >= right or y >= bottom or x+w <= left or y+h <= top:
             continue
         box = dict(kind=tag, x=x, y=y, w=max(w, 1), h=max(h, 1))
+        if reflow:
+            box["node_index"] = position_in_body
         if tag == "text":
             source = owners.get(" ".join("".join(node.itertext()).split()))
             if source:
                 box["source_id"] = source["id"]
                 if source.get("role"):
                     box["role"] = source["role"]
+                if reflow and _independent_text(node, source):
+                    box.update(movable=True, px=float(node.get("font-size")))
         boxes.append(box)
-    return dict(base=digest, region=list(region), boxes=boxes)
+    scene = dict(base=digest, region=list(region), boxes=boxes)
+    if reflow:
+        # The same label can appear in multiple painted fragments. Do not
+        # detach an occurrence if the visual binding is ambiguous.
+        seen = set()
+        for b in boxes:
+            if b.get("movable"):
+                if b["source_id"] in seen:
+                    raise ValueError("studio_premium_layout_ambiguous")
+                seen.add(b["source_id"])
+        if len(seen) < 2:
+            raise ValueError("studio_premium_layout_unavailable")
+        scene["free_layout"] = True
+    return scene
 
 
 def apply_layer(svg, binding, palette, saved):
@@ -77,7 +157,10 @@ def apply_layer(svg, binding, palette, saved):
 
     if source_digest(compose_registered_svg(binding, svg)) != saved["base"]:
         raise ValueError("studio_premium_base_changed")
-    fragment = render_layer(saved["layer"], region=saved["region"], palette=palette, boxes=saved["boxes"])
+    if saved.get("free_layout") is True:
+        svg, fragment = _apply_composition(svg, palette, saved)
+    else:
+        fragment = render_layer(saved["layer"], region=saved["region"], palette=palette, boxes=saved["boxes"])
     if not svg.endswith("</svg>"):
         raise ValueError("studio_premium_base_changed")
     return svg[:-6] + fragment + "</svg>"
@@ -108,8 +191,11 @@ async def design_page(context, scope, position, raw, plan, settings, theme, fram
     except PremiumAuthorError as exc:
         usage = exc.usage
         result = {**plan, "premium_state": "rejected", "premium_error": str(exc)}
-    except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
-        result = {**plan, "premium_state": "rejected", "premium_error": "studio_premium_base_changed"}
+    except (ValueError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+        reason = str(exc)
+        if reason not in {"studio_premium_layout_unavailable", "studio_premium_layout_ambiguous"}:
+            reason = "studio_premium_base_changed"
+        result = {**plan, "premium_state": "rejected", "premium_error": reason}
     async with async_session_maker.begin() as session:
         doc = await _fenced_document(session, context.claim, scope)
         page = await get_page(session, doc, position)

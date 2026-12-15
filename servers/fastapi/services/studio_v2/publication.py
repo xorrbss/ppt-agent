@@ -29,6 +29,8 @@ async def measured_content(record, canvas_json):
 
         options["inline_template"] = (binding.frame, binding.dynamic_values)
         options["font_manifest"] = measurement_manifest(binding)
+        if binding.origin.body_font_manifest is not None:
+            options["inline_body_font_digest"] = options["font_manifest"].digest
     measured = await render_svg_with_metrics(
         svg, width=canvas.width_px if canvas else 1280, height=canvas.height_px if canvas else 720,
         **options)

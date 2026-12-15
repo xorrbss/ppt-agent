@@ -202,7 +202,8 @@ type Recent = DocumentSummary & { count: number; ready: number; updated_at: stri
 const layoutNames = { "adaptive-v2": "문단·표 간격 개선", "adaptive-v1": "본문 재배치 v1", "source-v1": "원본 배치 우선" };
 type BodyLayout = keyof typeof layoutNames;
 type SourceResult = DocumentSummary & { variant?: Variant | "legacy"; frame_policy?: "theme" | "registered";
-  frame_colors?: boolean; body_layout?: BodyLayout | null; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
+  parent_ticket?: string | null; premium_strategy?: "reflow" | "vectors" | null;
+  frame_colors?: boolean; supplemental_fonts?: boolean; body_layout?: BodyLayout | null; template_pin: DesignPin | null; slides: PageInfo[]; usage: Usage };
 
 const documentLabels = { queued: "대기 중", running: "생성 중", partial: "일부 실패", failed: "생성 실패", ready: "생성 완료" };
 const pageLabels = { pending: "준비 중", failed: "실패", ready: "완료" };
@@ -517,6 +518,7 @@ function SourceWorkspace() {
   const [error, setError] = useState("");
   const [syncError, setSyncError] = useState("");
   const [pending, setPending] = useState<"create" | "resume" | "retry" | "premium">();
+  const [premiumStrategy, setPremiumStrategy] = useState<"reflow" | "vectors">("reflow");
   const request = useRef<AbortController | null>(null);
   const polling = useRef<AbortController | null>(null);
   const { saving, setExportStatus, button, notice } = useTicketExport(
@@ -605,7 +607,7 @@ function SourceWorkspace() {
     } else if (!ticket) return;
     else if (action === "premium") {
       if (!current || result?.state !== "ready" || result.ticket !== ticket) return;
-      path += "/pages/" + current.number + "/premium";
+      path += "/pages/" + current.number + "/premium?strategy=" + premiumStrategy;
       options = { method: "POST" };
     } else if (action === "retry") {
       if (!result || running || (!failed && result.state !== "failed") || result.ticket !== ticket) return;
@@ -625,7 +627,8 @@ function SourceWorkspace() {
       if (controller.signal.aborted) return;
       validateDocument(next, action === "premium" ? undefined : ticket,
         action === "retry" || action === "premium" ? result : undefined);
-      if (action === "premium" && (next.ticket === ticket || next.premium_page !== current?.number))
+      if (action === "premium" && (next.ticket === ticket || next.premium_page !== current?.number ||
+          next.premium_strategy !== premiumStrategy || next.parent_ticket !== ticket))
         throw new Error("선택한 페이지의 새 버전을 확인하지 못했습니다.");
       if (action === "create") {
         if (!samePin(next.template_pin, pin)) throw new Error("선택한 디자인 버전과 결과가 일치하지 않습니다.");
@@ -634,7 +637,8 @@ function SourceWorkspace() {
         if (typeof pages === "string" || !matchesSelection(next.slides, pages))
           throw new Error("선택한 페이지와 결과가 일치하지 않습니다.");
       }
-      if (action === "premium") setActive(current?.number);
+      if (action === "premium" || (action === "resume" && ticket === result?.parent_ticket &&
+          current && next.slides.some(slide => slide.number === current.number))) setActive(current?.number);
       else if (action !== "retry") setActive(next.premium_page ?? next.edited_page ?? next.slides.find(s => s.state === "ready")?.number);
       setResult(next);
     } catch (e) {
@@ -725,7 +729,9 @@ function SourceWorkspace() {
         <progress aria-label="요청 처리 중" />
       </div> : result && current ? <>
         <div className={css.progress}>
-          <div className={css.toolbar}>
+            <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}{result.premium_page && ` · ${result.premium_page}쪽 ${result.premium_strategy === "reflow" ? "본문 재구성" : "벡터 디자인"}`}</strong>
+            {result.parent_ticket && <button type="button" disabled={busy}
+              onClick={() => void openDocument("resume", result.parent_ticket ?? undefined)}>이전 버전 열기</button>}
             <strong>{result.title}{result.edited_page && ` · ${result.edited_page}쪽 수정본`}{result.premium_page && ` · ${result.premium_page}쪽 프리미엄`}</strong>
             <span role="status">{documentLabels[result.state]} · 완료 {ready}/{result.slides.length}장{failed > 0 && ` · 실패 ${failed}장`}</span>
           </div>
@@ -733,6 +739,7 @@ function SourceWorkspace() {
           <small>적용 디자인 · {usedPin ? `${usedDesign?.name || usedPin.templateId} · v${usedPin.revision}` : "Studio 기본"}</small>
           {result.frame_policy === "registered" && <small>프레임 적용 · {result.body_layout ? layoutNames[result.body_layout] : "이전 방식"}</small>}
           {result.frame_colors && <small>표와 구성 요소의 색상 정보가 없어 승인된 프레임의 제목색과 강조색을 적용했습니다.</small>}
+          {result.supplemental_fonts && <small>등록 글꼴에 없는 문자는 보조 글꼴로 표시합니다. 원문은 그대로 유지됩니다.</small>}
           {(applied || pageRole) && <p className={css.appliedDirection} aria-live="polite">
             {applied && <span>적용 방향 · {applied}</span>}
             {pageRole && <span>원본 {current.number}쪽 · {pageRole}</span>}
@@ -747,12 +754,23 @@ function SourceWorkspace() {
             }} />}
           {result.state === "ready" && result.body_layout === "adaptive-v2" &&
             (result.premium_pages?.includes(current.number)
-              ? <p>프리미엄 디자인이 고정됐습니다. 문안 변경은 최근 작업에서 이전 버전을 열어 진행하세요.</p>
+              ? <p>프리미엄 디자인을 유지하려면 문안은 이전 버전에서 수정하세요.</p>
               : <details className={css.usage}>
-                  <summary>프리미엄 디자인 · 선택한 1쪽</summary>
-                  <p>원문과 개체는 고정하고, 본문 여백에 들어갈 벡터 구성 두 안을 비교합니다. 검사를 통과한 안을 새 버전으로 저장합니다.</p>
-                  <p>일부 문안과 배치 정보를 전송합니다. Astra 6.3 Low 최대 1회 · 입력 24,576 · 출력 4,096 토큰 한도</p>
-                  <button type="button" disabled={busy} onClick={() => void openDocument("premium", result.ticket)}>원본 {current.number}쪽 프리미엄 생성</button>
+                <summary>프리미엄 디자인 · 원본 {current.number}쪽</summary>
+                <label htmlFor="premium-strategy">디자인 범위</label>
+                <select id="premium-strategy" value={premiumStrategy} disabled={busy} aria-describedby="premium-scope"
+                  onChange={event => setPremiumStrategy(event.target.value as "reflow" | "vectors")}>
+                  <option value="reflow">본문 재구성</option>
+                  <option value="vectors">기존 배치에 벡터 추가</option>
+                </select>
+                <p id="premium-scope" aria-live="polite">{premiumStrategy === "reflow"
+                  ? "독립된 본문 문구의 위치, 크기, 색과 도형을 함께 설계합니다. 표·차트·사진과 등록 프레임은 유지합니다."
+                  : "글자와 개체를 그대로 두고 본문 여백에 도형을 추가합니다."}</p>
+                <p>두 안을 비교해 검사에 통과한 안을 새 버전으로 저장합니다. 일부 문안과 배치 정보를 전송합니다.</p>
+                <p>Astra 6.3 Low 최대 1회 · 입력 24,576 · 출력 4,096 토큰 한도</p>
+                <button type="button" disabled={busy} onClick={() => void openDocument("premium", result.ticket)}>
+                  {current.number}쪽 {premiumStrategy === "reflow" ? "본문 재구성" : "벡터 추가"}
+                </button>
                 </details>)}
           {result.premium_page && result.state === "partial" && <p>프리미엄 적용을 보류했습니다. 최근 작업에서 이전 버전을 열 수 있습니다.</p>}
           {running && <p>완료된 페이지부터 볼 수 있습니다. 나중에 최근 작업에서 다시 열 수 있습니다.</p>}

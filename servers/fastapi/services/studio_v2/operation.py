@@ -86,6 +86,10 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
             raise ValueError("studio_canvas_changed")
         record = records[0]
         record["content"] = await measured_content(record, canvas)
+        layer = plan.get("premium_layer") or {}
+        if layer.get("free_layout") is True:
+            from .premium_request import verify_composition
+            await asyncio.to_thread(verify_composition, record, layer)
         if "registered_binding" in record:
             raise ValueError("studio_frame_not_measured")
         # Content now contains verified native declarations. Do not persist
@@ -102,6 +106,8 @@ async def _compose_page(raw, plan, settings, theme, canvas, *, frames=None, inde
             "studio_frame_title_ambiguous": "대표 제목을 구분할 수 없어 이 페이지를 보류했습니다.",
             "studio_layout_rejected": "배치 검사에서 글자 크기 또는 겹침 문제가 발견됐습니다.",
             "studio_native_rejected": "편집 가능한 표·차트 변환을 확인해 주세요.",
+            "studio_premium_collision": "재구성한 문구가 다른 개체와 겹쳐 이 페이지를 보류했습니다.",
+            "studio_premium_paint_changed": "실제 글꼴로 표시한 위치가 설계 범위를 벗어났습니다.",
         }.get(str(error), "이 페이지의 도형과 텍스트 배치를 확인해 주세요.")
         if frames is not None:
             code = str(error)
@@ -135,7 +141,7 @@ class StudioCompositionHandler:
             theme = restore_theme(settings)
             async with async_session_maker() as session:
                 frames = await restore_frames(session, settings, theme,
-                                              numbers=[r[1] for r in rows], canvas=canvas)
+                                              numbers=[r[1] for r in rows], canvas=canvas, scope=scope)
         except (ValueError, HTTPException) as error:
             if isinstance(error, HTTPException) and error.status_code >= 500:
                 raise
@@ -197,6 +203,9 @@ class StudioCompositionHandler:
                 except ValueError as error:
                     errors[pos] = {
                         "studio_premium_no_free_space": "본문에 새 벡터를 그릴 여백이 없습니다.",
+                        "studio_premium_layout_ambiguous": "여러 번 표시된 문구의 위치를 구분할 수 없습니다.",
+                        "studio_premium_layout_unavailable": "재구성할 독립 문구가 두 개 미만입니다. 모델을 호출하지 않았습니다.",
+                        "studio_premium_design_rejected": "두 안에서 안전한 구성을 고르지 못해 이전 버전을 유지합니다.",
                         "studio_premium_base_changed": "검증된 원본과 현재 배치가 일치하지 않습니다.",
                         "studio_astra_low_unavailable": "모델 응답을 확인하지 못했습니다. 중복 요청은 보내지 않습니다.",
                     }.get(str(error), "프리미엄 디자인을 검증하지 못해 이전 버전을 유지합니다.")

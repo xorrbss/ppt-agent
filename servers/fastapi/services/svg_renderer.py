@@ -578,6 +578,7 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
                                   font_manifest: dict | None = None,
                                   fixed_glyph_preview: dict | None = None,
                                   inline_template: tuple[object, dict] | None = None,
+                                  inline_body_font_digest: str | None = None,
                                   chart_witness_manifest: dict | None = None) -> SvgRenderResult:
     from utils.authored_font_policy import requested_font_floor_px
     from utils.slide_capture import render_html_to_png_with_metrics
@@ -593,9 +594,19 @@ async def render_svg_with_metrics(svg: str, *, width: int = DEFAULT_CANVAS_WIDTH
 
             frame, values = inline_template
             if (system_furniture is not None or materialized_svg is not None
-                    or physical_canvas is None or font_manifest != frame.font_manifest
+                    or physical_canvas is None
                     or (width, height) != (physical_canvas.width_px, physical_canvas.height_px)):
                 raise ValueError("svg_template_inline_frame_mismatch")
+            if font_manifest != frame.font_manifest:
+                # Only an explicitly bound Studio body may extend the original
+                # faces. The frame and fixed-text proof still use the primary.
+                from services.svg_templates.glyph_fallback import checked_superset
+
+                if not inline_body_font_digest or font_manifest is None:
+                    raise ValueError("svg_template_inline_frame_mismatch")
+                font_manifest = checked_superset(frame.font_manifest, font_manifest)
+                if font_manifest.digest != inline_body_font_digest:
+                    raise ValueError("svg_template_inline_frame_mismatch")
             fixed_text_qids = verified_fixed_text(svg, physical_canvas, frame, values)
 
         if readability_policy is not None and physical_canvas is not None:
