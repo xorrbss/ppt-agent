@@ -75,6 +75,36 @@ def _intersects(a, b):
     return min(x+w, u+s) > max(x, u)+.001 and min(y+h, v+t) > max(y, v)+.001
 
 
+def _backdrop(block):
+    # Only transparent inherited artwork below slide objects can underlay text.
+    data = block.payload
+    return (block.kind == "image" and data.get("inherited") is True
+            and data.get("sourceLayer") in {"master", "layout"}
+            and (data.get("rasterAlpha") or {}).get("state") == "partially_transparent")
+
+
+def _separate_text_margins(projected):
+    """Split a narrow overlap of adjacent text frames, then remeasure both labels."""
+    labels = [(i, list(rect)) for i, (b, rect) in enumerate(projected) if b.kind == "text"]
+    for j, (_, a) in enumerate(labels):
+        _check_local_budget()
+        for _, b in labels[:j]:
+            if not _intersects(a, b):
+                continue
+            for axis in (1, 0):
+                size = axis + 2
+                left, right = sorted((a, b), key=lambda r: r[axis])
+                overlap = left[axis] + left[size] - right[axis]
+                if not 0 < overlap <= min(left[size], right[size]) * .25:
+                    continue
+                left[size] -= overlap / 2
+                right[axis] += overlap / 2
+                right[size] -= overlap / 2
+                break
+    for i, rect in labels:
+        projected[i] = (projected[i][0], tuple(rect))
+
+
 def _draw(root, blocks, facts, context, frame, snapshot, roles, minimum):
     from services.svg_source_charts import source_chart_payload
     from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
@@ -92,13 +122,15 @@ def _draw(root, blocks, facts, context, frame, snapshot, roles, minimum):
     style = dict(faces=frame.font_manifest.assets, fonts={}, ink=bg["text_color"],
                  floor=math.ceil(minimum*100)/100)
     occupied = [tuple(r[k] for k in ("x", "y", "width", "height")) for r in context["forbidden_regions"]]
-    ordered = sorted(blocks, key=lambda b: (b.kind != "shape", b.order))
-    for block, rect in _project_blocks(ordered, frames, box):
+    ordered = sorted(blocks, key=lambda b: (not _backdrop(b), b.kind != "shape", b.order))
+    projected = list(_project_blocks(ordered, frames, box))
+    _separate_text_margins(projected)
+    for block, rect in projected:
         fact = facts[block.source_block_id]
         x, y, w, h = rect
         if any(_intersects(rect, other) for other in occupied):
             raise ValueError("svg_source_content_boxes_overlap")
-        if block.kind != "shape":
+        if block.kind != "shape" and not _backdrop(block):
             occupied.append(rect)
         if block.kind == "text":
             _text(root, fact["element_id"], block.payload["text"], rect,
