@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from math import ceil
+from xml.etree import ElementTree as ET
 
 from .composite_objects import _plain
 from .composition import LayoutError
@@ -47,8 +48,24 @@ def _context(canvas, items, left, top, width, palette, size, gap):
     return top + height
 
 
+def _editorial_fit(canvas, values, measured, width, size, gap, bottom):
+    """Prefer an inset takeaway and larger type without adding a line."""
+    for margin in ((round(width * .04), gap, 0) if bottom else (0,)):
+        available = width - 2 * margin - 4 * gap
+        if available <= 0:
+            continue
+        for px in range(size + (1 if bottom else 2), size - 1, -1):
+            candidate = [(ceil(count * px * 1.32), count) for _, count in measured]
+            if sum(h for h, _ in candidate) > sum(h for h, _ in measured) + gap:
+                continue
+            if all(canvas.wrap(text, px, True, available, count)
+                   for text, (_, count) in zip(values, measured)):
+                return margin, px, candidate
+    return 0, size, measured
+
+
 def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
-           bottom=False, vertical=None):
+           bottom=False, vertical=None, editorial=False, compact=False):
     """Measure with the registered face before committing either edge of the body."""
     values = [text for s in items if (text := _plain(s["text"]))]
     if not values:
@@ -56,12 +73,23 @@ def _strip(canvas, items, left, edge, width, size, gap, ink, fill=None, *,
     inset = 2*gap if fill else 0
     measured = [_height(canvas, text, size, width-2*inset, True) for text in values]
     spacing, padding = vertical if vertical is not None else (gap, gap)
+    # Dense pages retain the entire measured body and shared logo clearance.
+    if editorial and fill and not compact:
+        margin, size, measured = _editorial_fit(
+            canvas, values, measured, width, size, gap, bottom)
+        left += margin
+        width -= 2 * margin
     if not fill:
         padding = 0
     height = sum(h for h, _ in measured) + padding*2
     top = edge-height if bottom else edge
     if fill:
         canvas.rect(left, top, width, height, fill)
+        if editorial and bottom:
+            # Use the bounds-checked rectangle and keep corners inside the text inset.
+            bar = ET.fromstring(canvas.parts[-1])
+            bar.set("rx", f"{min(height * .32, inset):.2f}")
+            canvas.parts[-1] = ET.tostring(bar, encoding="unicode")
     y = top + padding
     for text, (h, lines) in zip(values, measured):
         canvas.text(text, left+inset, y, width-2*inset, h, size, ink,
@@ -145,6 +173,7 @@ def _shared_footer(canvas, pictures, takeaway, size, gap, padding):
 
 def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact=False):
     left, top, right, end = canvas.region
+    editorial = getattr(canvas, "editorial", False)
     width = right-left
     gap = max(4, round((end-top)*.009))
     unit = max(14, min(18, round(min(width/74, (end-top)/40))))
@@ -199,16 +228,18 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=(), compact
             title_width -= available + 2*gap
             bottom = top + h
         if groups["subtitle"]:
+            context_size = max(14, unit - 2) if editorial else unit
             bottom = max(bottom, _context(canvas, groups["subtitle"], left+gap, top,
-                                          title_width, palette, unit, gap))
+                                          title_width, palette, context_size, gap))
         top = bottom + (vertical[0] if vertical else gap)
     top = _strip(canvas, groups["title"], left+gap, top, width-2*gap, unit+7, gap,
                  palette.navy, vertical=vertical)
-    top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap, palette.ink,
-                 palette.tint, vertical=vertical)
+    top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap,
+                 palette.navy if editorial else palette.ink, palette.tint, vertical=vertical,
+                 editorial=editorial, compact=compact)
     end = _strip(canvas, groups["takeaway"], bar_left, end, bar_width, unit+2, gap, "#FFFFFF",
                  palette.tint if palette.navy == "#FFFFFF" else palette.navy,
-                 bottom=True, vertical=vertical)
+                 bottom=True, vertical=vertical, editorial=editorial, compact=compact)
     if top >= end:
         raise LayoutError("Registered bands exceed the available body")
     return remaining, (left, top, right, end), pictures
