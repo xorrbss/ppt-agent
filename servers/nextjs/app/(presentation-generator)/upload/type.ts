@@ -151,6 +151,7 @@ export interface PresentationConfig {
   /** Present only for newly created documents using the common physical canvas. */
   pageSize?: "A4";
   orientation?: "landscape" | "portrait";
+  generationQuality?: import("../services/api/presentation-generation-options").GenerationQuality;
   codexGenerationPreset: import("@/components/codex-config").CodexGenerationPresetId | null;
 }
 

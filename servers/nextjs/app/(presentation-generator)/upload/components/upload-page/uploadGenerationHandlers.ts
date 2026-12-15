@@ -94,6 +94,7 @@ export function createUploadGenerationHandlers({
       }),
       authoredRequest: {
         strategy: "svg" as const,
+        generationQuality: config.generationQuality ?? "premium",
         commonHeaderMode: config.commonHeaderMode ?? "uniform",
         commonHeaderDesign: commonHeaderDesignForConfig(config),
         commonHeaderCoverException: hasCommonHeader(config.commonHeaderMode) && (config.commonHeaderCoverException ?? false),

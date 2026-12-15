@@ -173,6 +173,7 @@ export const useRasterReviewActions = ({
       authoredStyle,
       instructions: [config.prompt, config.instructions].map((part) => part?.trim()).filter(Boolean).join("\n") || null,
       }),
+      generationQuality: config.generationQuality ?? "premium",
       commonHeaderMode: config.commonHeaderMode ?? "uniform",
       commonHeaderDesign: commonHeaderDesignForConfig(config),
       commonHeaderCoverException: hasCommonHeader(config.commonHeaderMode) && (config.commonHeaderCoverException ?? false),

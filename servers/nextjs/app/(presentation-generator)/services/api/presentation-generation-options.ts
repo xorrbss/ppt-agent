@@ -9,6 +9,8 @@ export type PresentationThemePayload = {
   data: Record<string, unknown>;
 };
 
+export type GenerationQuality = "premium" | "fast";
+
 export type GenerationPreferences = {
   language?: string | null;
   tone?: string;
@@ -17,5 +19,6 @@ export type GenerationPreferences = {
   include_table_of_contents?: boolean;
   include_title_slide?: boolean;
   web_search?: boolean;
+  generation_quality?: GenerationQuality;
   codex_generation_preset?: import("@/components/codex-config").CodexGenerationPresetId;
 };

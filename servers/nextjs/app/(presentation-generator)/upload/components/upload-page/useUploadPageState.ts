@@ -155,6 +155,7 @@ export const useUploadPageState = ({
     pageSize: "A4",
     orientation: "landscape",
     aspectRatio: "16:9",
+    generationQuality: "premium",
     codexGenerationPreset: samplePreset ? "astra63-low" : ["codex", "chatgpt"].includes(llmConfig.LLM || "")
       ? "sol6-medium"
       : null,

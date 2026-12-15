@@ -941,6 +941,11 @@
     "simplify": {
       "createPresentation": "발표자료 만들기",
       "reviewBeforeCreate": "만들기 전 슬라이드 순서 확인",
+      "generationQuality": "생성 품질",
+      "premiumQuality": "프리미엄",
+      "premiumQualityDescription": "AI를 우선 사용합니다.",
+      "fastQuality": "빠른 생성",
+      "fastQualityDescription": "규칙을 우선 적용하고, 지원하지 않는 경우 AI를 자동으로 사용합니다.",
       "reviewBeforeCreateDescription": "슬라이드 순서를 먼저 확인하고 수정할 수 있어요.",
       "title": "무엇을 발표하나요?",
       "description": "주제나 자료를 입력하면 발표 흐름과 디자인을 함께 만들어 드려요.",

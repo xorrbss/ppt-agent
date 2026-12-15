@@ -53,6 +53,7 @@ export interface DurableGenerationTask {
     orientation?: "landscape" | "portrait";
     /** Server-derived source geometry retained for UI/resume identity only. */
     documentCanvas?: DocumentCanvas;
+    generationQuality?: import("../../services/api/presentation-generation-options").GenerationQuality;
     codexGenerationPreset?: CodexGenerationPresetId;
     masterPin?: {
       masterId: string;
