@@ -627,6 +627,52 @@ def _right_legend_ring_layout(projected, item, plots, legend, title_text):
         projected["plot_layout"] = layout
 
 
+def _paired_ring_legend(projected, item, root, group, offset, inherited, prims, plots, labels):
+    """Preserve a proven legend grid when Office would recenter the legend independently."""
+    def require(condition):
+        if not condition:
+            raise NativeRejection("native_chart_paired_legend_unproven")
+
+    series = item.payload["series"]
+    categories = [normalize_text(s) for s in item.payload["categories"]]
+    count = len(categories)
+    markers = [shape for shape in prims.shapes if shape.tag == "rect"]
+    require(len(series) == 1 and len(set(categories)) == count and count >= 2
+            and len(plots) == len(markers) == len(labels) == count
+            and "plot_layout" in projected and projected.get("data_labels") is False)
+    require([normalize_text(t.text) for t in labels] == categories)
+    values = series[0]["values"]
+    total = sum(values)
+    require(len(values) == count and total > 0 and math.isfinite(total))
+    parent = next((node for node in root.iter() if group in node), None)
+    require(parent is not None and not group.get("transform"))
+    start = list(parent).index(group) + 1
+    siblings = list(parent)[start:start + count]
+    require(len(siblings) == count and all(n.tag.rsplit("}", 1)[-1] == "text" for n in siblings))
+    column = ET.Element(group.tag)
+    column.extend(siblings)
+    ratios = collect_primitives(column, offset, inherited, CHART_ELEMENTS).texts
+    require(len(ratios) == count)
+    last_y = -math.inf
+    for i, (marker, label, ratio) in enumerate(zip(markers, labels, ratios, strict=True)):
+        label_box, ratio_box = label.box(), ratio.box()
+        require(marker.fill and marker.fill == plots[i].fill
+                and marker.box.x1 <= label_box.x0 and label_box.x1 < ratio_box.x0
+                and last_y < min(label_box.y0, ratio_box.y0, marker.box.y0)
+                and label_box.y0 <= (marker.box.y0 + marker.box.y1) / 2 <= label_box.y1
+                and len(label.points) == len(ratio.points) == 1
+                and abs(label.points[0][1] - ratio.points[0][1]) <= 1
+                and ratio.text == f"{values[i] / total:.1%}" and ratio.anchor == "end")
+        last_y = max(label_box.y1, ratio_box.y1, marker.box.y1)
+    furniture = _editable_source_legend(labels, markers, item.anchor)
+    require(furniture is not None)
+    style = projected["style"]
+    style["show_legend"] = False
+    for option in ("legend_position", "legend_layout", "legend_overlay", "legend_font_size"):
+        style.pop(option, None)
+    return furniture
+
+
 def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underlays=None) -> ET.Element | None:
     """Preserve visible labels without trusting a frozen chart-wide text colour."""
     if item.svg_appearance is None:
@@ -685,6 +731,9 @@ def _apply_drawn_chart_style_core(projected: dict, item, root, *, source_underla
             labels = [t for t in semantic if normalize_text(t.text) in category_names]
             style.setdefault("legend_font_size", min(t.size for t in labels))
             _right_legend_ring_layout(projected, item, plots, labels, title_text)
+            if item.id.endswith("-paired-ratios-v1"):
+                return _paired_ring_legend(projected, item, root, group, offset, inherited,
+                                           prims, plots, labels)
         return _automatic_plot_furniture(projected, None)
     legend = [text for text in prims.texts if normalize_text(text.text) in names
               and normalize_text(text.text) not in category_names | {title}]

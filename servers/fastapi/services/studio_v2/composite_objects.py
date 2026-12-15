@@ -215,6 +215,28 @@ def paint_table(c: _Canvas, palette: Palette, grid: Grid, index: int, y: float, 
     c.parts.append("</g>")
 
 
+def _paired_columns(c, title, labels, values, total, w, h):
+    """Measure the entire right column before committing to a paired legend."""
+    if not getattr(c, "paired_ratios", False) or len(labels) < 2:
+        return None
+    names = [" ".join(name.split()) for name in (title, *labels)]
+    if any(not name for name in names) or len(set(names)) != len(names):
+        return None
+    ratios = [f"{value / total:.1%}" for value in values]
+    # Never imply exact zero for a positive slice in a rounded callout.
+    if "0.0%" in ratios or "100.0%" in ratios:
+        return None
+    label_width = 16 + math.ceil(max(c.advance(label, 14, False) for label in labels)) + 3
+    ratio_width = math.ceil(max(c.advance(s, 15, True) for s in ratios)) + 5
+    column = label_width + 9 + ratio_width
+    # Inset both sides so neighbouring panels do not touch the ring or the numbers.
+    diameter = min(w - column - 18 - 2 * 12, h - 42)
+    if (diameter < max(96, len(labels) * 23)
+            or c.advance(title, 16, True) + 4 > diameter):
+        return None
+    return ratios, label_width, ratio_width, diameter
+
+
 def paint_ring(c, palette, item, index, bounds):
     x, y, w, h = bounds
     labels, values = item["labels"], item["values"]
@@ -236,20 +258,31 @@ def paint_ring(c, palette, item, index, bounds):
                 series=[dict(name=item["title"], values=values, pointColors=colors[:len(values)])])
     # Office reserves a title and a right legend. Measure the actual legend
     # instead of reserving half of every plot, even for short categories.
-    gap, heading, strip = 24, 39, 36
-    legend = 17 + max(_width(label, 14, False) for label in labels)
-    diameter = min(w - legend - gap, h - heading - strip)
-    if diameter < max(60, len(labels) * 1.32 * 14):
-        raise LayoutError("Ring plot too small")
-    group_w = diameter + gap + legend
+    paired = _paired_columns(c, item["title"], labels, values, total, w, h)
+    if paired:
+        ratios, legend, ratio_width, diameter = paired
+        gap, heading, strip = 18, 36, min(28, max(0, h - diameter - 42))
+        group_w = diameter + gap + legend + 9 + ratio_width
+    else:
+        gap, heading, strip = 24, 39, 36
+        legend = 17 + max(_width(label, 14, False) for label in labels)
+        diameter = min(w - legend - gap, h - heading - strip)
+        if diameter < max(60, len(labels) * 1.32 * 14):
+            raise LayoutError("Ring plot too small")
+        group_w = diameter + gap + legend
     left = x + (w - group_w) / 2
     top = y + (h - strip - diameter - heading) / 2
     radius = diameter / 2
     cx, cy = left + radius, top + heading + radius
     pitch = min(26, diameter / len(labels))
     legend_left = left + diameter + gap
-    _begin(c, "chart", index, data)
-    c.text(item["title"], x, top, w, heading - 12, 16, palette.ink, True, "middle", minimum=14)
+    if paired:
+        pitch = min(32, diameter / len(labels))
+        _begin(c, "chart", f"{index}-paired-ratios-v1", data)
+        c.text(item["title"], left, top, diameter, heading - 8, 16, palette.ink, True, "middle", minimum=16)
+    else:
+        _begin(c, "chart", index, data)
+        c.text(item["title"], x, top, w, heading - 12, 16, palette.ink, True, "middle", minimum=14)
     angle = -math.pi / 2
     for j, (label, value) in enumerate(zip(labels, values)):
         end = angle + math.tau * value / total
@@ -266,6 +299,12 @@ def paint_ring(c, palette, item, index, bounds):
                14, palette.ink, False, minimum=14)
         angle = end
     c.parts.append("</g>")
+    if paired:
+        for j, ratio in enumerate(ratios):
+            row_y = cy + (j - len(labels) / 2) * pitch
+            c.text(ratio, legend_left + legend + 9, row_y, ratio_width, pitch,
+                   15, palette.ink, True, "end", minimum=15)
+        return
     for j, value in enumerate(values):
         span = w / len(values)
         left = x + span * j
