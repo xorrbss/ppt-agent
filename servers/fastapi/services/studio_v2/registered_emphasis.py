@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from utils.color_contrast import blend, readable_ink
 
@@ -34,7 +35,35 @@ def body_ink(item, background, palette, *, dark, metric, selected):
     return readable_ink(background, preferred, dark=palette.navy)
 
 
-def color_lead(parts, source, palette, background, default):
+def _join_word_endings(text, colors, muted):
+    """Keep a short neutral ending on the same run as its accented word.
+
+    Colors are indexed by non-space source characters, before soft wrapping.
+    Leave numbers, mixed accents, compound identifiers and ties as authored.
+    """
+    offset = 0
+    for token in text.split():
+        start, offset = offset, offset + len(token)
+        accent = colors[start]
+        if accent in muted or colors[offset - 1] not in muted:
+            continue
+        cut = next(i for i in range(start + 1, offset) if colors[i] != accent)
+        if cut - start <= offset - cut or len(set(colors[cut:offset])) != 1:
+            continue
+        stem = token[:cut - start]
+        if not stem.isalpha():
+            continue
+        ending = token[cut - start:]
+        if len(ending) > 2:
+            continue
+        # Preserve changes of letter category in names, and keep separators
+        # such as underscores and hyphens distinct from terminal punctuation.
+        if all((c.isalpha() and unicodedata.category(c) == unicodedata.category(stem[-1]))
+               or unicodedata.category(c) in {"Pe", "Pf", "Po"} for c in ending):
+            colors[cut:offset] = [accent] * len(ending)
+
+
+def color_lead(parts, source, palette, background, default, *, word_emphasis=False):
     """Apply original run emphasis only when each visible character still aligns."""
     from defusedxml.ElementTree import fromstring
     from xml.etree import ElementTree as ET
@@ -55,6 +84,9 @@ def color_lead(parts, source, palette, background, default):
         colors.extend([color] * length)
     if len(set(colors)) < 2:
         return parts
+    if word_emphasis:
+        neutral = readable_ink(background, palette.navy, dark=palette.navy)
+        _join_word_endings(source["text"], colors, {default, neutral})
 
     cursor = 0
     for node in nodes:
@@ -78,7 +110,16 @@ def color_lead(parts, source, palette, background, default):
     return [ET.tostring(node, encoding="unicode") for node in nodes]
 
 
-def section_bands(canvas, palette, items, bounds, backgrounds):
+def rounded_surface(x, y, w, h, fill, *, border=None, badge=False):
+    """Keep the original footprint, including the outside edge of the stroke."""
+    inset = .5 if border else 0
+    radius = min(w, h) / 2 if badge else min(5, h * .12, w * .12)
+    stroke = f' stroke="{border}" stroke-width="1"' if border else ""
+    return (f'<rect x="{x+inset:.2f}" y="{y+inset:.2f}" width="{w-2*inset:.2f}" '
+            f'height="{h-2*inset:.2f}" rx="{radius:.2f}" fill="{fill}"{stroke}/>')
+
+
+def section_bands(canvas, palette, items, bounds, backgrounds, *, badge_parts=None):
     """Join an aligned index and an adjacent section heading inside their original row."""
     labels = [(s, bounds(s)) for s in items if s["kind"] == "text"]
     media = [bounds(s) for s in items if s["kind"] in ("image", "chart")]
@@ -93,8 +134,9 @@ def section_bands(canvas, palette, items, bounds, backgrounds):
                       and .7*w <= b[2] <= 1.35*w and .65*h <= b[3] <= 1.35*h), None)
         if plate is None:
             continue
+        min_height = h * (.7 if badge_parts is not None else .75)
         candidates = [(s, box) for s, box in labels if 0 <= box[0]-x-w <= w*.65
-                      and box[2] >= max(3.5*w, canvas.width*.10) and h*.75 <= box[3] <= h*1.8
+                      and box[2] >= max(3.5*w, canvas.width*.10) and min_height <= box[3] <= h*1.8
                       and abs(box[1]+box[3]/2-cy) < h*.25 and s["text"].strip()]
         if len(candidates) != 1:
             continue
@@ -119,6 +161,22 @@ def section_bands(canvas, palette, items, bounds, backgrounds):
             right = min(box[0] for box in notes) - 5
         if (right-lx < canvas.advance(label["text"], 14, True) + 5
                 or "\n" in label["text"] or "\v" in label["text"]):
+            continue
+        if badge_parts is not None:
+            # A source badge belongs to one label only. Do not cover a title
+            # with a new full-width strip, or recolor a native table header.
+            part = badge_parts.get(plate)
+            if part is None or label["id"] in markers or badge["id"] in markers:
+                continue
+            if (min(plate[3], lh) < 14 * 1.32 or canvas.advance(badge["text"].strip(), 14, True) > plate[2]
+                    or canvas.advance(label["text"], 14, False) > right-lx-5):
+                continue
+            if any(box[0] <= lx+lw/2 <= box[0]+box[2] and box[1] <= cy <= box[1]+box[3]
+                   and box[4] in (palette.navy, palette.blue, palette.strong) for box in backgrounds):
+                continue
+            canvas.parts[part] = rounded_surface(*plate[:4], palette.accent, badge=True)
+            markers[badge["id"]] = ("number", plate[:4])
+            markers[label["id"]] = ("heading", (lx, ly, right-lx, lh))
             continue
         canvas.rect(left, top, right-left, bottom-top, palette.navy)
         markers[badge["id"]] = ("number", (x, top, w, bottom-top))

@@ -142,6 +142,54 @@ def _move_pointer(box, shapes, original, final, changes, bottom, below):
             return
 
 
+def align_label_panels(items, placed, top, end):
+    """Extend a card behind its stacked labels only into unoccupied space."""
+    boxes = [(s, _Box(s["x"], s["y"], s["w"], s["h"]), _Box(*placed(s))) for s in items]
+    labels = [(original, final) for s, original, final in boxes if s["kind"] == "text"]
+    updates = {}
+    for panel, box, bounds in boxes:
+        if (panel["kind"] != "shape" or panel.get("primitive") != "roundRect"
+                or not panel.get("fill") or panel.get("geometry") or panel.get("connector")):
+            continue
+        content = [(source, target) for source, target in labels if box.overlaps(source)]
+        rows = [(source, target) for source, target in content if source.w >= .75 * box.w]
+        if len(rows) < 2 or any(
+                not box.contains(source)
+                or target.x < bounds.x - 1 or target.right > bounds.right + 1
+                for source, target in content):
+            continue
+        rows.sort(key=lambda pair: pair[0].y)
+        # A small step number can share the top of a card with an icon.
+        # Only an isolated header may be excluded from the text stack.
+        if any(source.w < .75 * box.w and (source.bottom > rows[0][0].y or target.bottom > rows[0][1].y)
+               for source, target in content):
+            continue
+        if any(a.bottom > b.y + 1 for (a, _), (b, _) in zip(rows, rows[1:])):
+            continue
+        start = min(bounds.y, rows[0][1].y)
+        stop = max(bounds.bottom, rows[-1][1].bottom)
+        if (start == bounds.y and stop == bounds.bottom) or stop - start > bounds.h * 1.5:
+            continue
+        # Keep a gap to neighboring shapes as well as independent text.
+        for _, original, other in boxes:
+            if min(bounds.right, other.right) - max(bounds.x, other.x) <= 1:
+                continue
+            if original.bottom <= box.y:
+                start = max(start, min(bounds.y, other.bottom + 2))
+            elif original.y >= box.bottom:
+                stop = min(stop, max(bounds.bottom, other.y - 2))
+        start, stop = max(top, start), min(end, stop)
+        if start <= bounds.y and stop >= bounds.bottom:
+            updates[id(panel)] = bounds._replace(y=start, h=stop-start)
+    if not updates:
+        return placed
+
+    def aligned(item):
+        return updates[id(item)] if id(item) in updates else placed(item)
+
+    return aligned
+
+
 def align_panel_bounds(remaining, placed, end):
     """Apply only proven same-row repetitions. Unsupported scenes retain placed."""
     remaining = tuple(remaining)

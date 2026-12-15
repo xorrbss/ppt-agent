@@ -160,6 +160,13 @@ def _foreground(c, page, p, item, bounds, backgrounds, focus, design, *, band=No
 
         kind, (bx, by, bw, bh) = band
         number = kind == "number"
+        if getattr(c, "section_hierarchy", False):
+            ink = (readable_ink(p.accent, "#FFFFFF", dark=p.navy) if number
+                   else readable_ink(p.stripe, p.navy))
+            c.text(text, bx, by, bw if number else bw - 5, bh,
+                   16 if number else 20, ink, number, "middle" if number else "start",
+                   lines=1, minimum=14)
+            return
         ink = readable_ink(p.navy, blend("#FFFFFF", p.accent, .2) if number else "#FFFFFF")
         c.text(text, bx, by, bw if number else bw - 5, bh,
                18 if number else 19, ink, True, "middle" if number else "start",
@@ -380,7 +387,22 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
             and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
                                       for s in remaining)):
         bounds = _align_paint(remaining, bounds, top, end, w, h)
+        if getattr(c, "section_hierarchy", False):
+            from .panel_bounds import align_label_panels
+
+            bounds = align_label_panels(remaining, bounds, top, end)
+    if region and getattr(design["registered_binding"].origin, "align_inset_rules", False):
+        from .drawn_rows import align_inset_rules
+
+        bounds = align_inset_rules(remaining, bounds, grids)
     editorial = getattr(c, "editorial", False)
+    hierarchy = editorial and getattr(c, "section_hierarchy", False)
+    badge_parts = {} if hierarchy else None
+    panels = []
+    if hierarchy:
+        from .registered_emphasis import rounded_surface
+        from utils.color_contrast import blend
+        outline = blend(palette.navy, "#FFFFFF", .16)
     backgrounds = []
     for item in remaining:
         if item["kind"] not in ("shape", "line", "text"):
@@ -402,7 +424,21 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
         if not item.get("fill") and not outlined:
             continue
         fill = _color(item.get("fill"), palette)
-        if fill == "#FFFFFF" and not outlined:
+        rounded = (hierarchy and item["kind"] == "shape" and primitive == "roundRect"
+                   and not outlined and not item.get("geometry") and min(width, height) > 2)
+        border = None
+        if rounded and fill == "#FFFFFF":
+            large = _large_white_fill(fill, width, height, w, h)
+            if large and placements:
+                # Retain the earlier exclusion over source artwork.
+                continue
+            nested = any(px <= x and py <= y and x+width <= px+pw and y+height <= py+ph
+                         for px, py, pw, ph in panels)
+            if large and not nested:
+                panels.append((x, y, width, height))
+                fill = palette.stripe
+            border = outline
+        elif fill == "#FFFFFF" and not outlined:
             if _large_white_fill(fill, width, height, w, h):
                 continue
             fill = palette.stripe
@@ -439,6 +475,11 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
                 c.parts.append(f'<rect x="{x}" y="{y}" width="{width}" height="{height}" {attr}/>')
             if outlined:
                 continue
+        elif rounded:
+            if fill in (palette.navy, palette.blue):
+                key = (x, y, width, height, fill)
+                badge_parts[key] = None if key in badge_parts else len(c.parts)
+            c.parts.append(rounded_surface(x, y, width, height, fill, border=border))
         else:
             c.rect(x, y, width, height, fill)
         backgrounds.append((x, y, width, height, fill))
@@ -447,7 +488,7 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
     if editorial:
         from .registered_emphasis import section_bands
 
-        bands = section_bands(c, palette, remaining, bounds, backgrounds)
+        bands = section_bands(c, palette, remaining, bounds, backgrounds, badge_parts=badge_parts)
     for s in remaining:
         if s["kind"] == "image":
             _picture(c, s, bounds(s))
