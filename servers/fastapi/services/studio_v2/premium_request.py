@@ -191,14 +191,16 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
     left, top, right, bottom = region
     reflow = plan.get("free_layout") is True
     chart_tail = False
+    native = {}
     if reflow:
         if raw.get("locked"):
             raise ValueError("studio_premium_layout_unavailable")
         owners, free, hints = _reflow_sources(raw, page, binding, root, owners)
+    if reflow or (base[0].get("bound") or {}).get("expected_objects"):
         native, backdrops = _reflow_objects(base[0], raw, root[1])
     for position_in_body, node in enumerate(root[1]):
         tag = etree.QName(node).localname
-        if reflow and tag == "g" and native.get(node.get("id")) == "chart":
+        if tag == "g" and native.get(node.get("id")) == "chart":
             # Composite paints charts last. Ring value labels follow their
             # group as ordinary sibling text, never as source text items.
             chart_tail = True
@@ -218,8 +220,8 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
             box["node_index"] = position_in_body
             if tag == "image":
                 box["role"] = "locked_image"
-            elif tag == "g" and node.get("id") in native:
-                box["role"] = "locked_" + native[node.get("id")]
+        if tag == "g" and node.get("id") in native:
+            box["role"] = "locked_" + native[node.get("id")]
         if tag == "text" and not chart_tail:
             value = "".join(node.itertext())
             source = owners.get(" ".join(value.split()))

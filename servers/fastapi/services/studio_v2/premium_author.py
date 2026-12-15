@@ -16,6 +16,7 @@ import math
 from utils.owner_context import get_current_owner_id, get_request_scope_active
 
 from . import author
+from .premium_direction import design_direction
 from .premium_layers import _num, _overlap, _scene, select_layer
 
 INPUT_TOKEN_BUDGET = 24576
@@ -176,8 +177,10 @@ def _brief(raw, plan, scene, *, movable=None):
                 labels[str(i)] = texts[key][:48]
     cues = {key: plan[key][:80] for key in ("role", "focus", "emphasis", "density", "variant")
             if isinstance(plan.get(key), str)}
+    structure = design_direction(raw, plan)
+    context = [s[:64] for s in list(texts.values())[:6] if s not in labels.values()]
     return {"direction": cues, "flow": plan.get("flow") is True,
-            "context": [s[:64] for s in list(texts.values())[:6]],
+            **({"structure": structure} if structure else {}), "context": context,
             "labels_by_box": labels, "roles_by_box": roles,
             "region": scene.region, "palette": scene.colors,
             "boxes": [[round(v, 2) for v in box] for box in scene.boxes],
@@ -227,6 +230,10 @@ async def author_layer(raw, plan, *, region, palette, user_id):
         # Conservative UTF-8 byte ceiling on the exact messages used by _generate,
         # plus framing reserve. Provider usage is recorded separately from this cap.
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+        # Optional design guidance must never displace the scene or raise its budget.
+        if len(system.encode()) + len(encoded) + 256 > INPUT_TOKEN_BUDGET and "structure" in payload:
+            del payload["structure"]
+            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
     except PremiumAuthorError:
         raise
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
