@@ -7,6 +7,7 @@ import math
 from .font_metrics import resolve
 
 _FIELDS = ("kicker", "title", "lead", "takeaway")
+EDITORIAL_REVISION = "message-and-plot/v1"
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,7 @@ class Band:
     box: tuple[int, int, int, int]
     size: float
     emphasis: bool
+    padding: float | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,17 @@ def _free_inside(box, region):
             and min(w, h) > 0 and 1 <= w / h <= 4)
 
 
+def _lead_width(font, text, size, available):
+    """Keep a short statement on one line and balance longer statements."""
+    face = resolve(font["font_family"], font["font_weight"])
+    if not face or len(text) > 4096 or "\n" in text or not text.strip():
+        return available
+    advance = face.measure(text)[0] * size
+    if advance <= available * .68 or advance >= available * 1.65:
+        return available
+    return min(available, math.ceil(max(available * .58, advance * .57)))
+
+
 def layouts(context, area, case, page, style, floor):
     """Try bounded, deterministic variations. Only proven frame text owns a role."""
     owned = context["rendered_narrative"]
@@ -92,10 +105,14 @@ def layouts(context, area, case, page, style, floor):
                 line = max(floor, line * .83)
             size = max(floor, round(line * (.9 if compact else 1), 2))
             padding = max(8, math.ceil(size))
-            h = _measure(style["fonts"]["heading"], page[key], width - 2 * padding, size)
+            available_width = width - 2 * padding
+            if key == "lead" and "message_surface" in style["colors"] and not compact:
+                available_width = _lead_width(style["fonts"]["heading"], page[key], size, available_width)
+                padding = (width - available_width) / 2
+            h = _measure(style["fonts"]["heading"], page[key], available_width, size)
             h += math.ceil(size * (.2 if compact else .55))
             top = end - h if bottom else start
-            bands.append(Band(key, (x, top, width, h), size, bottom))
+            bands.append(Band(key, (x, top, width, h), size, bottom, padding))
             if bottom:
                 end = top - margin
             else:
@@ -124,14 +141,17 @@ def add_bands(painter, area, layout, page):
     labels = {}
     for band in layout.bands:
         x, y, w, h = band.box
-        pad = max(8, math.ceil(band.size))
+        pad = band.padding if band.padding is not None else max(8, math.ceil(band.size))
+        message = band.key == "lead" and "message_surface" in colors
         if band.emphasis:
             painter.rect(x, y, w, h, colors["section"], radius=min(20, h * .4))
+        elif message:
+            painter.rect(x, y, w, h, colors["message_surface"])
         elif band.key in ("lead", "takeaway"):
             painter.rect(x, y, w, h, colors["soft"])
             painter.rect(x, y, max(3, round(band.size * .2)), h, colors["section"])
         text = labels[band.key] = page[band.key]
         painter.text(band.key, text, [x + pad, y, w - 2 * pad, h], band.size,
-                     weight=700, align="center" if band.emphasis else "left",
+                     weight=700, align="center" if band.emphasis or message else "left",
                      color=colors["paper" if band.emphasis else "section"])
     return labels

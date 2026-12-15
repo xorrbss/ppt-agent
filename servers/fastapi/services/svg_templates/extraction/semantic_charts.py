@@ -51,6 +51,13 @@ def _classify(page):
     _require(len(set(labels)) == len(labels) and min(values) < max(values))
 
     baseline = labels[0] in _BASELINES
+    # Treat explicit clock hours as a single-day series only. Do not infer
+    # midnight crossings, missing observations or the order of mixed labels.
+    hours = [re.fullmatch(r"([01]?[0-9]|2[0-3])시", label) for label in labels]
+    if all(hours):
+        indices = [int(hour[1]) for hour in hours]
+        _require(min(values) >= 0 and all(b == a + 1 for a, b in pairwise(indices)))
+        return "period_line"
     periods = [_period(label) for label in (labels[1:] if baseline else labels)]
     if baseline or any(periods):
         _require(_ordered(periods, baseline))

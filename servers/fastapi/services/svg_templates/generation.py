@@ -174,6 +174,9 @@ def apply_template_snapshot(snapshot: dict, request) -> None:
         snapshot["template_content_typography_revision"] = TEMPLATE_CONTENT_TYPOGRAPHY_REVISION
         snapshot["template_header_binding_revision"] = TEMPLATE_HEADER_BINDING_REVISION
         snapshot["template_governing_source_revision"] = TEMPLATE_GOVERNING_SOURCE_REVISION
+        if selection.get("comparison_guidance") == ADAPTIVE_REVISION:
+            from .extraction.composition_layout import EDITORIAL_REVISION
+            snapshot["template_composition_revision"] = EDITORIAL_REVISION
         manifest = template_package(selection)["font_manifest"]
         families = list(dict.fromkeys(asset["family"] for asset in manifest["assets"]))
         if not families:

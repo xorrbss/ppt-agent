@@ -1,5 +1,7 @@
 """Full-width automatic chart candidates with a shared bottom note band."""
 
+from xml.etree import ElementTree as ET
+
 from . import semantic_charts as semantic
 from .pattern_charts import _accent, _field, _notes, _require
 from .transfer_data import _array, _lines, _plain, _ratios
@@ -159,13 +161,14 @@ def _ranked_bars(p, series, top, bottom, s):
     return semantic._verified_count(marks, values, left, right, 0, high, s)
 
 
-def _axis_ticks(low, high, space):
+def _axis_ticks(low, high, space, *, fine=False):
     """Round guides are scale metadata, not replacements for observations."""
     if not isinstance(low, int) or not isinstance(high, int) or high <= low:
         return []
     stride = (high - low) / max(2, min(6, int(space / 46)))
     power = 10 ** max(0, len(str(int(stride))) - 1)
-    step = next(n * power for n in (1, 2, 5, 10) if n * power >= stride)
+    intervals = (1, 2, 3, 4, 5, 6, 8, 10) if fine else (1, 2, 5, 10)
+    step = next(n * power for n in intervals if n * power >= stride)
     ticks = list(range(-(-low // step)*step, high + 1, step))
     return ticks if len(ticks) >= 2 else []
 
@@ -180,7 +183,8 @@ def _period_line(p, page, top, bottom, s):
     upper, lower = top + 64 * s, bottom - 108 * s
     _require(lower - upper >= 112 * s)
     ys = [upper + (high - v) / (high - low) * (lower - upper) for v in values]
-    ticks = _axis_ticks(low, high, (lower - upper) / s)
+    editorial = "plot_surface" in c
+    ticks = _axis_ticks(low, high, (lower - upper) / s, fine=editorial)
     gutter = (semantic._span(ticks, 21) + 10) * s if ticks else 0
     pitch = (w - gutter) / len(values)
     span = semantic._span(values, 27) * s
@@ -210,6 +214,12 @@ def _period_line(p, page, top, bottom, s):
         _require(safe)
         labels[i] = safe[0]
 
+    if editorial and low >= 0 and ticks:
+        # Keep every observation on the same scale as the line and axis.
+        base = bottom - 46 * s
+        points = [(xs[0], base), *zip(xs, ys), (xs[-1], base)]
+        ET.SubElement(p.layer, "polygon", fill=c["plot_surface"],
+                      points=" ".join(f"{a:.3f},{b:.3f}" for a, b in points))
     if not ticks:
         for j in range(5):
             gy = upper + j * (lower - upper) / 4
@@ -222,7 +232,8 @@ def _period_line(p, page, top, bottom, s):
         _field(p, key, str(tick), [x, gy - 19 * s, gutter - 10 * s, 38 * s],
                21 * s, c["muted"], 500, center=True)
     for i in sorted(featured):
-        p.line(xs[i], ys[i], xs[i], bottom - 46 * s, c["line"], sw=1.5 * s)
+        guide = c["accent"] if editorial and values[i] == high else c["line"]
+        p.line(xs[i], ys[i], xs[i], bottom - 46 * s, guide, sw=1.5 * s)
     target = ys[-1]
     if (semantic._target(page)
             and all(y == target or abs(y - target) >= 16 * s for y in ys[:-1])
@@ -245,7 +256,8 @@ def _period_line(p, page, top, bottom, s):
             if "data_ink" in c and i not in featured:
                 ink = c["data_ink"]
             box = [cx - span / 2, labels[i], span, 42 * s]
-            p.rect(*box, surface, radius=5 * s)
+            if not editorial:
+                p.rect(*box, surface, radius=5 * s)
             _field(p, f"series.{i}.value", str(values[i]), box,
                    (27 if i in featured else 24) * fit, ink, 700 if i in featured else 500, center=True)
         _field(p, f"series.{i}.label", series[i]["label"],
