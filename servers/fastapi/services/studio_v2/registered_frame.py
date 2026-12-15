@@ -43,6 +43,7 @@ class FrameSet:
     # in the legacy automatic body ranking, even on the first selected page.
     roles: tuple[SvgTemplateFrameAdaptation, ...] = ()
     body_font_manifest: SvgTemplateFontManifest | None = field(default=None, repr=False)
+    whole_labels: bool = False
 
     def __post_init__(self):
         # Verify frozen bytes once here. The compositor checks the superset

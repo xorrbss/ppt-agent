@@ -19,6 +19,7 @@ def row_floor(size=14):
 class ReadingGrid(Grid):
     """Extra horizontal breathing room requested by the registered layout."""
     extra_gutter: float = 12.0
+    whole_labels: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,28 @@ def _height_needs(cells, sizes, widths, height, pad, wrap=_wrap):
     return needs
 
 
+def _keep_labels(grid, cells, sizes, widths, pad, advance):
+    """Trade side padding for intact labels only if every measured line fits."""
+    if not isinstance(grid, ReadingGrid) or not grid.whole_labels:
+        return widths, pad
+    natural = [1.] * len(widths)
+    split = False
+    for cell in sorted(cells, key=lambda item: item.colspan):
+        if not cell.text:
+            continue
+        px = sizes[cell.row]
+        ink = max(advance(line, px, cell.bold) for line in cell.text.split("\n")) + .1
+        if cell.rowspan > 1 and ink + 2 * pad > sum(widths[cell.col:cell.col + cell.colspan]):
+            split = True
+        _require(natural, cell.col, cell.colspan, ink)
+    if split:
+        for inset in (pad, 4) if pad > 4 else (pad,):
+            fitted = _fit(grid.widths or widths, [x + 2 * inset for x in natural], grid.w)
+            if fitted:
+                return fitted, inset
+    return widths, pad
+
+
 def table_layout(grid: Grid, rows, emphasis, top, height, *, advance=_width, wrap=_wrap):
     if grid.w <= 0 or height <= 0:
         raise LayoutError("Invalid table area")
@@ -145,8 +168,9 @@ def table_layout(grid: Grid, rows, emphasis, top, height, *, advance=_width, wra
                     heights = _fit(preferred, needs, height)
                     if heights is None:
                         continue
+                    widths, inset = _keep_labels(grid, cells, sizes, widths, pad, advance)
                     xs = list(accumulate(widths, initial=grid.x))
                     ys = list(accumulate(heights, initial=top))
                     xs[-1], ys[-1] = grid.x + grid.w, top + height
-                    return cells, sizes, xs, ys, pad
+                    return cells, sizes, xs, ys, inset
     raise LayoutError("Insufficient space for readable table cells")
