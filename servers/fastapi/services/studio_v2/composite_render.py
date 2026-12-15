@@ -234,14 +234,36 @@ def render_composition(page: Composition, *, palette=Palette(), brand="",
             c = BodyCanvas(page, binding, _region(page, binding))
             c.adaptive_v2 = binding.origin.body_layout in PACKAGED_LAYOUTS
             try:
+                opening = binding.origin.body_layout == "adaptive-v4" and design.get("role") in FEATURES
+                ink = palette
+                if opening:
+                    from services.svg_templates.frame_composition import body_background
+                    from .registered_opening import opening_palette, paint_registered_opening
+                    ink = opening_palette(palette, body_background(binding.frame)["tone"] == "dark")
+
                 body, layers, region, pictures = project_body(
-                    page, binding, backdrops, c, palette, inherited=design.get("inherited_text", ()))
-                placements, _ = paint_backdrops(c, layers)
+                    page, binding, backdrops, c, ink, inherited=design.get("inherited_text", ()),
+                    opening=opening)
+                start = len(c.parts)
+                placements, dark = paint_backdrops(c, layers, region=region if opening else None)
+                if opening and dark is not None:
+                    # A fitted image may leave gutters. Cover only the inner body,
+                    # behind the picture and clear of all reserved text bands.
+                    left, top, right, bottom = region
+                    c.rect(left, top, right-left, bottom-top, palette.navy if dark else "#FFFFFF")
+                    c.parts.insert(start, c.parts.pop())
+                    ink = opening_palette(palette, dark)
                 # Backdrop receipts index images by paint order.
                 for image, slot in pictures:
                     _picture(c, image, slot)
                 def bounds(item):
                     return item["x"], item["y"], item["w"], item["h"]
+
+                if opening:
+                    if paint_registered_opening(c, body, ink, design["role"], region,
+                                                artwork=bool(placements)):
+                        return _finish(c, body.number, 0, placements, registered=True)
+                    palette = ink
 
                 # Reflow only recognized matrices. Native tables, charts and
                 # authored paths stay on the original geometry-preserving path.
@@ -320,7 +342,7 @@ def _paint_body(c, page, palette, design, remaining, placements, bounds, top, en
                     adaptive_v2=c.adaptive_v2)
                if region else {})
     bounds, grids = arrange(page, remaining, bounds, top, end, **options)
-    if (region and design["registered_binding"].origin.body_layout == "adaptive-v3"
+    if (region and design["registered_binding"].origin.body_layout in ("adaptive-v3", "adaptive-v4")
             and not grids and not any(s["kind"] == "chart" or s.get("role") == "footer"
                                       for s in remaining)):
         bounds = _align_paint(remaining, bounds, top, end, w, h)

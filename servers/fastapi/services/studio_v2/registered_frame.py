@@ -23,7 +23,7 @@ from .art_direction import page_role
 from .composite_layout import infer_heading
 from .composition import Composition
 from .registered_fields import field_text, fields, split_number
-from .registered_roles import NATIVE_ROLES, role_page
+from .registered_roles import NATIVE_ROLES, role_page, shared_section_id
 from .source_theme import PACKAGED_LAYOUTS
 
 
@@ -69,6 +69,7 @@ class FrameBinding:
     origin: FrameSet
     page_index: int
     source_title: str | None = None
+    source_role: str | None = None
 
     @property
     def frame(self) -> SvgTemplateFrame:
@@ -78,7 +79,7 @@ class FrameBinding:
         """Use the same source occurrences in the frame fitter and the body."""
         if self.origin.numbers and self.origin.numbers[self.page_index] != page.number:
             raise ValueError("studio_frame_selection_changed")
-        return role_page(page, self.frame.role)
+        return role_page(page, self.source_role or self.frame.role)
 
     @property
     def dynamic_values(self) -> dict[str, str]:
@@ -376,6 +377,13 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     if role in {"body", "data", "mixed", "flow"}:
         page = infer_heading(page)
         adaptation = _select_body(options, page)
+    elif role == "section" and options.body_layout == "adaptive-v4":
+        candidates = ({"frame_id": a.frame.frame_id, "role": a.frame.role}
+                      for a in (*options.adaptations, *options.roles))
+        shared = shared_section_id(candidates, options.shared_body_frame_id)
+        adaptation = _lookup_role(options.adaptations, "body", frame_id=shared)
+        page = infer_heading(role_page(page, role))
+        source_title = field_text(fields(page).get("title", ()), " ") or None
     else:
         if options.body_layout not in PACKAGED_LAYOUTS:
             raise ValueError("studio_frame_role_unsupported")
@@ -392,7 +400,8 @@ def bind_frame(options: FrameSet, canvas: DocumentCanvasMetadata, raw: dict, pag
     family = _body_font(frame, options.preferred_font)
     values, bound = _fit_fields(frame, page, brand)
     return FrameBinding(adaptation, _body_region(frame), family, bound,
-                        tuple(sorted(values.items())), options, index, source_title)
+                        tuple(sorted(values.items())), options, index, source_title,
+                        role if role == "section" else None)
 
 
 def compose_registered_svg(binding: FrameBinding, body_svg: str) -> str:

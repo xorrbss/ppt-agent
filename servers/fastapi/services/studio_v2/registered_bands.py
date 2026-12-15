@@ -160,7 +160,7 @@ def reserve_bands(canvas, page, fields, omitted, palette, *, running=()):
     top = _strip(canvas, groups["title"], left+gap, top, width-2*gap, unit+7, gap, palette.navy)
     top = _strip(canvas, groups["lead"], left, top, width, unit+4, gap, palette.ink, palette.tint)
     end = _strip(canvas, groups["takeaway"], left, end, width, unit+2, gap, "#FFFFFF",
-                 palette.navy, bottom=True)
+                 palette.tint if palette.navy == "#FFFFFF" else palette.navy, bottom=True)
     if top >= end:
         raise LayoutError("Registered bands exceed the available body")
     return remaining, (left, top, right, end), pictures

@@ -82,16 +82,19 @@ def _encode(item, crop, bounds):
     return buf.getvalue(), "image/png", light_ink
 
 
-def paint_backdrops(canvas, layers):
+def paint_backdrops(canvas, layers, *, region=None):
     placements = []
-    light_ink = False
+    light_ink = False if region is None else None
+    left, top, right, bottom = region or (0, 0, canvas.width, canvas.height)
     for item in layers:
         placement = _placement(item, canvas.width, canvas.height)
         if placement is None or item.get("opacity") == 0:
             continue
         bounds, crop = placement
         data, mime, dark = _encode(item, crop, bounds)
-        if bounds[2] * bounds[3] >= .5 * canvas.width * canvas.height:
+        x, y, w, h = bounds
+        covered = max(0, min(x+w, right)-max(x, left)) * max(0, min(y+h, bottom)-max(y, top))
+        if covered >= .5 * (right-left) * (bottom-top):
             light_ink = dark
         _picture(canvas, {"blob": data, "mime": mime}, bounds)
         placements.append({

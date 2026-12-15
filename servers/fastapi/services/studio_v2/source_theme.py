@@ -75,8 +75,8 @@ class FramedTheme(RegisteredTheme):
     selection_sha256: Digest
 
 
-BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3"]
-PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3")
+BodyLayout = Literal["source-v1", "adaptive-v1", "adaptive-v2", "adaptive-v3", "adaptive-v4"]
+PACKAGED_LAYOUTS = ("adaptive-v2", "adaptive-v3", "adaptive-v4")
 
 
 class RegisteredLayout(FramedTheme):
