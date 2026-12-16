@@ -12,6 +12,24 @@ def _total(rows, key):
     return sum(row[key] for row in rows)
 
 
+def _followups(rows):
+    """Subtotals of the same receipts, not extra charges on top of the total."""
+    result = []
+    for kind in ("recovery", "retry", "resume"):
+        group = [r for r in rows if r["retry_class"] == kind]
+        if not group:
+            continue
+        measured = all(r["usage_state"] == "reported" for r in group)
+        result.append({
+            "kind": kind,
+            "requests": _total(group, "request_count"),
+            "inputTokens": _total(group, "input_tokens") if measured else None,
+            "outputTokens": _total(group, "output_tokens") if measured else None,
+            "reportedUsdMicros": _total(group, "reported_cost_microunits"),
+        })
+    return result
+
+
 async def generation_metrics(session, presentation_id, owner_scope):
     operation = await session.scalar(
         select(Operation)
@@ -28,7 +46,7 @@ async def generation_metrics(session, presentation_id, owner_scope):
 
     usage = await session.execute(
         select(
-            Usage.provider, Usage.model, Usage.usage_state, Usage.request_count,
+            Usage.provider, Usage.model, Usage.usage_state, Usage.request_count, Usage.retry_class,
             Usage.input_tokens, Usage.output_tokens, Usage.cached_tokens,
             Usage.estimated_cost_microunits, Usage.reported_cost_microunits,
         )
@@ -47,6 +65,7 @@ async def generation_metrics(session, presentation_id, owner_scope):
         "elapsedSeconds": round(seconds, 1) if seconds is not None else None,
         "retries": operation.retry_count,
         "requests": _total(rows, "request_count"),
+        "followups": _followups(rows),
         "models": sorted({r["provider"] + " / " + r["model"] for r in rows}),
         "inputTokens": _total(rows, "input_tokens") if measured else None,
         "outputTokens": _total(rows, "output_tokens") if measured else None,

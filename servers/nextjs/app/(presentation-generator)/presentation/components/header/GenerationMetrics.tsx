@@ -11,6 +11,13 @@ type Usage = {
   elapsedSeconds: number | null;
   requests: number | null;
   retries: number | null;
+  followups?: {
+    kind: "recovery" | "retry" | "resume";
+    requests: number | null;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    reportedUsdMicros: number | null;
+  }[];
   inputTokens: number | null;
   cachedTokens: number | null;
   outputTokens: number | null;
@@ -96,8 +103,22 @@ export default function GenerationMetrics({ id, presentation }: { id: string; pr
             <dt>입력 / 출력 토큰</dt><dd className="text-right">{number(usage.inputTokens)} / {number(usage.outputTokens)}</dd>
             <dt>캐시 입력 토큰</dt><dd className="text-right">{number(usage.cachedTokens)}</dd>
             <dt>등록 단가 기준 추정액</dt><dd className="text-right">{usd(usage.estimatedUsdMicros)}</dd>
-            <dt>제공자 보고액</dt><dd className="text-right">{usd(usage.reportedUsdMicros)}</dd>
+            <dt>사용량 기준 보고액</dt><dd className="text-right">{usd(usage.reportedUsdMicros)}</dd>
           </dl>}
+        {usage?.available && !!usage.followups?.length && (
+          <section className="rounded-lg bg-slate-50 p-3 text-sm">
+            <h3 className="font-semibold">합계에 포함된 추가 요청</h3>
+            {usage.followups.map(part => (
+              <div key={part.kind} className="mt-2">
+                <div className="flex justify-between gap-3">
+                  <span>{{ recovery: "보정·복구", retry: "모델 재시도", resume: "작업 재개" }[part.kind]} {number(part.requests)}회</span>
+                  <span>{usd(part.reportedUsdMicros)}</span>
+                </div>
+                <p className="text-xs text-slate-600">입력 {number(part.inputTokens)} · 출력 {number(part.outputTokens)} 토큰</p>
+              </div>
+            ))}
+          </section>
+        )}
         <p className="text-xs text-slate-500">구독 잔여량과 실제 청구액은 제공자 계정에서 확인하세요. 기록이 불완전한 항목은 미확인으로 표시합니다.</p>
         {pages.length > 0 && <div><h3 className="mb-2 font-semibold">페이지별 디자인</h3>
           {pages.map((value, i) => <div key={i} className="flex justify-between gap-3 border-t py-2 text-sm"><span>{i + 1}쪽</span><span>{value}</span></div>)}
