@@ -722,6 +722,23 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
     if (source_page is not None and snapshot.get("source_frame_policy") == "source-frame/v2"
             and governing_proof and governing_proof["status"] == "absent"):
         values["_frame_policy"] = snapshot["source_frame_policy"]
+    grouped = []
+    if (source_page is not None and snapshot.get("source_heading_policy") == "numbered-title-v1"
+            and rendered_frame is None and not narrative and values.get("title") == source_page["title"]):
+        from services.source_content.template_composition import numbered_title_candidate, numbered_title_bindings
+
+        candidate = numbered_title_candidate(frame, source_page)
+        if candidate:
+            proposed = {**values, "title": candidate[1]}
+            try:
+                rendered = render_frame_svg(frame, dynamic_values=proposed)
+            except ValueError as error:
+                if str(error) != "svg_template_dynamic_text_overflow":
+                    raise
+            else:
+                grouped = numbered_title_bindings(frame, source_page, proposed, ET.fromstring(rendered), candidate)
+                if grouped:
+                    values, rendered_frame = proposed, rendered
     if rendered_frame is None:
         rendered_frame = render_frame_svg(frame, dynamic_values=values)
     adaptation = template_adaptations(selection)[frame.frame_id]
@@ -762,6 +779,9 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
                 result["rendered_frame_fields"] = observed
     if source_page is not None:
         result["source_header_bindings"] = _source_header_bindings(frame, values, source_page, rendered_frame)
+        if grouped:
+            result["source_heading_policy"] = snapshot["source_heading_policy"]
+            result["source_header_bindings"].extend(grouped)
         result["source_page_evidence_digest"] = canonical_json_digest(source_page)
     if governing_proof is not None:
         result["governing_source"] = governing_proof
