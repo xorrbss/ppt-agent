@@ -955,6 +955,8 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
             elif block.kind == "shape" and block.payload.get("customGeometry"):
                 binding["geometry_digest"] = digest_json(block.payload["customGeometry"])
             bindings.append(binding)
+    from services.svg_templates.source_brand import RECEIPT as FOOTER_RECEIPT, pin_footer_images
+    footer = pin_footer_images(root, style_snapshot, manifest, page_index, bindings, width, height)
     required_ids.update(binding["element_id"] for binding in bindings)
     parents = {child: parent for parent in root.iter() for child in parent}
     for node in root.iter():
@@ -986,6 +988,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         page_count=len(pages), page_digest=page_digest(manifest, page_index), svg_digest=source_digest(svg),
         style_digest=style_snapshot["digest"], canvas=dict(width=width, height=height), bindings=bindings,
         native_tables=native_tables, source_authoring_contract=style_snapshot["source_authoring_contract"],
+        **({FOOTER_RECEIPT: footer} if footer else {}),
         **({"source_content_retention": source_content_retention} if source_content_retention is not None else {}),
         **({FRAME_CONTENT: source_frame_content} if source_frame_content is not None else {}),
         **({"source_governing_copy": source_governing} if source_governing is not None else {}),
@@ -1114,6 +1117,8 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
     root = ET.fromstring(svg)
     elements = {e.get("id"): e for e in root.iter() if e.get("id")}
     bound_ids = [b["element_id"] for b in bindings]
+    from services.svg_templates.source_brand import verify_footer_images
+    verify_footer_images(root, receipt, manifest, page_index)
     from services.source_content.governing_copy import verify_governing
     governing_ids = verify_governing(svg, receipt.get("source_governing_copy"), manifest, page_index,
                                     style_digest=receipt.get("style_digest"))
