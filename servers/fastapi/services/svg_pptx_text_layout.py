@@ -111,7 +111,7 @@ def _fit_line(result, metrics, width_emu, height_emu):
 
 
 @contextmanager
-def measured_template_text(converter, manifest, width_emu, height_emu):
+def measured_template_text(converter, manifest, width_emu, height_emu, *, on_fit=None):
     """Scope the adapter to this worker conversion, inside header and trace lifetimes."""
     metrics = _ManifestMetrics(manifest)
     original = converter._CONVERTERS["text"]
@@ -122,7 +122,10 @@ def measured_template_text(converter, manifest, width_emu, height_emu):
                 or any(span.get("dy") is not None for span in element.iter())
                 or len({span.get("y") for span in element.iter() if span.get("y") is not None}) > 1):
             return result
-        return _fit_line(result, metrics, width_emu, height_emu)
+        fitted = _fit_line(result, metrics, width_emu, height_emu)
+        if fitted is not result and on_fit is not None:
+            on_fit(element, result.bounds_emu, fitted.bounds_emu)
+        return fitted
 
     converter._CONVERTERS["text"] = convert
     try:

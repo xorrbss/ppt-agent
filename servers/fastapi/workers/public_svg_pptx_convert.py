@@ -103,7 +103,7 @@ def _declared_font_coverage(font_manifest):
 def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
                  expected_image_digests=None, font_embedding=False, native_objects=None,
                  native_coverage_sources=None, font_manifest=None, font_usage=None, system_furniture=None,
-                 canonical_sources=None, furniture_source_manifests=None):
+                 canonical_sources=None, furniture_source_manifests=None, on_text_fit=None):
     """Convert page files to an editable PPTX and read the result back.
 
     ``native_objects`` is one ``PageNativeObjects`` per page (``None``: no
@@ -207,7 +207,8 @@ def convert_pptx(paths, target, notes, canvas, *, source_preservation=None,
             if font_manifest is None:
                 return convert(native)
             from services.svg_pptx_text_layout import measured_template_text
-            with measured_template_text(drawing_converter, font_manifest, width_emu, height_emu):
+            with measured_template_text(drawing_converter, font_manifest, width_emu, height_emu,
+                                        on_fit=on_text_fit):
                 return convert(native)
 
         fallback_reason = None

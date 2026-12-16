@@ -797,6 +797,24 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
             named[key] = result.bounds_emu
             return ShapeResult(xml=replaced, bounds_emu=result.bounds_emu)
 
+        def record_text_fit(element, before, after):
+            # Measurement wraps named_text. Bind the proven width adjustment
+            # before serialization, never derive expected bounds from the file.
+            fragment = element.get("data-pptx-source-fragment-binding-id")
+            if fragment is not None:
+                key = (int(element.get("data-pptx-source-fragment-page-index")), fragment,
+                       int(element.get("data-pptx-source-fragment-index")))
+                claim = named_fragments.get(key)
+                if (claim is None or claim["boundsEmu"] != list(before)
+                        or before[:2] != after[:2] or before[3] != after[3] or after[2] <= before[2]):
+                    raise ValueError("svg_source_export_fragment_projection_invalid")
+                claim["boundsEmu"] = list(after)
+            elif (source_id := element.get("data-pptx-source-binding-id")) is not None:
+                key = (int(element.get("data-pptx-source-page-index")), source_id)
+                if named.get(key) != before:
+                    raise ValueError("svg_source_export_overlay_conversion_invalid")
+                named[key] = after
+
         def bound_copy_text_attrs(source, target, exclude=None):
             original_copy_text_attrs(source, target, exclude)
             source_id = source.get("data-pptx-source-binding-id")
@@ -843,6 +861,7 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                 source_preservation=None, font_embedding=False,
                 native_objects=native_objects, canonical_sources=source_originals,
                 **({"font_manifest": font_manifest, "font_usage": font_usage,
+                    "on_text_fit": record_text_fit,
                     # Furniture receipts attest canonical slot SVGs, while paths
                     # contain the separately admitted materialized image bytes.
                     "system_furniture": system_furniture,
