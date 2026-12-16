@@ -650,7 +650,7 @@ def _source_style_readback(target, table_alignment_claims, chart_claims):
 
 def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                             native_objects, source_originals, font_embedding,
-                            font_manifest=None, font_usage=None, system_furniture=None):
+                            font_manifest=None, font_usage=None, system_furniture=None, source_manifest=None):
     if (len(paths) != len(receipts) or len(paths) != len(source_originals)
             or native_objects is None or len(paths) != len(native_objects)
             or type(font_embedding) is not bool):
@@ -684,6 +684,7 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
     sys.path.insert(0, str(VENDOR_ROOT))
     try:
         from svg_to_pptx.drawingml import converter as drawing_converter
+        from svg_to_pptx.drawingml.elements import _paragraph_pr_xml
         from svg_to_pptx.drawingml.context import ShapeResult
         from svg_finalize import flatten_tspan
 
@@ -722,7 +723,7 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                         page_index=page_index))
                     for record in bind_source_text_fragments(
                             path, canonical_svg=source_originals[page_index],
-                            receipt=receipts[page_index], page_index=page_index):
+                            receipt=receipts[page_index], page_index=page_index, source_manifest=source_manifest):
                         for fragment in record["fragments"]:
                             key = (page_index, record["sourceId"], fragment["index"])
                             if key in fragment_sources:
@@ -757,6 +758,16 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                     result.xml, count=1)
                 if count != 1:
                     raise ValueError("svg_source_export_fragment_identity_lost")
+                if bullet := source.get("bullet"):
+                    # The authored x already locates the body. Hang the native
+                    # marker to its left without moving the verified text box.
+                    properties = _paragraph_pr_xml(algn="l", font_size=float(element.get("font-size")),
+                                                   bullet=bullet, ctx=context)
+                    properties = re.sub(r' marL="\d+"', ' marL="0"', properties)
+                    plain = '<a:pPr algn="l"></a:pPr>'
+                    if replaced.count(plain) != 1:
+                        raise ValueError("svg_source_bullet_paragraph_conflict")
+                    replaced = replaced.replace(plain, properties)
                 named_fragments[key] = {"sourceId": fragment_id,
                                         "fragmentIndex": int(index),
                                         "shapeName": shape_name,

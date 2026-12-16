@@ -958,6 +958,8 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
     from services.svg_templates.source_brand import RECEIPT as FOOTER_RECEIPT, pin_footer_images
     footer = pin_footer_images(root, style_snapshot, manifest, page_index, bindings, width, height)
     required_ids.update(binding["element_id"] for binding in bindings)
+    from services.svg_source_bullets import bound_markers
+    required_ids.update(bound_markers(root, bindings, page))
     parents = {child: parent for parent in root.iter() for child in parent}
     for node in root.iter():
         # Non-content IDs and formatting whitespace are not source facts. Text
@@ -1154,6 +1156,9 @@ def verify_source_receipt(svg, receipt, manifest, page_index, *, _validated_page
                 or any(not node_id.startswith("svg-system-") for node_id in furniture_ids)
                 or set(furniture_ids).intersection(bound_ids)):
             raise ValueError("svg_source_furniture_receipt_mismatch")
+    if receipt.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}:
+        from services.svg_source_bullets import bound_markers
+        extra_ids.update(bound_markers(root, bindings, page))
     if (len(set(bound_ids)) != len(bound_ids)
             or set(elements) != set(bound_ids) | set(furniture_ids) | table_group_ids | extra_ids | chart_owned_ids | governing_ids):
         raise ValueError("svg_source_receipt_binding_mismatch")

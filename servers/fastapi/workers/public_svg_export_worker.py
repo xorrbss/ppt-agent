@@ -442,6 +442,7 @@ async def execute_svg_export(job, store, *, bundle=None):
                 try:
                     readback, ownership_claims, fragment_claims = convert_whole_page_pptx(
                         paths, target, notes, canvas, receipts=source_preservation,
+                        source_manifest=source_manifest,
                         native_objects=native_objects or [PageNativeObjects() for _ in sources],
                         source_originals=canonical_sources, font_embedding=font_embedding,
                         **({"font_manifest": font_manifest, "font_usage": template_font_usage,

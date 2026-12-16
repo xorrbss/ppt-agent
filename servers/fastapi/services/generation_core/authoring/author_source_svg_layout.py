@@ -214,6 +214,10 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
     for fact in retained_facts:
         block = blocks[fact["source_id"]]
         if block.kind == "text":
+            from services.svg_source_bullets import paragraph_markers
+            markers = paragraph_markers(block.payload, fact["element_id"])
+            if markers:
+                fact = {**fact, "paragraph_markers": markers}
             role = "footer" if block.semantic_role == "source_note" else block.semantic_role
             fact = {**fact, "semantic_role": role}
         prompt_facts.append({**fact, "source_order": block.order})
@@ -231,6 +235,11 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         "shortening or moving facts to another page. "
         "For each text fact and table cell, emit one text with that exact element_id and exact original text; "
         "immediate tspan children may wrap it without adding or removing any characters. "
+        "For paragraph_markers use start-aligned uniformly styled text with one direct tspan per "
+        "paragraph, same absolute x and distinct absolute y, preserving LF between paragraphs. "
+        "Draw each listed marker once as a plain sibling shape of the given type with the exact "
+        "listed id, numeric geometry and six-digit hex fill to the left of its line. Use no "
+        "transforms, other attributes, additional markers or literal bullet prefixes. "
         "Emit each source image once with its specified slot_id and element_id. "
         "Retain every source shape/connector under its specified element_id, preserving directions and relationships. "
         "Do not invent labels, page numbers or wordmark text outside the source facts. "

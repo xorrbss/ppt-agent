@@ -425,7 +425,7 @@ def source_text_lines(node):
     return lines if len(lines) >= 2 else None
 
 
-def bind_source_text_fragments(path, *, canonical_svg, receipt, page_index):
+def bind_source_text_fragments(path, *, canonical_svg, receipt, page_index, source_manifest=None):
     """Mark only source-proven multi-line text outside native objects."""
     if source_digest(canonical_svg) != receipt.get("svg_digest"):
         raise ValueError("svg_source_export_fragment_source_mismatch")
@@ -468,5 +468,14 @@ def bind_source_text_fragments(path, *, canonical_svg, receipt, page_index):
         current.set(_FRAGMENT_ATTRIBUTE, source_id)
         current.set(_FRAGMENT_PAGE_ATTRIBUTE, str(page_index))
         marked.append({"sourceId": source_id, "fragments": fragments})
+    from services.svg_source_bullets import export_markers
+    by_owner = {record["sourceId"]: record["fragments"] for record in marked}
+    for identity, (owner, index, char, gap, fill) in export_markers(source, receipt, source_manifest).items():
+        marker = projected_nodes.get(identity)
+        if (owner not in by_owner or marker is None or parents[marker] is not parents[projected_nodes[owner]]
+                or ET.tostring(marker) != ET.tostring(source_nodes[identity])):
+            raise ValueError("svg_source_bullet_projection_mismatch")
+        by_owner[owner][index]["bullet"] = {"char": char, "margin_px": gap, "fill_raw": fill}
+        parents[marker].remove(marker)
     path.write_text(ET.tostring(projected, encoding="unicode"), encoding="utf-8")
     return marked
