@@ -38,6 +38,9 @@
 
 .PARAMETER KeepDatabase
     With -Stop, leave PostgreSQL running. Useful when another tool is querying it.
+
+.PARAMETER LoopbackOnly
+    Bind the Next.js development listener to the same loopback interface as the API and proxy.
 #>
 
 [CmdletBinding()]
@@ -50,6 +53,7 @@ param(
     [switch]$Adopt,
     [string]$ImportEnvironment,
     [switch]$KeepDatabase,
+    [switch]$LoopbackOnly,
     [int]$ApiPort = 8000,
     [int]$NextPort = 3000,
     [int]$ProxyPort = 5000,
@@ -521,7 +525,9 @@ function Invoke-Start {
         Write-Host "  ${controller}: started (PID $($worker.Id))"
     }
 
-    $next = Start-LoggedProcess -FilePath "npm.cmd" -ArgumentList @("run", "dev", "--", "-p", "$NextPort") `
+    $nextArguments = @("run", "dev", "--", "-p", "$NextPort")
+    if ($LoopbackOnly) { $nextArguments += @("--hostname", "127.0.0.1") }
+    $next = Start-LoggedProcess -FilePath "npm.cmd" -ArgumentList $nextArguments `
         -WorkingDirectory $nextJs -Environment $environments["next"] `
         -StdoutPath (Join-Path $logs "next-$stamp.stdout.log") -StderrPath (Join-Path $logs "next-$stamp.stderr.log")
     $state["next"] = $next.Id
