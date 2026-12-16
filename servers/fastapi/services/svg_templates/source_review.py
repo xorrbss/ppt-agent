@@ -244,7 +244,14 @@ def _libreoffice_executable():
 
 
 def source_preview_renderer() -> str | None:
-    """The renderer this server uses for source previews, or ``None``."""
+    """Select the source preview renderer before review, never on a failed render."""
+    requested = os.environ.get("SVG_TEMPLATE_SOURCE_PREVIEW_RENDERER", "").strip().lower()
+    if requested == LIBREOFFICE_RENDERER:
+        if not _libreoffice_executable():
+            raise ValueError("svg_template_libreoffice_unavailable")
+        return LIBREOFFICE_RENDERER
+    if requested and requested != "auto":
+        raise ValueError("svg_template_source_preview_renderer_invalid")
     if os.name == "nt":
         return POWERPOINT_RENDERER
     return LIBREOFFICE_RENDERER if _libreoffice_executable() else None

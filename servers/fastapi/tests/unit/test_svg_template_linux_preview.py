@@ -5,8 +5,6 @@ approximate in the review evidence, and installed fonts are discovered in the
 fontconfig directories with the unchanged embedding policy.
 """
 
-import shutil
-
 import pytest
 
 from services.svg_templates import frame_fonts
@@ -74,13 +72,17 @@ def test_an_approximate_libreoffice_review_can_be_approved(tmp_path):
                               selected_frame_ids=(frame_id,))
 
 
-@pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("libreoffice")), reason="LibreOffice not installed")
-def test_libreoffice_renders_each_frame_page_at_the_source_canvas(tmp_path):
+def test_libreoffice_renders_each_frame_page_at_the_source_canvas(tmp_path, monkeypatch):
     from PIL import Image
     from io import BytesIO
     from services.svg_templates.frame import extract_template_package
-    from services.svg_templates.source_review import _render_source_libreoffice, source_preview_renderer
+    from services.svg_templates.source_review import _libreoffice_executable, _render_source_libreoffice, source_preview_renderer
 
+    monkeypatch.setenv("SVG_TEMPLATE_SOURCE_PREVIEW_RENDERER", "libreoffice")
+    if not _libreoffice_executable():
+        with pytest.raises(ValueError, match="svg_template_libreoffice_unavailable"):
+            source_preview_renderer()
+        pytest.skip("LibreOffice not installed")
     path = _deck(tmp_path / "deck.pptx")
     package = extract_template_package(path)
     assert source_preview_renderer() == "libreoffice"

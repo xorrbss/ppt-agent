@@ -66,6 +66,12 @@ fallback for this daily multi-user stack.
 under the temp directory for RC verification, on ports 8010/3010/5110. It is not
 for daily work, and the database it makes does not survive the run.
 
+For isolated QA with a busy PowerPoint session, set
+`SVG_TEMPLATE_SOURCE_PREVIEW_RENDERER=libreoffice` on the template analysis worker
+and API to request an approximate source preview. The renderer must be installed.
+Unset or `auto` keeps the platform default. A failed PowerPoint review does not
+switch renderers. Fixed-glyph evidence still requires the original PowerPoint PDF.
+
 Open http://localhost:5000. First boot shows a one-time admin login (`/api/v1/auth/setup`).
 
 Startup migrations should remain enabled for normal native runs. Re-running the
