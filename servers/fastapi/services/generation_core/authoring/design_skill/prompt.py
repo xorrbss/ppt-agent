@@ -116,9 +116,25 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
     if not selection.instructions.strip():
         raise ValueError("svg_design_skill_instructions_required")
     request["design_instructions"] = selection.instructions
+    separators = None
+    if "skill_input_projection" in style_snapshot:
+        from ..author_input_dedup import (
+            SKILL_INPUT_PROJECTION, SKILL_INPUT_RULES, dedup_visual_intent, skill_source_content,
+        )
+
+        if style_snapshot["skill_input_projection"] != SKILL_INPUT_PROJECTION:
+            raise ValueError("svg_skill_input_projection_unsupported")
+        # Selection and adaptive guidance always see the original page. Only the
+        # outbound copy uses references, after any source-id aliases are applied.
+        source = skill_source_content(request.get("source_content"))
+        request["source_content"] = source
+        if "visual_intent" in request:
+            request["visual_intent"], _ = dedup_visual_intent(request["visual_intent"], source)
+        rules += SKILL_INPUT_RULES
+        separators = (",", ":")
     return DesignSkillPrompt(
         rules=rules,
-        request_text=json.dumps(request, ensure_ascii=False, allow_nan=False),
+        request_text=json.dumps(request, ensure_ascii=False, allow_nan=False, separators=separators),
         receipt={
             "mode": policy["mode"],
             "instructions_digest": policy["instructions_digest"],

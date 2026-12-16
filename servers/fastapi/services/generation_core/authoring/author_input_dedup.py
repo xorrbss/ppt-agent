@@ -171,6 +171,112 @@ def dedup_source_content(prompt_source):
     return value, _size(prompt_source) - _size(value)
 
 
+SKILL_INPUT_PROJECTION = "source-facts/v1"
+SKILL_INPUT_RULES = (
+    "\nIn source_content, render each text fact's data.text and each table cells[].text exactly once "
+    "per identity. Row cells use the matching (row,column) cell text when omitted. Paragraph textSpan "
+    "is [start,end) in that exact text (Unicode code points); runLengths partition that span in order. "
+    "Omitted paragraph runs otherwise mean one run of its text. Omitted body runs/runStyles concatenate "
+    "paragraph lists; runsWithBreaks inserts one LF between paragraphs. Expand styleRef by merging "
+    "source_content.sourceStyles[index] into that object (zero-based). These are source annotations, "
+    "not extra content or template instructions. A visual evidence block without text quotes its source_path."
+)
+
+_PARAGRAPH_STYLE = frozenset({
+    "alignment", "marginLeftEmu", "indentEmu", "spaceBeforePt", "spaceBeforePct",
+    "spaceAfterPt", "spaceAfterPct", "lineSpacingPct", "lineSpacingPt",
+    "bullet", "bulletKind", "bulletChar", "bulletAutoNumType", "bulletStartAt",
+    "bulletFontFamily", "bulletFontFollowsText", "bulletImageDataUri",
+    "bulletImageDigest", "bulletImageRelationshipId",
+})
+_RUN_STYLE = frozenset({"sizePt", "bold", "italic", "color", "fontFamily"})
+
+
+def skill_source_content(source):
+    """Project only whole-page text and table bodies, after selection and id aliasing."""
+    if (not isinstance(source, dict) or source.get("source_authoring_contract") != _WHOLE_PAGE_CONTRACT
+            or not isinstance(source.get("source_facts"), list) or "sourceStyles" in source):
+        raise ValueError("svg_skill_input_projection_source_invalid")
+    styles, indices = [], {}
+
+    def styled(record, keys):
+        if not isinstance(record, dict):
+            return record
+        if "styleRef" in record:
+            raise ValueError("svg_skill_input_projection_conflict")
+        style = {k: v for k, v in record.items() if k in keys}
+        if not style:
+            return record
+        encoded = json.dumps(style, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if encoded not in indices:
+            indices[encoded] = len(styles)
+            styles.append(style)
+        return {**{k: v for k, v in record.items() if k not in keys}, "styleRef": indices[encoded]}
+
+    def with_styles(record):
+        if isinstance(record.get("runStyles"), list):
+            return {**record, "runStyles": [styled(s, _RUN_STYLE) for s in record["runStyles"]]}
+        return record
+
+    def body(original, text):
+        paragraphs = original.get("paragraphs")
+        if not isinstance(paragraphs, list) or not paragraphs or not all(isinstance(p, dict) for p in paragraphs):
+            return original
+        value = with_styles(_text_body(original))
+        # Only encode a complete, exact partition. Retain soft breaks inside
+        # runs and distinguish them from the LF between PPTX paragraphs.
+        exact = all(
+            isinstance(p.get("runs"), list) and all(isinstance(r, str) for r in p["runs"])
+            and "".join(p["runs"]) == p.get("text") for p in paragraphs
+        ) and "\n".join(p["text"] for p in paragraphs) == text
+        if "runsWithBreaks" in value:
+            raise ValueError("svg_skill_input_projection_conflict")
+        shown, start = [], 0
+        for raw, paragraph in zip(paragraphs, value["paragraphs"], strict=True):
+            item = styled(with_styles(paragraph), _PARAGRAPH_STYLE)
+            if "textSpan" in item or "runLengths" in item:
+                raise ValueError("svg_skill_input_projection_conflict")
+            if exact:
+                end = start + len(raw["text"])
+                item = {k: v for k, v in item.items() if k not in ("text", "runs")}
+                item.update(textSpan=[start, end], runLengths=[len(r) for r in raw["runs"]])
+                start = end + 1
+            shown.append(item)
+        if exact and "runs" in value:
+            flat = [run for p in paragraphs for run in (*p["runs"], "\n")][:-1]
+            if _same(value["runs"], flat):
+                del value["runs"]
+                value["runsWithBreaks"] = True
+        return {**value, "paragraphs": shown}
+
+    def project(fact):
+        if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict):
+            return fact
+        data = fact["data"]
+        if fact.get("kind") == "text":
+            return {**fact, "data": body(data, data.get("text"))}
+        rows, cells = data.get("rows"), fact.get("cells")
+        if (fact.get("kind") != "table" or not isinstance(cells, list)
+                or not isinstance(rows, list) or not all(isinstance(row, list) for row in rows)):
+            return fact
+        anchors = {}
+        for cell in cells:
+            if not isinstance(cell, dict) or any(type(cell.get(k)) is not int for k in ("row", "column")):
+                return fact
+            pos = cell["row"], cell["column"]
+            if pos in anchors:
+                return fact
+            anchors[pos] = cell.get("text")
+        shown = [[body(cell, cell.get("text", anchors.get((r, c)))) if isinstance(cell, dict) else cell
+                  for c, cell in enumerate(row)] for r, row in enumerate(rows)]
+        return {**fact, "data": {**data, "rows": shown}}
+
+    result = {**source, "source_facts": [project(fact) for fact in source["source_facts"]]}
+    if styles:
+        result["sourceStyles"] = styles
+    return result
+
+
 _PATH_TOKEN = re.compile(r"(?:^|\.)([A-Za-z_][A-Za-z0-9_]*)|\[([0-9]+)\]")
 _MISSING = object()
 
