@@ -244,10 +244,12 @@ def source_template_page_evidence(units, *, page_height, page_width=None):
         if len(footers) == 1:
             item["source_fields"]["page_number"] = {"source_block_ids": [footers[0]["sourceBlockId"]],
                                                      "text": text(footers[0])}
-        # Repetition can disappear when a document is sampled. A short uppercase
+        # Repetition can disappear when a document is sampled. An explicit chapter or short uppercase
         # section marker can also yield to a uniquely numbered heading below it.
         if (title is not None and usable_height and box(title) is not None
-                and (repeated[text(title)] >= 2 or (
+                and (repeated[text(title)] >= 2
+                     or (re.match(r"^(?:PART|CHAPTER)\s+", text(title), re.I) and chapter(text(title)))
+                     or (
                     page_width and re.fullmatch(r"[A-Z]{3,12}", text(title))
                     and box(title)["x"] < .15 * page_width and box(title)["y"] < .08 * page_height))):
             header_box = box(title)

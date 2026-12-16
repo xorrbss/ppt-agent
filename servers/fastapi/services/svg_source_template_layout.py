@@ -624,7 +624,14 @@ def try_template_source_layout(manifest, page_index, style_snapshot, *, template
     """Isolate cancellation/deadline context, including when a candidate fails."""
     whole = style_snapshot.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
     free = (style_snapshot.get("source_template") or {}).get("composition_mode") == "free-svg"
-    if ((whole and template_page_context is None) or
+    # Anchoring text boxes cannot recover grouped cells or row hierarchy.
+    needs_table_design = False
+    if (whole and template_page_context is not None and style_snapshot.get("generation_quality") == "fast"
+            and style_snapshot.get("body_design_revision")):
+        from services.svg_templates.source_design import BODY_REVISION, body_guidance
+        if style_snapshot["body_design_revision"] == BODY_REVISION:
+            needs_table_design = body_guidance(style_snapshot, manifest, page_index)["layout"] == "complex_text_table"
+    if (needs_table_design or (whole and template_page_context is None) or
             (not whole and free and not _source_frames(manifest.units[page_index].blocks))):
         return dict(escalation_reason="layout_candidate_unavailable", model_layout_allowed=True,
                     model_calls=0, composition_mode="free-svg", attempted_layout_ids=[])
