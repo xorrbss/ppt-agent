@@ -11,6 +11,27 @@ from PIL import Image
 from services.svg_templates import source_review, storage
 
 
+def test_registration_preserves_only_blocked_source_review_diagnostics():
+    from services.svg_templates.registration import _blocked_review_reason
+
+    frame = NS(frame_id="frame", digest="binding", font_manifest=NS(digest="fonts"))
+    package = NS(frames=[frame])
+    entry = {"frame_id": frame.frame_id, "frame_digest": frame.digest,
+             "font_manifest_digest": frame.font_manifest.digest, "status": "blocked",
+             "reason": "svg_template_powerpoint_busy"}
+    blocked = {"status": "blocked", "reason": "svg_template_review_render_unavailable", "frames": [entry]}
+    assert _blocked_review_reason(blocked, package, {}) == entry["reason"]
+    for invalid in ({"frames": [entry]}, {**blocked, "digest": "tampered"},
+                    {**blocked, "frames": [{**entry, "frame_digest": "changed"}]},
+                    {**blocked, "frames": [{**entry, "status": "approved"}]}):
+        with pytest.raises(ValueError, match="svg_template_review_evidence_mismatch"):
+            _blocked_review_reason(invalid, package, {})
+
+    package.frames.append(NS(frame_id="other"))
+    conflict = {"status": "blocked", "reason": "svg_template_review_environment_changed", "frames": []}
+    assert _blocked_review_reason(conflict, package, {}) == conflict["reason"]
+
+
 def _png(color=(10, 20, 30)):
     buffer = BytesIO()
     Image.new("RGB", (16, 9), color).save(buffer, format="PNG")

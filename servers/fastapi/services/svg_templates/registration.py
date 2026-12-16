@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from copy import deepcopy
 import uuid
 
@@ -436,6 +437,39 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
     return {"template": template_card(template, version)}
 
 
+def _blocked_review_reason(evidence, package, previews):
+    """Only source_review's diagnostic-only result can omit a review digest."""
+    if evidence.get("status") != "blocked":
+        if not evidence.get("digest"):
+            raise ValueError("svg_template_review_evidence_mismatch")
+        return None
+
+    reason = evidence.get("reason")
+    entries = evidence.get("frames")
+    if (set(evidence) != {"status", "reason", "frames"} or previews
+            or reason not in ("svg_template_review_render_unavailable", "svg_template_review_environment_changed")
+            or not isinstance(entries, list)):
+        raise ValueError("svg_template_review_evidence_mismatch")
+    remaining = {frame.frame_id: frame for frame in package.frames}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("frame_id"), str):
+            raise ValueError("svg_template_review_evidence_mismatch")
+        frame = remaining.pop(entry["frame_id"], None)
+        cause = entry.get("reason")
+        if (frame is None or not isinstance(cause, str) or not re.fullmatch(r"svg_template_[a-z0-9_]+", cause)
+                or entry != {"frame_id": frame.frame_id, "frame_digest": frame.digest,
+                             "font_manifest_digest": frame.font_manifest.digest, "status": "blocked", "reason": cause}):
+            raise ValueError("svg_template_review_evidence_mismatch")
+    if reason == "svg_template_review_render_unavailable":
+        if remaining:
+            raise ValueError("svg_template_review_evidence_mismatch")
+        return next((entry["reason"] for entry in entries if entry["reason"] != reason), reason)
+    # An environment conflict requires at least two rendered frames.
+    if len(remaining) < 2:
+        raise ValueError("svg_template_review_evidence_mismatch")
+    return reason
+
+
 class SvgTemplateOperationHandler:
     async def execute(self, context):
         try:
@@ -578,13 +612,17 @@ class SvgTemplateOperationHandler:
             profile = project_registered_profile(profile, payload.get("authoring_profile"))
             profile = freeze_design_instructions(profile, payload.get("design_instructions"))
             evidence, previews = {}, {}
+            blocked_reason = None
             if package:
                 from services.svg_templates.source_review import prepare_source_review
                 evidence, previews = await prepare_source_review(session, package_model, source_path,
                     operation_id=claim.operation_id, captured_pdf=captured_pdf, capture_receipt=capture_receipt,
                     libreoffice_pdf=libreoffice_pdf)
+                blocked_reason = _blocked_review_reason(evidence, package_model, previews)
             generated = None
             if improving or payload.get("extract_design_skill"):
+                if blocked_reason:
+                    raise ValueError(blocked_reason)
                 if not improving and (payload["extract_design_skill"] is not True or not package
                         or payload.get("design_instructions") is not None):
                     raise ValueError("svg_design_skill_registration_conflict")
@@ -625,12 +663,12 @@ class SvgTemplateOperationHandler:
                 raise WorkspaceOperationLeaseLost()
             from services.svg_templates.retention import retain_artifacts
             artifact_ids = []
-            if extraction is not None:
+            if extraction is not None and not blocked_reason:
                 from services.svg_templates.extraction.persistence import attach_record, store_analysis
                 record = await store_analysis(session, extraction, claim.operation_id)
                 attach_record(evidence, record)
                 artifact_ids.append(record["artifact"]["artifactId"])
-            if "design_mode" in payload and evidence and evidence.get("status") != "blocked":
+            if "design_mode" in payload and evidence and not blocked_reason:
                 from .extraction.quality_selection import bind_decision
                 bind_decision(payload, evidence, extraction, profile)
             for entry in evidence.get("frames", []):
