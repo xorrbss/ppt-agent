@@ -46,6 +46,7 @@ def admit_premium(snapshot):
         revision = SUPPLIED_REVISION
     elif snapshot.get("source_template_page_evidence"):
         snapshot["source_heading_policy"] = "numbered-title-v1"
+        snapshot["source_navigation_policy"] = "source-path/v1"
     snapshot["premium_body"] = {"revision": revision, "model": MODEL,
                                 "effort_policy": "structural-medium-high/v1"}
 
@@ -77,6 +78,16 @@ def direct_body(page, snapshot, manifest, index, context):
     if snapshot.get("source_heading_policy") == "numbered-title-v1":
         fields = snapshot["source_template_page_evidence"]["pages"][index]["source_fields"]
         represented = set(frame["frame_represented_source_ids"])
+        if snapshot.get("source_navigation_policy") == "source-path/v1":
+            from services.source_content.template_titles import source_navigation_block
+            nav = source_navigation_block(manifest, index)
+            if nav is not None and nav.source_block_id not in represented:
+                frame["body_navigation_order"] = nav.order
+                frame["direction"] += (
+                    " Place body_navigation_order once as the first compact breadcrumb directly "
+                    "below the header, before the lead and evidence. Preserve the full path. "
+                    "Never move it to the footer even when its source order is last."
+                )
         number = fields.get("section_number", {}).get("source_block_ids", [])
         if number and not represented.intersection(number):
             heading = fields["title"]["source_block_ids"]

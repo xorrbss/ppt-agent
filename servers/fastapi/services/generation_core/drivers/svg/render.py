@@ -1179,7 +1179,11 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
     apply_bar_proportion_advisory(rendered.quality, final, width=ctx.canvas.width_px, height=ctx.canvas.height_px)
     if template_page is not None and ctx.snapshot.get("source_frame_policy") == "source-frame/v2":
         from services.svg_templates.visual_audit import audit_page
-        codes = audit_page(final, payload)
+        nav = None
+        if ctx.snapshot.get("source_navigation_policy") == "source-path/v1":
+            from services.source_content.template_titles import source_navigation_block
+            nav = source_navigation_block(ctx.source_document, index)
+        codes = audit_page(final, payload, navigation_id=nav.source_block_id if nav else None)
         rendered.quality["source_design_audit"] = {
             "revision": "source-design-audit/v1", "issues": codes, "enforcement": "advisory",
         }

@@ -137,6 +137,27 @@ def _explicit_navigation_path(value):
     return len(parts) >= 2 and all(part and any(char.isalnum() for char in part) for part in parts)
 
 
+def source_navigation_block(manifest, index):
+    """Recognize a unique numbered breadcrumb from the top of the source slide."""
+    size = manifest.slide_size
+    if not size or not size.cx or not size.cy:
+        return None
+    found = []
+    for block in manifest.units[index].blocks:
+        if block.kind != "text":
+            continue
+        value = (block.payload.get("text") or "").strip()
+        if not re.match(r"^\d+(?:\.\d+)+\s+", value) or not _explicit_navigation_path(value):
+            continue
+        box = block.payload.get("geometry") or {}
+        if not all(isinstance(box.get(key), (int, float)) for key in ("x", "y", "cx", "cy")):
+            continue
+        if (0 <= box["y"] < size.cy * .25 and 0 < box["cy"] < size.cy * .1
+                and 0 <= box["x"] < size.cx * .25 and box["cx"] >= size.cx * .4):
+            found.append(block)
+    return found[0] if len(found) == 1 else None
+
+
 def source_template_page_evidence(units, *, page_height, page_width=None):
     """Read hierarchy from source evidence, without prescribing body positions.
 

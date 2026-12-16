@@ -130,7 +130,7 @@ def _logos(nodes, furniture, canvas, body, issues):
             issues.add("logo_drift")
 
 
-def _audit(root, canvas, body, page, source, furniture):
+def _audit(root, canvas, body, page, source, furniture, navigation_id):
     issues = set()
     bindings = {b["element_id"]: b for b in source["bindings"]}
     tables = {r["element_id"]: r.get("frame") for r in source.get("native_tables", [])}
@@ -144,6 +144,7 @@ def _audit(root, canvas, body, page, source, furniture):
     title = _text(page.get("dynamic_values", {}).get("title"))
     sizes, headings, boxes = [], [], []
     footer, lower = Counter(), Counter()
+    numeric_rows = []
     header_paint = footer_paint = False
     for node, tag, frame, dx, dy, attrs in nodes:
         key = node.get("id")
@@ -190,11 +191,23 @@ def _audit(root, canvas, body, page, source, furniture):
         elif kind == "text":
             sizes.append(max(line.h for line in lines))
             boxes.extend(dict.fromkeys(lines))
-            if y >= body.y + body.h * .78:
+            if navigation_id and binding.get("source_id") == navigation_id and y > body.y + body.h * .5:
+                issues.add("navigation_below_body")
+            if content.isdecimal():
+                numeric_rows.append((content, lines[0].x, y, lines[0].h))
+            elif y >= body.y + body.h * .78:
                 lower[content] += 1
 
     if pending:
         issues.add("logo_drift")
+    # A page number can coincide with a value in a column of table cells.
+    for value, x, y, height in numeric_rows:
+        if not footer[value] or y < body.y + body.h * .78:
+            continue
+        rows = {round(other_y / max(1, height)) for _, other_x, other_y, _ in numeric_rows
+                if abs(x - other_x) < height * .6 and abs(y - other_y) <= height * 5}
+        if len(rows) < 3:
+            lower[value] += 1
     if any(count > 1 or ((len(value) >= 4 or value.isdecimal()) and lower[value]) for value, count in footer.items()):
         issues.add("duplicate_footer")
     if headings and sizes and max(headings) <= statistics.median(sizes):
@@ -220,7 +233,7 @@ def _audit(root, canvas, body, page, source, furniture):
     return sorted(issues)
 
 
-def audit_page(svg: str, receipt: dict) -> list[str]:
+def audit_page(svg: str, receipt: dict, *, navigation_id=None) -> list[str]:
     """Return sorted, unique observations only when a registered source page is available."""
     try:
         page = receipt.get("svg_template_page")
@@ -236,6 +249,6 @@ def audit_page(svg: str, receipt: dict) -> list[str]:
         if not canvas:
             return []
         furniture = (receipt.get("system_furniture") or {}).get("generated_template_frame") or {}
-        return _audit(root, canvas, body, page, source, furniture)
+        return _audit(root, canvas, body, page, source, furniture, navigation_id)
     except (ET.ParseError, LookupError, AttributeError, TypeError, ValueError, OverflowError, RecursionError):
         return []
