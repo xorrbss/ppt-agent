@@ -364,6 +364,33 @@ def validate_source_chart_export_policy(policy, sidecar, svg=None):
     return ids
 
 
+def _contrast_ring_labels(projected, labels):
+    """Office centers doughnut values on slices even when the SVG puts them in a legend."""
+    from services.generation_core.drivers.svg.fallback import _contrast as contrast_ratio
+    from services.generation_core.drivers.svg.server_chart import _contrast as text_on_fill
+
+    style = projected.get("style", {})
+    series = projected.get("series", [])
+    if len(series) != 1:
+        return
+    fills = series[0].get("point_colors") or style.get("colors")
+    if not fills:
+        return
+    inks = labels.get("colors") or []
+    for point in labels["points"]:
+        idx = point["idx"]
+        fill = fills[idx % len(fills)]
+        ink = point.get("color") or (inks[idx] if idx < len(inks) else None)
+        ink = ink or labels.get("color") or style.get("text_color")
+        if not isinstance(fill, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", fill):
+            continue
+        if isinstance(ink, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", ink):
+            if contrast_ratio(fill, ink) >= 4.5:
+                point["color"] = ink
+                continue
+        point["color"] = text_on_fill(fill)
+
+
 def apply_original_chart_labels(projected, label_policy):
     """Apply sealed source display semantics after SVG style inference."""
     if label_policy is None:
@@ -380,6 +407,8 @@ def apply_original_chart_labels(projected, label_policy):
                              **settings(point)} for point in series["points"]]
         return result
     projected["data_labels"] = apply(projected.get("data_labels"), label_policy["series"][0])
+    if projected["type"] == "doughnut":
+        _contrast_ring_labels(projected, projected["data_labels"])
     if projected["type"] in {"bar", "column"}:
         for series, labels in zip(projected["series"], label_policy["series"], strict=True):
             series["data_labels"] = apply(series.get("data_labels", projected["data_labels"]), labels)
