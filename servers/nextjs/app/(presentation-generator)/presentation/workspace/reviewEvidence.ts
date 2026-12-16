@@ -49,25 +49,32 @@ function pageIndex(value: unknown): value is number {
 export function presentationReviewEvidence(presentation: unknown) {
   const evidence = new Map<ReviewCategory, Set<number | undefined>>();
   const pages = new Set<number>();
-  if (!isRecord(presentation) || !Array.isArray(presentation.slides)) return { evidence, pages: [] };
+  const placeholderPages = new Set<number>();
+  if (!isRecord(presentation) || !Array.isArray(presentation.slides)) return { evidence, pages: [], placeholderPages };
   const slides: unknown[] = presentation.slides;
 
   for (const flag of readFlaggedSlideEntries(presentation.theme)) {
-    if (flag.classification === "repair_not_admitted") continue;
+    const placeholder = flag.remakeOutcome === "svg_failure_placeholder";
+    if (!placeholder && flag.classification === "repair_not_admitted") continue;
     const matching = slides.flatMap((slide, index) => isRecord(slide) &&
       (flag.slideId ? slide.id === flag.slideId : slide.index === flag.index) ? [index] : []);
     const position = matching.length === 1 ? matching[0] : undefined;
+    if (placeholder && position !== undefined) placeholderPages.add(position);
     if (position !== undefined) pages.add(position);
     (flag.reasons ?? [flag.reason]).forEach((reason) => addEvidence(evidence, reason, position));
   }
   slides.forEach((slide, position) => {
     if (!isRecord(slide) || !isRecord(slide.content) || !isRecord(slide.content.svgReceipt)) return;
-    const quality = slide.content.svgReceipt.quality;
+    const { terminal, quality } = slide.content.svgReceipt;
+    if (isRecord(terminal) && terminal.remakeOutcome === "svg_failure_placeholder") {
+      placeholderPages.add(position);
+      pages.add(position);
+    }
     if (!isRecord(quality) || !Array.isArray(quality.failures) || quality.failures.length === 0) return;
     pages.add(position);
     quality.failures.forEach((failure) => addEvidence(evidence, failure, position));
   });
-  return { evidence, pages: [...pages].sort((left, right) => left - right) };
+  return { evidence, pages: [...pages].sort((left, right) => left - right), placeholderPages };
 }
 
 export function operationReviewEvidence(result: Record<string, unknown>): ReviewEvidence {

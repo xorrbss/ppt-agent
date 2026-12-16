@@ -717,6 +717,7 @@ const PresentationPage: React.FC<PresentationPageProps> = ({
           pages={reviewRequiredPages}
           selectedSlide={selectedSlide}
           onSelectPage={showWorkspaceSlide}
+          onRemake={workspacePageRemakeRequester ? handleWorkspacePageRemakeRequest : undefined}
           onReview={workspaceQualityReviewRequester ? handleReviewRequiredPages : undefined}
         />
       )}

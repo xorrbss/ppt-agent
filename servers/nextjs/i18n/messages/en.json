@@ -664,6 +664,9 @@
       "pagesLabel": "Pages that need review",
       "pageChip": "Page {page}",
       "pageChipAria": "Go to page {page}",
+      "placeholderWarning": "{count, plural, one {# page failed to generate and was saved as a placeholder. Remake it before exporting.} other {# pages failed to generate and were saved as placeholders. Remake them before exporting.}}",
+      "failedPage": "Page {page} failed",
+      "remakePage": "Remake page {page}",
       "review": "Start review"
     },
     "exportConfirm": {

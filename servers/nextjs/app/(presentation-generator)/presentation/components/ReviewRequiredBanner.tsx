@@ -14,6 +14,7 @@ interface ReviewRequiredBannerProps {
   presentation?: unknown;
   selectedSlide: number;
   onSelectPage: (position: number) => void;
+  onRemake?: (position: number) => void;
   /** Opens the existing quality-review flow scoped to the flagged pages. */
   onReview?: () => void;
 }
@@ -27,6 +28,7 @@ export function ReviewRequiredBanner({
   presentation,
   selectedSlide,
   onSelectPage,
+  onRemake,
   onReview,
 }: ReviewRequiredBannerProps) {
   const t = useTranslations("pageQualityReview");
@@ -41,15 +43,22 @@ export function ReviewRequiredBanner({
     >
       {reviewPages.length > 0 && <span className="inline-flex items-center gap-1.5 font-semibold">
         <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
-        {t("banner.title", { count: reviewPages.length })}
+        {review.placeholderPages.size > 0
+          ? t("banner.placeholderWarning", { count: review.placeholderPages.size })
+          : t("banner.title", { count: reviewPages.length })}
       </span>}
+      {review.placeholderPages.size > 0 && reviewPages.length > review.placeholderPages.size && (
+        <span>{t("banner.title", { count: reviewPages.length })}</span>
+      )}
       <ul aria-label={t("banner.pagesLabel")} className="flex min-w-0 flex-wrap gap-1.5">
         {reviewPages.map((position) => (
           <li key={position}>
             <button
               type="button"
               data-testid="review-required-page-chip"
-              aria-label={t("banner.pageChipAria", { page: position + 1 })}
+              aria-label={review.placeholderPages.has(position)
+                ? undefined
+                : t("banner.pageChipAria", { page: position + 1 })}
               aria-current={position === selectedSlide ? "true" : undefined}
               onClick={() => onSelectPage(position)}
               className={`rounded-full border px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
@@ -58,8 +67,19 @@ export function ReviewRequiredBanner({
                   : "border-amber-300 bg-white hover:bg-amber-100"
               }`}
             >
-              {t("banner.pageChip", { page: position + 1 })}
+              {review.placeholderPages.has(position)
+                ? t("banner.failedPage", { page: position + 1 })
+                : t("banner.pageChip", { page: position + 1 })}
             </button>
+            {review.placeholderPages.has(position) && onRemake && (
+              <button
+                type="button"
+                className="ml-1 font-semibold underline underline-offset-2"
+                onClick={() => onRemake(position)}
+              >
+                {t("banner.remakePage", { page: position + 1 })}
+              </button>
+            )}
           </li>
         ))}
       </ul>
