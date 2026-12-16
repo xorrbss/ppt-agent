@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import xml.etree.ElementTree as ET
 import math
+import re
 
 from services.svg_contract import source_digest
 from services.source_content.digests import digest_json
@@ -153,6 +154,45 @@ def _rendered_text_boxes(node, frame):
         return None
 
 
+def numbered_title_candidate(frame, page):
+    """Use only one standalone title slot, never displace a native number field."""
+    from services.svg_templates.header_fields import field_dependencies
+
+    fields = page["source_fields"]
+    if not {"section_number", "title"} <= fields.keys():
+        return None
+    number = fields["section_number"]["text"]
+    title = fields["title"]["text"]
+    if (not re.fullmatch(r"\d+(?:\.\d+)*[.)]?", number)
+            or number.rstrip(".)") != page["section_number"]
+            or not title.strip() or title != page["title"]):
+        return None
+    slot = None
+    for element in frame.elements:
+        keys = (field_dependencies(element.header_field) if element.header_field is not None
+                else {element.dynamic_key})
+        if "section_number" in keys:
+            return None
+        if "title" in keys:
+            if (slot is not None or keys != {"title"} or element.dynamic_key != "title"
+                    or element.layer != "foreground"):
+                return None
+            slot = element
+    if slot is None:
+        return None
+    return slot, f"{number} {title}"
+
+
+def numbered_title_bindings(frame, page, values, rendered, candidate):
+    slot, heading = candidate
+    node_id = ET.fromstring(slot.svg).get("id")
+    if (not node_id or values.get("title") != heading or values.get("section_number") != page["section_number"]
+            or _visible_frame_text(rendered, node_id, frame) != heading):
+        return []
+    return [{**page["source_fields"][key], "field_key": "title", "element_id": slot.element_id}
+            for key in ("section_number", "title")]
+
+
 def verify_source_frame_content(proof, manifest, page_index, *, style_digest, final_svg=None):
     """Replay the frozen frame and prove exact canonical source text is visible."""
     if proof is None:
@@ -190,6 +230,13 @@ def verify_source_frame_content(proof, manifest, page_index, *, style_digest, fi
     final = ET.fromstring(final_svg) if final_svg is not None else rendered
     blocks = {block.source_block_id: block for block in page.blocks}
     accounted = set()
+    grouped = []
+    if context.get("source_heading_policy") == "numbered-title-v1":
+        candidate = numbered_title_candidate(frame, page_evidence)
+        if candidate:
+            grouped = numbered_title_bindings(frame, page_evidence, context["dynamic_values"], rendered, candidate)
+        if not grouped or any(item not in context["source_header_bindings"] for item in grouped):
+            raise ValueError("svg_source_frame_source_mismatch")
     for record in context.get("source_header_bindings", []):
         ids, text = record.get("source_block_ids"), record.get("text")
         if (not isinstance(ids, list) or len(ids) != 1 or ids[0] in accounted
@@ -209,7 +256,7 @@ def verify_source_frame_content(proof, manifest, page_index, *, style_digest, fi
         values = context["dynamic_values"]
         if (element.layer != "foreground" or record.get("field_key") != element.dynamic_key
                 or not dependencies or any(not str(values.get(key, "")).strip() for key in dependencies)
-                or not any(values.get(key) == text for key in dependencies & keys)):
+                or (record not in grouped and not any(values.get(key) == text for key in dependencies & keys))):
             raise ValueError("svg_source_frame_source_mismatch")
         node_id = ET.fromstring(element.svg).get("id")
         expected_text = _visible_frame_text(rendered, node_id, frame)

@@ -44,6 +44,8 @@ def admit_premium(snapshot):
         if not _supports_supplied(snapshot):
             raise HTTPException(status_code=422, detail="premium_source_scope_unsupported")
         revision = SUPPLIED_REVISION
+    elif snapshot.get("source_template_page_evidence"):
+        snapshot["source_heading_policy"] = "numbered-title-v1"
     snapshot["premium_body"] = {"revision": revision, "model": MODEL,
                                 "effort_policy": "structural-medium-high/v1"}
 
@@ -72,6 +74,27 @@ def direct_body(page, snapshot, manifest, index, context):
     orders = {b.source_block_id: b.order for b in manifest.units[index].blocks}
     for key in ("body_lead", "body_closing"):
         frame[key + "_orders"] = [orders[k] for k in frame.pop(key + "_source_ids")]
+    if snapshot.get("source_heading_policy") == "numbered-title-v1":
+        fields = snapshot["source_template_page_evidence"]["pages"][index]["source_fields"]
+        represented = set(frame["frame_represented_source_ids"])
+        number = fields.get("section_number", {}).get("source_block_ids", [])
+        if number and not represented.intersection(number):
+            heading = fields["title"]["source_block_ids"]
+            frame["body_heading_orders"] = [orders[k] for k in number + heading if k not in represented]
+            frame["direction"] += (
+                " Keep the listed heading facts together in order at the top of the body. "
+                "If the heading is already in the frame, align its remaining number immediately "
+                "below it within the body. Never detach a heading number as a metric or page number."
+            )
+        originals = [block.order for block in manifest.units[index].blocks
+                     if block.kind == "text" and block.source_block_id not in represented
+                     and (block.payload.get("placeholderType") == "sldNum" or block.semantic_role == "page_number")]
+        if originals:
+            frame["original_page_reference_orders"] = originals
+            frame["direction"] += (
+                " Keep these original page references once as source facts inside the body, "
+                "separate from the generated frame pagination. Do not renumber them."
+            )
     frame["frame_fact_count"] = len(frame.pop("frame_represented_source_ids"))
     page["unfilled_frame_slots"] = [v["position"] for v in frame["governing_slots"]
                                     if not v["has_value"]]
