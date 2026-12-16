@@ -79,6 +79,23 @@ def _values(patterns, values, hide):
     fields = {field for pattern in patterns for _, field, _, _ in Formatter().parse(pattern) if field is not None}
     if not fields <= values.keys():
         raise ValueError("svg_template_header_value_missing")
+    if hide and fields == {"chapter_number", "chapter_title", "section_number", "breadcrumb"}:
+        # A standalone breadcrumb already contains the chapter. When a rich
+        # path has dedicated chapter and number runs, only the leaf belongs
+        # in its last run. Never split an arbitrary source label on punctuation.
+        chapter = str(values["chapter_title"]).strip()
+        leaf = str(values["breadcrumb"]).strip()
+        number = str(values["section_number"]).strip()
+        title = str(values.get("title") or "").strip()
+        if not number or not chapter or not leaf or leaf == chapter:
+            return None
+        if title and leaf == f"{chapter} › {title}":
+            leaf = re.sub(r"^" + re.escape(number) + r"(?:\.(?!\d)|\)|\s)\s*", "", title, count=1)
+        elif leaf.startswith(chapter + " › "):
+            return None
+        if not leaf or leaf == chapter:
+            return None
+        values = {**values, "breadcrumb": leaf}
     if (hide and any(not str(values[field]).strip() for field in fields & OPTIONAL_HEADER_KEYS)
             or not any(str(values[field]).strip() for field in fields)):
         return None
