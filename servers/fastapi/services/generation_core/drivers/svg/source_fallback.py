@@ -17,8 +17,8 @@ arrangement of that page's own source units in reading order.
 * source shapes keep their identity as light outlines at their source position.
 
 When the content does not fit at a readable size the text is set smaller and
-flowed into more columns; when it does not fit at all the overflow stays on the
-page, measured and flagged -- nothing is dropped. The page is bound through
+flowed into more columns. An impossible layout is rejected before painting
+instead of placing content outside the canvas. The page is bound through
 ``bind_whole_page_source_svg``, the same binder an authored whole-page source
 page goes through, so publication and export read it as any other source page.
 
@@ -41,7 +41,8 @@ WHOLE_PAGE_CONTRACT = {"version": "svg-source-whole-page/v1"}
 #: v2: text ink and table fills follow the page background (v1 drew fixed dark
 #: ink and white cells). The label is only recorded in the attempt receipt.
 #: v3 measures and places whole blocks with the same role-aware geometry.
-SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v3"
+#: v4 reserves text and table space before sizing images in compact columns.
+SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v4"
 
 #: Body sizes tried in order. The readable ones (at or above the deck's floor)
 #: come first; the smaller tail keeps every word on a page the flag already
@@ -315,17 +316,14 @@ def _text_style(block, font_px):
     return font_px, None
 
 
-def _layout(items, box, font_px, columns, *, compact=False, allow_overflow=False):
+def _layout(items, box, font_px, columns, *, compact=False):
     """Plan whole blocks in reading order. Reuse the exact geometry for drawing."""
     gap = _ITEM_GAP_EM * font_px * (0.5 if compact else 1)
     column_gap = font_px if compact else 2 * font_px
     image_limit = box.height * _IMAGE_MAX_SHARE
-    if compact:
-        rows = (sum(kind == "image" for kind, _, _ in items) + columns - 1) // columns
-        if rows:
-            image_limit = min(image_limit, box.height / rows - gap)
-            if image_limit < 1:
-                return None
+    # Reserve two lines per picture first. Extra whole pixels can be
+    # distributed after the actual text and table heights are known.
+    reserved = min(image_limit, 2 * _LINE_HEIGHT * font_px) if compact else image_limit
     width = (box.width - (columns - 1) * column_gap) / columns
     if width <= 0:
         return None
@@ -337,22 +335,22 @@ def _layout(items, box, font_px, columns, *, compact=False, allow_overflow=False
         if kind == "text":
             size, weight = _text_style(block, font_px)
             height = _text_height(block.payload["text"], width, size)
-            if width < size and not allow_overflow:
+            if width < size:
                 return None
         elif kind == "table":
             size = _table_font(font_px)
             widths, heights, cells = _table_grid(block, width, size)
-            if not allow_overflow and any(
+            if any(
                 cell["text"] and sum(widths[c:c + span]) < 2 * _CELL_PADDING_PX + size
                 for _, c, _, span, cell in cells
             ):
                 return None
             height = sum(heights)
         else:
-            item_width, height = _image_size(block, width, image_limit)
+            item_width, height = _image_size(block, width, reserved)
         if kind == "image":
             y = round(y)
-        if y + height > box.bottom and not allow_overflow:
+        if y + height > box.bottom:
             column += 1
             y = round(box.top) if kind == "image" else box.top
             if column >= columns or y + height > box.bottom:
@@ -360,6 +358,24 @@ def _layout(items, box, font_px, columns, *, compact=False, allow_overflow=False
         left = box.left + column * (width + column_gap)
         placements.append((block, fact, left, y, item_width, height, size, weight))
         y += height + gap
+    if compact:
+        from itertools import groupby
+        fitted = []
+        for left, group in groupby(placements, key=lambda item: item[2]):
+            entries = list(group)
+            pictures = sum(item[0].kind == "image" for item in entries)
+            bottom = entries[-1][3] + entries[-1][5]
+            extra = int((box.bottom - bottom) // pictures) if pictures else 0
+            shift = 0
+            for block, fact, _, top, w, h, size, weight in entries:
+                old_height = h
+                if block.kind == "image" and extra:
+                    w, h = _image_size(block, width, min(image_limit, reserved + extra))
+                if top + shift + h > box.bottom:
+                    return placements
+                fitted.append((block, fact, left, top + shift, w, h, size, weight))
+                shift += h - old_height
+        return fitted
     return placements
 
 
@@ -367,15 +383,14 @@ def _choose(items, box, minimum_font_px):
     readable = [size for size in _FONT_STEPS_PX if size >= minimum_font_px]
     small = [size for size in _FONT_STEPS_PX if size < minimum_font_px]
     # Only pages that exhaust the regular layouts get a tighter reflow.
-    for compact in (False, True):
-        for font_px in readable + small:
-            for columns in _COLUMNS:
-                placements = _layout(items, box, font_px, columns, compact=compact)
-                if placements is not None:
-                    return placements
-    # Retain the flagged review path even for an indivisible oversized block.
-    # Give it the full width instead of overflowing a narrow final column.
-    return _layout(items, box, _FONT_STEPS_PX[-1], 1, allow_overflow=True)
+    for sizes in (readable, small):
+        for compact in (False, True):
+            for font_px in sizes:
+                for columns in _COLUMNS:
+                    placements = _layout(items, box, font_px, columns, compact=compact)
+                    if placements is not None:
+                        return placements
+    raise ValueError("svg_source_fallback_no_body_space")
 
 
 def _place(root, placements, family, background):
