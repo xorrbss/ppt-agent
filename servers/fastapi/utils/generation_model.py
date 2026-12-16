@@ -38,6 +38,7 @@ CODEX_GENERATION_PRESETS: dict[str, tuple[str, str]] = {
 _CATALOG_REQUIRED_PRESETS = {
     "astra63-low": ("gpt-6.3-astra", "low"),
     "astra63-medium": ("gpt-6.3-astra", "medium"),
+    "astra63-premium": ("gpt-6.3-astra", "medium"),
 }
 
 
@@ -53,7 +54,9 @@ def generation_model_settings(
         raise HTTPException(status_code=422, detail="codex_generation_preset_invalid")
     # The managed test stack may explicitly assign one preset to an existing
     # subscription. Do not mutate the administrator's default provider.
-    if preset == os.environ.get("PRESENTON_LOCAL_CODEX_PRESET"):
+    if preset == os.environ.get("PRESENTON_LOCAL_CODEX_PRESET") or (
+        preset == "astra63-premium" and os.environ.get("PRESENTON_PREMIUM_PILOT") == "1"
+    ):
         if not snapshot.get("CODEX_ACCESS_TOKEN") or not snapshot.get("CODEX_REFRESH_TOKEN"):
             raise HTTPException(status_code=422, detail="codex_generation_account_required")
         snapshot = snapshot.with_overrides({"LLM": LLMProvider.CODEX.value})

@@ -1169,6 +1169,14 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     template_component = None
     component_receipt = {}
     supplied_policy = read_policy(style_snapshot)
+    premium_page = None
+    if (style_snapshot or {}).get("premium_body") is not None:
+        from services.svg_templates.premium_body import resolve_premium
+        premium_page = resolve_premium(style_snapshot, source_retention_context, index)
+        if (supplied_policy is not None or skill_policy is not None
+                or (author_pin is not None and author_pin[0] != premium_page["model"])):
+            raise ValueError("svg_premium_author_conflict")
+        author_pin = (premium_page["model"], premium_page["effort"])
     if supplied_policy is not None:
         if not source_preserved or output_view is not None or header_page is not None or required_icon_use is not None:
             raise ValueError("svg_supplied_template_scope_invalid")
@@ -1299,7 +1307,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                     "Source-backed document orientation only, not additional page content. "
                     "Use it to understand the page's subject and chapter; preserve this page's "
                     "required source facts and verified frame bindings without importing other pages' facts.")}
-            if "body_design_revision" in style_snapshot:
+            if premium_page is not None:
+                from services.svg_templates.premium_body import direct_body
+                document_context["page_design"] = direct_body(
+                    premium_page, style_snapshot, source_retention_context[0], index, template_page)
+            elif "body_design_revision" in style_snapshot:
                 from services.svg_templates.source_design import body_guidance
                 document_context["page_design"] = body_guidance(
                     style_snapshot, source_retention_context[0], index)
@@ -1573,7 +1585,11 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             rules += BLOCK_SEPARATOR + skill_prompt.rules
         if header_applied:
             rules = _common_header_author_rules(rules, style_snapshot, header_page)
-        if cacheable_layout:
+        if premium_page is not None:
+            from services.svg_templates.premium_body import premium_messages
+            messages = premium_messages(rules, call_rules, design, prompt, images,
+                                        cacheable_layout, document_context)
+        elif cacheable_layout:
             request_rules = "".join(call_rules).strip("\n")
             if header_applied:
                 request_rules = _common_header_rule_rewrites(request_rules)
@@ -1631,6 +1647,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     apply_prompt_cache_key(kwargs)
     input_receipt = svg_author_input_receipt(style_snapshot, messages, provider=provider,
                                              model=str(model), budget=budget, kwargs=kwargs)
+    if premium_page is not None:
+        input_receipt["premium_body"] = dict(premium_page)
     if supplied_policy is not None and preview_amendment and preview_amendment.strip():
         message_texts = [message.content if isinstance(message.content, str) else "".join(
             getattr(part, "text", "") for part in message.content) for message in messages]

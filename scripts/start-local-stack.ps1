@@ -45,6 +45,7 @@ param(
     [switch]$Stop,
     [ValidateSet("api", "worker-generation", "worker-export")]
     [string[]]$RestartComponent,
+    [switch]$PremiumPilot,
     [switch]$Status,
     [switch]$Adopt,
     [string]$ImportEnvironment,
@@ -411,6 +412,9 @@ function Get-StackLaunchEnvironments {
             }
         }
         $settings["PYTHONPATH"] = $paths -join [IO.Path]::PathSeparator
+        if ($PremiumPilot -and $component -in @("api", "worker-generation")) {
+            $settings["PRESENTON_PREMIUM_PILOT"] = "1"
+        }
     }
     return $environments
 }

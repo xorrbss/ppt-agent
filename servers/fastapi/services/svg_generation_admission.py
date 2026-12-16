@@ -608,6 +608,9 @@ def pin_svg_style(request: object) -> dict:
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         frozen["generation_quality"] = getattr(request, "generation_quality", "premium")
+        if getattr(request, "codex_generation_preset", None) == "astra63-premium":
+            from services.svg_templates.premium_body import admit_premium
+            admit_premium(frozen)
         frozen["digest"] = canonical_json_digest(
             {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         request._svg_style_snapshot = frozen
