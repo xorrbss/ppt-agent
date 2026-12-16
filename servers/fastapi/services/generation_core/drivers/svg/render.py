@@ -1402,6 +1402,18 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         payload["next_attempt_cause"] = repair_cause
         await checkpoint(job, index, payload=payload)
         return RETRY
+    # Check the final measured candidate after the provider retry decision.
+    # A contrast defect alone must not initiate another paid model call.
+    if ctx.source_reflow and rendered.quality.get("passed") is True:
+        from services.generation_core.drivers.svg.text_layout_integrity import measured_body_contrast
+        contrast = await asyncio.to_thread(
+            measured_body_contrast, final, measured().get("browser_metrics"), rendered.png)
+        rendered.quality["body_contrast"] = contrast
+        if contrast["collapsed"]:
+            if local_trial:
+                return LOCAL_TRIAL_FAILED
+            rendered.quality.update(passed=False, verified=False)
+            rendered.quality.setdefault("failures", []).append({"kind": "svg_source_text_contrast_collapsed"})
     if payload.get("repair_unavailable") and not ctx.raster_reconstruction:
         rendered.quality["passed"] = False
         rendered.quality.setdefault("failures", []).append({"kind": "provider_repair_unavailable"})
@@ -1480,6 +1492,10 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
         await checkpoint(job, index, payload=payload)
         raise AuthoredStageError(slide_index=index, stage="render",
             code="svg_timeline_caption_ink_failed", retryable=False)
+    if ctx.source_reflow and rendered.quality.get("body_contrast", {}).get("collapsed"):
+        await checkpoint(job, index, payload=payload)
+        raise AuthoredStageError(slide_index=index, stage="render",
+            code="svg_source_text_contrast_collapsed", retryable=False)
     if profile and profile["version"] in (7, 8) and rendered.quality.get("passed") is not True:
         await checkpoint(job, index, payload=payload)
         raise AuthoredStageError(slide_index=index, stage="render",

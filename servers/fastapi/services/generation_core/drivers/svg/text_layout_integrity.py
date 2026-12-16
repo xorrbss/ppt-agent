@@ -487,6 +487,56 @@ def fragment_failures(texts: list[dict]) -> list[dict]:
     return failures
 
 
+def measured_body_contrast(svg: str, metrics: Mapping, png: bytes) -> dict:
+    """Bound contrast in actual body ink, including paints flattened by the browser.
+
+    Independent channel extrema overestimate the difference between any two
+    pixels. A low upper bound proves collapse even on a complex background.
+    A high bound does NOT prove legibility. No colour is inferred or changed.
+    """
+    from io import BytesIO
+    from PIL import Image
+    from utils.color_contrast import contrast_ratio
+
+    result = {"method": "ink-rgb-bound/v1", "checked": 0, "skipped": 0, "collapsed": []}
+    if not isinstance(metrics, Mapping) or not metrics.get("elements") or not png:
+        return result
+    texts, _ = _measured_items(svg, metrics)
+    result["skipped"] = len(texts)
+    if not texts:
+        return result
+    with Image.open(BytesIO(png)) as image:
+        if image.mode not in ("RGB", "RGBA") or image.size != (metrics.get("width"), metrics.get("height")):
+            return result
+        # Bound work even if a malformed page repeats canvas-sized text boxes.
+        budget = 4 * image.width * image.height
+        for item in texts:
+            if not item["vertical_ink"] or not any(c.isalnum() for c in item["text"]):
+                continue
+            x, y, right, bottom = item["ink"]
+            if not (0 <= x < right <= image.width and 0 <= y < bottom <= image.height):
+                continue
+            if right - x < 8 or bottom - y < 5:
+                continue
+            box = (max(0, math.floor(x) - 1), max(0, math.floor(y) - 1),
+                   min(image.width, math.ceil(right) + 1), min(image.height, math.ceil(bottom) + 1))
+            area = (box[2] - box[0]) * (box[3] - box[1])
+            if area > budget:
+                continue
+            budget -= area
+            extrema = image.crop(box).getextrema()
+            if len(extrema) == 4 and extrema[3][0] != 255:
+                continue
+            dark, light = zip(*extrema[:3])
+            upper = contrast_ratio("#%02X%02X%02X" % light, "#%02X%02X%02X" % dark)
+            result["checked"] += 1
+            result["skipped"] -= 1
+            # Only severe collapse. This is not a general accessibility score.
+            if upper < 1.8:
+                result["collapsed"].append({"qid": item["qid"], "upper": math.ceil(upper * 1000) / 1000})
+    return result
+
+
 def text_layout_failures(svg: str, metrics: Mapping, *, width: float, height: float,
                          readability_policy: object = None,
                          membership: NativeMembership = V1_MEMBERSHIP) -> list[dict]:

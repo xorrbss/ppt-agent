@@ -229,7 +229,8 @@ def _author_text_paint(root, explicit_fills):
     from services.generation_core.drivers.svg.native_geometry import Box, inherit, paint, shape_of, tag_of
     from utils.color_contrast import AA_BODY_TEXT, contrast_ratio, is_dark_color
 
-    plates = []
+    from collections import deque
+    plates = deque(maxlen=128)
 
     def backdrop(line):
         for shape, rx, ry in reversed(plates):
@@ -249,9 +250,19 @@ def _author_text_paint(root, explicit_fills):
         return None
 
     def visit(node, parent):
+        # Geometry is optional here. Leave the ordinary cascade in force
+        # for non-numeric lengths or unsupported effects.
+        try:
+            visit_numeric(node, parent)
+        except (ValueError, OverflowError):
+            plates.clear()
+
+    def visit_numeric(node, parent):
         tag = tag_of(node)
         attrs = inherit(parent, node)
-        if "transform" in node.attrib or float(node.get("letter-spacing", 0)) != 0:
+        if (any(k in node.attrib for k in ("transform", "clip-path", "mask", "filter",
+                                           "textLength", "dx", "dy", "rotate"))
+                or float(node.get("letter-spacing", 0)) != 0):
             plates.clear()
         elif tag in {"svg", "g"}:
             for child in node:
