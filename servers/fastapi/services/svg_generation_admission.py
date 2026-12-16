@@ -596,9 +596,14 @@ def pin_svg_style(request: object) -> dict:
             bind_source_glyph_fallback(frozen, request._source_content_manifest)
             from services.svg_templates.supplied_authoring import freeze_policy
             freeze_policy(frozen, request)
-            from services.svg_templates.source_design import BODY_REVISION, PREMIUM_BODY_REVISION
+            from services.svg_templates.supplied_authoring import KEY as supplied_key
+            from services.svg_templates.source_design import BODY_REVISION, LEGACY_BODY_REVISION
+            # Keep v3 readable for existing jobs. Only standard registered Premium
+            # used the original layout brief. Supplied profiles require v2 or later.
             frozen["body_design_revision"] = (
-                PREMIUM_BODY_REVISION if getattr(request, "generation_quality", "premium") == "premium"
+                LEGACY_BODY_REVISION
+                if (getattr(request, "generation_quality", "premium") == "premium"
+                    and supplied_key not in frozen)
                 else BODY_REVISION
             )
             frozen["digest"] = canonical_json_digest(
