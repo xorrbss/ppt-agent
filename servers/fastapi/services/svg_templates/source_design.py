@@ -23,6 +23,25 @@ def author_document_context(snapshot, manifest, index):
     from services.generation_core.authoring.author_document_context import build_author_document_context
 
     context = build_author_document_context(manifest, style_snapshot=snapshot)
+    # The context builder has already validated the frozen page order, digest
+    # and exact text witnesses. Link by source identity, never by matching a
+    # numeral that could also denote a page, a quantity or a table cell.
+    if snapshot.get("source_heading_policy") == "source-heading/v1":
+        evidence = snapshot.get("source_template_page_evidence")
+        if evidence is not None:
+            fields = evidence["pages"][index]["source_fields"]
+            number, title = fields.get("section_number"), fields.get("title")
+            if number and title and number["source_block_ids"] != title["source_block_ids"]:
+                context["current_heading"] = {
+                    "section_number_source_id": number["source_block_ids"][0],
+                    "title_source_id": title["source_block_ids"][0],
+                    "placement": (
+                        "Keep the section number beside its heading. If the frame already renders the "
+                        "title, place any required section number in the upper body navigation. "
+                        "Never use it as a footer or page number. Draw only required body facts, "
+                        "without repeating frame-bound text."
+                    ),
+                }
     if snapshot.get("body_design_revision") == BODY_REVISION and snapshot.get("generation_quality") == "fast":
         nearby = {u.source_unit_id for u in manifest.units[max(0, index - 1):index + 2]}
         catalog = context["page_catalog"]

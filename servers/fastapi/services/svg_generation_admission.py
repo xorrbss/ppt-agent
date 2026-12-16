@@ -592,6 +592,7 @@ def pin_svg_style(request: object) -> dict:
             from services.svg_templates.source_brand import freeze_footer_policy
             freeze_footer_policy(frozen, request._source_content_manifest)
             frozen["source_frame_policy"] = "source-frame/v2"
+            frozen["source_heading_policy"] = "source-heading/v1"
             from services.svg_templates.glyph_fallback import bind_source_glyph_fallback
             bind_source_glyph_fallback(frozen, request._source_content_manifest)
             from services.svg_templates.supplied_authoring import freeze_policy

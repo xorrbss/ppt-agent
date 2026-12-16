@@ -143,6 +143,8 @@ def _recovery_review_allocation(request, snapshot, slide_count):
 
 
 _POST_ANCHOR_CODE_FILES = (
+    "services/svg_templates/source_design.py",
+    "services/generation_core/authoring/author_document_context.py",
     "services/generation_core/drivers/svg/text_layout_integrity.py",
     "utils/svg_css_normalization.py",
     "utils/color_contrast.py",
