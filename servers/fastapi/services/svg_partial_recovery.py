@@ -143,6 +143,7 @@ def _recovery_review_allocation(request, snapshot, slide_count):
 
 
 _POST_ANCHOR_CODE_FILES = (
+    "services/svg_source_bullets.py",
     "services/generation_core/authoring/author_input_dedup.py",
     "services/generation_core/authoring/design_skill/prompt.py",
     "services/svg_templates/source_design.py",

@@ -53,6 +53,9 @@ def bound_markers(root, bindings, page):
                 or len({child.get("x") for child in text}) != 1
                 or source_fragment_lines(text, binding["text"], parents) is None):
             raise ValueError("svg_source_bullet_text_invalid")
+        line_y = [float(line.attrib["y"]) for line in text]
+        if any(a >= b for a, b in zip(line_y, line_y[1:])):
+            raise ValueError("svg_source_bullet_offset_invalid")
         for index, marker in enumerate(markers):
             node = nodes.get(marker["id"])
             line = text[index]
@@ -62,10 +65,22 @@ def bound_markers(root, bindings, page):
                     or not re.fullmatch(r"#[0-9a-fA-F]{6}", node.get("fill", ""))
                     or (line.text or "").strip("\n") != block.payload["paragraphs"][index]["text"]):
                 raise ValueError("svg_source_bullet_marker_invalid")
-            left = (float(node.attrib["x"]) if marker["shape"] == "rect"
-                    else float(node.attrib["cx"]) - float(node.attrib["r"]))
-            gap = float(line.attrib["x"]) - left
-            if not math.isfinite(gap) or gap <= 0:
+            try:
+                if marker["shape"] == "rect":
+                    left, top, width, height = (float(node.attrib[k]) for k in ("x", "y", "width", "height"))
+                    middle = top + height / 2
+                else:
+                    radius = float(node.attrib["r"])
+                    width = height = 2 * radius
+                    left, middle = float(node.attrib["cx"]) - radius, float(node.attrib["cy"])
+                gap = float(line.attrib["x"]) - left
+            except (KeyError, ValueError, OverflowError):
+                raise ValueError("svg_source_bullet_offset_invalid") from None
+            # A matching ID alone cannot turn a distant decoration into a bullet.
+            pitch = line_y[max(index, 1)] - line_y[max(index, 1) - 1]
+            if (not all(math.isfinite(v) for v in (width, height, middle, gap, pitch))
+                    or not 0 < width < gap <= 2 * pitch or not 0 < height < pitch
+                    or not line_y[index] - pitch < middle <= line_y[index]):
                 raise ValueError("svg_source_bullet_offset_invalid")
             result[marker["id"]] = (owner, index, marker["char"], gap, node.get("fill"))
     return result
