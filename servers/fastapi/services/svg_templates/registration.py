@@ -73,7 +73,7 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
                             template_id=None, expected_head_revision=0, conversation_id=None,
                             native_fixed_text_layout=False, fixed_glyph_preview=False,
                             source_pages=None, font_substitutions=None, authoring_profile=None, design_instructions=None,
-                            extract_design_skill=False, optimize_design=None):
+                            extract_design_skill=False, optimize_design=None, skill_provider=None):
     if optimize_design is not None and (type(optimize_design) is not bool or registration_mode != "framed"):
         raise ValueError("svg_template_design_optimization_requires_frame")
     if type(extract_design_skill) is not bool or (extract_design_skill and (
@@ -87,6 +87,11 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             (registration_mode != "framed" or not native_fixed_text_layout)):
         raise ValueError("svg_template_fixed_glyph_selector_invalid")
     require_new_template_admission()
+    if skill_provider is not None:
+        if not extract_design_skill or skill_provider != "codex":
+            raise ValueError("svg_design_skill_registration_conflict")
+        from .skill_extraction.runtime import require_codex_extraction_settings
+        require_codex_extraction_settings()
     owner, tenant = principal()
     admitted = await admit_reference_snapshot(session, snapshot_id=snapshot_id)
     if admitted.provider_id != "uploaded_document" or len(admitted.asset_bindings) != 1:
@@ -155,6 +160,8 @@ async def register_template(session, *, name, snapshot_id, registration_mode,
             payload["design_instructions"] = design_instructions
         if extract_design_skill:
             payload["extract_design_skill"] = True
+            if skill_provider:
+                payload["skill_provider"] = skill_provider
             if source_pages is None:
                 from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
                 payload["analyze_all_pages"] = True
@@ -188,6 +195,19 @@ def frame_reviews_wire(reviews: dict) -> list[dict]:
                                    if key in aliases}} for frame_id, review in reviews.items()]
 
 
+def _can_resume_unpriced_skill(operation, payload, template):
+    """Only a pre-dispatch price rejection can be redirected, never an uncertain call."""
+    return bool(operation and operation.state == "failed"
+                and operation.error_code == "svg_template_design_extraction_model_unpriced"
+                and not template.archived and operation.id == template.draft_operation_id
+                and payload.get("template_id") == str(template.id)
+                and payload.get("expected_head_revision") == template.head_revision
+                and payload.get("registration_mode") == "framed"
+                and payload.get("extract_design_skill") is True and payload.get("source_snapshot_id")
+                and not any(key in payload for key in (
+                    "ai_improve", "generated_source", "design_instructions", "skill_provider")))
+
+
 async def draft_detail(session, template_id):
     template = await get_template(session, template_id)
     operation = await session.scalar(select(WorkspaceOperation).where(
@@ -219,6 +239,7 @@ async def draft_detail(session, template_id):
                                    "targetWeight": item["target_weight"]}
                                   for item in payload.get("font_substitutions", [])],
             "designInstructions": deepcopy(instructions),
+            **({"canResumeWithCodex": True} if _can_resume_unpriced_skill(operation, payload, template) else {}),
             **({"skillReviewRequired": True} if result.get("skill_review_required") is True else {}),
             "errorCode": operation.error_code if operation else None}
 
@@ -253,15 +274,27 @@ def revised_registration_payload(old_payload: dict, *, frame_reviews, expected_h
 
 
 async def revise_draft(session, *, template_id, operation_id, expected_head_revision,
-                       frame_reviews, representative_frame_id=None, font_substitutions=None, authoring_profile=None, design_instructions=None):
+                       frame_reviews, representative_frame_id=None, font_substitutions=None, authoring_profile=None,
+                       design_instructions=None, skill_provider=None):
     """Re-analyse a draft with corrected frame reviews and/or a new explicit
     font substitution map (``None`` keeps the previous map, ``[]`` clears it)."""
     require_new_template_admission()
     template = await get_template(session, template_id)
     previous = await session.scalar(select(WorkspaceOperation).where(
         WorkspaceOperation.id == operation_id, *analysis_scope(*principal())))
-    if (previous is None or previous.id != template.draft_operation_id or previous.state != "succeeded"
+    if (previous is None or previous.id != template.draft_operation_id
             or template.head_revision != expected_head_revision or template.archived):
+        raise HTTPException(409, "svg_template_draft_conflict")
+    old_payload = previous.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
+    if skill_provider is not None:
+        if (skill_provider != "codex" or not _can_resume_unpriced_skill(previous, old_payload, template)
+                or frame_reviews or any(item is not None for item in (
+                    font_substitutions, authoring_profile, design_instructions, representative_frame_id))):
+            raise HTTPException(409, "svg_template_draft_conflict")
+        await admit_reference_snapshot(session, snapshot_id=uuid.UUID(old_payload["source_snapshot_id"]))
+        return await _queue_draft_revision(session, template, previous, expected_head_revision,
+                                           {**old_payload, "skill_provider": skill_provider})
+    if previous.state != "succeeded":
         raise HTTPException(409, "svg_template_draft_conflict")
     prior = previous.result or {}
     package = prior.get("package") or {}
@@ -270,7 +303,6 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
             or not set(frame_reviews).issubset(known)
             or representative_frame_id is not None and representative_frame_id not in known):
         raise HTTPException(422, "svg_template_frame_selection_invalid")
-    old_payload = previous.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
     if is_generated_registration(old_payload, prior):
         if (font_substitutions or design_instructions is None
                 or registration_design_instructions(design_instructions)["source"] != "user"):
@@ -292,7 +324,7 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
                 raise HTTPException(409, "svg_template_design_improvement_missing")
             raise HTTPException(409, "svg_design_skill_extraction_missing")
         old_payload = {key: value for key, value in old_payload.items()
-                       if key not in {"extract_design_skill", "ai_improve", "improvement_source"}}
+                       if key not in {"extract_design_skill", "skill_provider", "ai_improve", "improvement_source"}}
         old_payload["design_instructions"] = generated
         if improved:
             # Editing the reviewed prose never authorizes another improvement.
@@ -301,6 +333,13 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
     payload = revised_registration_payload(old_payload, frame_reviews=frame_reviews,
         expected_head_revision=expected_head_revision, representative_frame_id=representative_frame_id,
         font_substitutions=font_substitutions, authoring_profile=authoring_profile, design_instructions=design_instructions)
+    return await _queue_draft_revision(session, template, previous, expected_head_revision, payload)
+
+
+async def _queue_draft_revision(session, template, previous, expected_head_revision, payload):
+    if payload.get("skill_provider") == "codex":
+        from .skill_extraction.runtime import require_codex_extraction_settings
+        require_codex_extraction_settings()
     conversation, operation = await new_operation(session, kind="svg.template.analyze", payload=payload,
         name=template.name, conversation_id=previous.conversation_id)
     changed = (await session.execute(update(SvgTemplate).where(SvgTemplate.id == template.id,

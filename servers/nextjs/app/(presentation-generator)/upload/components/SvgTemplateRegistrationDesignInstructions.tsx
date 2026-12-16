@@ -1,13 +1,14 @@
 "use client";
 
 import { useId } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import type { SvgTemplateRegistrationDesign } from "../../services/api/svg-templates";
 import SvgTemplateDesignInstructions from "./SvgTemplateDesignInstructions";
 
 export type SvgTemplateRegistrationDesignValue = {
   text: string;
   extract: boolean;
+  skillProvider?: "codex";
 };
 
 export const initialSvgTemplateRegistrationDesign: SvgTemplateRegistrationDesignValue = {
@@ -18,7 +19,9 @@ export const initialSvgTemplateRegistrationDesign: SvgTemplateRegistrationDesign
 export function svgTemplateRegistrationDesignPayload(
   value: SvgTemplateRegistrationDesignValue,
 ): SvgTemplateRegistrationDesign {
-  if (value.extract) return { extractDesignSkill: true };
+  if (value.extract) return value.skillProvider
+    ? { extractDesignSkill: true, skillProvider: value.skillProvider }
+    : { extractDesignSkill: true };
   return value.text.trim() ? { designInstructions: { text: value.text, source: "user" } } : {};
 }
 
@@ -40,6 +43,7 @@ export default function SvgTemplateRegistrationDesignInstructions({
   disabled: boolean;
 }) {
   const t = useTranslations("svgTemplatePicker");
+  const english = useLocale().startsWith("en");
   const extractionHelpId = useId();
 
   return <div className="mt-3 space-y-2">
@@ -50,11 +54,20 @@ export default function SvgTemplateRegistrationDesignInstructions({
           checked={value.extract}
           disabled={disabled || importing || (!canExtract && !value.extract)}
           aria-describedby={extractionHelpId}
-          onChange={event => onChange({ ...value, extract: event.target.checked })}
+          onChange={event => onChange({ text: value.text, extract: event.target.checked })}
         />
         {t("designInstructionsExtract")}
       </label>
       <p id={extractionHelpId} className="text-xs text-slate-600">{t("designInstructionsExtractHelp")}</p>
+      {value.extract && <label className="flex items-center gap-2 text-xs">
+        <input type="checkbox" disabled={disabled || importing || !canExtract}
+          checked={value.skillProvider === "codex"}
+          onChange={event => onChange(event.target.checked
+            ? { ...value, skillProvider: "codex" }
+            : { text: value.text, extract: true })} />
+        {english ? "Use the connected Codex subscription for this extraction (Astra 6.3 High)"
+          : "이번 추출에 연결된 Codex 구독 사용 (Astra 6.3 High)"}
+      </label>}
     </>}
       <p role="status" className="text-xs text-slate-600">
       {!referenceOnly && value.extract ? t("extractRequested") : value.text.trim() ? t("instructionsProvided") : t("instructionsOptional")}

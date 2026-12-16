@@ -63,10 +63,13 @@ class RegistrationRequest(Wire):
                                                               max_length=32)
     design_instructions: SubmittedDesignInstructions | None = Field(default=None, alias="designInstructions")
     extract_design_skill: bool = Field(default=False, alias="extractDesignSkill", strict=True)
+    skill_provider: Literal["codex"] | None = Field(default=None, alias="skillProvider")
     optimize_design: bool | None = Field(default=None, alias="optimizeDesign", strict=True)
 
     @model_validator(mode="after")
     def validate_fixed_glyph_selector(self):
+        if self.skill_provider is not None and not self.extract_design_skill:
+            raise ValueError("svg_design_skill_registration_conflict")
         if self.optimize_design is not None and self.registration_mode != "framed":
             raise ValueError("svg_template_design_optimization_requires_frame")
         if self.extract_design_skill and (
@@ -162,6 +165,7 @@ class FrameReview(Wire):
 
 
 class DraftRevisionRequest(Wire):
+    skill_provider: Literal["codex"] | None = Field(default=None, alias="skillProvider")
     authoring_profile: SvgTemplateAuthoringProfile | None = Field(default=None, alias="authoringProfile")
     operation_id: uuid.UUID = Field(alias="operationId")
     expected_head_revision: int = Field(alias="expectedHeadRevision", ge=0)
@@ -234,6 +238,7 @@ async def register(request: RegistrationRequest, session=Depends(get_async_sessi
             source_pages=request.source_pages,
             design_instructions=request.design_instructions,
             **({"extract_design_skill": True} if request.extract_design_skill else {}),
+            **({"skill_provider": request.skill_provider} if request.skill_provider else {}),
             **({"optimize_design": request.optimize_design} if request.optimize_design is not None else {}),
             font_substitutions=[item.model_dump() for item in request.font_substitutions]
                 if request.font_substitutions is not None else None)
@@ -319,6 +324,7 @@ async def correct_draft(template_id: uuid.UUID, request: DraftRevisionRequest, s
     if len({item.frame_id for item in request.frame_reviews}) != len(request.frame_reviews):
         raise HTTPException(422, "svg_template_duplicate_frame_review")
     return await revise_draft(session, template_id=template_id, operation_id=request.operation_id,
+        **({"skill_provider": request.skill_provider} if request.skill_provider else {}),
         authoring_profile=request.authoring_profile.model_dump() if request.authoring_profile else None,
         expected_head_revision=request.expected_head_revision,
         frame_reviews={item.frame_id: item.model_dump(exclude={"frame_id"}) for item in request.frame_reviews},

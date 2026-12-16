@@ -631,7 +631,27 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
       {capability && capability.state !== "available" ? <p className="text-xs text-slate-600">{localReasonText(capability.reasonCode)} {capability.reasonCode === "capability_check_failed" ? null : templateActionText(capability.nextAction)}</p> : null}
     </div> : null}
     {available === true && draft ? <div className="space-y-3 rounded-lg border border-amber-200 p-3" aria-label={t("reviewAria")}>
-      {draft.template.registrationState === "failed" && !reviewed && <p role="alert" className="text-sm text-rose-800">
+      {draft.canResumeWithCodex && <div className="space-y-2 text-sm">
+        <p role="alert">{locale.startsWith("en")
+          ? "Pricing was unavailable for the selected provider. You can keep your file and frame reviews and extract the skill with Codex."
+          : "선택한 공급자의 모델 요금을 확인할 수 없습니다. 원본 파일과 프레임 검토 내용을 유지한 채 Codex로 추출할 수 있습니다."}</p>
+        <Button type="button" size="sm" disabled={busy || reviewDirty} onClick={async () => {
+          if (!ownerAlive.current || available !== true || busy || reviewDirty) return;
+          const current = beginDraftRequest();
+          setBusy(true);
+          try {
+            const result = await SvgTemplatesApi.review(draft.template.templateId, {
+              operationId: draft.operationId, expectedHeadRevision: draft.template.headRevision ?? 0,
+              frameReviews: [], skillProvider: "codex",
+            });
+            if (!current()) return;
+            setDraft({ template: { ...draft.template, registrationState: "analyzing" }, operationId: result.operationId, package: null });
+            setConfirmed(false); setRefresh(value => value + 1);
+          } catch { if (current()) notify.error(t("reviewSaveFailed")); }
+          finally { if (current()) setBusy(false); }
+        }}>{locale.startsWith("en") ? "Extract with Codex subscription (Astra 6.3 High)" : "Codex 구독으로 추출 (Astra 6.3 High)"}</Button>
+      </div>}
+      {!draft.canResumeWithCodex && draft.template.registrationState === "failed" && !reviewed && <p role="alert" className="text-sm text-rose-800">
         {styleDraft ? styleCopy.failed : catalogCopy.retry}
       </p>}
       <h4 className="text-sm font-semibold">{draft.template.name} · {stateLabels[draft.template.registrationState]}</h4><details className="text-xs text-slate-500"><summary className="cursor-pointer">{t("jobInfo")}</summary><p>{t("jobId", { id: draft.operationId })}</p></details>

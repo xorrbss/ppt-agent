@@ -48,7 +48,7 @@ export type SvgTemplateGenerateStyleRequest = { name: string; prompt: string; re
 export type SvgTemplateUserDesignInstructions = SvgTemplateDesignInstructions & { source: "user" };
 export type SvgTemplateRegistrationDesign =
   | { designInstructions?: SvgTemplateUserDesignInstructions; extractDesignSkill?: never }
-  | { designInstructions?: never; extractDesignSkill: true };
+  | { designInstructions?: never; extractDesignSkill: true; skillProvider?: "codex" };
 export type SvgTemplateRegistrationRequest = {
   nativeFixedTextLayout?: boolean;
   /** 1-based source pages; omitted uses the server's representative-page selection. */
@@ -201,6 +201,7 @@ export interface SvgTemplateRegistrationAnalysis {
 }
 
 export interface SvgTemplateDraft {
+  canResumeWithCodex?: boolean;
   skillReviewRequired?: boolean;
   template: SvgTemplateCard; operationId: string;
   analysis?: SvgTemplateRegistrationAnalysis | null;
@@ -246,7 +247,9 @@ export const SvgTemplatesApi = {
   designPreview: (templatePin: SvgTemplatePin, content: string, signal: AbortSignal) =>
     request<SvgTemplateDesignPreview>("/design-preview", { templatePin, content }, undefined, signal),
   draft: (id: string) => request<SvgTemplateDraft>(`/${encodeURIComponent(id)}/draft`),
-  review: (id: string, body: Omit<SvgTemplateRevisionRequest, "name"> & { operationId: string; frameReviews: SvgTemplateFrameReview[] }) => request<{ operationId: string; registrationState: string }>(`/${encodeURIComponent(id)}/draft`, body, "PATCH"),
+  review: (id: string, body: Omit<SvgTemplateRevisionRequest, "name"> & {
+    operationId: string; frameReviews: SvgTemplateFrameReview[]; skillProvider?: "codex";
+  }) => request<{ operationId: string; registrationState: string }>(`/${encodeURIComponent(id)}/draft`, body, "PATCH"),
   publish: (id: string, body: { operationId: string; expectedHeadRevision: number; selectedFrameIds: string[]; confirmReview: boolean; styleOnly?: boolean }) => request<{ template: SvgTemplateCard }>(`/${encodeURIComponent(id)}/publish`, body),
   prepare: (body: { templatePin: SvgTemplatePin; canvas: DocumentCanvasRequest }) => request<{ operationId: string; state: string }>("/adaptations", body),
   operation: (id: string) => request<SvgTemplateOperation>(`/operations/${encodeURIComponent(id)}`),
