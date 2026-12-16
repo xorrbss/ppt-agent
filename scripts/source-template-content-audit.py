@@ -373,7 +373,7 @@ def retained_image_obligations(manifest: dict, receipts: list, backend_root: Pat
     return expected, reviewed
 
 
-def bound_image_obligations(output, manifest, receipts, retained, evidence):
+def bound_image_obligations(output, manifest, receipts, retained, evidence, *, full_source=False):
     """Reconcile trusted local operation evidence with the downloaded file, per slot.
 
     This checks consistency, not the origin of the supplied evidence or visual fidelity.
@@ -402,7 +402,18 @@ def bound_image_obligations(output, manifest, receipts, retained, evidence):
                 or receipt["source_page_id"] != page["sourcePageId"]
                 or receipt["svg_digest"] != page["svgDigest"]):
             raise ValueError(f"source_image_export_page_mismatch:page={i + 1}")
-        required = set(receipt["source_content_retention"]["required_block_ids"])
+        if full_source:
+            # Unframed restyles without a retention policy owe every occurrence.
+            # Never treat an invalid or mixed policy as an all-source document.
+            if ("source_content_retention" in receipt
+                    or receipt.get("contract_version") != "svg-source-preservation/v1"
+                    or receipt.get("manifest_digest") != manifest["manifestDigest"]
+                    or receipt.get("source_digest") != manifest["sourceDigest"]
+                    or receipt.get("source_page_index") != i or receipt.get("page_count") != len(receipts)):
+                raise ValueError(f"source_full_receipt_identity_mismatch:page={i + 1}")
+            required = {b["sourceBlockId"] for b in unit["blocks"]}
+        else:
+            required = set(receipt["source_content_retention"]["required_block_ids"])
         sources = {b["sourceBlockId"]: b["payload"]["contentDigest"] for b in unit["blocks"]
                    if b["kind"] == "image" and b["sourceBlockId"] in required}
         bindings = [b for b in receipt["bindings"] if b["kind"] == "image"]
@@ -429,7 +440,7 @@ def bound_image_obligations(output, manifest, receipts, retained, evidence):
 
 def compare(source: dict, output: dict, manifest: dict | None = None,
             retention_receipts: list | None = None, backend_root: Path | None = None,
-            *, export_evidence: dict | None = None) -> dict:
+            *, export_evidence: dict | None = None, full_source_receipts: list | None = None) -> dict:
     normalized_images = normalized_source_images(source, manifest) if manifest else None
     retention_review = None
     if retention_receipts is not None:
@@ -437,7 +448,13 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
             raise ValueError("source_retention_requires_sealed_manifest")
         normalized_images, retention_review = retained_image_obligations(manifest, retention_receipts, backend_root)
     delivered_images = None
-    if export_evidence is not None:
+    if full_source_receipts is not None:
+        if (retention_receipts is not None or not isinstance(full_source_receipts, list)
+                or export_evidence is None or normalized_images is None):
+            raise ValueError("source_full_requires_exclusive_receipts_manifest_and_export")
+        delivered_images = bound_image_obligations(
+            output, manifest, full_source_receipts, normalized_images, export_evidence, full_source=True)
+    elif export_evidence is not None:
         if retention_receipts is None:
             raise ValueError("source_image_export_requires_retention_receipts")
         delivered_images = bound_image_obligations(
@@ -494,7 +511,8 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
         "source_sha256": source["sha256"], "output_sha256": output["sha256"],
         "source_pages": source["page_count"], "output_pages": output["page_count"],
         "equal_page_count": source["page_count"] == output["page_count"],
-        "image_comparison": ("export_bound_retained_occurrences" if delivered_images is not None
+        "image_comparison": ("export_bound_all_occurrences" if full_source_receipts is not None
+                             else "export_bound_retained_occurrences" if delivered_images is not None
                              else "production_validated_retention_obligations" if retention_review is not None
                              else "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes"),
         "source_manifest_digest": manifest.get("manifestDigest") if manifest else None,
@@ -535,12 +553,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Optional generated PPTX to compare page by page")
     parser.add_argument("--source-manifest", type=Path, help="Optional sealed admitted manifest for cropped/effect-normalized image bytes; does not establish visual equivalence")
     parser.add_argument("--retention-receipts", type=Path, help="Optional ordered source_preservation receipt list, revalidated by the production retention contract; requires --source-manifest")
-    parser.add_argument("--export-evidence", type=Path, help="Trusted local operation envelope and owned derivative SHA-256 list for this PPTX; requires --output and --retention-receipts")
+    parser.add_argument("--full-source-receipts", type=Path, help="Ordered source preservation receipts without exclusions. Requires --export-evidence")
+    parser.add_argument("--export-evidence", type=Path, help="Trusted local operation envelope and owned derivative SHA-256 list for this PPTX. Supply one receipt list")
     parser.add_argument("--backend-root", type=Path, help="Backend directory containing the production retention contract; defaults to this checkout's servers/fastapi")
     parser.add_argument("--evidence-dir", required=True, type=Path)
     args = parser.parse_args()
-    if args.export_evidence and not (args.output and args.retention_receipts and args.source_manifest):
-        parser.error("--export-evidence requires --output, --source-manifest and --retention-receipts")
+    if args.full_source_receipts and (args.retention_receipts or not args.export_evidence):
+        parser.error("--full-source-receipts requires --export-evidence and excludes --retention-receipts")
+    if args.export_evidence and not (args.output and (args.retention_receipts or args.full_source_receipts) and args.source_manifest):
+        parser.error("--export-evidence requires --output, --source-manifest and a receipt list")
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     source = inspect(args.source)
     artifacts = {"source-baseline.json": source, "layout-coverage.json": coverage(source)}
@@ -551,7 +572,9 @@ def main() -> None:
         receipts = json.loads(args.retention_receipts.read_text(encoding="utf-8-sig")) if args.retention_receipts else None
         evidence = json.loads(args.export_evidence.read_text(encoding="utf-8-sig")) if args.export_evidence else None
         artifacts["content-comparison.json"] = compare(
-            source, generated, manifest, receipts, args.backend_root, export_evidence=evidence)
+            source, generated, manifest, receipts, args.backend_root, export_evidence=evidence,
+            full_source_receipts=json.loads(args.full_source_receipts.read_text(encoding="utf-8-sig"))
+            if args.full_source_receipts else None)
     for name, evidence in artifacts.items():
         (args.evidence_dir / name).write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     summary = {"source_pages": source["page_count"], "source_counts": source["summary"],
