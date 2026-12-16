@@ -143,6 +143,9 @@ def _recovery_review_allocation(request, snapshot, slide_count):
 
 
 _POST_ANCHOR_CODE_FILES = (
+    "services/generation_core/drivers/svg/text_layout_integrity.py",
+    "utils/svg_css_normalization.py",
+    "utils/color_contrast.py",
     "services/generation_core/assets/vector_offer.py",
     "services/generation_core/assets/vector_illustration.py",
     "services/svg_templates/generation.py",
@@ -217,7 +220,6 @@ CODE_FILES = (
     "services/generation_core/drivers/svg/author.py",
     "services/generation_core/drivers/svg/attempt_cause.py",
     "services/generation_core/drivers/svg/render.py",
-    "services/generation_core/drivers/svg/text_layout_integrity.py",
     "services/generation_core/drivers/svg/quality.py",
     "services/generation_core/drivers/svg/quality_recovery.py",
     "services/generation_core/quality/vision_advisory.py",
@@ -268,9 +270,6 @@ CODE_FILES = (
     "services/svg_recovery_source_evidence.py",
     "services/generation_core/authoring/author_slide_svg.py",
     "services/svg_author_output_view.py",
-    "utils/svg_css_normalization.py",
-    "utils/svg_validation.py",
-    "utils/color_contrast.py",
     "services/generation_core/authoring/source_id_alias.py",
     "services/svg_text_defaults.py",
     "services/generation_core/authoring/author_source_svg_layout.py",
