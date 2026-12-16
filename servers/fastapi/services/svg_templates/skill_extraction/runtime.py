@@ -6,12 +6,16 @@ rolling back a failed draft cannot re-enable an uncertain dispatch.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import copy
+from dataclasses import dataclass
 from io import BytesIO
+import os
 import re
 from time import monotonic
 from uuid import UUID, uuid5
 
+from fastapi import HTTPException
 from llmai.shared import ImageContentPart, JSONSchemaResponse, TextContentPart, UserMessage
 from PIL import Image
 from sqlalchemy import select
@@ -40,13 +44,17 @@ from services.svg_templates.source_review import verify_source_review_assets
 from services.workspace_service import append_workspace_operation_event
 from utils.datetime_utils import as_utc, get_current_utc_datetime
 from utils.env_settings.provider_credentials import provider_optional_limit, provider_required_int
+from utils.generation_model import generation_model_settings
+from utils.get_env import get_codex_access_token_env, get_codex_refresh_token_env
 from utils.hashing import canonical_json_digest, sha256_hex
 from utils.llm_config import disable_thinking, enforce_llm_egress_policy, get_client, get_llm_config
 from utils.llm_content_extraction import extract_structured_content
-from utils.llm_provider import generation_provider_admission
+from utils.llm_provider import generation_provider_admission, resolve_generation_provider
 from utils.llm_utils import _await_provider_call
 from utils.provider_idempotency import PROVIDER_CALL_TIMEOUT_SECONDS, provider_generate_call
-from utils.runtime_settings import resolve_runtime_settings
+from utils.runtime_settings import (
+    RuntimeSettings, get_published_process_runtime_settings, resolve_runtime_settings, runtime_settings_context,
+)
 from utils.stage_model_tiers import tiered_generate_kwargs
 
 
@@ -54,8 +62,23 @@ _SERVICE = "svg.template.analyze.design"
 _SCOPE = "svg_template_design_operation_unbound"
 _IMAGE = "svg_template_design_source_image_invalid"
 _POLICY = "svg_template_design_extraction_model_effort_mismatch"
+_CAPABILITIES = ("structuredOutput", "vision", "thinking")
+_SUBSCRIPTION_PRESET = "astra63-low"
 _SVG = {"generation_mode": "standard", "mode": "svg", "version": "v1-standard",
         "theme": {"mode": "svg"}, "profile_driver_id": "svg-v1", "profile_schema_version": 1}
+
+
+@dataclass(frozen=True)
+class _OperationFence:
+    attempt_token: str
+    fencing_token: int
+    request_hash: str
+    template_id: str
+    skill_provider: str | None = None
+    improvement_digest: str | None = None
+    improvement_source_digest: str | None = None
+    visual_review_policy: str | None = None
+    generation_prompt_digest: str | None = None
 
 
 async def _operation(session, operation_id, *, lock=False):
@@ -70,7 +93,7 @@ async def _operation(session, operation_id, *, lock=False):
     return row
 
 
-def _fence(row, provenance):
+def _fence(row, provenance) -> _OperationFence:
     now = get_current_utc_datetime()
     payload = row.request_payload.get("generation_settings", {}).get("svg_template_registration") or {}
     if (row.state != "running" or row.cancel_requested_at is not None
@@ -82,6 +105,11 @@ def _fence(row, provenance):
         raise ValueError(_SCOPE)
     identity = (row.attempt_token, row.fencing_token, row.request_hash, payload["template_id"])
     improving = "ai_improve" in payload or "improvement_source" in payload
+    if "skill_provider" in payload and (
+        payload["skill_provider"] != LLMProvider.CODEX.value or improving
+        or payload.get("extract_design_skill") is not True or "generation_prompt_digest" in provenance
+    ):
+        raise ValueError(_SCOPE)
     policy = payload.get("visual_review_policy")
     if "visual_review_policy" in payload:
         from services.svg_templates.extraction.bundle import VISUAL_REVIEW_POLICY
@@ -95,7 +123,7 @@ def _fence(row, provenance):
                 or improving or "extract_design_skill" in payload or payload.get("source_snapshot_id") is not None
                 or payload.get("expected_head_revision", 0) != 0):
             raise ValueError(_SCOPE)
-        return (*identity, "generated", provenance["generation_prompt_digest"])
+        return _OperationFence(*identity, generation_prompt_digest=provenance["generation_prompt_digest"])
     if ("generated_source" in payload or "generation_prompt" in payload
             or payload.get("registration_mode") != "framed"
             or payload.get("source_snapshot_id") != provenance["snapshot_id"]):
@@ -106,8 +134,12 @@ def _fence(row, provenance):
             raise ValueError(_SCOPE)
     elif payload.get("extract_design_skill") is not True:
         raise ValueError(_SCOPE)
-    return (*identity, canonical_json_digest(payload.get("ai_improve")),
-            canonical_json_digest(payload.get("improvement_source")), policy)
+    return _OperationFence(
+        *identity, skill_provider=payload.get("skill_provider"),
+        improvement_digest=canonical_json_digest(payload.get("ai_improve")),
+        improvement_source_digest=canonical_json_digest(payload.get("improvement_source")),
+        visual_review_policy=policy,
+    )
 
 
 async def _source_images(session, operation_id, request, review_evidence):
@@ -161,6 +193,30 @@ def _pricing(provider, settings):
         raise ValueError("svg_template_design_extraction_model_unpriced") from None
 
 
+def require_codex_extraction_settings(settings: RuntimeSettings | None = None) -> RuntimeSettings:
+    """Validate an explicit subscription request without building a client or refreshing tokens."""
+    snapshot = settings if settings is not None else resolve_runtime_settings()
+    local = os.environ.get("PRESENTON_LOCAL_CODEX_PRESET") == _SUBSCRIPTION_PRESET
+    try:
+        if local:
+            # The preset authorizes the local account, never the extraction effort.
+            snapshot = generation_model_settings(_SUBSCRIPTION_PRESET, settings=snapshot)
+        admission = resolve_generation_provider(_SVG, required_capabilities=_CAPABILITIES, settings=snapshot)
+        if admission.provider_id != LLMProvider.CODEX.value or disable_thinking(snapshot):
+            raise ValueError(_POLICY)
+        if not (get_codex_access_token_env(snapshot) or "").strip() or (
+            local and not (get_codex_refresh_token_env(snapshot) or "").strip()
+        ):
+            raise HTTPException(422, "codex_generation_account_required")
+        if not local:
+            # Native Codex keeps the normal extraction pricing policy. The
+            # managed preset already checked its mandatory exact catalog rate.
+            _pricing(admission.provider_id, snapshot)
+    except (ValueError, RuntimeError):
+        raise HTTPException(422, "svg_template_design_extraction_codex_unavailable") from None
+    return snapshot.with_overrides({"CODEX_MODEL": _MODEL, "CODEX_REASONING_EFFORT": _EFFORT})
+
+
 def _prepare_call(settings, provider, request, images, key):
     if request["model"] != _MODEL or request["effort"] != _EFFORT or disable_thinking(settings):
         raise ValueError(_POLICY)
@@ -194,7 +250,7 @@ async def _reserve(operation_id, provenance, fence, key, receipt, limits, estima
     owner, tenant = principal()
     async with async_session_maker() as db:
         row = await _operation(db, operation_id, lock=True)
-        template = await get_template(db, fence[3])
+        template = await get_template(db, fence.template_id)
         if template.draft_operation_id != operation_id or _fence(row, provenance) != fence:
             raise ValueError(_SCOPE)
         budget = await register_durable_budget(
@@ -270,7 +326,13 @@ def _usage(operation_id, provider, pricing, call, response, started):
             "physical_call_count": usage.physical_call_count, "overload_retry_count": usage.overload_retry_count}
 
 
-async def _dispatch(operation_id, request, images, provenance, fence, settings, provider, *, visual_analysis=None):
+async def _dispatch(operation_id, request, images, provenance, fence, settings, provider, *,
+                    visual_analysis=None, codex_base=None):
+    if fence.skill_provider is not None and (
+        provider != fence.skill_provider or codex_base is None or provider != LLMProvider.CODEX.value
+        or "generation_prompt_digest" in provenance or "ai_improve" in request.get("validation", {})
+    ):
+        raise ValueError(_SCOPE)
     if provider not in (LLMProvider.CODEX.value, LLMProvider.OPENAI.value):
         raise ValueError("svg_template_design_extraction_provider_unsupported")
     pricing = _pricing(provider, settings)
@@ -298,6 +360,13 @@ async def _dispatch(operation_id, request, images, provenance, fence, settings, 
         durable = await _reserve(operation_id, provenance, fence, key, receipt, limits, estimate)
         started = monotonic()
         try:
+            if fence.skill_provider is not None:
+                # Recheck after queueing against the unmodified policy. The scoped
+                # LLM override itself must never authorize a revoked local preset.
+                live = require_codex_extraction_settings(get_published_process_runtime_settings() or codex_base)
+                if (live.get("CODEX_ACCOUNT_ID") != settings.get("CODEX_ACCOUNT_ID")
+                        or _pricing(provider, live) != pricing):
+                    raise ValueError(_POLICY)
             enforce_llm_egress_policy(settings)
             response = await _await_provider_call(call)
             if getattr(response, "model", None) not in (None, _MODEL):
@@ -339,7 +408,8 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
         provenance = style_projection["provenance"]
         row = await _operation(session, operation_id)
         fence = _fence(row, provenance)
-        if fence[4] != canonical_json_digest(ai_improve) or fence[-1] != visual_review_policy:
+        if (fence.improvement_digest != canonical_json_digest(ai_improve)
+                or fence.visual_review_policy != visual_review_policy):
             raise ValueError(_SCOPE)
         extra = {}
         page_fonts = None
@@ -364,15 +434,19 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
             raise ValueError(_SCOPE)
         images = await _source_images(session, operation_id, request, review_evidence)
         settings = resolve_runtime_settings()
-        with generation_provider_admission(
-            _SVG, required_capabilities=("structuredOutput", "vision", "thinking"), settings=settings,
+        codex_base = settings if fence.skill_provider is not None else None
+        if codex_base is not None:
+            settings = require_codex_extraction_settings(codex_base)
+        scope = runtime_settings_context(settings) if codex_base is not None else nullcontext()
+        with scope, generation_provider_admission(
+            _SVG, required_capabilities=_CAPABILITIES, settings=settings,
         ) as admission:
             args = operation_id, request, images, provenance, fence, settings, admission.provider_id
             if extraction is None:
-                return await _dispatch(*args)
+                return await _dispatch(*args, codex_base=codex_base)
             from services.svg_templates.extraction.bundle import bind_visual_analysis
             visual = {}
-            result = await _dispatch(*args, visual_analysis=visual)
+            result = await _dispatch(*args, visual_analysis=visual, codex_base=codex_base)
             bind_visual_analysis(extraction, visual, representative=visual_review_policy is not None,
                                  page_fonts=page_fonts)
             return result
