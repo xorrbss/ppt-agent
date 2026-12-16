@@ -341,7 +341,7 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
 
     from services.svg_templates.supplied_authoring import read_policy
     supplied_policy = read_policy(style_snapshot)
-    output_view = None if supplied_policy is not None else snapshot_output_view(style_snapshot)
+    output_view = snapshot_output_view(style_snapshot)
     source_rules = outbound_source_rules(source_rules, output_view_plan(output_view, facts))
     view_kwargs = {"output_view": output_view, "source_facts": facts} if output_view is not None else {}
     from services.svg_authoring_profile import read_quality_recovery_policy

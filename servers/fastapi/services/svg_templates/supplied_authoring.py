@@ -118,9 +118,14 @@ def freeze_policy(snapshot, request):
     snapshot[KEY] = policy
     from services.svg_templates.source_design import REVISION
     snapshot["page_design_revision"] = REVISION
-    # Canonical original IDs are the selected output protocol. Historical
-    # snapshots keep their independently frozen compact/aliased output views.
-    snapshot.pop("source_output_view", None)
+    # Supplied instructions use explicit table cells and text styles. Only
+    # project identities when the existing admission setting enables them.
+    from services.svg_author_output_view import STAGE_ID_ALIAS, snapshot_output_view
+    view = snapshot_output_view(snapshot)
+    if view and STAGE_ID_ALIAS in view["stages"]:
+        snapshot["source_output_view"] = {**view, "stages": [STAGE_ID_ALIAS]}
+    else:
+        snapshot.pop("source_output_view", None)
     read_policy(snapshot)
 
 
@@ -190,13 +195,16 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
                      template_chapter, manifest, reference_images, correction_hint,
                      previous_svg, correction_mode, previous_render_png,
                      previous_render_png_digest, source_frame_content,
-                     source_retention_context, minimum_font_px, preview_amendment=None):
+                     source_retention_context, minimum_font_px, preview_amendment=None, view_plan=None):
     """The actual message boundary consumed by the existing author dispatcher."""
     from services.svg_templates.generation import template_page_context, context_frame, _source_template_page, template_selection
     from services.svg_templates.glyph_fallback import effective_template_font_manifest
     from services.svg_templates.selection_material import template_package
     from services.source_content.template_composition import verify_source_frame_content
     from services.generation_core.authoring.reference_images import reference_parts
+    from services.svg_author_output_view import (
+        outbound_correction_hint, outbound_previous_svg, outbound_source_content,
+    )
     from utils.llm_calls.author_prompt_split import author_messages
 
     policy = read_policy(snapshot)
@@ -224,6 +232,9 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
     facts = [compact_fact(fact, blocks[fact["source_id"]]) for fact in source["source_facts"]]
     if any(fact["source_id"] in frame_sources for fact in facts):
         raise ValueError("svg_supplied_template_duplicate_frame_source")
+    # Project once, before building image references and chart placeholders.
+    # Never run a string replacement over source text or the supplied Markdown.
+    facts = outbound_source_content({"source_facts": facts}, view_plan)["source_facts"]
     images = reference_parts(reference_images)
     reference_count = len(images)
     # Reuse the admitted template's masked style evidence in the normal web
@@ -237,7 +248,7 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
         body_render_block = render_prompt_block(body_renders, len(images))
         images.extend(ImageContentPart(data=entry["png"], mime_type="image/png")
                       for entry in body_renders if entry.get("png"))
-    correction = {"hint": correction_hint or "", "mode": correction_mode}
+    correction = {"hint": outbound_correction_hint(correction_hint, view_plan) or "", "mode": correction_mode}
     repair_receipt = {}
     if correction_mode not in (None, "local_repair", "design_rewrite"):
         raise ValueError("svg_correction_mode_invalid")
@@ -245,7 +256,7 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
         raise ValueError("svg_correction_previous_render_required")
     if previous_svg:
         from services.svg_templates.frame_composition import strip_template_furniture
-        correction["previous_body_svg"] = strip_template_furniture(previous_svg)
+        correction["previous_body_svg"], _ = outbound_previous_svg(strip_template_furniture(previous_svg), view_plan)
         repair_receipt["repair_input_svg_digest"] = sha256_prefixed(previous_svg.encode("utf-8"))
     if previous_render_png is not None:
         from services.generation_core.authoring.author_slide_svg import _previous_render_part
@@ -318,6 +329,12 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
         if snapshot.get("server_chart_render") == SERVER_CHART_REVISION_V8:
             direct_protocol = payload["source_chart_label_protocol"]
             payload["server_chart_protocol"] = server_chart_rule(snapshot)
+            if view_plan is not None and view_plan.alias_map is not None:
+                # The generic renderer's example must not introduce a second
+                # identity scheme alongside the page-local chart placeholders.
+                payload["server_chart_protocol"] = payload["server_chart_protocol"].replace(
+                    'id="native-chart-SLUG"', 'id="ELEMENT_ID"'
+                ) + " Replace ELEMENT_ID with the exact element_id for that chart."
             payload["source_chart_label_protocol"] = (
                 "For each chart supplied with serverChartPlaceholder, emit only that empty g. "
                 "Serialize data-native-chart as XML-escaped JSON; replace the data-chart-box placeholder "
@@ -374,6 +391,9 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
     prompt += body_render_block
     from services.generation_core.authoring.author_slide_svg import SVG_STATIC_CSS_RULES
     output_contract = OUTPUT_CONTRACT + "\n" + SVG_STATIC_CSS_RULES
+    if view_plan is not None and view_plan.alias_map is not None:
+        from services.generation_core.authoring.source_id_alias import ALIAS_RULE_SENTENCE
+        output_contract += "\n" + ALIAS_RULE_SENTENCE
     if body_render_block:
         output_contract += STYLE_BODY_RENDER_RULE
     if "server_chart_protocol" in payload:

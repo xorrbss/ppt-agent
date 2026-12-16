@@ -1178,8 +1178,18 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                 or (author_pin is not None and author_pin[0] != premium_page["model"])):
             raise ValueError("svg_premium_author_conflict")
         author_pin = (premium_page["model"], premium_page["effort"])
+    # Resolve the pinned page-wide identity map before either prompt builder.
+    # Both live parsing and recovery restore it before verifying source facts.
+    view_plan = None
+    if output_view is not None:
+        if not source_preserved or snapshot_output_view(style_snapshot) != output_view:
+            raise ValueError("svg_output_view_scope_invalid")
+        view_plan = output_view_plan(output_view, source_facts)
     if supplied_policy is not None:
-        if not source_preserved or output_view is not None or header_page is not None or required_icon_use is not None:
+        from services.svg_author_output_view import STAGE_ID_ALIAS
+        if (not source_preserved or header_page is not None or required_icon_use is not None
+                or snapshot_output_view(style_snapshot) != output_view
+                or output_view is not None and output_view["stages"] != [STAGE_ID_ALIAS]):
             raise ValueError("svg_supplied_template_scope_invalid")
         assembled = assemble_request(style_snapshot, content=content, index=index, count=n,
             role=role, template_content=template_content, template_chapter=template_chapter,
@@ -1187,12 +1197,13 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
             previous_svg=previous_svg, correction_mode=correction_mode,
             previous_render_png=previous_render_png, previous_render_png_digest=previous_render_png_digest,
             source_frame_content=source_frame_content, source_retention_context=source_retention_context,
-            minimum_font_px=source_minimum_font_px, preview_amendment=preview_amendment)
+            minimum_font_px=source_minimum_font_px, preview_amendment=preview_amendment,
+            view_plan=view_plan)
         messages = assembled["messages"]
         body_floor = assembled["body_floor"]
         image_count, image_bytes = assembled["image_count"], assembled["image_bytes"]
         reference_receipt, repair_receipt = assembled["reference_receipt"], assembled["repair_receipt"]
-        view_plan, profile, cacheable_layout, dedup_receipt = None, None, False, {}
+        profile, cacheable_layout, dedup_receipt = None, False, {}
         visual_intent = None
     else:
         # Offered icons a step or diagram page must place (``drivers/svg/icon_use_policy``); a
@@ -1206,16 +1217,6 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         figure_advice_block = ""
         if figure_advice is not None:
             figure_advice_block = figure_advice_prompt(figure_advice)
-        # The job's pinned source output view (whole-page source authoring only): the model
-        # reads and writes the compact form, and its response is restored to the canonical
-        # tree right after parsing. ``None`` keeps every prompt and receipt byte as before.
-        view_plan = None
-        if output_view is not None:
-            if (not source_preserved
-                    or style_snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}
-                    or snapshot_output_view(style_snapshot) != output_view):
-                raise ValueError("svg_output_view_scope_invalid")
-            view_plan = output_view_plan(output_view, source_facts)
         new_copy = writing_policy == WRITING_POLICY_ID and not source_preserved
         quality_policy = read_quality_recovery_policy(style_snapshot)
         source_grounded = quality_policy is not None and quality_policy["version"] == 2

@@ -474,7 +474,7 @@ def test_replay_facts_without_image_slots_resolve_the_same_plan():
 
 # --- outbound -------------------------------------------------------------------------------------
 
-def _supplied_snapshot(monkeypatch, instruction):
+def _supplied_snapshot(monkeypatch, instruction, knob=None):
     """Freeze a real MD policy, isolating registered frame and document lookups."""
     from models.svg_template_authoring import SvgTemplateAuthoringProfile
     from services.svg_templates import body_renders, generation, glyph_fallback, selection_material
@@ -486,6 +486,9 @@ def _supplied_snapshot(monkeypatch, instruction):
                      style_projection={supplied.PROFILE_KEY: profile})
     snapshot = dict(digest="style", source_template_binding=dict(selectionDigest="selection", templatePin={}),
                     source_template_page_evidence={"digest": "pages"})
+    snapshot["source_authoring_contract"] = {"version": "svg-source-whole-page/v1"}
+    if knob:
+        snapshot["source_output_view"] = parse_output_view_knob(knob)
     context = dict(frame_id="body", frame_digest="frame", adaptation_digest="adaptation",
                    dynamic_values={}, dynamic_fields=[], body_region=dict(x=0, y=0, width=1280, height=720),
                    forbidden_regions=[], body_background="#FFFFFF")
@@ -553,6 +556,10 @@ def test_supplied_md_id_alias_prompt_roundtrip(monkeypatch):
 
     canonical = [fact["element_id"] for fact in facts] + [cell["element_id"] for cell in facts[-1]["cells"]]
     assert ids(prompt()) == canonical
+    assert snapshot_output_view(snapshot) is None
+    assert snapshot_output_view(_supplied_snapshot(monkeypatch, md, "native_table_rows")) is None
+    snapshot = _supplied_snapshot(monkeypatch, md, "v1")
+    assert snapshot_output_view(snapshot) == view
     compact = prompt(view_plan=output_view_plan(view, facts))
     compact_ids = ids(compact)
     assert compact_ids == [aliases[value] for value in canonical]
