@@ -209,6 +209,69 @@ def page_style(root: ET.Element, node: ET.Element) -> tuple[str, str, float, tup
     return font, ink, size, _palette(_accents(root, node)), {}
 
 
+def match_category_strip(root, raw):
+    """Recover a palette only from a complete, labelled part-of-whole row.
+
+    Use a single local coordinate system and the bar widths as independent
+    evidence. Conflicting or partial keys never override the page palette.
+    """
+    kind, categories, series, _ = _validated(raw)
+    if kind not in _POLAR or len(categories) < 2 or "pointColors" in series[0]:
+        return None
+    names = [name.strip() for name in categories]
+    if len(set(names)) != len(names):
+        return None
+    values = [float(_number(value)) for value in series[0]["values"]]
+    total = sum(values)
+    if not math.isfinite(total) or total <= 0:
+        return None
+    candidates = set()
+    for group in root.iter():
+        if group.tag not in {_SVG + "svg", _SVG + "g"} or len(group) < 2 * len(names):
+            continue
+        rows, labels = {}, []
+        for order, item in enumerate(group):
+            if item.tag not in {_SVG + "rect", _SVG + "text"} or any(
+                    key in item.attrib for key in ("transform", "opacity", "fill-opacity", "display",
+                                                   "visibility", "clip-path", "mask", "style")):
+                continue
+            try:
+                x, y = float(item.get("x", "0")), float(item.get("y", "0"))
+                if not math.isfinite(x) or not math.isfinite(y):
+                    continue
+                if item.tag == _SVG + "rect":
+                    w, h = float(item.get("width", "0")), float(item.get("height", "0"))
+                    paint = _hex(item.get("fill"))
+                    if paint and 0 < w < math.inf and 0 < h < math.inf and "class" not in item.attrib:
+                        rows.setdefault((y, h), []).append((x, w, paint, order))
+                elif not len(item):
+                    text = (item.text or "").strip()
+                    matches = [i for i, name in enumerate(names) if text == name or (
+                        text.startswith(name) and re.fullmatch(r"\s+[0-9][0-9,.]*%?", text[len(name):]))]
+                    if len(matches) == 1:
+                        labels.append((x, y, matches[0], order))
+            except ValueError:
+                continue
+        if len(labels) < len(names):
+            continue
+        for (y, h), row in rows.items():
+            if len(row) != len(names):
+                continue
+            row.sort()
+            width = sum(r[1] for r in row)
+            if width <= h or any(abs(a[0] + a[1] - b[0]) > 1 for a, b in zip(row, row[1:])):
+                continue
+            palette = {}
+            for x, w, color, order in row:
+                keys = [idx for tx, ty, idx, z in labels if z > order and x < tx < x + w and y < ty < y + h]
+                if len(keys) != 1 or abs(values[keys[0]] / total * width - w) > max(1, width * .002):
+                    break
+                palette[keys[0]] = color
+            if len(palette) == len(names) and len(set(palette.values())) == len(names):
+                candidates.add(tuple(palette[i] for i in range(len(names))))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def style_record(style) -> dict:
     """The replay style stored beside the declaration (call after the drawing)."""
     font, ink, size, palette, decisions = style

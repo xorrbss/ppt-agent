@@ -1011,6 +1011,10 @@ def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source
         from services.generation_core.drivers.svg.server_chart_v4 import page_style, style_record
 
         styled = page_style(root, node)
+        if revision == SERVER_CHART_REVISION_V9 and raw.get("chartType") in ("donut", "pie"):
+            from services.generation_core.drivers.svg.server_chart_v4 import match_category_strip
+            if palette := match_category_strip(root, raw):
+                styled = (*styled[:3], palette, styled[4])
         if revision in SOURCE_LABEL_RENDERERS:
             from copy import deepcopy
             from services.svg_source_charts import digest_json
