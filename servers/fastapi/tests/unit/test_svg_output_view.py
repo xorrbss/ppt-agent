@@ -474,6 +474,108 @@ def test_replay_facts_without_image_slots_resolve_the_same_plan():
 
 # --- outbound -------------------------------------------------------------------------------------
 
+def _supplied_snapshot(monkeypatch, instruction):
+    """Freeze a real MD policy, isolating registered frame and document lookups."""
+    from models.svg_template_authoring import SvgTemplateAuthoringProfile
+    from services.svg_templates import body_renders, generation, glyph_fallback, selection_material
+    from services.svg_templates import source_design, supplied_authoring as supplied
+
+    profile = SvgTemplateAuthoringProfile(instruction=instruction).model_dump()
+    profile["digest"] = supplied.canonical_json_digest(profile)
+    selection = dict(mode="template-redesign", digest="selection", template_pin={}, frame_map={"body": "body"},
+                     style_projection={supplied.PROFILE_KEY: profile})
+    snapshot = dict(digest="style", source_template_binding=dict(selectionDigest="selection", templatePin={}),
+                    source_template_page_evidence={"digest": "pages"})
+    context = dict(frame_id="body", frame_digest="frame", adaptation_digest="adaptation",
+                   dynamic_values={}, dynamic_fields=[], body_region=dict(x=0, y=0, width=1280, height=720),
+                   forbidden_regions=[], body_background="#FFFFFF")
+    canvas = SimpleNamespace(model_dump=lambda **kw: dict(width=1280, height=720))
+    frame = SimpleNamespace(frame_id="body", digest="frame", source_canvas=canvas)
+    monkeypatch.setattr(generation, "template_selection", lambda snapshot: selection)
+    monkeypatch.setattr(selection_material, "template_package", lambda selection: {"font_manifest": {"assets": []}})
+    monkeypatch.setattr(selection_material, "template_adaptations", lambda selection: {
+        "body": dict(frame={"digest": "frame"}, digest="adaptation")})
+    monkeypatch.setattr(generation, "template_page_context", lambda *a, **kw: context)
+    monkeypatch.setattr(generation, "context_frame", lambda *a: frame)
+    monkeypatch.setattr(generation, "_source_template_page", lambda *a: {"role": "body"})
+    monkeypatch.setattr(generation, "template_exemplar_facts", lambda *a, **kw: {})
+    monkeypatch.setattr(glyph_fallback, "effective_template_font_manifest", lambda snapshot: {"assets": []})
+    monkeypatch.setattr(body_renders, "page_body_renders", lambda *a, **kw: [])
+    monkeypatch.setattr(source_design, "author_document_context", lambda *a: {})
+    monkeypatch.setattr(source_design, "author_guidance", lambda *a: {})
+    supplied.freeze_policy(snapshot, SimpleNamespace(instructions=""))
+    return snapshot
+
+
+def test_supplied_md_id_alias_prompt_roundtrip(monkeypatch):
+    from test_svg_source_layout import manifest_for
+    from services.generation_core.authoring.author_source_svg_layout import _whole_page_facts
+    from services.generation_core.authoring.source_id_alias import alias_map
+    from services.svg_templates.supplied_authoring import assemble_request
+
+    md = "  # 구성 규칙  \r\n\r\n- Keep **labels** and `f1` literal.  \n"
+    snapshot = _supplied_snapshot(monkeypatch, md)
+    source = manifest_for([
+        ("text", {"text": "Literal f1"}),
+        ("image", {"contentDigest": "sha256:original-image"}),
+        ("shape", {"preset": "rect", "shapeId": "17"}),
+        ("shape", {"preset": "line", "stCxn": {"id": "17", "idx": 1}}),
+        ("table", {"rows": [[{"text": "Amount"}], [{"text": "42"}]]}),
+    ])
+    page = source.units[0]
+    facts = _whole_page_facts(page, {page.blocks[1].source_block_id: IMAGE_SLOT})
+    view = parse_output_view_knob("id_alias")
+    aliases = alias_map(facts)
+    assert aliases and output_view_plan(view, facts).alias_map == aliases
+    png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
+           "AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+    def prompt(**kwargs):
+        request = assemble_request(snapshot,
+            content=json.dumps(dict(source_page_id=page.source_unit_id, source_facts=facts)),
+            index=0, count=1, role="body", template_content={}, template_chapter=None,
+            manifest={IMAGE_SLOT: dict(data_url=png, required=True)}, reference_images=[],
+            correction_hint=None, previous_svg=None, correction_mode=None, previous_render_png=None,
+            previous_render_png_digest=None, source_frame_content=None, source_retention_context=(source, 0),
+            minimum_font_px=14, **kwargs)
+        user = request["messages"][-1].content[0].text
+        assert user.startswith(md + "\n\n") and user.count(md) == 1
+        payload, _ = json.JSONDecoder().raw_decode(user[user.index("{", len(md)):])
+        return payload
+
+    def ids(payload):
+        text, image, shape, connector, table = payload["source_facts"]
+        assert text["data"]["text"] == "Literal f1"
+        assert connector["connections"]["stCxn"]["element_id"] == shape["element_id"]
+        assert image["slot_id"] == payload["source_images"][0]["slot_id"] == IMAGE_SLOT
+        assert image["element_id"] == payload["source_images"][0]["element_id"]
+        return [item["element_id"] for item in (text, image, shape, connector, table, *table["cells"])]
+
+    canonical = [fact["element_id"] for fact in facts] + [cell["element_id"] for cell in facts[-1]["cells"]]
+    assert ids(prompt()) == canonical
+    compact = prompt(view_plan=output_view_plan(view, facts))
+    compact_ids = ids(compact)
+    assert compact_ids == [aliases[value] for value in canonical]
+    label, image, shape, line, table, header, value = compact_ids
+    raw = (SVG_OPEN + '>'
+           f'<text id="{label}" x="20" y="40">Literal f1</text>'
+           f'<image id="{image}" href="{IMAGE_SLOT}" x="20" y="60" width="40" height="40"/>'
+           f'<rect id="{shape}" x="80" y="60" width="40" height="40" fill="#111111"/>'
+           f'<line id="{line}" x1="120" y1="80" x2="200" y2="80" stroke="#111111"/>'
+           f'<g id="{table}" data-native-table=\'{{"rows":[["Amount"],["42"]],"headerRows":1}}\'>'
+           f'<text id="{header}" x="210" y="80">Amount</text>'
+           f'<text id="{value}" x="210" y="120">42</text></g></svg>')
+    root, receipt = parse_author_response(raw, view=view, source_facts=facts)
+    assert [node.get("id") for node in root.iter() if node.get("id")] == canonical
+    assert receipt["inbound"]["id_alias"]["aliased"] == len(canonical)
+
+    unknown = f"f{len(aliases) + 1}"
+    invalid = raw.replace(f'id="{label}"', f'id="{unknown}"')
+    root, receipt = parse_author_response(invalid, view=view, source_facts=facts)
+    assert [node.get("id") for node in root.iter() if node.get("id")] == [unknown, *canonical[1:]]
+    assert receipt["inbound"]["id_alias"]["unknown_alias"] == 1
+
+
 def test_outbound_views_alias_ids_and_compact_previous_svg():
     from services.generation_core.authoring.author_slide_svg import _llm_source_content_view
 
