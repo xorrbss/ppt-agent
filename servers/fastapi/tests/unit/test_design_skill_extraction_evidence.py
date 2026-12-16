@@ -197,6 +197,8 @@ async def _exercise_clone(monkeypatch, case, package, profile, pages):
         assert clone == evidence and objects == before[1]
     else:
         assert clone["digest"] != evidence["digest"]
+        assert result["review_reuse"]["source_evidence_digest"] == evidence["digest"]
+        assert clone["design_extraction"]["artifact"]["artifactId"] in reuse.retain_artifacts.await_args.kwargs["artifact_ids"]
         rebound = clone["design_extraction"]
         assert rebound["artifact"]["createdByOperationId"] == str(target)
         assert rebound["artifact"]["sha256"] == record["artifact"]["sha256"]
