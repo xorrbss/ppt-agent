@@ -397,6 +397,7 @@ def source_text_lines(node):
     The first line may be the element's own text; every further line is a positional
     tspan. A tspan with no position of its own (no x, y, dx or dy) is an inline run that
     continues the current line, which the converter draws in that line's shape.
+    A positioned line may itself contain inline emphasis spans.
     Anything else is a single shape and is not described here.
     """
     children = list(node)
@@ -406,7 +407,7 @@ def source_text_lines(node):
     if normalize_text(node.text or ""):
         raw_lines.append(node.text)
     for child in children:
-        if child.tag != f"{{{SVG_NS}}}tspan" or list(child):
+        if child.tag != f"{{{SVG_NS}}}tspan":
             return None
         positioned = "x" in child.attrib and (
             "y" in child.attrib
@@ -414,10 +415,18 @@ def source_text_lines(node):
         )
         if not positioned and any(key in child.attrib for key in ("x", "y", "dx", "dy")):
             return None
+        if len(child) and (not positioned or any(
+            run.tag != child.tag or len(run)
+            or set(run.attrib) - {"fill", "font-weight", "font-family", "font-size", "font-style"}
+            for run in child
+        )):
+            return None
+        # itertext includes nested run tails but not the line's own tail.
+        text = "".join(child.itertext())
         if positioned or not raw_lines:
-            raw_lines.append(child.text or "")
+            raw_lines.append(text)
         else:
-            raw_lines[-1] += child.text or ""
+            raw_lines[-1] += text
         # Tail text inherits the parent style and follows the child's current
         # position; an empty positioned tspan may carry the entire next line.
         raw_lines[-1] += child.tail or ""
