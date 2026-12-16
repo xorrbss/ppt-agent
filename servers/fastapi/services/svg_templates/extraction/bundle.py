@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from math import isfinite
+import re
 
 from utils.hashing import canonical_json_bytes, canonical_json_digest
 from .assets import build_assets
@@ -150,6 +151,37 @@ def build_bundle(pages: list[dict], package, *, source_values=None, design_level
     }
 
 
+def _run_samples(page: dict) -> list[list]:
+    """One containing box per distinct run style. Never infer individual glyph positions."""
+    styles = {}
+    for obj in page["objects"]:
+        if obj["kind"] != "text":
+            continue
+        for paragraph in obj.get("typography", {}).get("paragraphs", []):
+            for run in paragraph["runs"]:
+                family, size = run.get("font_family"), run.get("font_size")
+                weight, paint = run.get("font_weight"), run.get("text_color")
+                if (not run.get("length") or not isinstance(family, str)
+                        or not isinstance(size, (int, float)) or not isfinite(size) or size <= 0
+                        or type(weight) is not int or not 1 <= weight <= 1000
+                        or not isinstance(paint, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", paint)):
+                    continue
+                x, y, w, h = obj["box"]
+                if min(w, h) <= 0 or not (0 <= x < page["width"] and 0 <= y < page["height"]):
+                    continue
+                key = (family, size, weight, paint)
+                if key not in styles or run["length"] > styles[key][0]:
+                    styles[key] = (run["length"], x, y)
+    # Give each face a witness before filling remaining space with size variants.
+    ordered = sorted(styles, key=lambda k: (-k[1], -styles[k][0]))
+    faces = {}
+    for key in ordered:
+        faces.setdefault(key[0], key)
+    selected = list(dict.fromkeys([*faces.values(), *ordered]))[:8]
+    return [[round(styles[k][1] / page["width"], 3), round(styles[k][2] / page["height"], 3),
+             k[1], k[2], k[3], k[0]] for k in selected]
+
+
 def page_signals(bundle: dict) -> dict[int, dict]:
     """Compact observed context, never expose bindings, source copy or media to the prompt."""
     result = {}
@@ -162,6 +194,7 @@ def page_signals(bundle: dict) -> dict[int, dict]:
             "relation_candidates": dict(Counter(r["kind"] for r in page["relations"])),
             "slot_candidates": dict(Counter(s["constraints"]["content"] for s in page["slots"])),
             "layers": dict(Counter(o["layer"] for o in page["objects"])),
+            "type_runs": _run_samples(page),
             "grids": [list(grid) for grid in sorted({
                 (o["rows"], o["cols"], o["merged"]) for o in page["objects"] if o["kind"] == "table"
             })],

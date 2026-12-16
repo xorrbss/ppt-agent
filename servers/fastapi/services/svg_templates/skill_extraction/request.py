@@ -195,6 +195,28 @@ def _frame_marks(package: dict) -> list[str]:
     return sorted(marks)
 
 
+def _original_faces(package: dict) -> dict[str, set[str]]:
+    originals: dict[str, set[str]] = {}
+    for item in package.get("font_substitutions", []):
+        originals.setdefault(item["target_family"].casefold(), set()).add(item["source_family"])
+    return originals
+
+
+def _page_context(context: dict, fonts: list[str], originals: dict[str, set[str]]) -> dict:
+    if "type_runs" not in context:
+        return context
+    samples = []
+    for x, y, size, weight, paint, face in context["type_runs"][:8]:
+        sources = originals.get(face.casefold(), {face})
+        if len(sources) != 1:
+            continue
+        source = next(iter(sources)).casefold()
+        matches = [font for font in fonts if font.casefold() == source]
+        if len(matches) == 1:
+            samples.append([x, y, size, weight, paint, matches[0]])
+    return {**context, "type_runs": samples}
+
+
 def observed_page_fonts(package: dict, style_projection: dict) -> dict[int, list[str]]:
     """Eligible source faces for both representative selection and response validation."""
     # The identity list also includes theme-only faces. Frame manifests track
@@ -203,9 +225,7 @@ def observed_page_fonts(package: dict, style_projection: dict) -> dict[int, list
     if not isinstance(observed, list) or not all(isinstance(f, str) for f in observed):
         raise ValueError(_MISSING)
     names = {f.casefold() for f in observed}
-    originals: dict[str, set[str]] = {}
-    for item in package.get("font_substitutions", []):
-        originals.setdefault(item["target_family"].casefold(), set()).add(item["source_family"])
+    originals = _original_faces(package)
     families: dict[int, set[str]] = {}
     for frame in package["frames"]:
         page = families.setdefault(frame["source_page"], set())
@@ -255,6 +275,7 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
         if (page_signals is None or not reviewed or any(type(i) is not int for i in review_pages)
                 or tuple(p["source_page"] for p in reviewed) != review_pages):
             raise ValueError(_MISMATCH)
+    originals = _original_faces(package)
     for i, page in enumerate(reviewed, 1):
         structure = {k: page["structure"][k] for k in ("canvas", "body")}
         structure["frames"] = [{k: v for k, v in frame.items() if k != "frame_id"}
@@ -263,7 +284,8 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
                       "observed_fonts": families[page["source_page"]]})
         refs.append(page["image_ref"])
         if page_signals is not None:
-            pages[-1]["design_context"] = page_signals[page["source_page"]]
+            pages[-1]["design_context"] = _page_context(
+                page_signals[page["source_page"]], pages[-1]["observed_fonts"], originals)
 
     # The projected heading/body fonts may be server substitutions. Likewise,
     # projection roles can contain synthetic contrast colours outside the palette.
@@ -278,8 +300,12 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
                   "frame_marks": _frame_marks(package)}
     prompt, level = _INSTRUCTIONS, None
     if page_signals is not None:
+        # Preserve the bundle's pre-projection digest alongside the exact prompt evidence.
+        validation["signals_digest"] = canonical_json_digest([page_signals[p["source_page"]] for p in pages])
         prompt += (
             "\n각 페이지의 design_context는 원본 구조와 자동 추정 후보의 요약이다. "
+            "type_runs는 [글상자 왼쪽 x, 위쪽 y(각각 화면 비율), 글자 크기(px), 굵기, 글자색, 원본 서체] 표본이다. "
+            "이미지의 위치·크기·색과 대조해 각 층의 서체를 판별한다. "
             "반복 위치와 반복 내용은 구분하고, 아이콘·라벨 묶음과 시선 흐름을 실제 그림과 대조한다. "
             "동일 그림의 위치가 달라지면 브랜드 고정 자산으로 추정하지 않는다. "
             "관찰된 관계와 가변 항목 수, 문장 길이, 표 구조에 따라 바꿀 배치를 분리해 판단한다. "
@@ -414,7 +440,7 @@ def parse_design_extraction_response(response: dict, *, request: dict, visual_an
             model=EXTRACTION_MODEL, effort=EXTRACTION_EFFORT,
             evidence_id=parsed.evidence_id, source_digest=validation["source_digest"],
             source_pages=[p["source_page"] for p in pages],
-            signals_digest=canonical_json_digest([p["design_context"] for p in pages]),
+            signals_digest=validation["signals_digest"],
             rules=parsed.result.model_dump(mode="json"),
         )
     return instructions
