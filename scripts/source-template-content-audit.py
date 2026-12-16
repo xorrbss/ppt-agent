@@ -41,6 +41,36 @@ def paragraph_text(node: ET.Element) -> list[str]:
     ]
 
 
+def explicit_bullets(node: ET.Element) -> list[dict]:
+    """Record native markers separately. They are not literal source text."""
+    result = []
+    for index, paragraph in enumerate(node.findall(".//a:p", NS)):
+        marker = paragraph.find("a:pPr/a:buChar", NS)
+        if marker is not None and marker.get("char"):
+            result.append({"paragraph": index, "char": marker.get("char")})
+    return result
+
+
+def chart_label_settings(chart: ET.Element) -> list[dict]:
+    """Read explicit chart, series and point overrides without inferring Office defaults."""
+    settings = []
+    groups = [(None, group) for group in chart.findall(".//c:plotArea/*/c:dLbls", NS)]
+    groups.extend((i, series.find("c:dLbls", NS)) for i, series in enumerate(chart.findall(".//c:ser", NS)))
+    for series_index, defaults in groups:
+        if defaults is None:
+            continue
+        for label in [defaults, *defaults.findall("c:dLbl", NS)]:
+            index = label.find("c:idx", NS)
+            item = {"series": series_index, "point": index.get("val") if index is not None else None}
+            for key in ("numFmt", "showVal", "showPercent", "showCatName", "showSerName", "delete"):
+                value = label.find(f"c:{key}", NS)
+                if value is not None:
+                    item[key] = value.get("formatCode") if key == "numFmt" else value.get("val", "1")
+            if len(item) > 2:
+                settings.append(item)
+    return settings
+
+
 def relationships(package: ZipFile, part: str) -> dict[str, dict]:
     parent, name = posixpath.split(part)
     relpath = posixpath.join(parent, "_rels", name + ".rels")
@@ -189,7 +219,7 @@ def inspect(path: Path) -> dict:
                         if group is not None:
                             fields[field] = [value.text or "" for value in group.findall(".//c:v", NS)]
                     series.append(fields)
-                charts.append({"part": target, "series": series})
+                charts.append({"part": target, "series": series, "label_settings": chart_label_settings(root)})
             shapes = []
             for shape in slide.findall(".//p:spTree/*", NS):
                 kind = shape.tag.rsplit("}", 1)[-1]
@@ -208,6 +238,7 @@ def inspect(path: Path) -> dict:
             pages.append({
                 "page": index, "part": part, "slide_id": entry.get("id"),
                 "paragraphs": paragraphs, "normalized_text": normal("".join(paragraphs)),
+                "explicit_bullets": explicit_bullets(slide),
                 "images": images, "image_issues": image_issues, "image_references": image_references,
                 "tables": tables,
                 "charts": charts, "shapes": shapes,
@@ -365,17 +396,28 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
                               if output_text.count(text) < needed[text]}
         source_chars = Counter(src["normalized_text"])
         missing_chars = source_chars - Counter(output_text)
+        src_bullets = Counter(b["char"] for b in src.get("explicit_bullets", []))
+        out_bullets = Counter(b["char"] for b in out.get("explicit_bullets", []))
         embedded_image_deficits = Counter(i["sha256"] for i in src["images"]) - Counter(i["sha256"] for i in out["images"])
         expected_images = normalized_images[index] if normalized_images is not None else Counter(i["sha256"] for i in src["images"])
         image_deficits = expected_images - Counter(i["sha256"] for i in out["images"])
         table_deficits = Counter(signature(t) for t in src["tables"]) - Counter(signature(t) for t in out["tables"])
         source_charts = [c.get("series") for c in src["charts"]]
         output_charts = [c.get("series") for c in out["charts"]]
-        chart_deficits = Counter(chart_signature(c) for c in source_charts) - Counter(chart_signature(c) for c in output_charts)
+        chart_deficits = (Counter(chart_signature(c) for c in source_charts if c is not None)
+                          - Counter(chart_signature(c) for c in output_charts if c is not None))
+        # Equal caches do not imply equal displayed labels. Report potential
+        # differences without overriding any source or image deficit.
+        def chart_displays(page):
+            return Counter(signature(chart["label_settings"]) for chart in page["charts"] if "label_settings" in chart)
+
         unresolved = bool(src["image_issues"] or out["image_issues"] or None in source_charts or None in output_charts)
         checks.append({"page": index + 1,
             "missing_paragraphs": paragraph_deficits,
             "missing_character_count": sum(missing_chars.values()),
+            "possible_native_marker_substitutions": sum((missing_chars & (out_bullets - src_bullets)).values()),
+            "missing_explicit_bullets": sum((src_bullets - out_bullets).values()),
+            "chart_label_settings_changed": chart_displays(src) != chart_displays(out),
             "missing_image_instances": dict(image_deficits),
             "original_embedded_image_byte_deficits": dict(embedded_image_deficits),
             "missing_tables": sum(table_deficits.values()),
