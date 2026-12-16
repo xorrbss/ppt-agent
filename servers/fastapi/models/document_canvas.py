@@ -9,14 +9,15 @@ from __future__ import annotations
 
 from decimal import Decimal
 from math import gcd
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field, field_validator, model_validator
 
 from models.authored_vnext.master.base import StrictCamelModel
 from models.authored_vnext.master.contract import CanvasContract, Rect
 
-DOCUMENT_CANVAS_CONTRACT_VERSION = "document-canvas/v1"
+DocumentCanvasVersion = Literal["document-canvas/v1"]
+(DOCUMENT_CANVAS_CONTRACT_VERSION,) = get_args(DocumentCanvasVersion)
 DOCUMENT_CANVAS_CONTRACTS_HEADER = "X-Document-Canvas-Contracts"
 # Enable only after all reader/capability and product readback gates pass.
 DOCUMENT_CANVAS_A4_RELEASE_VERIFIED = False
@@ -50,10 +51,15 @@ class SafeArea(StrictCamelModel):
 
 
 class DocumentCanvasMetadata(StrictCamelModel):
-    contract_version: Literal["document-canvas/v1"]
+    contract_version: DocumentCanvasVersion
     logical_size: LogicalSize
     physical_size: PhysicalSize
     safe_area: SafeArea
+
+    def require_same_canvas(self, value: object) -> None:
+        """Match the validated version and all geometry, including the safe area."""
+        if DocumentCanvasMetadata.model_validate(value) != self:
+            raise ValueError("document_canvas_request_mismatch")
 
     @model_validator(mode="after")
     def geometry(self) -> "DocumentCanvasMetadata":

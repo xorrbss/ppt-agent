@@ -125,8 +125,8 @@ def preserve_document_canvas(current_theme: object, proposed_theme: object) -> o
             raise ValueError("document_canvas_server_owned")
         return proposed_theme
     canvas = DocumentCanvasMetadata.model_validate(current["documentCanvas"])
-    if "documentCanvas" in proposed and DocumentCanvasMetadata.model_validate(proposed["documentCanvas"]) != canvas:
-        raise ValueError("document_canvas_request_mismatch")
+    if "documentCanvas" in proposed:
+        canvas.require_same_canvas(proposed["documentCanvas"])
     projection = proposed.get("authored_vnext")
     if isinstance(projection, dict) and "canvas" in projection:
         raise ValueError("document_canvas_legacy_conflict")

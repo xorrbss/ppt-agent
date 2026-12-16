@@ -284,8 +284,8 @@ def merge_presentation_canvas(theme: object, canvas_metadata: Mapping[str, objec
     metadata = parse_canvas_metadata(dict(canvas_metadata))
     if isinstance(metadata, DocumentCanvasMetadata):
         current = merged_theme.get("documentCanvas")
-        if current is not None and DocumentCanvasMetadata.model_validate(current) != metadata:
-            raise ValueError("document_canvas_request_mismatch")
+        if current is not None:
+            metadata.require_same_canvas(current)
         projection = merged_theme.get("authored_vnext")
         if isinstance(projection, Mapping) and "canvas" in projection:
             raise ValueError("document_canvas_legacy_conflict")
@@ -310,10 +310,8 @@ def merge_authored_vnext_projection(theme: object, projection_updates: Mapping[s
     if "documentCanvas" in merged_theme and "canvas" in merged_projection:
         from services.document_canvas import DocumentCanvasMetadata
 
-        if DocumentCanvasMetadata.model_validate(merged_projection["canvas"]) != DocumentCanvasMetadata.model_validate(
-            merged_theme["documentCanvas"]
-        ):
-            raise ValueError("document_canvas_request_mismatch")
+        projected = DocumentCanvasMetadata.model_validate(merged_projection["canvas"])
+        projected.require_same_canvas(merged_theme["documentCanvas"])
         merged_projection.pop("canvas")
     merged_theme["authored_vnext"] = merged_projection
     return merged_theme
