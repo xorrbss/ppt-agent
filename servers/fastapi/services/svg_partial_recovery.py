@@ -3170,10 +3170,9 @@ async def _terminal_repair_author_projection(payload, row, *, job, operation, se
         projected['source_preservation'] = deepcopy(source_projection['source_preservation'])
         receipt.update(source_preservation=deepcopy(source_projection['source_preservation']),
             source_authoring_contract=deepcopy(job.svg_style_snapshot.get('source_authoring_contract')))
-        if source_projection.get('source_content_retention') is not None:
-            receipt['source_content_retention'] = deepcopy(source_projection['source_content_retention'])
-        if source_projection.get('output_view') is not None:
-            receipt['output_view'] = deepcopy(source_projection['output_view'])
+        for key in ('source_content_retention', 'source_governing_copy', 'output_view'):
+            if source_projection.get(key) is not None:
+                receipt[key] = deepcopy(source_projection[key])
     projected.setdefault('attempts', []).append({'kind': 'sealed_terminal_replay', 'raw_response': completed['raw_response'], 'receipt': receipt})
     for key in ('quality', 'initial_quality', 'png_path', 'png_sha256', 'browser_metrics', 'local_readability_repair'):
         projected.pop(key, None)
@@ -3953,13 +3952,18 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
     historical_grid = None
     try:
         root, _ = parse_author_response(raw, view=view, source_facts=view_facts)
+        # Strip reviewed metadata in authoring order before checking the pre-bind SVG digest.
+        retention = _replay_source_retention(root, job=job, source=source, index=row.slide_index)
         from services.source_content.governing_copy import replay_governing
         governing = replay_governing(root, snapshot=job.svg_style_snapshot, manifest=source,
             index=row.slide_index, outline=job.authored_outline)
-        if governing != receipt.get("source_governing_copy"):
+        if (retention != receipt.get("source_content_retention")
+                or governing != receipt.get("source_governing_copy")):
             reject(code)
         declarations = extract_native_declarations(root, chart_literals=_replay_chart_literals(job, row.slide_index),
             source_chart_labels=_replay_source_chart_labels(job, source, row.slide_index))
+        if retention is not None:
+            _replay_retained_native_declarations(declarations, source=source, index=row.slide_index)
         from services.generation_core.drivers.svg.embed_assets import replace_vector_icon_images, vector_icon_id_prefix
         used = replace_vector_icon_images(root, vectors, id_prefix=vector_icon_id_prefix(job.svg_style_snapshot)) if vectors else set()
         if sorted(used) != sorted(receipt.get("vector_icons_used") or []):
@@ -3985,6 +3989,8 @@ async def _completed_invalid_source_output(payload, row, *, completed, job, oper
             facts=_whole_page_facts(pages[row.slide_index], image_slots), width=canvas.width_px,
             height=canvas.height_px, style_snapshot=job.svg_style_snapshot, minimum_font_px=floor,
             _validated_pages=pages, native_declarations=declarations,
+            restore_source_lf=True, raw_output_digest="sha256:" + completed["output_digest"],
+            source_content_retention=retention,
             source_frame_content=replay_source_frame_content(source, row.slide_index, job.svg_style_snapshot, job.authored_outline),
             source_governing=governing)
     except PartialRecoveryRejected:

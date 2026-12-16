@@ -4794,6 +4794,7 @@ def test_partial_recovery_replays_compact_output_view_raws_through_the_pinned_vi
         declaration_receipt, extract_native_declarations,
     )
     from services.svg_author_output_view import parse_author_response
+    from services.source_content.retention import DECLARATION, POLICY, retention_from_author_root
     from services.svg_contract import source_digest
     from services.svg_source_layout import bind_whole_page_source_svg, source_pages
     from tests.unit.test_svg_source_layout import manifest_for
@@ -4887,23 +4888,23 @@ def test_partial_recovery_replays_compact_output_view_raws_through_the_pinned_vi
     monkeypatch.setattr(svg_asset_persistence, "load_source_manifest_pointer", AsyncMock(return_value=asset))
     monkeypatch.setattr("utils.svg_template_fonts.source_font_profile", lambda _: "fixture-font")
 
-    def invalid_output(snapshot):
+    def invalid_output(snapshot, raw=invalid_compact, **evidence):
         job = job_for(snapshot)
         input_digest = recovery.digest({"page": recovery._expected_page_input_digest(request, job, 0, {}),
             "source_manifest": source.manifest_digest, "font_profile": "fixture-font",
             "source_page": pages[0].model_dump(mode="json"), "source_layout_version": "svg-source-layout/v2"})
         receipt = dict(contract_version="svg-static/v2", provider="fixture", requested_model="fixture-model",
             style_digest="fixture-style", authoring_profile={}, source_authoring_contract=contract,
-            attempt_ordinal=1, raw_digest=source_digest(invalid_compact), source_digest=source_digest(expanded_svg),
+            attempt_ordinal=1, raw_digest=source_digest(raw), source_digest=source_digest(expanded_svg),
             validation_error="svg_source_native_table_grid_mismatch",
-            **declaration_receipt(expanded_declarations))
+            **declaration_receipt(expanded_declarations), **evidence)
         terminal = dict(schema="svg-provider-terminal/v1", terminal_event="response.completed",
             operation_id=str(operation_id), job_id=str(job_id), owner_id=str(owner), tenant_id="fixture",
-            input_digest=input_digest, ordinal=1, raw_response=invalid_compact,
-            output_digest=sha256_hex(invalid_compact.encode()), usage={})
+            input_digest=input_digest, ordinal=1, raw_response=raw,
+            output_digest=sha256_hex(raw.encode()), usage={})
         terminal["receipt_digest"] = recovery.digest(terminal)
         payload = dict(svg_content=expanded_svg, inflight=None, input_digest=input_digest,
-            attempts=[dict(kind="provider", raw_response=invalid_compact, receipt=receipt)],
+            attempts=[dict(kind="provider", raw_response=raw, receipt=receipt)],
             source_manifest_ref={"ref": str(uuid.uuid4()), "sha256": "a" * 64},
             source_manifest_digest=asset.digest, provider_terminal_responses={"1": terminal})
         row = SimpleNamespace(slide_index=0, author_status="completed", render_status="pending",
@@ -4920,6 +4921,15 @@ def test_partial_recovery_replays_compact_output_view_raws_through_the_pinned_vi
     proof = invalid_output(pinned)
     assert proof["reason"] == "completed_source_invalid"
     assert proof["validation_error"] == "svg_source_native_table_grid_mismatch"
+    retained = dict(pinned, svg_template={}, source_content_retention=POLICY)
+    reviewed = invalid_compact.replace("<svg ", f"""<svg {DECLARATION}='{{"excluded_images":[]}}' """, 1)
+    reviewed_root, view_receipt = parse_author_response(reviewed, view=V1, source_facts=facts)
+    retention = retention_from_author_root(reviewed_root, source, 0, POLICY)
+    retained_proof = invalid_output(retained, reviewed, output_view=view_receipt, source_content_retention=retention)
+    assert retained_proof["validation_error"] == proof["validation_error"]
+    for evidence in ({}, {"source_content_retention": dict(retention, required_block_ids=[])}):
+        with pytest.raises(recovery.PartialRecoveryRejected, match="svg_partial_recovery_invalid_source_unproven"):
+            invalid_output(retained, reviewed, output_view=view_receipt, **evidence)
     with pytest.raises(recovery.PartialRecoveryRejected):
         invalid_output(plain)
     with pytest.raises(recovery.PartialRecoveryRejected, match="svg_output_view_unsupported"):
