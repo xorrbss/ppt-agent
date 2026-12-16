@@ -105,6 +105,30 @@ def _attributes(item, slot):
                 **{key: str(value) for key, value in item["box"].items()})
 
 
+def _footer_dividers(root, placements):
+    """Only remove a bare separator when both adjacent logos leave the group."""
+    pinned = {item["element_id"] for item in placements.values()}
+    for group in root.iter("{http://www.w3.org/2000/svg}g"):
+        if len(group) != 3 or group.attrib or (group.text or "").strip():
+            continue
+        left, line, right = group
+        if (line.tag != "{http://www.w3.org/2000/svg}line" or len(line)
+                or set(line.attrib) - {"x1", "x2", "y1", "y2", "stroke", "stroke-width", "fill"}
+                or any((child.tail or "").strip() for child in group)
+                or any(im.tag != IMAGE or im.get("id") not in pinned or "transform" in im
+                       for im in (left, right))):
+            continue
+        try:
+            x, x2, y, y2 = (float(line.attrib[k]) for k in ("x1", "x2", "y1", "y2"))
+            lx, ly, lw, lh = (float(left.attrib[k]) for k in ("x", "y", "width", "height"))
+            rx, ry, rw, rh = (float(right.attrib[k]) for k in ("x", "y", "width", "height"))
+        except (KeyError, ValueError, TypeError):
+            continue
+        if (x == x2 and lx + lw < x < rx and rx - lx - lw < min(lw, rw)
+                and max(ly, ry) <= min(y, y2) < max(y, y2) <= min(ly + lh, ry + rh)):
+            yield group, line
+
+
 def pin_footer_images(root, snapshot, manifest, page_index, bindings, width, height):
     if POLICY not in snapshot:
         return None
@@ -117,6 +141,8 @@ def pin_footer_images(root, snapshot, manifest, page_index, bindings, width, hei
         return None
     parents = {child: parent for parent in root.iter() for child in parent}
     images = {b["source_id"]: b for b in bindings if b["kind"] == "image"}
+    dividers = (list(_footer_dividers(root, placements))
+                if snapshot.get("source_footer_dividers") == "paired-logos/v1" else [])
     for sid, item in placements.items():
         binding = images.get(sid)
         if not binding or binding["element_id"] != item["element_id"]:
@@ -133,6 +159,8 @@ def pin_footer_images(root, snapshot, manifest, page_index, bindings, width, hei
         parents[node].remove(node)
         node.attrib = _attributes(item, slot)
         root.append(node)
+    for group, line in dividers:
+        group.remove(line)
     return placements
 
 

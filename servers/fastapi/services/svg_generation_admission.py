@@ -606,6 +606,8 @@ def pin_svg_style(request: object) -> dict:
                     and supplied_key not in frozen)
                 else BODY_REVISION
             )
+            if frozen["body_design_revision"] == LEGACY_BODY_REVISION and frozen.get("source_footer_policy"):
+                frozen["source_footer_dividers"] = "paired-logos/v1"
             frozen["digest"] = canonical_json_digest(
                 {key: value for key, value in frozen.items() if key != "digest"}, allow_nan=True)
         skill_pin = getattr(request, "svg_design_skill_pin", None)
