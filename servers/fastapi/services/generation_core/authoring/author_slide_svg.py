@@ -1326,7 +1326,12 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         # Output view: aliased fact ids, and the one point where any correction text enters.
         prompt_source = outbound_source_content(prompt_source, view_plan)
         prompt_visual_intent = visual_intent
-        if input_dedup is not None and visual_intent is not None:
+        # The free skill projection can replace paragraphs with spans. Let
+        # build_design_skill_prompt check evidence paths against the final
+        # representation once, after both aliasing and span conversion.
+        project_evidence_later = ("source_design_base" in style_snapshot
+                                  and "skill_input_projection" in style_snapshot)
+        if input_dedup is not None and visual_intent is not None and not project_evidence_later:
             prompt_visual_intent, input_dedup_counts["evidence_text_bytes"] = dedup_visual_intent(
                 visual_intent, prompt_source)
         page_request = {"role": role, "index": index, "slide_count": n,

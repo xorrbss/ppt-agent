@@ -622,7 +622,13 @@ def pin_svg_style(request: object) -> dict:
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         frozen["generation_quality"] = getattr(request, "generation_quality", "premium")
-        if (skill_pin is not None and uses_registered_source_template(request)
+        # An admitted skill can supply the entire design without a template
+        # frame. Its frozen source_design_base proves the selected MD digest.
+        unframed_skill = (
+            "source_design_base" in frozen and frozen.get("svg_template") is None
+            and getattr(request, "svg_template_pin", None) is None
+        )
+        if (skill_pin is not None and (uses_registered_source_template(request) or unframed_skill)
                 and frozen["generation_quality"] == "fast"
                 and frozen.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
                 and "supplied_template_authoring" not in frozen):
