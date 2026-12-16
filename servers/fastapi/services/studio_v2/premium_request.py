@@ -14,6 +14,7 @@ from .composition import compose
 from .documents import get_page
 from .premium_author import PremiumAuthorError, author_layer
 from .premium_layers import render_layer
+from .premium_panel_vectors import panel_accents
 from .premium_text import BodyTextTrace, bind_lines, collect_paragraphs, envelope
 from .registered_body import _region
 from .source_preview import _render
@@ -121,8 +122,13 @@ def _apply_composition(svg, palette, saved, *, edits=None, canvas=None):
     from .premium_layout import replay_composition
 
     boxes, layout = saved["boxes"], saved["layer"]
-    _, vector = replay_composition(layout, region=saved["region"], palette=palette, boxes=boxes)
+    final, vector = replay_composition(layout, region=saved["region"], palette=palette, boxes=boxes)
     root = secure_xml(svg.encode(), part_name="body.svg")
+    if "panel_accents_v1" in saved:
+        accents = panel_accents(root, final, saved["region"], saved.get("fixed_text_groups", ()), palette)
+        if not accents or source_digest(accents) != saved["panel_accents_v1"]:
+            raise ValueError("studio_premium_base_changed")
+        vector += accents
     used = set()
     pending = dict(edits or {})
     for index, x, y, px, ink in layout["moves"]:
@@ -304,6 +310,11 @@ def _scene_data(raw, plan, record, settings, theme, frames, position):
         if len(seen) < 2:
             raise ValueError("studio_premium_layout_unavailable")
         scene["free_layout"] = True
+        # Movable objects cannot enter a fixed plate. Replay still checks the
+        # final reservations and requires exactly the approved accent geometry.
+        accents = panel_accents(root[1], boxes, region, lines, theme.palette)
+        if accents:
+            scene["panel_accents_v1"] = source_digest(accents)
     return scene
 
 
