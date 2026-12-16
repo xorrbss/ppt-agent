@@ -732,7 +732,9 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
             return scene
 
         def named_text(element, context):
-            result = original_text(element, context)
+            # A wrapped source line can begin with literal punctuation. Only
+            # verified source paragraph markers may create list properties here.
+            result = original_text(element, context, infer_bullets=False)
             fragment_id = element.get("data-pptx-source-fragment-binding-id")
             if fragment_id is not None:
                 if element.get("data-pptx-source-binding-id") is not None:

@@ -2232,7 +2232,7 @@ def _build_run_xml(
 </a:r>'''
 
 
-def convert_text(elem: ET.Element, ctx: ConvertContext) -> ShapeResult | None:
+def convert_text(elem: ET.Element, ctx: ConvertContext, *, infer_bullets: bool = True) -> ShapeResult | None:
     """Convert SVG <text> to DrawingML text shape with multi-run support."""
     native = current_conversion_context().native_fixed_text
     if native is not None:
@@ -2318,7 +2318,8 @@ def convert_text(elem: ET.Element, ctx: ConvertContext) -> ShapeResult | None:
                 line_runs = [r for r in line_runs if r['text']]
             if not line_runs:
                 continue
-            visual_line_widths.append(_estimate_bullet_line_width(line_runs))
+            visual_line_widths.append(_estimate_bullet_line_width(line_runs) if infer_bullets
+                                      else _estimate_text_runs_width(line_runs))
             soft_break = child.get('data-paragraph-soft-break') == '1'
             if soft_break and paragraph_runs:
                 # Append to the previous paragraph. A Latin line-wrap needs a
@@ -2348,7 +2349,7 @@ def convert_text(elem: ET.Element, ctx: ConvertContext) -> ShapeResult | None:
         else:
             stripped_paragraphs: list[list[dict[str, Any]]] = []
             for line_runs in paragraph_runs:
-                stripped_runs, bullet = _extract_text_bullet(line_runs)
+                stripped_runs, bullet = _extract_text_bullet(line_runs) if infer_bullets else (line_runs, None)
                 stripped_paragraphs.append(stripped_runs)
                 paragraph_bullets.append(bullet)
             paragraph_runs = stripped_paragraphs
@@ -2357,7 +2358,7 @@ def convert_text(elem: ET.Element, ctx: ConvertContext) -> ShapeResult | None:
         runs = [r for line in paragraph_runs for r in line]
     else:
         runs = _build_text_runs(elem, parent_attrs)
-        runs, single_bullet = _extract_text_bullet(runs)
+        runs, single_bullet = _extract_text_bullet(runs) if infer_bullets else (runs, None)
 
     if not runs:
         return None

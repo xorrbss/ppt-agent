@@ -778,7 +778,7 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
         claim = claimed[key]
         name = fragment_shape_name(page_index, *key)
         shape = by_name[name]
-        if key in bullets and shape._element.xpath(".//a:pPr/a:buChar/@char") != [bullets[key]]:
+        if shape._element.xpath(".//a:pPr/a:buChar/@char") != ([bullets[key]] if key in bullets else []):
             raise ValueError("svg_source_bullet_readback_mismatch")
         bounds = [shape.left, shape.top, shape.left + shape.width,
                   shape.top + shape.height]
@@ -794,7 +794,7 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
                 or abs(shape.left - expected_left) > 1
                 or abs(shape.top - expected_top) > 1
                 or shape._element.nvSpPr.cNvPr.get("descr") != name
-                or _readback_text(shape.text_frame.text) != _expected_visible_text(value)
+                or _readback_text(shape.text_frame.text) != _readback_text(value)
                 or not runs
                 or any((properties := run.find(f"{{{_DRAWING_NS}}}rPr")) is None
                        or not _style_matches_xml(properties, style, emu_per_unit,
@@ -802,7 +802,7 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
                                                  font_bindings=font_bindings, svg_source_weight=weight)
                        for run in runs)):
             raise ValueError("svg_source_pptx_fragment_readback_mismatch")
-    return Counter(_expected_visible_text(value) for _, _, value, _, _ in source.values()), len(source)
+    return Counter(_readback_text(value) for _, _, value, _, _ in source.values()), len(source)
 
 
 def _governing_copy_text_binding(source, receipt, source_manifest, *, claimed_ids):
@@ -898,12 +898,13 @@ def source_preservation_readback(deck, receipts, expected_image_digests, *,
                         if not fragment_lines_match(lines, binding["text"]):
                             raise ValueError("svg_source_pptx_text_line_mismatch")
                         ordinary_lines[binding["element_id"]] = lines
-        expected_text = Counter(_expected_visible_text(binding["text"]) for binding in expected_text_bindings
+        visible_text = _readback_text if whole_page else _expected_visible_text
+        expected_text = Counter(visible_text(binding["text"]) for binding in expected_text_bindings
                                 if binding.get("block_id") not in native_blocks
                                 and binding["element_id"] not in native_role_ids
                                 and binding["element_id"] not in fragment_ids
                                 and binding["element_id"] not in ordinary_lines)
-        expected_text.update(_expected_visible_text(line) for lines in ordinary_lines.values() for line in lines)
+        expected_text.update(_readback_text(line) for lines in ordinary_lines.values() for line in lines)
         expected_text.update(fragment_text)
         expected_text.update(source_chart_text)
         furniture = receipt.get("_export_furniture") or {}
