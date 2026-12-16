@@ -42,8 +42,13 @@ def _packaged_font() -> tuple[str, bytes, frozenset[int]]:
     return digest, payload, coverage
 
 
+# _packaged_font verifies the face, digest and complete 100–900 weight axis.
+# SVG authors can select any standard CSS weight on that variable face.
+_TEMPLATE_WEIGHTS = frozenset(str(n) for n in range(100, 901, 100)) | {"normal", "bold"}
+
+
 def font_material(family: str, weight: int | str = 400) -> tuple[str, bytes]:
-    if family != FONT_FAMILY or str(weight) not in {"400", "700", "800", "normal", "bold"}:
+    if family != FONT_FAMILY or str(weight) not in _TEMPLATE_WEIGHTS:
         raise ValueError("svg_template_font_unsupported")
     digest, payload, _ = _packaged_font()
     return digest, payload
