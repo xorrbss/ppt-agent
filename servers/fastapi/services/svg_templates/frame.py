@@ -26,6 +26,7 @@ from services.svg_templates.frame_fonts import (
 from services.svg_templates.frame_ooxml import (
     OoxmlFrameContext, group_leaves, shape_bounds, shape_id, svg_node, xml_digest,
 )
+from services.svg_templates.frame_selection import is_contents_heading
 
 MAX_TEMPLATE_PAGES = 100
 #: Pages analysed when the request names none: page 1 and the first page of
@@ -503,6 +504,8 @@ def _edge_background(context, part, shape, bounds: FrameRect, elements, cleanup,
     # empty. Require independent text on the canvas and reject a split
     # through a text box. Only later siblings can witness a backdrop.
     split = bounds.x + bounds.width if left else bounds.x
+    preset = shape.find("p:spPr/a:prstGeom", NS)
+    diagonal = preset is not None and preset.get("prst") == "rtTriangle"
     inside = alongside = 0
     for sibling in shape.itersiblings():
         if sibling.tag != shape.tag:
@@ -525,7 +528,13 @@ def _edge_background(context, part, shape, bounds: FrameRect, elements, cleanup,
             continue
         if box.width <= 0 or box.height <= 0 or box.y >= height or box.y + box.height <= 0:
             continue
-        if box.x < -1 or box.x + box.width > width + 1 or box.x + 1 < split < box.x + box.width - 1:
+        if box.x < -1 or box.x + box.width > width + 1:
+            return None
+        if box.x + 1 < split < box.x + box.width - 1:
+            # The bounding box of a sloping backdrop is not a divider.
+            # A crossing text box cannot prove either column in this case.
+            if diagonal:
+                continue
             return None
         if (box.x + box.width <= split + 1) == left:
             inside += 1
@@ -970,6 +979,11 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             header_roles, header_holders = _header_text_slots(
                 context, typography, package, slide_part, canvas, variable_slots, repeats,
                 len(all_slides), path_places)
+            automatic_role = "cover" if page_index == 0 else "body"
+            if not review and any(
+                    header_roles.get(shape_id(s)) == "title" and is_contents_heading(_shape_text(s))
+                    for s in _children(context.root(slide_part))):
+                automatic_role = "contents"
             from services.svg_templates.frame_normalization import template_cleanup_receipts
             cleanup_candidates = []
             cleanup = template_cleanup_receipts(context, ancestry, source_digest=source_digest,
@@ -978,7 +992,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 selections=review.get("cleanup_removals") or (), candidates=cleanup_candidates)
             runs.dynamic_shape_refs.update(slide_part + "#" + key for key in header_roles
                                            if slide_part + "#" + key not in header_fields)
-            edge_paint = False
+            edge_paint = None
             for part in reversed(ancestry):
                 root = context.root(part)
                 slide_root = context.root(slide_part)
@@ -1019,7 +1033,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                             panel = _edge_background(context, part, shape, bounds, elements, cleanup, frame_id)
                             if panel is not None:
                                 elements.append(panel)
-                                edge_paint = True
+                                edge_paint = panel
                                 continue
                         edge = bounds.y + bounds.height <= canvas.height_px * .25 or bounds.y >= canvas.height_px * .78
                         if edge and bounds.y < canvas.height_px * .5 and shape.find(".//a:t", NS) is None:
@@ -1181,6 +1195,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,
                                 required_families=required_families, cleanup=cleanup, edge_paint=edge_paint,
+                                role=review.get("role", automatic_role),
                                 cleanup_candidates=cleanup_candidates))
         _apply_raster_runs(raster_renderer, path, canvas, context, pending)
         for state in pending:
@@ -1191,15 +1206,30 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             required_families = state["required_families"]
             margin = canvas.safe_area.x
             top, bottom = canvas.safe_area.y, canvas.safe_area.y + canvas.safe_area.height
+            left, right = margin, margin + canvas.safe_area.width
+            panel = state["edge_paint"]
+            if state["role"] == "contents" and panel is not None and panel.kind == "rect":
+                # Reserve the heading rail without pushing the whole contents
+                # list below its title. Reviewed body regions still take priority.
+                if panel.anchor_x == "left":
+                    left = panel.bounds.x + panel.bounds.width + margin * .5
+                else:
+                    right = panel.bounds.x - margin * .5
+                if right - left < canvas.width_px * .25:
+                    left, right = margin, margin + canvas.safe_area.width
+                    issues.append(FrameIssue(reason_code="svg_template_body_space_insufficient", severity="blocked"))
             forbidden = []
             for bounds in fixed_bounds:
+                if state["role"] == "contents" and panel is not None and panel.kind == "rect" and (
+                        bounds.x + bounds.width <= left or bounds.x >= right):
+                    continue
                 if bounds.y + bounds.height <= canvas.height_px * .4:
                     top = max(top, bounds.y + bounds.height + margin * .15)
                 elif bounds.y >= canvas.height_px * .6:
                     bottom = min(bottom, bounds.y - margin * .15)
                 else:
                     forbidden.append(bounds)
-            body_region = FrameRect(x=margin, y=top, width=canvas.safe_area.width, height=max(0, bottom - top))
+            body_region = FrameRect(x=left, y=top, width=right - left, height=max(0, bottom - top))
             if "body_region" in review:
                 body_region = FrameRect.model_validate(review["body_region"])
                 if (body_region.x < 0 or body_region.y < 0 or body_region.width <= 0 or body_region.height <= 0
@@ -1222,7 +1252,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                            FrameIssue(reason_code="classification_review_required", source_part=slide_part)))
             frame = SvgTemplateFrame(schema_version="svg-template-frame/v2" if native_fixed_text_layout else "svg-template-frame/v1",
                 frame_id=frame_id, source_page=page_index, source_digest=source_digest,
-                source_canvas=canvas, role=review.get("role", "cover" if page_index == 0 else "body"), elements=tuple(elements),
+                source_canvas=canvas, role=state["role"], elements=tuple(elements),
                 body_region=body_region, forbidden_regions=tuple(forbidden),
                 dynamic_fields=tuple(sorted({e.dynamic_key for e in elements if e.dynamic_key})),
                 font_manifest=build_font_manifest(tuple(asset for asset in font_manifest.assets

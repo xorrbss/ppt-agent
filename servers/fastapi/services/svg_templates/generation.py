@@ -16,7 +16,7 @@ from services.svg_templates.generation_guidance import (
     CONTENT_COMPOSITION_GUIDANCE, FREE_BODY_COMPOSITION_GUIDANCE, content_expression_facts,
 )
 from services.svg_templates.frame_selection import (
-    AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, line_widths,
+    AUTHORING_MARGIN_PX, FRAME_SELECTION_REVISION, capacity_score, is_contents_heading, line_widths,
 )
 from services.svg_templates.extraction.design_patterns import (
     REVISION as COMPARISON_GUIDANCE, STRUCTURE_REVISION, LAYOUT_REVISION,
@@ -391,7 +391,7 @@ def template_page_role(role: str | None, index: int, count: int, content: str = 
         return role
     from utils.outline_utils import explicit_outline_title
     title = (explicit_outline_title(content) or "").strip().casefold()
-    if title in {"목차", "차례", "contents", "table of contents", "agenda"}:
+    if is_contents_heading(title):
         return "contents"
     if index == count - 1 and title in {"감사합니다", "감사합니다.", "thank you", "thank you!", "thanks", "q&a"}:
         return "ending"

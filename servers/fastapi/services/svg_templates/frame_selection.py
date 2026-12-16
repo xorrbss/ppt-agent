@@ -8,6 +8,11 @@ FRAME_SELECTION_REVISION = "svg-template-frame-selection/v1"
 AUTHORING_MARGIN_PX = 4.0
 
 
+def is_contents_heading(title: str) -> bool:
+    """Only an explicit agenda heading identifies a contents page."""
+    return title.strip().casefold() in {"목차", "차례", "contents", "table of contents", "agenda"}
+
+
 def line_widths(content: str) -> tuple[float, ...]:
     """Approximate nonempty source lines in em, including full-width scripts."""
     return tuple(sum(1.0 if unicodedata.east_asian_width(c) in "WF" else .55
