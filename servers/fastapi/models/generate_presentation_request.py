@@ -41,6 +41,8 @@ CodexGenerationPreset = Literal[
     "astra-low",
     "astra-medium",
     "astra63-low",
+    "astra63-medium",
+    "astra63-premium",
 ]
 
 

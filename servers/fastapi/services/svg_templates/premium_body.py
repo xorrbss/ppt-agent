@@ -1,0 +1,72 @@
+"""Opt-in registered-source authoring. Existing driver owns dispatch and preservation."""
+from fastapi import HTTPException
+
+from utils.llm_calls.author_prompt_split import BLOCK_SEPARATOR, author_messages
+
+REVISION = "premium-source-body/v1"
+MODEL = "gpt-6.3-astra"
+ART_DIRECTION = """Design the slide BODY as an original editorial graphic. Use the page_design brief.
+First choose one focal relationship and reserve space for every required fact, then draw the SVG.
+Do not output the plan or reasoning. Obey the existing output, source and frame contracts.
+For a process, illustrate the specific object and action of each step with original SVG paths,
+silhouettes and depth, not identical badges on a rail. Keep actual source icons as secondary details.
+For an architecture, make shared scope, boundaries and request flow visible with routed paths.
+For evidence rows, prioritize aligned measures, consistent headings and clear reading order.
+Use available body area and strong contrast. Reserve the lead zone for assigned governing text only.
+Do not import the source slide's visual layout, metadata bars or decorative background.
+No new facts, decorative placeholder strips, repeated headings, or spurious connections."""
+
+
+def admit_premium(snapshot):
+    from services.svg_templates.supplied_authoring import KEY
+    from services.svg_design_skill_policy import read_skill_policy, approved_design_author_pin
+
+    if (snapshot["generation_quality"] != "premium"
+            or not snapshot.get("source_template_binding")
+            or not snapshot.get("source_content_retention")
+            or snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}
+            or KEY in snapshot or read_skill_policy(snapshot) is not None):
+        raise HTTPException(status_code=422, detail="premium_source_scope_unsupported")
+    pin = approved_design_author_pin(snapshot)
+    if pin is not None and pin[0] != MODEL:
+        raise HTTPException(status_code=422, detail="premium_source_model_conflict")
+    snapshot["premium_body"] = {"revision": REVISION, "model": MODEL,
+                                "effort_policy": "structural-medium-high/v1"}
+
+
+def resolve_premium(snapshot, retention, index):
+    from services.svg_templates.premium_director import plan_body
+    if (snapshot["premium_body"] != {"revision": REVISION, "model": MODEL,
+                                    "effort_policy": "structural-medium-high/v1"}
+            or snapshot.get("generation_quality") != "premium" or not retention or retention[1] != index):
+        raise ValueError("premium_body_binding_invalid")
+    plan = plan_body(snapshot, retention[0], index)
+    if plan["effort"] not in ("medium", "high"):
+        raise ValueError("premium_body_effort_invalid")
+    return {**snapshot["premium_body"], "effort": plan["effort"], "plan": plan}
+
+
+def direct_body(page, snapshot, manifest, index, context):
+    from services.svg_templates.premium_frame import premium_frame_brief
+    frame = premium_frame_brief(snapshot, manifest, index, context)
+    # Keep canonical source IDs server-side, including under aliased output views.
+    orders = {b.source_block_id: b.order for b in manifest.units[index].blocks}
+    for key in ("body_lead", "body_closing"):
+        frame[key + "_orders"] = [orders[k] for k in frame.pop(key + "_source_ids")]
+    frame["frame_fact_count"] = len(frame.pop("frame_represented_source_ids"))
+    page["unfilled_frame_slots"] = [v["position"] for v in frame["governing_slots"]
+                                    if not v["has_value"]]
+    return {**page["plan"], "frame": frame}
+
+
+def premium_messages(rules, call_rules, design, prompt, images, cacheable, document):
+    if "page_design" not in document:
+        raise ValueError("premium_body_context_missing")
+    rules += BLOCK_SEPARATOR + ART_DIRECTION
+    if cacheable:
+        dynamic = "".join(call_rules).strip("\n")
+        if dynamic:
+            request = prompt.removeprefix(design + BLOCK_SEPARATOR)
+            prompt = BLOCK_SEPARATOR.join((design, "RULES FOR THIS REQUEST:\n" + dynamic, request))
+        return author_messages(rules, prompt, design, image_parts=images, enabled=True)
+    return author_messages(rules, prompt, design, image_parts=images)
