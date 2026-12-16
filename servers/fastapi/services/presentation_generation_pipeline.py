@@ -578,11 +578,15 @@ async def _admit_svg_design_reference(
 
 
 async def _admit_svg_template(request: GeneratePresentationRequest, sql_session: AsyncSession) -> None:
+    from models.generate_presentation_request import uses_registered_source_template
     from services.svg_templates.generation import prepare_template_request
     await prepare_template_request(request, sql_session)
     if getattr(request, "svg_design_skill_pin", None) is not None:
         from services.svg_design_skill_policy import prepare_skill_request
-        if request.source_mode == SOURCE_CONTENT_RESTYLE_MODE and request._svg_style_snapshot is None:
+        # A registered frame already supplies the base. Only a skill without
+        # that frame can need the automatic source-design base.
+        if (request.source_mode == SOURCE_CONTENT_RESTYLE_MODE and request._svg_style_snapshot is None
+                and not uses_registered_source_template(request)):
             from services.svg_generation_admission import source_request_style
             from utils.svg_template_rules import AUTOMATIC_SOURCE_DESIGN
 
