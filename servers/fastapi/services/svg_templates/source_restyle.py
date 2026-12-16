@@ -75,7 +75,10 @@ def validate_source_template_export(snapshot, marker, receipts, canvas) -> None:
         raise ValueError("svg_source_template_binding_mismatch")
     from services.svg_templates.supplied_authoring import read_policy
     governing_policy = read_policy(snapshot)
+    from services.svg_templates.source_brand import check_footer_pin
     for index, receipt in enumerate(receipts):
+        if receipt is not None:
+            check_footer_pin(snapshot, index, receipt)
         governing = (receipt or {}).get("source_governing_copy")
         if governing is not None and (governing_policy is None
                 or governing_policy["governing"] != "grounded-body"

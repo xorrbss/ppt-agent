@@ -253,6 +253,8 @@ def compose_source_template(svg, receipt, manifest, page_index, *, snapshot, con
     from services.svg_templates.generation import compose_template_page, context_frame
 
     verify_source_receipt(svg, receipt, manifest, page_index, _validated_pages=_validated_pages)
+    from services.svg_templates.source_brand import check_footer_pin
+    check_footer_pin(snapshot, page_index, receipt)
     from services.source_content.retention import retention_policy
     if (receipt.get("source_content_retention") or {}).get("policy") != retention_policy(snapshot):
         raise ValueError("svg_source_retention_pin_mismatch")
@@ -307,7 +309,10 @@ def verify_source_template(svg, receipt, manifest, page_index, *, _validated_pag
                           _validated_pages=_validated_pages)
     slots = {item["slot_id"]: {"required": True} for item in original["bindings"]
              if item.get("kind") == "image"}
-    expected = compose_frame_svg(SvgTemplateFrame.model_validate(envelope["frame"]),
+    from services.svg_templates.source_brand import verify_footer_frame
+    frame = SvgTemplateFrame.model_validate(envelope["frame"])
+    verify_footer_frame(original, frame)
+    expected = compose_frame_svg(frame,
         envelope["body_svg"], dynamic_values=envelope["dynamic_values"], source_manifest=slots,
         body_font_manifest=envelope.get("body_font_manifest"),
         preserve_source_body=True,
