@@ -44,7 +44,7 @@ export function ReviewRequiredBanner({
       {reviewPages.length > 0 && <span className="inline-flex items-center gap-1.5 font-semibold">
         <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
         {review.placeholderPages.size > 0
-          ? t("banner.placeholderWarning", { count: review.placeholderPages.size })
+          ? t(review.sourcePreserved ? "banner.sourcePlaceholderWarning" : "banner.placeholderWarning", { count: review.placeholderPages.size })
           : t("banner.title", { count: reviewPages.length })}
       </span>}
       {review.placeholderPages.size > 0 && reviewPages.length > review.placeholderPages.size && (
@@ -71,7 +71,7 @@ export function ReviewRequiredBanner({
                 ? t("banner.failedPage", { page: position + 1 })
                 : t("banner.pageChip", { page: position + 1 })}
             </button>
-            {review.placeholderPages.has(position) && onRemake && (
+            {review.placeholderPages.has(position) && !review.sourcePreserved && onRemake && (
               <button
                 type="button"
                 className="ml-1 font-semibold underline underline-offset-2"

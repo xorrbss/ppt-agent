@@ -50,7 +50,9 @@ export function presentationReviewEvidence(presentation: unknown) {
   const evidence = new Map<ReviewCategory, Set<number | undefined>>();
   const pages = new Set<number>();
   const placeholderPages = new Set<number>();
-  if (!isRecord(presentation) || !Array.isArray(presentation.slides)) return { evidence, pages: [], placeholderPages };
+  if (!isRecord(presentation) || !Array.isArray(presentation.slides)) return { evidence, pages: [], placeholderPages, sourcePreserved: false };
+  const theme = presentation.theme;
+  const sourcePreserved = isRecord(theme) && isRecord(theme.svg) && Boolean(theme.svg.sourcePreservation);
   const slides: unknown[] = presentation.slides;
 
   for (const flag of readFlaggedSlideEntries(presentation.theme)) {
@@ -74,7 +76,7 @@ export function presentationReviewEvidence(presentation: unknown) {
     pages.add(position);
     quality.failures.forEach((failure) => addEvidence(evidence, failure, position));
   });
-  return { evidence, pages: [...pages].sort((left, right) => left - right), placeholderPages };
+  return { evidence, pages: [...pages].sort((left, right) => left - right), placeholderPages, sourcePreserved };
 }
 
 export function operationReviewEvidence(result: Record<string, unknown>): ReviewEvidence {

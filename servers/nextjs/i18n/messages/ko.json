@@ -665,6 +665,7 @@
       "pageChip": "{page}쪽",
       "pageChipAria": "{page}쪽으로 이동",
       "placeholderWarning": "페이지 {count}개가 생성에 실패해 임시 페이지로 저장되었습니다. 내보내기 전에 해당 페이지를 다시 만드세요.",
+      "sourcePlaceholderWarning": "원문을 반영하지 못한 {count}개 페이지가 임시 화면으로 저장됐습니다. 해당 페이지가 복구될 때까지 내보낼 수 없습니다.",
       "failedPage": "{page}쪽 생성 실패",
       "remakePage": "{page}쪽 다시 만들기",
       "review": "검토 시작"
