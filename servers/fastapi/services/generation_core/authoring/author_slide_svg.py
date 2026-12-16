@@ -1725,8 +1725,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
         "output_truncated": bool(getattr(terminal, "output_truncated", False)
                                  or reported_output is not None and reported_output >= budget)}
         if source_preserved else None)
-    from services.svg_contract import normalize_svg_response
-    svg = normalize_svg_response(raw)
+    from services.svg_author_output_view import normalize_author_response
+    svg = normalize_author_response(raw)
     # Only resolve owned, pre-admitted slots. Unknown or external references
     # remain invalid; no model-selected local paths are ever opened.
     from xml.etree import ElementTree as ET

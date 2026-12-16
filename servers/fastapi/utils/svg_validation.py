@@ -90,7 +90,7 @@ def source_digest(svg: str) -> str:
     return sha256_prefixed(svg.encode("utf-8"))
 
 
-def normalize_svg_response(value: str) -> str:
+def normalize_svg_response(value: str, *, author_text_paint=None) -> str:
     """Remove inert wrappers and lower equivalent static author CSS."""
     value = value.strip()
     match = re.fullmatch(r"```(?:svg|xml)?\s*([\s\S]*?)\s*```", value)
@@ -101,7 +101,8 @@ def normalize_svg_response(value: str) -> str:
     value = re.sub(r"<!--(?:[^-]|-(?!-))*-->", "", value).strip()
     from utils.svg_css_normalization import normalize_svg_styles
 
-    return normalize_svg_styles(value, namespace=SVG_NS, allowed_elements=set(ELEMENT_ATTRIBUTES))
+    return normalize_svg_styles(value, namespace=SVG_NS, allowed_elements=set(ELEMENT_ATTRIBUTES),
+                                author_text_paint=author_text_paint)
 
 
 def _numbers(value: str) -> list[float]:

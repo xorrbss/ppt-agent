@@ -154,12 +154,12 @@ def reset_svg_recovery_checkpoints(session, rows, *, operation_id, now, recovery
         }
         if recovery_revision not in {SVG_IMAGE_POLICY_RECOVERY, RASTER_CAPTURE_RECOVERY}:
             from copy import deepcopy
-            from services.svg_contract import normalize_svg_response
+            from services.svg_author_output_view import normalize_author_response
 
             payload = {**deepcopy(previous or {}), **payload, "inflight": None}
             attempts = payload.get("attempts", [])
             if attempts:
-                payload["svg_content"] = normalize_svg_response(attempts[-1]["raw_response"])
+                payload["svg_content"] = normalize_author_response(attempts[-1]["raw_response"])
                 attempts[-1]["recovered_validation_error"] = attempts[-1].pop("validation_error", None)
             if recovery_revision == SVG_PROVIDER_RECOVERY:
                 payload["provider_failures"] = []

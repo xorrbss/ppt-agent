@@ -72,7 +72,8 @@ def _declarations(content):
     return result
 
 
-def normalize_svg_styles(svg: str, *, namespace: str, allowed_elements: set[str]) -> str:
+def normalize_svg_styles(svg: str, *, namespace: str, allowed_elements: set[str],
+                         author_text_paint=None) -> str:
     """Lower simple element/.class/#id lists and inline presentation declarations.
 
     CSS importance, inline specificity, selector specificity and source order
@@ -117,6 +118,7 @@ def normalize_svg_styles(svg: str, *, namespace: str, allowed_elements: set[str]
                 rules.extend((selector, declarations) for selector in selectors)
                 if len(rules) > 256:
                     return svg
+        explicit_fills = {}
         for node in nodes:
             if node in sheets or node.tag == prefix + "defs":
                 if "style" in node.attrib or "class" in node.attrib:
@@ -138,6 +140,15 @@ def normalize_svg_styles(svg: str, *, namespace: str, allowed_elements: set[str]
                     apply(declarations, 2 if selector.startswith("#") else 1 if selector.startswith(".") else 0, order)
             if "style" in node.attrib:
                 apply(_declarations(node.get("style")), 3, len(rules))
+            # Only an ordinary global text rule can be an accidental default.
+            # Keep the cascade intact; the author may inspect these conflicts
+            # once all backing shapes have their effective CSS paint.
+            if (author_text_paint is not None and node.tag == prefix + "text" and not len(node)
+                    and node.get("fill") and "class" not in node.attrib and "style" not in node.attrib
+                    and "fill" in winners and node.get("fill") != winners["fill"][1]
+                    and all(not important and specificity == 0
+                            for (important, specificity, _, _), _ in winners.values())):
+                explicit_fills[node] = node.get("fill")
             for prop, (_, value) in winners.items():
                 node.set(prop, value)
             node.attrib.pop("style", None)
@@ -152,6 +163,8 @@ def normalize_svg_styles(svg: str, *, namespace: str, allowed_elements: set[str]
                 else:
                     parent.text = (parent.text or "") + sheet.tail
             parent.remove(sheet)
+        if explicit_fills:
+            author_text_paint(root, explicit_fills)
         return ET.tostring(root, encoding="unicode")
     except (ET.ParseError, ValueError):
         return svg

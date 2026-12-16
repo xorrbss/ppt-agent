@@ -219,23 +219,91 @@ def output_view_receipt(plan: OutputViewPlan, inbound: dict | None) -> dict:
             "inactive": dict(plan.inactive), "inbound": inbound}
 
 
+def _author_text_paint(root, explicit_fills):
+    """Restore only legible author ink lost to a blanket CSS text default.
+
+    Work in paint order after the cascade. Require the whole line reservation
+    inside a solid dark rect, not just the anchor or a page background colour.
+    No font lookup: the same raw must replay before template fonts are loaded.
+    """
+    from services.generation_core.drivers.svg.native_geometry import Box, inherit, paint, shape_of, tag_of
+    from utils.color_contrast import AA_BODY_TEXT, contrast_ratio, is_dark_color
+
+    plates = []
+
+    def backdrop(line):
+        for shape, rx, ry in reversed(plates):
+            box = shape.box
+            edge = shape.stroke_width / 2 if shape.stroke else 0
+            if (line.x1 < box.x0 - edge or line.x0 > box.x1 + edge
+                    or line.y1 < box.y0 - edge or line.y0 > box.y1 + edge):
+                continue
+            # Partial coverage, a border or a rounded corner makes the
+            # background ambiguous. Never look through it to an earlier rect.
+            if (shape.fill_alpha == 1 and min(rx, ry, edge) >= 0 and box.contains(line.x0, line.y0, -edge)
+                    and box.contains(line.x1, line.y1, -edge)
+                    and (box.x0 + rx <= line.x0 <= line.x1 <= box.x1 - rx
+                         or box.y0 + ry <= line.y0 <= line.y1 <= box.y1 - ry)):
+                return shape.fill
+            return None
+        return None
+
+    def visit(node, parent):
+        tag = tag_of(node)
+        attrs = inherit(parent, node)
+        if "transform" in node.attrib or float(node.get("letter-spacing", 0)) != 0:
+            plates.clear()
+        elif tag in {"svg", "g"}:
+            for child in node:
+                visit(child, attrs)
+        elif tag == "rect":
+            rect = shape_of(node, tag, 0, 0, attrs)
+            rx = float(node.get("rx", node.get("ry", 0)))
+            ry = float(node.get("ry", node.get("rx", 0)))
+            plates.append((rect, min(rx, rect.box.width / 2), min(ry, rect.box.height / 2)))
+        elif tag != "text":
+            plates.clear()
+        elif (node in explicit_fills and attrs["_opacity"] == 1 and attrs.get("stroke", "none") == "none"
+              and float(attrs.get("fill-opacity", 1)) == 1 and node.text and node.text.strip()
+              and all(key in node.attrib for key in ("x", "y", "font-size"))):
+            original, default = paint(explicit_fills[node]), paint(node.get("fill"))
+            anchor = {"start": 0, "middle": .5, "end": 1}.get(attrs.get("text-anchor", "start"))
+            if not original or not default or anchor is None:
+                return
+            x, y, size = (float(node.get(k)) for k in ("x", "y", "font-size"))
+            # Reserve a full em per character, including spaces, and descent.
+            width = len(node.text) * size
+            left = x - anchor * width
+            bg = backdrop(Box(left, y - size, left + width, y + size / 4))
+            if (bg and is_dark_color(bg) and contrast_ratio(default, bg) < 3
+                    and contrast_ratio(original, bg) >= AA_BODY_TEXT):
+                node.set("fill", explicit_fills[node])
+
+    visit(root, {})
+
+
+def normalize_author_response(raw):
+    """Shared author-only transform. General SVG normalization keeps CSS precedence."""
+    from services.svg_contract import normalize_svg_response
+
+    return normalize_svg_response(raw, author_text_paint=_author_text_paint)
+
+
 def parse_author_response(raw, *, view, source_facts):
     """Re-derive the author tree from a stored raw response exactly as the producer did.
 
-    ``normalize_svg_response`` -> ``ET.fromstring`` -> container font attributes onto texts
+    ``normalize_author_response`` -> ``ET.fromstring`` -> container font attributes onto texts
     (unless a text-defaults stage owns them) -> :func:`apply_inbound`. Returns
     ``(root, receipt)`` where ``receipt`` is the ``output_view`` receipt entry, or ``None`` when no
-    view is pinned (then the tree is today's ``ET.fromstring(normalize_svg_response(raw))``).
+    view is pinned.
     ``ET.ParseError`` propagates, as it does at every caller today.
     """
-    from services.svg_contract import normalize_svg_response
-
     from services.svg_text_defaults import (
         drop_duplicate_native_table_headers, drop_unrendered_marks, drop_zero_size_shapes,
         push_down_container_fill, push_down_container_font_attributes)
 
     plan = output_view_plan(view, source_facts)
-    root = ET.fromstring(normalize_svg_response(raw))
+    root = ET.fromstring(normalize_author_response(raw))
     # The producer drops shapes SVG does not render (zero size), invisible placeholder marks
     # and duplicated native table header labels before anything else, too.
     drop_zero_size_shapes(root)
