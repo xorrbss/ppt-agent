@@ -373,14 +373,75 @@ def retained_image_obligations(manifest: dict, receipts: list, backend_root: Pat
     return expected, reviewed
 
 
+def bound_image_obligations(output, manifest, receipts, retained, evidence):
+    """Reconcile trusted local operation evidence with the downloaded file, per slot.
+
+    This checks consistency, not the origin of the supplied evidence or visual fidelity.
+    """
+    result = evidence["result"]
+    quality = result["quality_receipt"]
+    readback = result["public_export_worker_evidence"]["structuralReadback"]["sourcePreservation"]
+    if (evidence["state"] != "succeeded" or result["format"] != "pptx"
+            or evidence["operation_id"] != quality["operationId"]
+            or evidence["presentation_id"] != quality["presentationId"]
+            or not evidence["operation_id"] or not evidence["presentation_id"]
+            or evidence["revision"] != quality["sourceRevision"]
+            or evidence["revision"] != result["source_revision"]
+            or quality["artifactDigest"] != "sha256:" + output["sha256"]
+            or result["artifact_sha256"] != output["sha256"]
+            or readback["schemaVersion"] != "svg-source-preservation-export-readback/v1"
+            or readback["passed"] is not True
+            or readback["sourceDigest"] != manifest["sourceDigest"]
+            or readback["manifestDigest"] != manifest["manifestDigest"]):
+        raise ValueError("source_image_export_identity_mismatch")
+    derivatives = set(evidence["derivative_sha256"])
+    expected = []
+    for i, (unit, receipt, original, page) in enumerate(zip(
+            manifest["units"], receipts, retained, readback["pages"], strict=True)):
+        if (page["sourcePageIndex"] != i or page["sourcePageId"] != unit["sourceUnitId"]
+                or receipt["source_page_id"] != page["sourcePageId"]
+                or receipt["svg_digest"] != page["svgDigest"]):
+            raise ValueError(f"source_image_export_page_mismatch:page={i + 1}")
+        required = set(receipt["source_content_retention"]["required_block_ids"])
+        sources = {b["sourceBlockId"]: b["payload"]["contentDigest"] for b in unit["blocks"]
+                   if b["kind"] == "image" and b["sourceBlockId"] in required}
+        bindings = [b for b in receipt["bindings"] if b["kind"] == "image"]
+        images = page["images"]
+        occurrences = images["expectedOccurrences"]
+        if (Counter(v.removeprefix("sha256:") for v in sources.values()) != original
+                or images["matchedOccurrenceCount"] != len(sources)
+                or len(bindings) != len(sources) or len(occurrences) != len(sources)
+                or {b["source_id"]: b["asset_digest"] for b in bindings} != sources
+                or len({b["slot_id"] for b in bindings}) != len(bindings)
+                or {(b["source_id"], b["slot_id"], b["asset_digest"]) for b in bindings}
+                != {(o["sourceId"], o["slotId"], o["sourceAssetDigest"]) for o in occurrences}):
+            raise ValueError(f"source_image_export_binding_mismatch:page={i + 1}")
+        digests = Counter()
+        for item in occurrences:
+            digest = item["exportAssetDigest"]
+            if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                    or (digest != item["sourceAssetDigest"] and digest[7:] not in derivatives)):
+                raise ValueError(f"source_image_export_derivative_mismatch:page={i + 1}")
+            digests[digest[7:]] += 1
+        expected.append(digests)
+    return expected
+
+
 def compare(source: dict, output: dict, manifest: dict | None = None,
-            retention_receipts: list | None = None, backend_root: Path | None = None) -> dict:
+            retention_receipts: list | None = None, backend_root: Path | None = None,
+            *, export_evidence: dict | None = None) -> dict:
     normalized_images = normalized_source_images(source, manifest) if manifest else None
     retention_review = None
     if retention_receipts is not None:
         if manifest is None:
             raise ValueError("source_retention_requires_sealed_manifest")
         normalized_images, retention_review = retained_image_obligations(manifest, retention_receipts, backend_root)
+    delivered_images = None
+    if export_evidence is not None:
+        if retention_receipts is None:
+            raise ValueError("source_image_export_requires_retention_receipts")
+        delivered_images = bound_image_obligations(
+            output, manifest, retention_receipts, normalized_images, export_evidence)
     checks = []
     for index, src in enumerate(source["pages"]):
         if index >= output["page_count"]:
@@ -400,7 +461,8 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
         out_bullets = Counter(b["char"] for b in out.get("explicit_bullets", []))
         embedded_image_deficits = Counter(i["sha256"] for i in src["images"]) - Counter(i["sha256"] for i in out["images"])
         expected_images = normalized_images[index] if normalized_images is not None else Counter(i["sha256"] for i in src["images"])
-        image_deficits = expected_images - Counter(i["sha256"] for i in out["images"])
+        output_images = Counter(i["sha256"] for i in out["images"])
+        image_deficits = (delivered_images[index] if delivered_images is not None else expected_images) - output_images
         table_deficits = Counter(signature(t) for t in src["tables"]) - Counter(signature(t) for t in out["tables"])
         source_charts = [c.get("series") for c in src["charts"]]
         output_charts = [c.get("series") for c in out["charts"]]
@@ -419,6 +481,7 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
             "missing_explicit_bullets": sum((src_bullets - out_bullets).values()),
             "chart_label_settings_changed": chart_displays(src) != chart_displays(out),
             "missing_image_instances": dict(image_deficits),
+            "normalized_image_byte_deficits": dict(expected_images - output_images),
             "original_embedded_image_byte_deficits": dict(embedded_image_deficits),
             "missing_tables": sum(table_deficits.values()),
             "missing_charts": sum(chart_deficits.values()),
@@ -431,7 +494,8 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
         "source_sha256": source["sha256"], "output_sha256": output["sha256"],
         "source_pages": source["page_count"], "output_pages": output["page_count"],
         "equal_page_count": source["page_count"] == output["page_count"],
-        "image_comparison": ("production_validated_retention_obligations" if retention_review is not None
+        "image_comparison": ("export_bound_retained_occurrences" if delivered_images is not None
+                             else "production_validated_retention_obligations" if retention_review is not None
                              else "sealed_source_manifest_normalized_bytes" if manifest else "original_embedded_bytes"),
         "source_manifest_digest": manifest.get("manifestDigest") if manifest else None,
         "retention_review": retention_review,
@@ -471,9 +535,12 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Optional generated PPTX to compare page by page")
     parser.add_argument("--source-manifest", type=Path, help="Optional sealed admitted manifest for cropped/effect-normalized image bytes; does not establish visual equivalence")
     parser.add_argument("--retention-receipts", type=Path, help="Optional ordered source_preservation receipt list, revalidated by the production retention contract; requires --source-manifest")
+    parser.add_argument("--export-evidence", type=Path, help="Trusted local operation envelope and owned derivative SHA-256 list for this PPTX; requires --output and --retention-receipts")
     parser.add_argument("--backend-root", type=Path, help="Backend directory containing the production retention contract; defaults to this checkout's servers/fastapi")
     parser.add_argument("--evidence-dir", required=True, type=Path)
     args = parser.parse_args()
+    if args.export_evidence and not (args.output and args.retention_receipts and args.source_manifest):
+        parser.error("--export-evidence requires --output, --source-manifest and --retention-receipts")
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     source = inspect(args.source)
     artifacts = {"source-baseline.json": source, "layout-coverage.json": coverage(source)}
@@ -482,7 +549,9 @@ def main() -> None:
         artifacts["output-baseline.json"] = generated
         manifest = json.loads(args.source_manifest.read_text(encoding="utf-8-sig")) if args.source_manifest else None
         receipts = json.loads(args.retention_receipts.read_text(encoding="utf-8-sig")) if args.retention_receipts else None
-        artifacts["content-comparison.json"] = compare(source, generated, manifest, receipts, args.backend_root)
+        evidence = json.loads(args.export_evidence.read_text(encoding="utf-8-sig")) if args.export_evidence else None
+        artifacts["content-comparison.json"] = compare(
+            source, generated, manifest, receipts, args.backend_root, export_evidence=evidence)
     for name, evidence in artifacts.items():
         (args.evidence_dir / name).write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     summary = {"source_pages": source["page_count"], "source_counts": source["summary"],
