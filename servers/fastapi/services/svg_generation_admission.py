@@ -622,6 +622,16 @@ def pin_svg_style(request: object) -> dict:
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         frozen["generation_quality"] = getattr(request, "generation_quality", "premium")
+        if (skill_pin is not None and uses_registered_source_template(request)
+                and frozen["generation_quality"] == "fast"
+                and frozen.get("source_authoring_contract") == {"version": "svg-source-whole-page/v1"}
+                and "supplied_template_authoring" not in frozen):
+            from services.generation_core.authoring.author_input_dedup import (
+                SKILL_INPUT_PROJECTION, parse_input_dedup_knob,
+            )
+            from utils.get_env_concurrency import get_svg_author_input_dedup_version_env
+            if parse_input_dedup_knob(get_svg_author_input_dedup_version_env()):
+                frozen["skill_input_projection"] = SKILL_INPUT_PROJECTION
         if getattr(request, "codex_generation_preset", None) == "astra63-premium":
             from services.svg_templates.premium_body import admit_premium
             admit_premium(frozen)
