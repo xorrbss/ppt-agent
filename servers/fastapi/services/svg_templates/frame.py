@@ -118,6 +118,32 @@ def _shape_text(shape) -> str:
     return "".join(text.text or "" for text in shape.iterfind(".//a:t", NS)).strip()
 
 
+def _backs_body_label(shape, bounds, *, context, typography, part, repeats, variable_slots,
+                      header_holders, explicit_header_holders, cleanup) -> bool:
+    """Keep a strip and its changing caption together in body design evidence."""
+    label = shape.getnext()
+    if (label is None or label.tag != f"{{{NS['p']}}}sp" or placeholder_of(label) is not None
+            or not _shape_text(label) or shape_id(label) in header_holders
+            or part + "#" + shape_id(label) in explicit_header_holders
+            or part + "#" + shape_id(label) in cleanup):
+        return False
+    marker = label.find("p:nvSpPr/p:cNvPr", NS)
+    if marker is None or marker.get("hidden", "0") in {"1", "true"}:
+        return False
+    if (repeats[_repeat_key(label, context.package, part)] >= 2
+            and _slot_key(label, context.package, part) not in variable_slots):
+        return False
+    try:
+        box = shape_bounds(label, typography, part, context.scale)
+    except ValueError:
+        return False
+    # Both boxes must describe the same band, not a logo, corner badge or page number.
+    return (bounds.width > bounds.height and bounds.width * .75 <= box.width <= bounds.width + 1
+            and box.x >= bounds.x - 1 and box.x + box.width <= bounds.x + bounds.width + 1
+            and bounds.height * .6 <= box.height <= bounds.height + 1
+            and box.y >= bounds.y - 1 and box.y + box.height <= bounds.y + bounds.height + 1)
+
+
 def _variable_slots(context, package, slides) -> set[str]:
     """Slide-level text slots whose text differs between slides of the deck.
 
@@ -955,6 +981,16 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                                     and _slot_key(shape, package, part) in variable_slots)
                         fixed = page_background or (edge and not variable and (
                             repeats[_repeat_key(shape, package, part)] >= 2 or len(all_slides) == 1))
+                        if (fixed and selected is None and len(all_slides) > 1
+                                and bounds.y >= canvas.height_px * .78 and preset is not None
+                                and preset.get("prst") in {"rect", "roundRect"}
+                                and shape.find(".//a:t", NS) is None
+                                and shape.find("p:spPr/a:solidFill", NS) is not None
+                                and _backs_body_label(shape, bounds, context=context, typography=typography,
+                                    part=part, repeats=repeats, variable_slots=variable_slots,
+                                    header_holders=header_holders, explicit_header_holders=explicit_header_holders,
+                                    cleanup=cleanup)):
+                            fixed = False
                     if part == slide_part and shape_id(shape) in header_holders:
                         fixed = True  # a header title or path: its text is filled per page
                     if selected is not None:

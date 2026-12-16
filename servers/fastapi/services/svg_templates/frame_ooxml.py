@@ -156,7 +156,7 @@ def shape_id(shape: etree._Element) -> str:
     return marker.get("id", "unknown") if marker is not None else "unknown"
 
 
-FLIP_PRESETS = frozenset({"rect", "roundRect", "ellipse", "line", "straightConnector1", "round2SameRect", "chevron"})
+FLIP_PRESETS = frozenset({"rect", "roundRect", "ellipse", "line", "straightConnector1", "round2SameRect", "chevron", "rtTriangle"})
 
 
 def own_flips(shape) -> tuple[bool, bool]:
@@ -352,6 +352,8 @@ def preset_path(preset: str, geometry, bounds, *, flip_h: bool = False, flip_v: 
     """
     w, h = bounds.width, bounds.height
     ss = min(w, h)
+    if preset == "rtTriangle":
+        return _path_data([("M", (0, 0)), ("L", (w, h)), ("L", (0, h))], bounds, flip_h, flip_v)
     if preset == "chevron":
         a = min(max(0, _adjust(geometry, "adj", 50000)), 100000 * w / ss if ss else 0)
         x1 = ss * a / 100000
@@ -382,7 +384,7 @@ def preset_path(preset: str, geometry, bounds, *, flip_h: bool = False, flip_v: 
     raise ValueError("svg_template_primitive_unsupported")
 
 
-PATH_PRESETS = frozenset({"round2SameRect", "chevron", "ellipse"})
+PATH_PRESETS = frozenset({"round2SameRect", "chevron", "ellipse", "rtTriangle"})
 LINE_PRESETS = frozenset({"line", "straightConnector1"})
 
 
