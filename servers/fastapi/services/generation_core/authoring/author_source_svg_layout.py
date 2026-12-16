@@ -182,6 +182,7 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
         source_recovery_budget=None, contextual_image=None, preview_amendment=None):
     from services.generation_core.authoring.author_slide_svg import author_slide_svg
     from services.svg_source_layout import bind_whole_page_source_svg
+    from services.svg_source_charts import source_chart_render_labels
 
     pages = source_pages(manifest, chart_contract=style_snapshot.get("source_chart_contract")) if _validated_pages is None else _validated_pages
     facts = _whole_page_facts(pages[page_index], image_slots)
@@ -353,6 +354,12 @@ async def _author_source_whole_page(manifest, page_index, style_snapshot, *, sou
     output_view = snapshot_output_view(style_snapshot)
     source_rules = outbound_source_rules(source_rules, output_view_plan(output_view, facts))
     view_kwargs = {"output_view": output_view, "source_facts": facts} if output_view is not None else {}
+    # Native chart typography is owned by the source, independently of
+    # whether this page allows the author to exclude decorative images.
+    if any(fact["kind"] == "chart" for fact in facts):
+        labels = source_chart_render_labels(manifest, page_index, style_snapshot)
+        if labels is not None:
+            view_kwargs["source_chart_labels"] = labels
     from services.svg_authoring_profile import read_quality_recovery_policy
 
     correction_kwargs = {}
