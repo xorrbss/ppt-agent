@@ -201,6 +201,7 @@ export interface SvgTemplateRegistrationAnalysis {
 }
 
 export interface SvgTemplateDraft {
+  skillReviewRequired?: boolean;
   template: SvgTemplateCard; operationId: string;
   analysis?: SvgTemplateRegistrationAnalysis | null;
   representativeFrameId?: string | null;

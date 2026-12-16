@@ -412,7 +412,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
   };
   const styleDraft = draft?.template.kind === "style";
   const generatedStyle = draft?.designInstructions?.source === "generated" || (styleDraft && !!rawDraft?.package && !rawDraft.package.frames);
-  const reviewed = draft && (!draft.state || draft.state === "succeeded")
+  const reviewed = draft && !draft.skillReviewRequired && (!draft.state || draft.state === "succeeded")
     && ["review-required", "failed"].includes(draft.template.registrationState);
   const extraction = draft?.analysis?.designExtraction;
   const instructionLabels = {
@@ -433,6 +433,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     setSelectedFrames([]);
   };
   const publish = async (styleOnly = false) => {
+    if (draft?.skillReviewRequired) return;
     if (!draft || busy || !confirmed || reviewDirty || !ownerAlive.current || available !== true) return;
     if (draft.state && draft.state !== "succeeded") return;
     if (draft.template.kind === "style" && (!styleOnly || draft.template.registrationState !== "review-required"

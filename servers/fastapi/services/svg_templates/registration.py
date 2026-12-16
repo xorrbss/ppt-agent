@@ -219,6 +219,7 @@ async def draft_detail(session, template_id):
                                    "targetWeight": item["target_weight"]}
                                   for item in payload.get("font_substitutions", [])],
             "designInstructions": deepcopy(instructions),
+            **({"skillReviewRequired": True} if result.get("skill_review_required") is True else {}),
             "errorCode": operation.error_code if operation else None}
 
 
@@ -275,7 +276,15 @@ async def revise_draft(session, *, template_id, operation_id, expected_head_revi
                 or registration_design_instructions(design_instructions)["source"] != "user"):
             raise HTTPException(422, "svg_template_generated_edit_invalid")
         old_payload = await verify_generated_draft(session, template=template, payload=old_payload, result=prior)
-    if old_payload.get("extract_design_skill") or "ai_improve" in old_payload:
+    if prior.get("skill_review_required") is True:
+        # Only an explicit revision of this same, still-current draft may
+        # resume its original extraction. No generated brief exists yet.
+        if (old_payload.get("extract_design_skill") is not True or "ai_improve" in old_payload
+                or not _needs_frame_review(prior.get("review_evidence", {}))
+                or prior.get("extracted_design_instructions") or design_instructions is not None
+                or not (frame_reviews or font_substitutions is not None)):
+            raise HTTPException(409, "svg_template_review_not_ready")
+    elif old_payload.get("extract_design_skill") or "ai_improve" in old_payload:
         improved = "ai_improve" in old_payload
         generated = prior.get("improved_design_instructions" if improved else "extracted_design_instructions")
         if not generated:
@@ -316,6 +325,8 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
             or not confirm_review or template.archived):
         raise HTTPException(409, "svg_template_review_not_ready")
     draft = deepcopy(operation.result or {})
+    if draft.get("skill_review_required") is True:
+        raise HTTPException(409, "svg_template_review_not_ready")
     original = operation.request_payload.get("generation_settings", {}).get("svg_template_registration", {})
     if original.get("expected_head_revision") != expected_head_revision:
         raise HTTPException(409, "svg_template_head_conflict")
@@ -435,6 +446,14 @@ async def publish_template(session, *, template_id, operation_id, expected_head_
     await session.commit()
     await session.refresh(template)
     return {"template": template_card(template, version)}
+
+
+def _needs_frame_review(evidence):
+    """A partial frame review can be edited. A failed renderer cannot."""
+    frames = evidence.get("frames") or []
+    return (bool(evidence.get("digest")) and evidence.get("status") != "blocked"
+            and any(item.get("status") == "blocked" for item in frames)
+            and any(item.get("status") != "blocked" for item in frames))
 
 
 def _blocked_review_reason(evidence, package, previews):
@@ -620,12 +639,15 @@ class SvgTemplateOperationHandler:
                     libreoffice_pdf=libreoffice_pdf)
                 blocked_reason = _blocked_review_reason(evidence, package_model, previews)
             generated = None
+            pending_review = False
             if improving or payload.get("extract_design_skill"):
                 if blocked_reason:
                     raise ValueError(blocked_reason)
                 if not improving and (payload["extract_design_skill"] is not True or not package
                         or payload.get("design_instructions") is not None):
                     raise ValueError("svg_design_skill_registration_conflict")
+                pending_review = not improving and _needs_frame_review(evidence)
+            if improving or (payload.get("extract_design_skill") and not pending_review):
                 await context.raise_if_cancelled()
                 from services.svg_templates.skill_extraction.runtime import extract_design_instructions
                 generated = await extract_design_instructions(
@@ -684,6 +706,8 @@ class SvgTemplateOperationHandler:
                 **({"body_renders": render_receipt} if render_receipt is not None else {})}
             if computation is not None:
                 result["extraction_computation"] = computation
+            if pending_review:
+                result["skill_review_required"] = True
             if generated is not None:
                 result["improved_design_instructions" if improving else "extracted_design_instructions"] = generated
             if len(canonical_json_bytes(result)) > MAX_DRAFT_CHECKPOINT_BYTES:

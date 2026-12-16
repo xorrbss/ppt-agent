@@ -59,7 +59,7 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   });
   const controls = <details
     className="rounded border border-slate-200 p-3"
-    open={styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
+    open={draft.skillReviewRequired || styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
   ><summary className="cursor-pointer text-sm font-medium">{t(reviews.length ? "reviewSummary" : "designInstructionsReview")}</summary>
     <div className="mt-2 space-y-2">
       {improved && <p className="text-xs text-slate-700">
@@ -67,11 +67,16 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
           ? "Review the AI suggestions for the slide body. The original or corrected layout shown in the analysis is separate from these instructions."
           : "본문에 적용할 AI 제안을 검토하세요. 분석 화면의 원본·보정 배치와 아래 디자인 지침은 별도로 관리됩니다."}
       </p>}
+      {draft.skillReviewRequired && <p role="status" className="text-sm text-amber-800">
+        {english
+          ? "Review the flagged frames and save your changes. AI will extract the design skill once every frame is ready."
+          : "검토가 필요한 프레임을 수정하고 저장하세요. 모든 프레임이 준비되면 AI가 디자인 스킬을 추출합니다."}
+      </p>}
       <SvgTemplateDesignInstructions
         text={instructions}
         source={draft.designInstructions?.source}
         importing={importingInstructions}
-        disabled={busy}
+        disabled={busy || draft.skillReviewRequired === true}
         onChange={updateInstructions}
         onImportingChange={active => {
           setImportingInstructions(active);
