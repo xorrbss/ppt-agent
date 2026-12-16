@@ -107,7 +107,7 @@ def _separate_text_margins(projected):
 
 def _draw(root, blocks, facts, context, frame, snapshot, roles, minimum):
     from services.svg_source_charts import source_chart_payload
-    from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8
+    from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS
 
     if not blocks:
         return
@@ -150,10 +150,10 @@ def _draw(root, blocks, facts, context, frame, snapshot, roles, minimum):
             shape = block.model_copy(update={"payload": dict(block.payload, geometry=projected)})
             _shape(root, fact, shape, scale_x=1, scale_y=1, fallback_box=None)
             root[-1].set("stroke", style["ink"])
-        elif block.kind == "chart" and snapshot.get("server_chart_render") == SERVER_CHART_REVISION_V8:
+        elif block.kind == "chart" and snapshot.get("server_chart_render") in SOURCE_LABEL_RENDERERS:
             raw = source_chart_payload(block, snapshot["source_chart_contract"])
             _node(root, "g", id=fact["element_id"], data_native_chart=json.dumps(raw, ensure_ascii=False),
-                  data_chart_render=SERVER_CHART_REVISION_V8, data_chart_box=" ".join(map(str, rect)))
+                  data_chart_render=snapshot["server_chart_render"], data_chart_box=" ".join(map(str, rect)))
         else:
             raise ValueError("svg_source_layout_candidate_unavailable")
 

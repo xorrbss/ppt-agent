@@ -839,6 +839,18 @@ def _slices(plan: _Plan, g, cx: float, cy: float, radius: float, colors: list[st
     return middles
 
 
+def _inside_slice(reach, angle, sweep, radius, hole, text, size):
+    """Require the entire horizontal ink box to fit, including at the inner rim."""
+    dx, dy = abs(reach * math.cos(angle)), abs(reach * math.sin(angle))
+    half_w, half_h = _bold_width(text, size) / 2 + 3, size * .65 + 2
+    nearest = math.hypot(max(0, dx - half_w), max(0, dy - half_h))
+    farthest = math.hypot(dx + half_w, dy + half_h)
+    # A circle enclosing the box cannot cross either radial boundary.
+    side = reach * math.sin(min(sweep, math.pi) / 2)
+    return (nearest >= radius * hole and farthest <= radius
+            and math.hypot(half_w, half_h) <= side)
+
+
 def _polar_direct(plan: _Plan, size: float, g, inside: bool) -> bool:
     """Slice names (and outside values) beyond their slices; ``False`` when an inside value does
     not fit. ``_Retry`` when names would collide or the pie would be too small."""
@@ -883,6 +895,8 @@ def _polar_direct(plan: _Plan, size: float, g, inside: bool) -> bool:
         chord = 2 * reach * math.sin(min(sweep, math.pi) / 2)
         ring = radius * (1 - hole) if hole else reach
         fits = fits and chord >= _bold_width(text, size) + 8 and ring >= size + 6
+        if plan.decisions.get("fitPolarLabels"):
+            fits = fits and _inside_slice(reach, middle, sweep, radius, hole, text, size)
         plan.text(g, text, cx + reach * math.cos(middle), cy + reach * math.sin(middle) + size * 0.35, size,
                   fill=_contrast(color), anchor="middle", weight="bold")
     return fits
@@ -931,6 +945,16 @@ def _draw_polar(plan: _Plan, node, size: float) -> dict:
     if len(plan.categories) <= _DIRECT_SLICES:
         requested_outside = plan.position_preference == "outsideEnd"
         for inside in ([False] if requested_outside else [True, False]):
+            if not inside and plan.wants_labels and plan.decisions.get("fitPolarLabels"):
+                # Repeat this choice when replaying the saved outsideEnd preference.
+                legend = ET.Element(_SVG + "g")
+                try:
+                    _polar_legend(plan, size, legend)
+                except _Retry:
+                    pass  # A narrow frame may still fit direct outside labels.
+                else:
+                    node.extend(legend)
+                    return {"shown": True, "position": "outsideEnd", "legendMode": True, **plan.drawn}
             scratch = ET.Element(_SVG + "g")
             try:
                 fits = _polar_direct(plan, size, scratch, inside)

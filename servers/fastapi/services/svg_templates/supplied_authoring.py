@@ -325,8 +325,8 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
             "null means no value label. Keep numeric series values unchanged. Quoted units are literal suffixes, "
             "not a request to rescale values. Set valueLabels.shown accordingly. These labels are permitted source "
             "content. Keep source provenance, dataLabelTexts and numberFormat out of data-native-chart JSON.")
-        from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V8, server_chart_rule
-        if snapshot.get("server_chart_render") == SERVER_CHART_REVISION_V8:
+        from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS, server_chart_rule
+        if snapshot.get("server_chart_render") in SOURCE_LABEL_RENDERERS:
             direct_protocol = payload["source_chart_label_protocol"]
             payload["server_chart_protocol"] = server_chart_rule(snapshot)
             if view_plan is not None and view_plan.alias_map is not None:
@@ -363,7 +363,7 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
                     except ServerChartUnsupported:
                         continue
                     fact["data"]["serverChartPlaceholder"] = {
-                        "id": fact["element_id"], "data-chart-render": SERVER_CHART_REVISION_V8,
+                        "id": fact["element_id"], "data-chart-render": snapshot["server_chart_render"],
                         "data-chart-box": "X Y WIDTH HEIGHT",
                         "data-native-chart": deepcopy(fact["data"]["nativeChartDeclaration"])}
     from utils.svg_validation import ELEMENT_ATTRIBUTES, _COMMON
