@@ -55,6 +55,36 @@ def _intersects(first: dict, second: dict) -> bool:
     return dx > OVERLAP_THRESHOLD_PX and dy > OVERLAP_THRESHOLD_PX
 
 
+def _separated_inline(a: dict, b: dict) -> bool:
+    """Require a contiguous advance and a measured gap across the same text run."""
+    if (not a.get("parent_qid") or a.get("parent_qid") != b.get("parent_qid")
+            or not a.get("qid") or not b.get("qid") or a["qid"] == b["qid"]
+            or a.get("tag") != "tspan" or b.get("tag") != "tspan"):
+        return False
+    spans = []
+    for item in (a, b):
+        ink = item.get("text_ink_fragments")
+        if not isinstance(ink, list) or len(ink) != 1 or not isinstance(ink[0], dict):
+            return False
+        rect = _ink_rect(ink[0])
+        run = ink[0].get("inlineInk")
+        if (not rect or not isinstance(run, dict) or not run.get("font")
+                or ink[0].get("cellClusters") != 0
+                or not all(type(run.get(k)) in (int, float) and math.isfinite(run[k])
+                           for k in ("start", "end", "left", "right", "baseline"))
+                or run["end"] <= run["start"] or run["right"] <= run["left"]
+                or abs(run["start"] - rect["x"]) > 1
+                or abs(run["end"] - rect["x"] - rect["width"]) > 1):
+            return False
+        spans.append((run, rect, item["qid"]))
+    (left, first, qid), (right, second, _) = sorted(spans, key=lambda row: row[0]["start"])
+    return (right.get("previous") == qid and left["font"] == right["font"]
+            and abs(left["baseline"] - right["baseline"]) <= 0.01
+            and abs(left["end"] - right["start"]) <= 0.05
+            and first["x"] + first["width"] - second["x"] <= 1
+            and right["left"] - left["right"] > OVERLAP_THRESHOLD_PX)
+
+
 def text_overlaps(text: list[dict]) -> tuple[list[list], dict]:
     """Return colliding qid pairs and the ``overlap_basis`` evidence record.
 
@@ -65,6 +95,7 @@ def text_overlaps(text: list[dict]) -> tuple[list[list], dict]:
     fragments = [comparison_fragments(item) for item in text]
     overlaps: list[list] = []
     pair_basis: list[dict] = []
+    separated: list[list] = []
     for i, a in enumerate(text):
         for j in range(i + 1, len(text)):
             b = text[j]
@@ -79,10 +110,16 @@ def text_overlaps(text: list[dict]) -> tuple[list[list], dict]:
             )
             if basis is not None:
                 pair = [a.get("qid"), b.get("qid")]
+                if basis == INK and _separated_inline(a, b):
+                    separated.append(pair)
+                    continue
                 overlaps.append(pair)
                 pair_basis.append({"pair": pair, "basis": basis})
     counts = {INK: 0, INK_CELL: 0, LINE_BOX: 0}
     for element in fragments:
         for _rect, basis in element:
             counts[basis] += 1
-    return overlaps, {"version": TEXT_INK_PROBE_VERSION, "fragments": counts, "pairs": pair_basis}
+    evidence = {"version": TEXT_INK_PROBE_VERSION, "fragments": counts, "pairs": pair_basis}
+    if separated:
+        evidence["inline_separation_v1"] = separated
+    return overlaps, evidence

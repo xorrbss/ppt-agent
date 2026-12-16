@@ -125,6 +125,41 @@ TEXT_INK_JS = r"""
       return Number.isFinite(localized.width) && Math.abs(localized.width * scale - layoutAdvance) <= 1
         ? {metrics: localized, language: 'ko'} : {metrics: isolated, language: source.language};
     };
+    // Chromium rounds ink outwards at small sizes. Keep the original boxes
+    // for clipping and other probes. A second measurement is usable only
+    // across a natural inline colour boundary, never positioned text.
+    const inlineInk = (node, content, style, origin, context, rect, k) => {
+      const parent = node.parentElement;
+      if (!(node instanceof SVGTSpanElement) || !(parent instanceof SVGTextElement) ||
+          node.childNodes.length !== 1 || !node.matches('tspan') ||
+          (!node.previousSibling && !node.nextSibling) ||
+          node.textContent !== content || k !== 1 || style.transform !== 'none' ||
+          style.fontStyle !== 'normal' || !['normal','0px'].includes(style.letterSpacing) ||
+          !['normal','0px'].includes(style.wordSpacing) || style.baselineShift !== '0px' && style.baselineShift !== 'baseline' ||
+          ['x','y','dx','dy','rotate','textLength','lengthAdjust'].some(name => node.hasAttribute(name)) ||
+          ['dx','dy','rotate','textLength','lengthAdjust'].some(name => parent.hasAttribute(name))) return null;
+      const previous = node.previousSibling instanceof SVGTSpanElement ? node.previousSibling : null;
+      if (!previous && !(node.nextSibling instanceof SVGTSpanElement)) return null;
+      const size = parseFloat(style.fontSize);
+      if (!(size > 0 && size <= 100)) return null;
+      const scale = 8;
+      const probe = document.createElement('canvas').getContext('2d');
+      if (!probe) return null;
+      if ('lang' in probe) probe.lang = inkLanguage(node);
+      else probe.canvas.setAttribute('lang', inkLanguage(node));
+      probe.font = [style.fontStyle, style.fontWeight, (size * scale) + 'px', style.fontFamily].join(' ');
+      const actual = probe.measureText(content);
+      const end = node.getEndPositionOfChar(node.getNumberOfChars() - 1).matrixTransform(node.getScreenCTM());
+      const width = end.x - origin.x;
+      const left = origin.x - actual.actualBoundingBoxLeft / scale;
+      const right = origin.x + actual.actualBoundingBoxRight / scale;
+      if (![left, right, width].every(Number.isFinite) || right <= left || width <= 0 ||
+          Math.abs(width - rect.width) > 0.125 || Math.abs(end.y - origin.y) > 0.01 ||
+          Math.abs(context.measureText(content).width - width) > 0.125 ||
+          Math.abs(actual.width / scale - width) > 0.125) return null;
+      return {previous: previous?.getAttribute('data-qid') || null,
+        font: context.font, baseline: origin.y, start: origin.x, end: end.x, left, right};
+    };
     const inkBox = (node, text, rect) => {
       const context = inkCanvasContext;
       if (!context || typeof context.measureText !== 'function') return null;
@@ -244,7 +279,12 @@ TEXT_INK_JS = r"""
           ? Math.max(1, Number(style.strokeMiterlimit) || 4) : 1;
         pad = px(style.strokeWidth) * k * miter / 2;
       }
+      let inline = null;
+      if (exposeGlyphInk && pad === 0 && isolatedInkClusters === expectedGlyphClusters) {
+        try { inline = inlineInk(node, content, style, origin, context, rect, k); } catch (_) {}
+      }
       return {x: left - pad, y: top - pad, width: right - left + 2 * pad,
+        ...(inline ? {inlineInk: inline} : {}),
         height: bottom - top + 2 * pad, cellClusters,
         ...(exposeGlyphInk && pad === 0 ? {glyphInkClusters, pairInkWitnesses,
           glyphPaintCoverage: {expected: expectedGlyphClusters, isolated: isolatedInkClusters,
