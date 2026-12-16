@@ -479,6 +479,41 @@ RASTERIZABLE = frozenset({
 })
 
 
+def _cover_heading(context, part, backdrop, cleanup):
+    """Propose only a clearly dominant heading on a split cover for draft review."""
+    candidates = []
+    canvas = context.canvas
+    for shape in backdrop.itersiblings():
+        if shape.tag != backdrop.tag or not _shape_text(shape):
+            continue
+        marker = shape.find("p:nvSpPr/p:cNvPr", NS)
+        if (marker is None or marker.get("hidden") in {"1", "true"}
+                or part + "#" + shape_id(shape) in cleanup):
+            continue
+        if placeholder_of(shape) is not None:
+            return None  # The placeholder chain owns title semantics.
+        size = _first_run_size(context.typography, part, shape)
+        if not size:
+            return None
+        candidates.append((size, shape))
+    if len(candidates) < 2:
+        return None
+    candidates.sort(key=lambda entry: entry[0], reverse=True)
+    size, heading = candidates[0]
+    if (size < max(_TITLE_SIZE_PT, candidates[1][0] * 1.4)
+            or heading.find("p:txBody/a:p/a:r/a:t", NS) is None
+            or not any(c.isalpha() for c in _shape_text(heading))):
+        return None
+    try:
+        box = shape_bounds(heading, context.typography, part, context.scale)
+    except ValueError:
+        return None
+    if (box.width < canvas.width_px * .3 or box.y < 0
+            or box.y + box.height > canvas.height_px * .6):
+        return None
+    return shape_id(heading)
+
+
 def _edge_background(context, part, shape, bounds: FrameRect, elements, cleanup, frame_id):
     """Recognize a painted side of a split canvas, never the labels on it."""
     width, height = context.canvas.width_px, context.canvas.height_px
@@ -1034,6 +1069,15 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                             if panel is not None:
                                 elements.append(panel)
                                 edge_paint = panel
+                                if (native_fixed_text_layout and automatic_role == "cover" and not review
+                                        and "title" not in header_roles.values()):
+                                    candidate = _cover_heading(context, part, shape, cleanup)
+                                    if candidate is not None:
+                                        ref = part + "#" + candidate
+                                        header_holders.add(candidate)
+                                        header_fields[ref] = SvgTemplateHeaderField(
+                                            key="title", hide_when_missing=True, fit_policy="shrink-wrap/v1")
+                                        runs.dynamic_shape_refs.add(ref)
                                 continue
                         edge = bounds.y + bounds.height <= canvas.height_px * .25 or bounds.y >= canvas.height_px * .78
                         if edge and bounds.y < canvas.height_px * .5 and shape.find(".//a:t", NS) is None:
