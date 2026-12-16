@@ -478,6 +478,65 @@ RASTERIZABLE = frozenset({
 })
 
 
+def _edge_background(context, part, shape, bounds: FrameRect, elements, cleanup, frame_id):
+    """Recognize a painted side of a split canvas, never the labels on it."""
+    width, height = context.canvas.width_px, context.canvas.height_px
+    left = abs(bounds.x) <= 1
+    right = abs(bounds.x + bounds.width - width) <= 1
+    if (left == right or abs(bounds.y) > 1 or abs(bounds.y + bounds.height - height) > 1
+            or not context.canvas.safe_area.x < bounds.width < width - context.canvas.safe_area.x
+            or shape.find(".//a:t", NS) is not None or shape.find(".//a:fld", NS) is not None
+            or not elements or elements[-1].layer != "background"):
+        return None
+    try:
+        element = context.emit(shape, part, bounds=bounds,
+            element_id=f"svg-system-template-{frame_id}-fixed-{len(elements)}")
+    except ValueError:
+        return None
+    if element.kind not in {"rect", "path"} or element.dynamic_key:
+        return None
+    paint = etree.fromstring(element.svg.encode()).get("fill", "none")
+    if paint == "none" or paint == etree.fromstring(elements[-1].svg.encode()).get("fill"):
+        return None
+
+    # A sidebar may carry a heading, or a cover may leave it completely
+    # empty. Require independent text on the canvas and reject a split
+    # through a text box. Only later siblings can witness a backdrop.
+    split = bounds.x + bounds.width if left else bounds.x
+    inside = alongside = 0
+    for sibling in shape.itersiblings():
+        if sibling.tag != shape.tag:
+            continue
+        marker = sibling.find("p:nvSpPr/p:cNvPr", NS)
+        if (marker is None or marker.get("hidden") in {"1", "true"}
+                or part + "#" + shape_id(sibling) in cleanup):
+            continue
+        ph = placeholder_of(sibling)
+        if ph and ph.type in _LATENT_PLACEHOLDERS:
+            continue
+        try:
+            box = shape_bounds(sibling, context.typography, part, context.scale)
+        except ValueError:
+            return None
+        if not _shape_text(sibling):
+            # Another full-height paint can obscure or redefine the split.
+            if box.y <= 1 and box.y + box.height >= height - 1 and _overlaps(bounds, box):
+                return None
+            continue
+        if box.width <= 0 or box.height <= 0 or box.y >= height or box.y + box.height <= 0:
+            continue
+        if box.x < -1 or box.x + box.width > width + 1 or box.x + 1 < split < box.x + box.width - 1:
+            return None
+        if (box.x + box.width <= split + 1) == left:
+            inside += 1
+        else:
+            alongside += 1
+    if not alongside and inside < 2:
+        return None
+    return element.model_copy(update={"layer": "background", "anchor_x": "left" if left else "right",
+                                      "size_policy": "physical-fixed"})
+
+
 def _emu(bounds, context):
     if bounds is None:
         return None
@@ -919,6 +978,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                 selections=review.get("cleanup_removals") or (), candidates=cleanup_candidates)
             runs.dynamic_shape_refs.update(slide_part + "#" + key for key in header_roles
                                            if slide_part + "#" + key not in header_fields)
+            edge_paint = False
             for part in reversed(ancestry):
                 root = context.root(part)
                 slide_root = context.root(slide_part)
@@ -954,6 +1014,13 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                         if part != slide_part and ph.type in {"title", "ctrTitle"}:
                             fixed = False
                     elif part == slide_part and bounds is not None:
+                        if (kind == "sp" and selected is None and not body_ids and not runs.runs
+                                and not edge_paint and not any(e.layer == "foreground" for e in elements)):
+                            panel = _edge_background(context, part, shape, bounds, elements, cleanup, frame_id)
+                            if panel is not None:
+                                elements.append(panel)
+                                edge_paint = True
+                                continue
                         edge = bounds.y + bounds.height <= canvas.height_px * .25 or bounds.y >= canvas.height_px * .78
                         if edge and bounds.y < canvas.height_px * .5 and shape.find(".//a:t", NS) is None:
                             # A picture or shape that lies wholly below the header band is body
@@ -979,8 +1046,9 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                             and bounds.width * bounds.height >= canvas.width_px * canvas.height_px * .7)
                         variable = (shape.find(".//a:t", NS) is not None
                                     and _slot_key(shape, package, part) in variable_slots)
+                        # A single split page gives no repeat evidence for its headings.
                         fixed = page_background or (edge and not variable and (
-                            repeats[_repeat_key(shape, package, part)] >= 2 or len(all_slides) == 1))
+                            repeats[_repeat_key(shape, package, part)] >= 2 or (len(all_slides) == 1 and not edge_paint)))
                         if (fixed and selected is None and len(all_slides) > 1
                                 and bounds.y >= canvas.height_px * .78 and preset is not None
                                 and preset.get("prst") in {"rect", "roundRect"}
@@ -1112,7 +1180,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             pending.append(dict(slide_part=slide_part, page_index=page_index, frame_id=frame_id, review=review,
                                 issues=issues, elements=elements, fixed_bounds=fixed_bounds, body_ids=body_ids,
                                 body_bounds=body_bounds, body_kinds=body_kinds, runs=runs,
-                                required_families=required_families, cleanup=cleanup,
+                                required_families=required_families, cleanup=cleanup, edge_paint=edge_paint,
                                 cleanup_candidates=cleanup_candidates))
         _apply_raster_runs(raster_renderer, path, canvas, context, pending)
         for state in pending:
@@ -1144,7 +1212,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             if body_region.height < canvas.height_px * .15:
                 issues.append(FrameIssue(reason_code="svg_template_body_space_insufficient", severity="blocked"))
             # A background picture is furniture too (a cover, a chapter divider).
-            if not any(element.layer == "foreground" or element.kind == "image" for element in elements):
+            if not state["edge_paint"] and not any(
+                    element.layer == "foreground" or element.kind == "image" for element in elements):
                 issues.append(FrameIssue(reason_code="svg_template_fixed_furniture_missing", severity="blocked"))
             if any(element.raster_preservation is not None for element in elements):
                 issues.append(FrameIssue(reason_code="svg_template_raster_preservation_review_required",
