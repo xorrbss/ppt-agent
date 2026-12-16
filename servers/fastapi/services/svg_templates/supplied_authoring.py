@@ -284,8 +284,8 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
                    body_region=context["body_region"], forbidden_regions=context["forbidden_regions"],
                    body_background=context["body_background"], dynamic_fields=context["dynamic_fields"]),
         correction=correction)
-    from services.generation_core.authoring.author_document_context import build_author_document_context
-    payload["document_context"] = build_author_document_context(source_manifest, style_snapshot=snapshot)
+    from services.svg_templates.source_design import author_document_context
+    payload["document_context"] = author_document_context(snapshot, source_manifest, index)
     payload["document_context_semantics"] = (
         "Source-backed document orientation only, not additional page content. "
         "Use it to understand the page's subject and chapter; preserve this page's "
@@ -381,6 +381,11 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
             "Draw every original category, series and title; drawing must agree with values.",
             "Follow the supplied chart protocol; server placeholders draw original chart content automatically.")
     prompt = append_preview_amendment(prompt, preview_amendment)
+    if snapshot.get("premium_body") is not None:
+        from .premium_body import ART_DIRECTION, SUPPLIED_REVISION
+        if snapshot["premium_body"]["revision"] != SUPPLIED_REVISION or not payload.get("page_design"):
+            raise ValueError("premium_body_context_missing")
+        output_contract += "\n" + ART_DIRECTION
     messages = author_messages(output_contract, prompt, None, image_parts=images, enabled=False)
     return dict(messages=messages, template_context=context, body_floor=minimum_font_px, image_count=len(images),
         image_bytes=sum(len(part.data) for part in images), repair_receipt=repair_receipt,

@@ -472,11 +472,56 @@ def _element_node(element, frame, values, *, require_dynamic):
     return node
 
 
+def optional_band(frame, values):
+    """Only the adjacent, exclusive backing plate of a hidden optional footer."""
+    if (not values or values.get("_frame_policy") != "source-frame/v2"
+            or "governing" not in values or str(values["governing"]).strip()):
+        return None
+    slots = [(i, e) for i, e in enumerate(frame.elements) if e.dynamic_key == "governing"]
+    if len(slots) != 1:
+        return None
+    index, slot = slots[0]
+    if (not index or slot.header_field is None or slot.header_field.key != "governing"
+            or not slot.header_field.hide_when_missing):
+        return None
+    plate = frame.elements[index - 1]
+    b, t, body = plate.bounds, slot.bounds, frame.body_region
+    if (plate.kind != "rect" or plate.layer != slot.layer or plate.dynamic_key
+            or b.y < body.y + body.height - .5 or not _inside(t, b, tolerance=.5)
+            or t.width < .7 * b.width or t.height < .55 * b.height):
+        return None
+    if any(_intersects(b, e.bounds) and not _inside(b, e.bounds)
+           for j, e in enumerate(frame.elements) if j not in (index - 1, index)):
+        return None
+    return plate
+
+
+def effective_body_region(frame, values):
+    plate = optional_band(frame, values)
+    body = frame.body_region
+    if plate is None:
+        return body
+    # Retain the original safety gap and never cross the bottom of the removed plate.
+    gap = max(2, plate.bounds.y - body.y - body.height)
+    end = plate.bounds.y + plate.bounds.height - gap
+    if end <= body.y + body.height:
+        return body
+    extra = FrameRect(x=body.x, y=body.y + body.height, width=body.width,
+                      height=end - (body.y + body.height))
+    if any(_intersects(extra, e.bounds) for e in frame.elements
+           if e.layer == "foreground" and e.element_id != plate.element_id and e.dynamic_key != "governing"):
+        return body
+    if any(_intersects(extra, box) for box in frame.forbidden_regions):
+        return body
+    return FrameRect(x=body.x, y=body.y, width=body.width, height=end - body.y)
+
+
 def render_frame_groups(frame: SvgTemplateFrame, *, dynamic_values: dict | None = None,
                         require_dynamic: bool = True) -> tuple[etree._Element, etree._Element]:
     _verify_frame(frame)
     background = svg_node("g", id=BACKGROUND_ID)
     foreground = svg_node("g", id=FOREGROUND_ID)
+    hidden = optional_band(frame, dynamic_values)
     for element in frame.elements:
         try:
             node = _element_node(element, frame, dynamic_values or {}, require_dynamic=require_dynamic)
@@ -484,6 +529,9 @@ def render_frame_groups(frame: SvgTemplateFrame, *, dynamic_values: dict | None 
             if element.dynamic_key == "governing" and str(error) == "svg_template_dynamic_text_overflow":
                 raise ValueError("svg_template_governing_overflow") from error
             raise
+        if hidden is not None and hidden.element_id == element.element_id:
+            # Preserve element identity and fixed-text attestation order.
+            node = svg_node("g", id=node.get("id"))
         (background if element.layer == "background" else foreground).append(
             node)
     return background, foreground
@@ -667,13 +715,15 @@ def compose_frame_svg(frame: SvgTemplateFrame | SvgTemplateFrameAdaptation, body
     return result
 
 
-def validate_body_paint(frame: SvgTemplateFrame, bounds: tuple[FrameRect | dict, ...]) -> dict:
+def validate_body_paint(frame: SvgTemplateFrame, bounds: tuple[FrameRect | dict, ...], *,
+                        dynamic_values: dict | None = None) -> dict:
     """Only trusted browser measurements before foreground occlusion qualify."""
     _verify_frame(frame)
     boxes = tuple(FrameRect.model_validate(box) for box in bounds)
     if not boxes:
         raise ValueError("svg_template_body_measurement_missing")
-    if any(not _inside(box, frame.body_region, tolerance=.5) for box in boxes):
+    allowed = effective_body_region(frame, dynamic_values)
+    if any(not _inside(box, allowed, tolerance=.5) for box in boxes):
         raise ValueError("svg_template_body_outside_allowed_region")
     if any(_intersects(box, reserved) for box in boxes for reserved in frame.forbidden_regions):
         raise ValueError("svg_template_body_intersects_reserved_region")

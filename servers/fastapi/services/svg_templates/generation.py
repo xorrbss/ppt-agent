@@ -718,6 +718,10 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         except ValueError as error:
             if str(error) not in ("svg_template_governing_source_ambiguous", "svg_template_governing_overflow"):
                 raise
+    from .frame_composition import effective_body_region
+    if (source_page is not None and snapshot.get("source_frame_policy") == "source-frame/v2"
+            and governing_proof and governing_proof["status"] == "absent"):
+        values["_frame_policy"] = snapshot["source_frame_policy"]
     if rendered_frame is None:
         rendered_frame = render_frame_svg(frame, dynamic_values=values)
     adaptation = template_adaptations(selection)[frame.frame_id]
@@ -730,7 +734,7 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         # The author gets the frame's regions with a safety margin; pages are
         # still validated against the frame's own. Drafts drew stroked cards
         # exactly on the region edge and painted half the stroke outside it.
-        "body_region": _inset(frame.body_region, AUTHORING_MARGIN_PX),
+        "body_region": _inset(effective_body_region(frame, values), AUTHORING_MARGIN_PX),
         "forbidden_regions": [_inset(box, -AUTHORING_MARGIN_PX) for box in frame.forbidden_regions],
         "font_families": list(dict.fromkeys(asset.family for asset in frame.font_manifest.assets)),
         "font_faces": [{"family": asset.family, "weight": asset.weight, "face": asset.face}
@@ -1181,13 +1185,17 @@ def apply_template_body_quality(quality: dict, svg: str, snapshot: dict, context
                                     width=box["width"] + 2 * margin, height=box["height"] + 2 * margin))
             owners.append(node)
     frame = context_frame(snapshot, context)
+    if snapshot.get("source_footer_policy"):
+        from .source_brand import partition_footer_paint
+        bounds, owners = partition_footer_paint(snapshot, context, frame, bounds, owners, failures)
     try:
-        validate_body_paint(frame, tuple(bounds))
+        validate_body_paint(frame, tuple(bounds), dynamic_values=context.get("dynamic_values"))
     except ValueError as error:
         failure = {"kind": str(error)}
         if str(error) == "svg_template_body_outside_allowed_region":
             # Name what left the region, so a repair can move exactly that.
-            region = frame.body_region
+            from .frame_composition import effective_body_region
+            region = effective_body_region(frame, context.get("dynamic_values"))
             outside = [(owner, box) for owner, box in zip(owners, bounds, strict=True)
                        if box.x < region.x - .5 or box.y < region.y - .5
                        or box.x + box.width > region.x + region.width + .5

@@ -244,9 +244,12 @@ def source_template_page_evidence(units, *, page_height, page_width=None):
         if len(footers) == 1:
             item["source_fields"]["page_number"] = {"source_block_ids": [footers[0]["sourceBlockId"]],
                                                      "text": text(footers[0])}
-        # Only a repeated, separated running header plus an unambiguous numbered
-        # heading below it warrants reversing their typographical prominence.
-        if title is not None and usable_height and box(title) is not None and repeated[text(title)] >= 2:
+        # Repetition can disappear when a document is sampled. A short uppercase
+        # section marker can also yield to a uniquely numbered heading below it.
+        if (title is not None and usable_height and box(title) is not None
+                and (repeated[text(title)] >= 2 or (
+                    page_width and re.fullmatch(r"[A-Z]{3,12}", text(title))
+                    and box(title)["x"] < .15 * page_width and box(title)["y"] < .08 * page_height))):
             header_box = box(title)
             candidates = []
             if 0 <= header_box["y"] < page_height * .15:

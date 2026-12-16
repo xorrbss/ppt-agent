@@ -1177,6 +1177,15 @@ async def _attempt_render(*, ctx, request, presentation_id, index, content, payl
     from services.generation_core.drivers.svg.bar_proportion import apply_bar_proportion_advisory
     # Advisory only until its precision is labelled: it never fails the page.
     apply_bar_proportion_advisory(rendered.quality, final, width=ctx.canvas.width_px, height=ctx.canvas.height_px)
+    if template_page is not None and ctx.snapshot.get("source_frame_policy") == "source-frame/v2":
+        from services.svg_templates.visual_audit import audit_page
+        codes = audit_page(final, payload)
+        rendered.quality["source_design_audit"] = {
+            "revision": "source-design-audit/v1", "issues": codes, "enforcement": "advisory",
+        }
+        if codes:
+            rendered.quality.setdefault("advisories", []).extend(
+                {"kind": "svg_design_" + code} for code in codes)
     from services.svg_presentation_checkpoint import compact_browser_metrics, with_browser_metrics
     # Persist the measured metrics once; checkpoint and publication carry the
     # bound reference, and the readers below see the exact inline view.

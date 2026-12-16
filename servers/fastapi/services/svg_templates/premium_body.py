@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from utils.llm_calls.author_prompt_split import BLOCK_SEPARATOR, author_messages
 
 REVISION = "premium-source-body/v1"
+SUPPLIED_REVISION = "premium-source-body/v2"
 MODEL = "gpt-6.3-astra"
 ART_DIRECTION = """Design the slide BODY as an original editorial graphic. Use the page_design brief.
 First choose one focal relationship and reserve space for every required fact, then draw the SVG.
@@ -18,25 +19,37 @@ No new facts, decorative placeholder strips, repeated headings, or spurious conn
 
 
 def admit_premium(snapshot):
-    from services.svg_templates.supplied_authoring import KEY
+    from services.svg_templates.supplied_authoring import KEY, read_policy
     from services.svg_design_skill_policy import read_skill_policy, approved_design_author_pin
 
     if (snapshot["generation_quality"] != "premium"
             or not snapshot.get("source_template_binding")
             or not snapshot.get("source_content_retention")
             or snapshot.get("source_authoring_contract") != {"version": "svg-source-whole-page/v1"}
-            or KEY in snapshot or read_skill_policy(snapshot) is not None):
+            or read_skill_policy(snapshot) is not None):
         raise HTTPException(status_code=422, detail="premium_source_scope_unsupported")
     pin = approved_design_author_pin(snapshot)
     if pin is not None and pin[0] != MODEL:
         raise HTTPException(status_code=422, detail="premium_source_model_conflict")
-    snapshot["premium_body"] = {"revision": REVISION, "model": MODEL,
+    revision = REVISION
+    if KEY in snapshot:
+        from .source_design import BODY_REVISION
+        if snapshot.get("body_design_revision") != BODY_REVISION or not read_policy(snapshot):
+            raise HTTPException(status_code=422, detail="premium_source_scope_unsupported")
+        revision = SUPPLIED_REVISION
+    snapshot["premium_body"] = {"revision": revision, "model": MODEL,
                                 "effort_policy": "structural-medium-high/v1"}
 
 
 def resolve_premium(snapshot, retention, index):
     from services.svg_templates.premium_director import plan_body
-    if (snapshot["premium_body"] != {"revision": REVISION, "model": MODEL,
+    from .supplied_authoring import KEY, read_policy
+    from .source_design import BODY_REVISION
+    supplied = KEY in snapshot
+    revision = SUPPLIED_REVISION if supplied else REVISION
+    if (supplied and (snapshot.get("body_design_revision") != BODY_REVISION or not read_policy(snapshot))):
+        raise ValueError("premium_body_binding_invalid")
+    if (snapshot["premium_body"] != {"revision": revision, "model": MODEL,
                                     "effort_policy": "structural-medium-high/v1"}
             or snapshot.get("generation_quality") != "premium" or not retention or retention[1] != index):
         raise ValueError("premium_body_binding_invalid")

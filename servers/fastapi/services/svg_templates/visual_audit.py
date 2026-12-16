@@ -138,6 +138,9 @@ def _audit(root, canvas, body, page, source, furniture):
     native = {**tables, **charts}
     nodes = list(_walk(root, stop_at=native))
     _logos(nodes, furniture, canvas, body, issues)
+    pinned = {item["element_id"]: _box(item["box"])
+              for item in source.get("source_footer_images", {}).values()}
+    pending = set(pinned)
     title = _text(page.get("dynamic_values", {}).get("title"))
     sizes, headings, boxes = [], [], []
     footer, lower = Counter(), Counter()
@@ -156,7 +159,13 @@ def _audit(root, canvas, body, page, source, furniture):
             if box and frame and not (box.w >= canvas.w * .95 and box.h >= canvas.h * .95):
                 header_paint |= box.bottom <= body.y + 1
                 footer_paint |= box.y >= body.bottom - 1
-            if box and kind == "image":
+            if key in pinned:
+                if key not in pending:
+                    issues.add("duplicate_logo")
+                pending.discard(key)
+                if not box or not pinned[key] or any(abs(a-b) > .5 for a, b in zip(box, pinned[key])):
+                    issues.add("logo_drift")
+            elif box and kind == "image":
                 boxes.append(box)
         if tag != "text":
             continue
@@ -184,6 +193,8 @@ def _audit(root, canvas, body, page, source, furniture):
             if y >= body.y + body.h * .78:
                 lower[content] += 1
 
+    if pending:
+        issues.add("logo_drift")
     if any(count > 1 or ((len(value) >= 4 or value.isdecimal()) and lower[value]) for value, count in footer.items()):
         issues.add("duplicate_footer")
     if headings and sizes and max(headings) <= statistics.median(sizes):

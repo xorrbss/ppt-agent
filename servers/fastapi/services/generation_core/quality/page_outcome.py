@@ -120,7 +120,8 @@ def review_page_indices(qualities: Sequence[Mapping[str, Any]]) -> list[int]:
 
     return [index for index, quality in enumerate(qualities)
             if not isinstance(quality, Mapping)
-            or quality.get("verified") is not True or quality.get("passed") is not True]
+            or quality.get("verified") is not True or quality.get("passed") is not True
+            or bool((quality.get("source_design_audit") or {}).get("issues"))]
 
 
 __all__ = [
