@@ -23,6 +23,10 @@ Show containment by nesting, comparisons on aligned scales, handoffs on an order
 axis, and checks against shared criteria in a matrix when supported. Use a common
 base once and branch only where options differ. Keep causes, outcomes and decision
 criteria traceable. Never imply a sequence or a dependency by decoration.
+When readers must follow columns across repeated rows, keep shared column edges
+and separate neighboring values with visible gutters or fine rules. If a note
+qualifies one cell, echo its accent on the note and keep both in the same reading
+group. Leave enough height for any adjoining process labels and their detail.
 
 Use the admitted palette by meaning. Anchor major groups with the darkest suitable
 tones, use related tints for related items, and keep comparable peers consistent.
