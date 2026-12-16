@@ -7,6 +7,14 @@ exactly one smallest check that directly covers the changed layer. Do not
 automatically combine tests, lint, type checks, or builds. Commands below are
 references, not authorization for an automatic full-suite run.
 
+## PPT-agent 범용 구현 원칙 (필수)
+
+- 설계, 시안, 실험, 벤치마크, 제품 코드, 검증 도구와 하위 에이전트 모두에 적용한다. 사용자가 다시 확인하지 않아도 작업 시작 전에 이 기준을 적용하고, 위임 시 같은 기준을 명시한다.
+- 문서명, 회사명, 템플릿 ID, 페이지 번호·순서, 특정 문구, 토큰·도형 ID, 고정 좌표에 맞춰 생성 경로, 레이아웃, 강조 대상, 모델이나 검수 예외를 지정하지 않는다. 샘플별 정답을 프롬프트, 설정, 매핑표, 전처리나 후처리에 옮기는 것도 금지한다.
+- 입력의 의미·계층·관계·밀도·실측 크기와 템플릿에서 읽은 디자인 규칙, 사용자가 선택한 정책을 공통 계약으로 처리한다. 원본 위치·식별자는 보존과 추적에 쓸 수 있다. 페이지 번호 등은 평가 대상 선정과 결과 대조에만 쓰고 생성 판단에는 쓰지 않는다.
+- 구현 전에 샘플을 바꾸거나 페이지 순서와 식별자를 바꿔도 같은 경로가 작동하는지 검토한다. 전용 분기가 필요해 보이면 공통 구조에서 원인을 해결한다. 처리할 수 없는 입력은 제한과 원인을 드러내고 수작업 보정으로 통과시키지 않는다.
+- 범용성은 개발에 쓰지 않은 콘텐츠와 다른 템플릿에 동일한 경로를 수정 없이 적용한 증거로 판단한다. 미검증 범위는 명시한다. 사전 지정이나 수동 보정이 들어간 과거 시안은 참고용으로 구분하고 범용 품질·성능이나 제품 완료의 근거로 삼지 않는다.
+
 ## Project overview
 
 Presenton is a self-hostable AI presentation generator. It uses a Python 3.11
