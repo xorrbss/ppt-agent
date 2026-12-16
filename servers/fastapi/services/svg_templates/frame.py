@@ -24,7 +24,7 @@ from services.svg_templates.frame_fonts import (
     font_validation_scope, named_family_weight,
 )
 from services.svg_templates.frame_ooxml import (
-    OoxmlFrameContext, group_leaves, shape_bounds, shape_id, svg_node, xml_digest,
+    OoxmlFrameContext, group_leaves, shape_bounds, shape_id, slide_number_field, svg_node, xml_digest,
 )
 from services.svg_templates.frame_selection import is_contents_heading
 
@@ -309,8 +309,108 @@ def _path_places(context, slides, canvas) -> list[tuple[tuple[float, ...], set[t
     return places
 
 
+_NUMBERED_PATH = re.compile(
+    r"(?P<prefix> *(?:[^\W\d_]+ +)?)(?P<chapter_number>[1-9][0-9]*)[.)] +"
+    r"(?P<chapter_title>\S(?:.*?\S)?) *[|›»>→｜] *"
+    r"(?P<section_number>[1-9][0-9]*(?:\.[0-9]+)*)[.)] +(?P<breadcrumb>\S(?:.*\S)?) *"
+)
+
+
+def _path_patterns(match, runs):
+    """Keep literal slices in their source runs, emitting each value just once."""
+    offset = 0
+    patterns = []
+    for run in runs:
+        end = offset + len(run)
+        pattern = ""
+        for key in ("chapter_number", "chapter_title", "section_number", "breadcrumb"):
+            start, stop = match.span(key)
+            if start >= end or stop <= offset:
+                continue
+            if start >= offset:
+                pattern += match.string[offset:start] + "{" + key + "}"
+            offset = min(stop, end)
+        patterns.append(pattern + match.string[offset:end])
+        offset = end
+    return tuple(patterns)
+
+
+def _draft_edge_fields(context, slides, canvas):
+    """Prove ungrouped header paths and footer folios from whole-deck evidence."""
+    places = {}
+    numbered = set()
+    for index, part in enumerate(slides, 1):
+        for shape in _children(context.root(part)):
+            marker = shape.find("p:nvSpPr/p:cNvPr", NS)
+            if marker is None or marker.get("hidden") in {"1", "true"}:
+                continue
+            ph = placeholder_of(shape)
+            if (ph is not None and ph.type == "sldNum") or slide_number_field(shape):
+                numbered.add(part)
+            if ph is not None or shape.find("p:txBody/a:p/a:r/a:t", NS) is None:
+                continue
+            try:
+                box = shape_bounds(shape, context.typography, part, context.scale)
+            except ValueError:
+                continue
+            if box is None or box.y < 0 or box.y + box.height > canvas.height_px:
+                continue
+            footer = box.y >= canvas.height_px * .78
+            if not footer and box.y + box.height > canvas.height_px * .15:
+                continue
+            paragraphs = shape.findall("p:txBody/a:p", NS)
+            runs = tuple(node.text or "" for node in shape.findall("p:txBody/a:p/a:r/a:t", NS))
+            if (len(paragraphs) != 1 or len(runs) > 100 or len(runs) != len(paragraphs[0].findall("a:r", NS))
+                    or any(etree.QName(node).localname in {"br", "fld"} for node in paragraphs[0])):
+                runs = ()
+            place = (footer, box.x, box.y, box.width, box.height)
+            places.setdefault(place, []).append((index, part, shape_id(shape), runs))
+
+    proposals = {}
+    for (footer, *_), rows in places.items():
+        if len(rows) < 2 or len({row[1] for row in rows}) != len(rows):
+            continue
+        key = "page_number" if footer else "breadcrumb"
+        if footer:
+            if not all(runs == (str(index),) for index, _, _, runs in rows):
+                continue
+            patterns = [("{page_number}",)] * len(rows)
+        else:
+            matches = []
+            for _, _, _, runs in rows:
+                text = "".join(runs)
+                if (len(runs) < 2 or len(text) > 500 or re.search(r"[\t\r\n{}]", text)
+                        or len(re.findall(r"[|›»>→｜]", text)) != 1):
+                    break
+                match = _NUMBERED_PATH.fullmatch(text)
+                if not match:
+                    break
+                matches.append(match)
+            if len(matches) != len(rows) or len({m["prefix"] for m in matches}) != 1:
+                continue
+            chapters = {(m["chapter_number"], m["chapter_title"]) for m in matches}
+            sections = {(m["chapter_number"], m["section_number"], m["breadcrumb"]) for m in matches}
+            if (len(chapters) < 2 or len(chapters) != len({n for n, _ in chapters})
+                    or len(chapters) != len({t for _, t in chapters})
+                    or len(sections) != len({(n, s) for n, s, _ in sections})
+                    or len({s for _, s, _ in sections}) < 2 or len({t for _, _, t in sections}) < 2):
+                continue
+            patterns = [_path_patterns(m, row[3]) for m, row in zip(matches, rows, strict=True)]
+        for (_, part, sid, _), pattern in zip(rows, patterns, strict=True):
+            if footer and part in numbered:
+                continue
+            proposals.setdefault((part, key), []).append((sid, SvgTemplateHeaderField(
+                key=key, run_templates=pattern, hide_when_missing=True, fit_policy="shrink-wrap/v1")))
+    fields = {}
+    for (part, _), candidates in proposals.items():
+        if len(candidates) == 1:
+            sid, field = candidates[0]
+            fields.setdefault(part, {})[part + "#" + sid] = field
+    return fields
+
+
 def _header_text_slots(context, typography, package, slide_part, canvas, variable_slots, repeats, deck_pages,
-                       path_places):
+                       path_places, draft_fields=()):
     """The page-specific header texts of a slide that a generated page can fill.
 
     The real proposal deck puts each page's title, a path (``3 | 프로젝트 수행전략
@@ -344,6 +444,8 @@ def _header_text_slots(context, typography, package, slide_part, canvas, variabl
         # A title is page content: its text differs between pages, or no other
         # page repeats it. (A path group is judged by ``path_places`` below:
         # pages of one section share its text, and its runs may differ.)
+        if slide_part + "#" + shape_id(shape) in draft_fields:
+            continue
         if kind == "sp" and (_slot_key(shape, package, slide_part) not in variable_slots
                              and repeats[_repeat_key(shape, package, slide_part)] >= 2):
             continue
@@ -938,6 +1040,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
         repeats = Counter(key for part in all_slides for key in {_repeat_key(shape, package, part) for shape in _children(context.root(part))})
         variable_slots = _variable_slots(context, package, all_slides)
         path_places = _path_places(context, all_slides, canvas)
+        draft_fields = _draft_edge_fields(context, all_slides, canvas) if native_fixed_text_layout else {}
         chapter_geometry, chapter_keys = _chapter_slots(context, package, typography)
 
         def chapter_slot(bounds):
@@ -956,6 +1059,8 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                      "fit_policy": "shrink-wrap/v1" if value.get("key") != "fixed" else None, **value})
                 for key, value in review.get("header_fields", {}).items()
             }
+            proposed = draft_fields.get(slide_part, {}) if not review else {}
+            header_fields.update(proposed)
             text_shapes = {part + "#" + shape_id(shape): shape for part in ancestry
                            for shape in context.root(part).findall(".//p:sp", NS)
                            if shape.find("p:txBody/a:p/a:r/a:t", NS) is not None}
@@ -1013,7 +1118,7 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
             latent_visible = _latent_placeholder_visibility(context, ancestry)
             header_roles, header_holders = _header_text_slots(
                 context, typography, package, slide_part, canvas, variable_slots, repeats,
-                len(all_slides), path_places)
+                len(all_slides), path_places, proposed)
             automatic_role = "cover" if page_index == 0 else "body"
             if not review and any(
                     header_roles.get(shape_id(s)) == "title" and is_contents_heading(_shape_text(s))
