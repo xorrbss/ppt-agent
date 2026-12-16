@@ -5,7 +5,7 @@ from collections import defaultdict
 from services.source_content.design_content import project_content
 
 from .design_plan import build_design_plan
-from .source_design import BODY_REVISION, LEGACY_BODY_REVISION
+from .source_design import BODY_REVISION, PREMIUM_BODY_REVISION, body_revision
 
 
 def _connections(content, visible):
@@ -54,8 +54,7 @@ def _complex_network(links):
 
 def plan_body(snapshot, manifest, index) -> dict:
     """Plan once against the same frozen binding as source_design.body_guidance."""
-    if snapshot.get("body_design_revision") not in (LEGACY_BODY_REVISION, BODY_REVISION):
-        raise ValueError("svg_body_design_revision_invalid")
+    revision = body_revision(snapshot)
     if snapshot.get("generation_quality") != "premium":
         raise ValueError("invalid_design_context")
     binding = snapshot["source_template_binding"]
@@ -70,7 +69,7 @@ def plan_body(snapshot, manifest, index) -> dict:
     unit = manifest.units[index]
     content = project_content(unit, slide_size=manifest.slide_size)
     plan = build_design_plan(content, mode="premium", template_digest=binding["selectionDigest"])
-    return direct_plan(unit, content, plan, revision=snapshot["body_design_revision"])
+    return direct_plan(unit, content, plan, revision=revision)
 
 
 def direct_plan(unit, content, plan, *, revision, body_ids=None):
@@ -103,7 +102,14 @@ def direct_plan(unit, content, plan, *, revision, body_ids=None):
         "with their labels, units, images and legends. Exclude frame-owned material. "
         "Alignment, color and grouping alone never imply links, approval or sequence."
     ]
-    if revision == BODY_REVISION:
+    if revision == PREMIUM_BODY_REVISION:
+        direction.append(
+            "Reserve space first for an assigned body lead below the header and a distinct "
+            "body conclusion at the bottom. Leave no empty bands for absent or frame-owned copy. "
+            "Give the main evidence the most space. Use consistent heading weight and alignment "
+            "for peers, keeping supporting labels and images beside the facts they explain."
+        )
+    elif revision == BODY_REVISION:
         direction.append(
             "Compose the body freely in SVG. Treat layout as a clue only. Keep the registered "
             "frame and typography, but never trace source geometry or clone an example grid."
@@ -145,7 +151,9 @@ def direct_plan(unit, content, plan, *, revision, body_ids=None):
 
     # These are original source orders, never positions in a filtered model list.
     structure = {}
-    if revision == BODY_REVISION:
+    # Supplied profiles already give us the verified body-only fact set. On
+    # ordinary v3 pages the frame has not been resolved at planning time.
+    if revision == BODY_REVISION or (revision == PREMIUM_BODY_REVISION and body_ids is not None):
         images = [b["order"] for b in visible.values() if b["kind"] == "image"]
         if images:
             structure["images"] = images if len(images) <= 16 else {"count": len(images)}

@@ -18,8 +18,16 @@ Do not import the source slide's visual layout, metadata bars or decorative back
 No new facts, decorative placeholder strips, repeated headings, or spurious connections."""
 
 
+def _supports_supplied(snapshot) -> bool:
+    from .source_design import BODY_REVISION, PREMIUM_BODY_REVISION
+    from .supplied_authoring import read_policy
+
+    return (snapshot.get("body_design_revision") in (BODY_REVISION, PREMIUM_BODY_REVISION)
+            and bool(read_policy(snapshot)))
+
+
 def admit_premium(snapshot):
-    from services.svg_templates.supplied_authoring import KEY, read_policy
+    from services.svg_templates.supplied_authoring import KEY
     from services.svg_design_skill_policy import read_skill_policy, approved_design_author_pin
 
     if (snapshot["generation_quality"] != "premium"
@@ -33,8 +41,7 @@ def admit_premium(snapshot):
         raise HTTPException(status_code=422, detail="premium_source_model_conflict")
     revision = REVISION
     if KEY in snapshot:
-        from .source_design import BODY_REVISION
-        if snapshot.get("body_design_revision") != BODY_REVISION or not read_policy(snapshot):
+        if not _supports_supplied(snapshot):
             raise HTTPException(status_code=422, detail="premium_source_scope_unsupported")
         revision = SUPPLIED_REVISION
     snapshot["premium_body"] = {"revision": revision, "model": MODEL,
@@ -43,11 +50,10 @@ def admit_premium(snapshot):
 
 def resolve_premium(snapshot, retention, index):
     from services.svg_templates.premium_director import plan_body
-    from .supplied_authoring import KEY, read_policy
-    from .source_design import BODY_REVISION
+    from .supplied_authoring import KEY
     supplied = KEY in snapshot
     revision = SUPPLIED_REVISION if supplied else REVISION
-    if (supplied and (snapshot.get("body_design_revision") != BODY_REVISION or not read_policy(snapshot))):
+    if supplied and not _supports_supplied(snapshot):
         raise ValueError("premium_body_binding_invalid")
     if (snapshot["premium_body"] != {"revision": revision, "model": MODEL,
                                     "effort_policy": "structural-medium-high/v1"}
