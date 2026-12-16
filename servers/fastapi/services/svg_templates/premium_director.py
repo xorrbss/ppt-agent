@@ -5,7 +5,7 @@ from collections import defaultdict
 from services.source_content.design_content import project_content
 
 from .design_plan import build_design_plan
-from .source_design import BODY_REVISION
+from .source_design import BODY_REVISION, LEGACY_BODY_REVISION
 
 
 def _connections(content, visible):
@@ -54,7 +54,7 @@ def _complex_network(links):
 
 def plan_body(snapshot, manifest, index) -> dict:
     """Plan once against the same frozen binding as source_design.body_guidance."""
-    if snapshot.get("body_design_revision") != BODY_REVISION:
+    if snapshot.get("body_design_revision") not in (LEGACY_BODY_REVISION, BODY_REVISION):
         raise ValueError("svg_body_design_revision_invalid")
     if snapshot.get("generation_quality") != "premium":
         raise ValueError("invalid_design_context")
@@ -70,9 +70,15 @@ def plan_body(snapshot, manifest, index) -> dict:
     unit = manifest.units[index]
     content = project_content(unit, slide_size=manifest.slide_size)
     plan = build_design_plan(content, mode="premium", template_digest=binding["selectionDigest"])
+    return direct_plan(unit, content, plan, revision=snapshot["body_design_revision"])
+
+
+def direct_plan(unit, content, plan, *, revision, body_ids=None):
+    """Use the same evidence for supplied and ordinary registered pages."""
     layout = plan["layout"]
     visible = {b["id"]: b for b in content["blocks"]
-               if b["metadata"]["layer"] == "slide" and b["kind"] != "source_note"}
+               if b["metadata"]["layer"] == "slide" and b["kind"] != "source_note"
+               and (body_ids is None or b["id"] in body_ids)}
     links = _connections(content, visible)
     groups = [[visible[e["source_id"]]["order"], visible[e["target_id"]]["order"]]
               for e in content["relations"] if e["kind"] == "same_group"
@@ -97,6 +103,20 @@ def plan_body(snapshot, manifest, index) -> dict:
         "with their labels, units, images and legends. Exclude frame-owned material. "
         "Alignment, color and grouping alone never imply links, approval or sequence."
     ]
+    if revision == BODY_REVISION:
+        direction.append(
+            "Compose the body freely in SVG. Treat layout as a clue only. Keep the registered "
+            "frame and typography, but never trace source geometry or clone an example grid."
+        )
+        if links:
+            direction.append("Arrange connected subjects around shared endpoints. Attached pairs "
+                             "show contact only, never direction by themselves.")
+        elif groups:
+            direction.append("Use whitespace to distinguish evidenced groups. Vary their area "
+                             "with content density rather than making equal tiles.")
+        if any(b["kind"] == "image" for b in visible.values()):
+            direction.append("Keep each required image intact beside its own evidence. "
+                             "Build the composition around meaningful imagery without redrawing it.")
     if diagram:
         direction.append(
             "Draw bespoke vector scenes in the template palette. Depict each distinct role or "
@@ -125,6 +145,10 @@ def plan_body(snapshot, manifest, index) -> dict:
 
     # These are original source orders, never positions in a filtered model list.
     structure = {}
+    if revision == BODY_REVISION:
+        images = [b["order"] for b in visible.values() if b["kind"] == "image"]
+        if images:
+            structure["images"] = images if len(images) <= 16 else {"count": len(images)}
     for name, orders in (("tables", tables), ("charts", charts), ("stage_candidates", list(steps.values())),
                          ("attached_pairs", links), ("same_group_pairs", groups)):
         if orders:

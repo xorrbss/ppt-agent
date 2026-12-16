@@ -1173,7 +1173,8 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
     if (style_snapshot or {}).get("premium_body") is not None:
         from services.svg_templates.premium_body import resolve_premium
         premium_page = resolve_premium(style_snapshot, source_retention_context, index)
-        if (supplied_policy is not None or skill_policy is not None
+        if ((supplied_policy is not None and premium_page["revision"] != "premium-source-body/v2")
+                or skill_policy is not None
                 or (author_pin is not None and author_pin[0] != premium_page["model"])):
             raise ValueError("svg_premium_author_conflict")
         author_pin = (premium_page["model"], premium_page["effort"])
@@ -1299,10 +1300,10 @@ async def author_slide_svg(content: str, style_snapshot: dict, role: str, index:
                                         else (content, {}))
         document_context = {}
         if template_page is not None and source_retention_context is not None:
-            from services.generation_core.authoring.author_document_context import build_author_document_context
+            from services.svg_templates.source_design import author_document_context
 
-            document_context = {"document_context": build_author_document_context(
-                source_retention_context[0], style_snapshot=style_snapshot),
+            document_context = {"document_context": author_document_context(
+                style_snapshot, source_retention_context[0], index),
                 "document_context_semantics": (
                     "Source-backed document orientation only, not additional page content. "
                     "Use it to understand the page's subject and chapter; preserve this page's "

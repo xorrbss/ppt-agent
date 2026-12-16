@@ -4,7 +4,57 @@ from services.svg_templates.design_plan import build_design_plan
 from services.svg_templates.design_system import design_system
 
 REVISION = "registered-page-design/v1"
-BODY_REVISION = "source-body-design/v1"
+LEGACY_BODY_REVISION = "source-body-design/v1"
+BODY_REVISION = "source-body-design/v2"
+
+
+def author_document_context(snapshot, manifest, index):
+    """Compact only the optional deck catalog, never the page's source facts."""
+    from services.generation_core.authoring.author_document_context import build_author_document_context
+
+    context = build_author_document_context(manifest, style_snapshot=snapshot)
+    if snapshot.get("body_design_revision") == BODY_REVISION and snapshot.get("generation_quality") == "fast":
+        nearby = {u.source_unit_id for u in manifest.units[max(0, index - 1):index + 2]}
+        catalog = context["page_catalog"]
+        kept = [page for page in catalog if page["source_unit_id"] in nearby]
+        context["omitted"]["page_catalog"] += len(catalog) - len(kept)
+        context["page_catalog"] = kept
+    return context
+
+
+def _fast_rule(layout):
+    if layout == "complex_text_table":
+        return "Align source text in rows and columns without converting independent lists to a table."
+    if "table" in layout or "chart" in layout:
+        return ("Reserve native data regions first. Keep each grid, series, label and unit intact. "
+                "Align related notes alongside, never over data.")
+    return {
+        "comparison_lanes": "Align like measures in parallel lanes. Keep independent lists separate.",
+        "timeline": "Place milestones on one date axis with labels beside their dates.",
+        "hierarchy": "Align peers in tiers. Route only proven links outside labels.",
+        "process_flow": "Use one ordered track. Connect only evidenced handoffs.",
+        "decision_steps": "Align steps in order. Branch only at explicit decisions.",
+        "grouped": "Stack related groups in reading order, separated by whitespace.",
+        "dense_narrative": "Use full-width text bands with compact paragraph spacing.",
+        "sparse_narrative": "Use one left-aligned text stack with generous margins.",
+        "narrative": "Stack paragraphs on a shared left edge with consistent spacing.",
+        "freeform": "Use the simplest fitting SVG arrangement for the actual relationships.",
+    }.get(layout, "Align each visual with its own captions and preserve aspect ratios.")
+
+
+def _mode_guidance(unit, content, plan, body_ids=None):
+    if plan["mode"] == "premium":
+        from .premium_director import direct_plan
+        detail = direct_plan(unit, content, plan, revision=BODY_REVISION, body_ids=body_ids)
+        return {key: detail[key] for key in ("layout", "composition", "direction", "by_source_order")}
+    return {
+        "layout": plan["layout"], "composition": plan["strategy"],
+        "direction": (_fast_rule(plan["layout"]) +
+                      " Use simple SVG primitives. Preserve all body facts, required visuals, "
+                      "order and font limits. Reserve assigned lead and closing zones first. "
+                      "Relax geometry only for fit or fidelity. "
+                      "Never repeat frame copy or infer links."),
+    }
 
 
 def body_direction(layout, mode):
@@ -33,7 +83,7 @@ def body_direction(layout, mode):
 
 
 def body_guidance(snapshot, manifest, index):
-    if snapshot["body_design_revision"] != BODY_REVISION:
+    if snapshot["body_design_revision"] not in (LEGACY_BODY_REVISION, BODY_REVISION):
         raise ValueError("svg_body_design_revision_invalid")
     binding = snapshot["source_template_binding"]
     if (binding["manifestDigest"] != manifest.manifest_digest
@@ -44,6 +94,8 @@ def body_guidance(snapshot, manifest, index):
     content = project_content(manifest.units[index], slide_size=manifest.slide_size)
     plan = build_design_plan(content, mode=snapshot["generation_quality"],
                              template_digest=binding["selectionDigest"])
+    if snapshot["body_design_revision"] == BODY_REVISION:
+        return _mode_guidance(manifest.units[index], content, plan)
     return {"layout": plan["layout"], "composition": plan["strategy"],
             "direction": body_direction(plan["layout"], plan["mode"])}
 
@@ -80,6 +132,21 @@ def author_guidance(snapshot, manifest, index, context, facts):
         if members and region["role"] != "main":
             groups[region["role"]] = members
     # These are design cues only. Original facts and explicit frame exclusions remain authoritative.
+    if ("body_design_revision" in snapshot
+            and snapshot["body_design_revision"] not in (LEGACY_BODY_REVISION, BODY_REVISION)):
+        raise ValueError("svg_body_design_revision_invalid")
+    if snapshot.get("body_design_revision") == BODY_REVISION:
+        kinds = {b["kind"] for b in content["blocks"] if b["id"] in visible}
+        return {
+            **_mode_guidance(manifest.units[index], content, plan, visible),
+            "secondary_roles_by_source_order": groups,
+            "emphasis_colors": system["colors"].get("accent", []),
+            "message": "Reserve assigned lead and closing space first. Never repeat frame copy or invent text.",
+            **({"tables": "Use uniform headers and emphasize key body values.",
+                "table_colors": system["table"]["colors"]} if "table" in kinds or "table" in plan["layout"] else {}),
+            **({"chart_colors": system["chart"]["series_colors"][:5]} if "chart" in kinds else {}),
+            **({"diagram": system["diagram"]["rule"]} if "shape" in kinds else {}),
+        }
     return {
         "layout": plan["layout"], "composition": plan["strategy"],
         "secondary_roles_by_source_order": groups,
@@ -95,5 +162,5 @@ def author_guidance(snapshot, manifest, index, context, facts):
         "diagram": system["diagram"]["rule"],
         "example": system["examples"][:1],
         **({"body_direction": body_direction(plan["layout"], plan["mode"])}
-           if snapshot.get("body_design_revision") == BODY_REVISION else {}),
+           if snapshot.get("body_design_revision") == LEGACY_BODY_REVISION else {}),
     }
