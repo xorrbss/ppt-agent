@@ -79,6 +79,13 @@ async def classify_pages(pages, *, job, checkpoint, snapshot=None) -> dict[str, 
     outcomes = classify_page_outcomes([page_outcome(i, payload) for i, (payload, _) in enumerate(pages)])
     composition = observe_svg_deck_composition(
         pages, **({"quality_policy": True} if snapshot and _quality_policy(snapshot) else {}))
+    if snapshot and snapshot.get("peer_layout_policy"):
+        from services.generation_core.authoring.design_skill.peer_layout import POLICY, observe_peers
+        if snapshot["peer_layout_policy"] == POLICY:
+            for index, (payload, _) in enumerate(pages):
+                issues = observe_peers(payload.get("svg_content") or "")
+                if issues:
+                    composition["pages"][index]["peerLayoutReview"] = issues
     _record_classification(pages, outcomes, composition)
     for outcome, (payload, _) in zip(outcomes, pages, strict=True):
         await checkpoint(job, outcome.index, payload=payload)

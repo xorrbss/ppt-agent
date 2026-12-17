@@ -956,6 +956,11 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
                 binding["geometry_digest"] = digest_json(block.payload["customGeometry"])
             bindings.append(binding)
     from services.svg_templates.source_brand import RECEIPT as FOOTER_RECEIPT, pin_footer_images
+    if "peer_layout_policy" in style_snapshot:
+        from services.generation_core.authoring.design_skill.peer_layout import POLICY, normalize_peers
+        if style_snapshot["peer_layout_policy"] != POLICY:
+            raise ValueError("svg_peer_layout_policy_invalid")
+        normalize_peers(root, bindings, page.blocks)
     footer = pin_footer_images(root, style_snapshot, manifest, page_index, bindings, width, height)
     required_ids.update(binding["element_id"] for binding in bindings)
     from services.svg_source_bullets import bound_markers
