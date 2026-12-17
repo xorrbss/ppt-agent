@@ -591,14 +591,20 @@ def _bars(plan: _Plan, size: float, g, *, axis: bool, labels: bool) -> dict:
     if horizontal:
         limit = plan.width * 0.38 - 14
         wrapped = [_fit_lines(name, size, limit, 3) for name in plan.categories]
+        right = x_end - (value_room if labels and not stacked else 4)
+        bottom = y_end - (size + 12 if axis else 0)
+        band = (bottom - top) / ncat
+        if plan.decisions.get("localFit") and size == _FLOOR:
+            # Reflow only when the preferred column fails. Keep the full value
+            # gutter, category padding and the same minimum plot extent.
+            available = right - plan.x0 - 80 - 14
+            if available > limit and any(not lines or len(lines) * line_height > band for lines in wrapped):
+                wrapped = [_fit_lines(name, size, available, 3) for name in plan.categories]
         if any(item is None for item in wrapped):
             raise _Retry("server_chart_category_labels_too_wide")
         category_w = max(_text_width(line, size) for item in wrapped for line in item) + 14
         left = plan.x0 + category_w
-        right = x_end - (value_room if labels and not stacked else 4)
-        bottom = y_end - (size + 12 if axis else 0)
         extent = right - left
-        band = (bottom - top) / ncat
         if extent < 80 or band < max(line_height * max(map(len, wrapped)), size + 6):
             raise _Retry("server_chart_box_too_small")
         max_intervals = 5
@@ -835,7 +841,10 @@ def _trend(plan: _Plan, size: float, g, mode: str) -> dict:
                 box = _label_box(text, size, x + shift, baseline, anchor)
                 if width <= plan.width and not ink.hits(box):
                     ink.add(box)
-                    plan.text(g, text, x + shift, baseline, size, anchor=anchor, weight="bold")
+                    if plan.decisions.get("localFit"):
+                        plan.point_text(g, s_index, c_index, x + shift, baseline, size, anchor=anchor)
+                    else:
+                        plan.text(g, text, x + shift, baseline, size, anchor=anchor, weight="bold")
                     break
             else:
                 raise _Retry("server_chart_labels_collide")
@@ -860,7 +869,13 @@ def _trend(plan: _Plan, size: float, g, mode: str) -> dict:
 
 def _draw_trend(plan: _Plan, node, size: float) -> dict:
     modes = ["none"]
-    if plan.decisions.get("trendLabels"):
+    if plan.decisions.get("localFit") and "sourcePointChildren" in plan.decisions:
+        # End-only labels cannot prove the source's complete point mapping.
+        # Keep the required mode through the existing font-size search.
+        modes = ["all" if plan.wants_labels else "none"]
+        if plan.decisions.get("trendLabels", modes[0]) != modes[0]:
+            raise ServerChartUnsupported("server_chart_source_labels_invalid")
+    elif plan.decisions.get("trendLabels"):
         # A replay forces what the first drawing chose.
         modes = [plan.decisions["trendLabels"]]
     elif plan.wants_labels:
@@ -984,6 +999,12 @@ def _polar_legend(plan: _Plan, size: float, g) -> None:
     gap = 20.0 if show else 0.0
     name_limit = plan.width * 0.5 - 22 - gap - value_w
     names = [_fit_lines(name, size, name_limit, 2) for name in plan.categories]
+    if plan.decisions.get("localFit") and size == _FLOOR:
+        # Only borrow width beyond the minimum diameter, rim and legend gap.
+        available = plan.width - 2 * (60 + 2) - 40 - 22 - gap - value_w
+        if available > name_limit and (any(not item for item in names)
+                                       or sum(len(item) * line_height + 10 for item in names) > region):
+            names = [_fit_lines(name, size, available, 2) for name in plan.categories]
     if any(item is None for item in names):
         raise _Retry("server_chart_legend_too_wide")
     legend_w = 22 + max(_text_width(line, size) for item in names for line in item) + gap + value_w
