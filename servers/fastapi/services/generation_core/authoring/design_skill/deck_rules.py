@@ -12,8 +12,8 @@ def layout_guidance(header):
         "inferred patterns. Match repeated roles consistently, limit exceptions to evidenced "
         "cases and adapt layout to relationships and density. Keep accent roles stable. "
         "Emphasize an existing page-wide governing assertion once, distinct from local notes "
-        "beside evidence. Never invent roles or duplicate claims. Use a closing strip only "
-        "for a distinct conclusion with strip evidence. Match its fill, ink, corners and inset. "
+        "beside evidence. Never invent roles or duplicate claims. Match the skill's closing "
+        "fill, ink, corners and inset for distinct conclusions. "
         "Tables: preserve every cell, merge and header level. Use one fill per level. "
         "Measure columns, wrap prose and grow padded rows before shrinking type or fitting "
         "summaries. Right-align comparable quantities at a shared column inset, excluding IDs. "
@@ -32,8 +32,11 @@ def layout_guidance(header):
         return rules
     return rules + (
         f" Keep body content below the header (y={top:.2f}) and above y={limit:.2f}, "
-        "clear of logos and numbering. Follow measured role placement where applicable. "
-        "Keep governing text separate from diagram nodes and never crowd payload with a strip."
+        "clear of logos and numbering. Unless the skill specifies otherwise, center an existing "
+        f"governing statement below the header at x={width/2:.2f}, separate from diagram nodes. "
+        f"Align a separate conclusion to x={left:.2f}, width={width-2*left:.2f} near the bottom. "
+        "If closing styling is unspecified, reuse the header's dominant solid fill and contrasting "
+        "title ink for that strip. Never cover payload or create an empty band."
     )
 
 
