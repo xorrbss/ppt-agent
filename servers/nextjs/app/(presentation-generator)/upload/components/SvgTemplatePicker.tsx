@@ -48,7 +48,7 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
     pin: config.svgTemplatePin, mode: config.svgTemplateMode, name: config.svgTemplateName ?? t("savedTemplateName"), kind: config.svgTemplateKind ?? "framed" as const,
   } : null), [storedSelection, config.svgTemplatePin, config.svgTemplateMode, config.svgTemplateName, config.svgTemplateKind, t]);
   const currentSelection = useRef(selection);
-  currentSelection.current = selection;
+  useEffect(() => { currentSelection.current = selection; }, [selection]);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [cards, setCards] = useState<SvgTemplateCard[]>([]);
   const [pilotId, setPilotId] = useState<string | null>(null);
