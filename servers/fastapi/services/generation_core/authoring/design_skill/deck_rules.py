@@ -8,16 +8,19 @@ from .peer_layout import SVG, _num, _plain
 
 def layout_guidance(header):
     rules = (
-        " Keep the same roles consistent across slides. Use one header fill per table level. "
-        "Within MD rules, size dense columns to measured content. Keep each quantity "
-        "intact with its sign, precision and unit. Wrap prose and grow rows with "
-        "consistent padding before shrinking type. Preserve every cell and value. "
-        "Right-align comparable quantities per column at one inset, excluding IDs. "
-        "Use regular weight for detail and reserve bold for source-defined totals "
-        "or explicit highlights, never a whole column by default. "
-        "Measure wrapped rows before allocating space to summaries. Align corresponding nodes "
-        "in parallel stages on shared centerlines and leave connectors clear of glyphs. "
-        "Keep repeated badge geometry identical, wrapping text inside the circle."
+        " Preserve exact source content, explicit styling and editability. Follow MD before "
+        "inferred patterns. Match repeated roles consistently, limit exceptions to evidenced "
+        "cases and adapt layout to relationships and density. Keep accent roles stable. "
+        "Emphasize an existing page-wide governing assertion once, distinct from local notes "
+        "beside evidence. Never invent roles or duplicate claims. Use a closing strip only "
+        "for a distinct conclusion with strip evidence. Match its fill, ink, corners and inset. "
+        "Tables: preserve every cell, merge and header level. Use one fill per level. "
+        "Measure columns, wrap prose and grow padded rows before shrinking type or fitting "
+        "summaries. Right-align comparable quantities at a shared column inset, excluding IDs. "
+        "Keep signs, precision and units intact. Bold only evidenced totals or highlights. "
+        "Charts: retain category-series mapping, values, scales, units and legend keys. "
+        "Diagrams: distinguish parents from peers, align parallel stages, preserve branches "
+        "and direction, clear text with connectors and fit labels inside consistent badges."
     )
     if not header:
         return rules
@@ -28,16 +31,9 @@ def layout_guidance(header):
     if not (0 <= left < width/2 and top < limit):
         return rules
     return rules + (
-        f" Use the same statement lane on each body page directly below y={top:.2f}, "
-        f"centered at x={width/2:.2f}. Place a page-wide governing assertion here, "
-        "not in the middle of a diagram. Keep local notes next to their evidence. "
-        f"Use x={left:.2f}, width={width-2*left:.2f} for a separate closing strip "
-        f"above y={limit:.2f}, clear of all footer logos and page numbers. "
-        "Keep the skill's closing fill, ink, corners and inset consistent. If unspecified, "
-        "reuse the header's dominant solid background and contrasting title ink for a "
-        "distinct conclusion. Reserve the skill's accent for the same semantic role "
-        "across governing text, data and actions. Never fill absent roles, "
-        "repeat the same claim or force a strip over payload. Preserve explicit source styling."
+        f" Keep body content below the header (y={top:.2f}) and above y={limit:.2f}, "
+        "clear of logos and numbering. Follow measured role placement where applicable. "
+        "Keep governing text separate from diagram nodes and never crowd payload with a strip."
     )
 
 
