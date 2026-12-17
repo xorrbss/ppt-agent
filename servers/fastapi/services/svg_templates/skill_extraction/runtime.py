@@ -52,7 +52,7 @@ from utils.llm_content_extraction import extract_structured_content
 from utils.llm_provider import generation_provider_admission, resolve_generation_provider
 from utils.llm_utils import _await_provider_call
 from utils.provider_idempotency import PROVIDER_CALL_TIMEOUT_SECONDS, provider_generate_call
-from utils.provider_overload import ProviderOutcomeError
+from utils.provider_overload import ProviderOutcomeError, safe_provider_diagnostics
 from utils.runtime_settings import (
     RuntimeSettings, get_published_process_runtime_settings, resolve_runtime_settings, runtime_settings_context,
 )
@@ -327,6 +327,20 @@ def _usage(operation_id, provider, pricing, call, response, started):
             "physical_call_count": usage.physical_call_count, "overload_retry_count": usage.overload_retry_count}
 
 
+async def _await_design_call(call):
+    # Structured SDK calls can retain their HTTP exception instead of a normalized outcome.
+    try:
+        return await _await_provider_call(call)
+    except Exception as error:
+        code = error.code if isinstance(error, ProviderOutcomeError) else None
+        diagnostics = safe_provider_diagnostics(error)
+        if code == "public_provider_call_timeout" or isinstance(error, TimeoutError):
+            raise ValueError("svg_template_design_extraction_provider_timeout") from None
+        if code == "public_provider_overload" or diagnostics.get("httpStatus") in (429, 503):
+            raise ValueError("svg_template_design_extraction_provider_overload") from None
+        raise
+
+
 async def _dispatch(operation_id, request, images, provenance, fence, settings, provider, *,
                     visual_analysis=None, codex_base=None):
     if fence.skill_provider is not None and (
@@ -369,7 +383,7 @@ async def _dispatch(operation_id, request, images, provenance, fence, settings, 
                         or _pricing(provider, live) != pricing):
                     raise ValueError(_POLICY)
             enforce_llm_egress_policy(settings)
-            response = await _await_provider_call(call)
+            response = await _await_design_call(call)
             if getattr(response, "model", None) not in (None, _MODEL):
                 raise ValueError(_POLICY)
             if call.terminal_outcome is not None and call.terminal_outcome.output_truncated:
@@ -453,11 +467,6 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
             return result
     except Exception as error:
         # Registration exposes the reason code. Never expose SDK text, paths, or inputs.
-        if isinstance(error, ProviderOutcomeError):
-            if error.code == "public_provider_overload":
-                raise ValueError("svg_template_design_extraction_provider_overload") from None
-            if error.code == "public_provider_call_timeout":
-                raise ValueError("svg_template_design_extraction_provider_timeout") from None
         if isinstance(error, ValueError) and re.fullmatch("svg_template_design_[a-z0-9_]{1,80}", str(error)):
             raise ValueError(str(error)) from None
         if isinstance(error, ValueError) and str(error) == "provider_reservation_duplicate":
