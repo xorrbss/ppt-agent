@@ -101,10 +101,12 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
     signals = None
     rules = DESIGN_SKILL_RULES
     if "peer_layout_policy" in style_snapshot:
-        from .peer_layout import GUIDANCE, POLICY
-        if style_snapshot["peer_layout_policy"] != POLICY:
+        from .peer_layout import COMPONENT_GUIDANCE, GUIDANCE, POLICY, SUPPORTED
+        if style_snapshot["peer_layout_policy"] not in SUPPORTED:
             raise ValueError("svg_peer_layout_policy_invalid")
         rules += GUIDANCE
+        if style_snapshot["peer_layout_policy"] == POLICY:
+            rules += COMPONENT_GUIDANCE
     if adaptive_enabled(style_snapshot):
         from .adaptive import page_guidance
 

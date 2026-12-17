@@ -8,7 +8,15 @@ from xml.etree import ElementTree as ET
 from utils.svg_template_fonts import measure_font
 
 SVG = "{http://www.w3.org/2000/svg}"
-POLICY = "source-peer-layout/v1"
+LEGACY_POLICY = "source-peer-layout/v1"
+POLICY = "source-peer-layout/v2"
+SUPPORTED = (LEGACY_POLICY, POLICY)
+COMPONENT_GUIDANCE = (
+    " Allocate space by measured content: reduce unused decoration before tightening gutters. "
+    "Keep shared edges and label clearance in rows of cards. Size icons by role, without distortion. "
+    "Keep connectors off text and terminate at the intended node. Preserve branch direction. "
+    "Give dense tables room for wrapped headers and numeric alignment. Highlight data, not column labels."
+)
 GUIDANCE = (
     " Treat repeated peers as one design: share shape ratios, alignment, type scale and padding. "
     "Fit the longest label first; wrap at word boundaries before resizing a group. "
