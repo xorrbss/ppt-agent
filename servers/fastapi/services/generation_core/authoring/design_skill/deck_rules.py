@@ -33,7 +33,10 @@ def layout_guidance(header):
         "not in the middle of a diagram. Keep local notes next to their evidence. "
         f"Use x={left:.2f}, width={width-2*left:.2f} for a separate closing strip "
         f"above y={limit:.2f}, clear of all footer logos and page numbers. "
-        "Match the skill's strip treatment throughout. Never fill absent roles, "
+        "Keep the skill's closing fill, ink, corners and inset consistent. If unspecified, "
+        "reuse the header's dominant solid background and contrasting title ink for a "
+        "distinct conclusion. Reserve the skill's accent for the same semantic role "
+        "across governing text, data and actions. Never fill absent roles, "
         "repeat the same claim or force a strip over payload. Preserve explicit source styling."
     )
 

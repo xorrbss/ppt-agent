@@ -241,10 +241,23 @@ def _chart_ink(root, node, ink):
         return ink
     x, y, w, h = _box(node)
     for panel in reversed(list(root)[:list(root).index(node)]):
-        if panel.tag in (_SVG + "defs", _SVG + "metadata"):
+        # Text is foreground, not the surface behind outside chart labels.
+        if panel.tag in (_SVG + "defs", _SVG + "metadata", _SVG + "text"):
             continue
-        if panel.tag != _SVG + "rect" or any(k in panel.attrib for k in (
+        if any(k in panel.attrib for k in (
                 "style", "transform", "opacity", "fill-opacity", "clip-path", "mask", "filter")):
+            return ink
+        if panel.tag == _SVG + "polygon" and panel.get("stroke", "none") == "none":
+            try:
+                points = [float(v) for v in panel.get("points", "").replace(",", " ").split()]
+            except ValueError:
+                return ink
+            if len(points) < 6 or len(points) % 2 or not all(map(math.isfinite, points)):
+                return ink
+            xs, ys = points[::2], points[1::2]
+            if min(xs) >= x+w or max(xs) <= x or min(ys) >= y+h or max(ys) <= y:
+                continue
+        if panel.tag != _SVG + "rect":
             return ink
         try:
             left, top, width, height = (float(panel.get(k, "0")) for k in ("x", "y", "width", "height"))
