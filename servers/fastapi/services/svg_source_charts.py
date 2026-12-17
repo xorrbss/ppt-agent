@@ -279,14 +279,26 @@ def source_chart_record(svg, block, element_id, declaration, contract):
         {"svgDigest": binding_digest, "objects": [declaration]}, svg)
     if indexed and not trusted:
         raise ValueError("svg_source_chart_label_mismatch")
-    percent_axis = trusted and _label_unit(expected.get("title"), expected["series"]) == "%"
+    unit = _label_unit(expected.get("title"), expected["series"]) if trusted else ""
+    if unit and label_policy is None:
+        # The renderer repeats a series/title unit on General data labels.
+        # Admit only its exact spelling of a value present in the source.
+        from services.generation_core.drivers.svg.server_chart import AS_WRITTEN_RENDERERS
+        from services.generation_core.drivers.svg.server_chart_v4 import AS_WRITTEN, value_label
+        token = AS_WRITTEN.set(declaration.get("render") in AS_WRITTEN_RENDERERS)
+        try:
+            labels.update(value_label(value) + unit for series in expected["series"]
+                          for value in series["values"])
+        finally:
+            AS_WRITTEN.reset(token)
+    normalized_labels = {normalize_text(label) for label in labels}
     # Arbitrary unit/furniture wording must not bypass original source facts.
     for node in group.iter():
         if node.tag.endswith("}text"):
             text = normalize_text("".join(node.itertext()))
-            if text not in {normalize_text(label) for label in labels}:
+            if text not in normalized_labels:
                 # A replayed axis may repeat the unit already in the source.
-                if percent_axis and re.fullmatch(r"[+\-]?\d+(?:\.\d+)?%", text):
+                if unit == "%" and re.fullmatch(r"[+\-]?\d+(?:\.\d+)?%", text):
                     continue
                 if not re.fullmatch(r"[+\-]?[\d,.]+", text):
                     raise ValueError("svg_source_chart_label_mismatch")
