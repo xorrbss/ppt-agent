@@ -240,6 +240,22 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
     quality = [payload["quality"] for payload, _ in pages]
     initial_quality = [payload.get("initial_quality", payload["quality"]) for payload, _ in pages]
     review = review_page_indices(quality)
+    missing = {i for i, (payload, _) in enumerate(pages)
+               if (payload.get("terminal") or {}).get("remakeOutcome") == FAILURE_PLACEHOLDER_OUTCOME}
+    if not missing.issubset(review):
+        raise ValueError("svg_placeholder_verdict_inconsistent")
+    repaired = {i for i, initial in enumerate(initial_quality)
+                if isinstance(initial, Mapping) and initial.get("passed") is False} - set(review)
+    # Report missing source pages first, even when the public list is capped.
+    receipt = {
+        "documentStatus": "incomplete" if missing else "completed",
+        "passed": not review,
+        "pageSummary": {"total": len(pages), "normal": len(pages) - len(review) - len(repaired),
+                        "autoRepaired": len(repaired), "reviewRequired": len(review)},
+        "reviewPages": [{"index": i, "reasons": [
+            FAILURE_PLACEHOLDER_OUTCOME if i in missing else "svg_review_required"]}
+            for i in sorted(review, key=lambda i: (i not in missing, i))[:30]],
+    }
     # Non-blocking; a cheap sum over evidence already computed per page.
     render_advisory_count = sum(len(payload.get("rasterRenderAdvisories", [])) for payload, _ in pages)
     presentation.theme = merge_presentation_canvas({
@@ -345,6 +361,7 @@ async def _publish(request, presentation_id, outline, language, session, job, sn
         await complete_publish(session, job_id=job_id, attempt_token=attempt_token,
                                fencing_token=fencing_token)
     result = {"presentation_id": str(presentation_id), "source_format": "svg",
+              "generationQualityReceipt": receipt,
               "quality_status": "review_required" if review else "passed",
               "quality_pages": {"passed": len(pages) - len(review), "flagged": len(review)},
               "edit_path": f"/presentation?id={presentation_id}", "path": ""}
@@ -376,6 +393,14 @@ async def svg_completion_status(session, presentation_id):
     review = list(svg.get("reviewPages") or [])
     total = len(svg.get("quality") or [])
     pages = {"passed": total - len(review), "flagged": len(review)}
+    missing = sorted({entry["index"] for entry in svg.get("flaggedSlides") or []
+                      if isinstance(entry, Mapping) and type(entry.get("index")) is int
+                      and 0 <= entry["index"] < total
+                      and entry.get("remakeOutcome") == FAILURE_PLACEHOLDER_OUTCOME})
+    if missing:
+        flagged = len(set(review).union(missing))
+        return ("SVG presentation incomplete: missing page content", "review_required",
+                {"passed": total - flagged, "flagged": flagged, "missing": len(missing)})
     status = "review_required" if review else "passed"
     detail = ("preservation verified" if svg.get("sourcePreservation") and not review
               else f"{pages['passed']} passed, {pages['flagged']} flagged for review")

@@ -56,6 +56,7 @@ export interface GenerationCompletionReviewPage {
 }
 
 export interface GenerationCompletionSummary {
+  incomplete?: boolean;
   total: number;
   normal: number;
   autoRepaired: number;
@@ -79,7 +80,8 @@ export function generationCompletionSummary(
   result: Record<string, unknown>,
 ): GenerationCompletionSummary | undefined {
   const receipt = recordValue(result.generationQualityReceipt);
-  if (stringValue(receipt.documentStatus) !== "completed") return undefined;
+  const incomplete = receipt.documentStatus === "incomplete";
+  if (!incomplete && stringValue(receipt.documentStatus) !== "completed") return undefined;
 
   const pageSummary = recordValue(receipt.pageSummary);
   const total = nonNegativeInteger(pageSummary.total);
@@ -115,7 +117,7 @@ export function generationCompletionSummary(
         : [{ index, reasons }];
     });
 
-  return { total, normal, autoRepaired, reviewRequired, reviewPages };
+  return { total, normal, autoRepaired, reviewRequired, reviewPages, ...(incomplete ? { incomplete } : {}) };
 }
 
 export function slideIndexes(

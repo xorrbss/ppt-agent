@@ -374,6 +374,8 @@
     "exportPdfCommand": "Export presentation as PDF"
   },
   "presentationTimelineOperation": {
+    "incomplete": "Missing page content",
+    "needsReview": "{count} pages need review",
     "createFailed": "Could not start creating the PPTX. Please try again.",
     "createPending": "Requesting PPTX creation",
     "createPptx": "Create PPTX",
@@ -496,6 +498,10 @@
     "connectingChat": "Connecting to the task conversation."
   },
   "presentationOperationCard": {
+    "generationIncomplete": "Some pages are missing their content",
+    "generationReview": "Review required",
+    "generationReviewSummary": "{total} pages · {normal} passed · {repaired} repaired · {review} need review",
+    "generationMissingBody": "Content is missing. Check the source and regenerate this page.",
     "actionFailed": "Could not complete the task. Please try again.",
     "reexportFailed": "Could not start the export again.",
     "operationAria": "{title} task",

@@ -594,6 +594,10 @@ export function WorkspaceOperationCard({
               ? tOperation("capacityWaiting")
               : operation.status === "succeeded" && isTemplateApply && !templateEvidenceComplete
               ? tOperation("visualEvidenceWaiting")
+              : generationCompletion?.incomplete
+              ? tOperation("generationIncomplete")
+              : generationCompletion?.reviewRequired
+              ? tOperation("generationReview")
               : STATUS_LABELS[operation.status] ??
               tOperation("unsupportedStatus", { status: operation.status })}
           </p>
@@ -702,7 +706,7 @@ export function WorkspaceOperationCard({
           {templateProgressMessage}
         </p>
       )}
-      {operation.status === "succeeded" && resultSummary && (
+      {operation.status === "succeeded" && resultSummary && !generationCompletion?.reviewRequired && (
         <p className="mt-2 rounded-lg bg-emerald-50 px-2.5 py-2 text-xs text-emerald-800">
           {resultSummary}
         </p>
@@ -718,13 +722,15 @@ export function WorkspaceOperationCard({
           data-testid="generation-completion-summary"
         >
           <p className="font-semibold">
-            {tOperation("generationSummary", { total: generationCompletion.total, normal: generationCompletion.normal, repaired: generationCompletion.autoRepaired, review: generationCompletion.reviewRequired })}
+            {tOperation(generationCompletion.reviewRequired ? "generationReviewSummary" : "generationSummary", { total: generationCompletion.total, normal: generationCompletion.normal, repaired: generationCompletion.autoRepaired, review: generationCompletion.reviewRequired })}
           </p>
           {generationCompletion.reviewPages.length > 0 && (
             <ul className="mt-2 space-y-1" data-testid="generation-review-pages">
               {generationCompletion.reviewPages.map((page) => (
                 <li key={page.index}>
-                  {tOperation("reviewPage", { page: page.index + 1, reasons: page.reasons.join(" · ") })}
+                  {tOperation("reviewPage", { page: page.index + 1, reasons: page.reasons.map(reason =>
+                    reason === "svg_failure_placeholder" ? tOperation("generationMissingBody")
+                    : reason === "svg_review_required" ? tOperation("generationReview") : reason).join(" · ") })}
                 </li>
               ))}
             </ul>

@@ -374,6 +374,8 @@
     "exportPdfCommand": "프레젠테이션을 PDF로 내보내기"
   },
   "presentationTimelineOperation": {
+    "incomplete": "일부 페이지 본문 누락",
+    "needsReview": "검토 필요 {count}장",
     "createFailed": "PPTX 만들기를 시작하지 못했어요. 다시 시도해 주세요.",
     "createPending": "PPTX 만들기 요청 중",
     "createPptx": "PPTX 만들기",
@@ -496,6 +498,10 @@
     "connectingChat": "작업 대화를 연결하는 중입니다."
   },
   "presentationOperationCard": {
+    "generationIncomplete": "일부 페이지의 본문을 만들지 못했습니다",
+    "generationReview": "검토 필요",
+    "generationReviewSummary": "전체 {total}장 · 정상 {normal} · 자동 수정 {repaired} · 검토 필요 {review}",
+    "generationMissingBody": "본문이 누락됐습니다. 원문과 대조해 이 장을 다시 생성하세요.",
     "actionFailed": "작업을 완료할 수 없습니다. 다시 시도해 주세요.",
     "reexportFailed": "다시 내보내기를 시작할 수 없습니다.",
     "operationAria": "{title} 작업",

@@ -42,7 +42,7 @@ interface Props {
 
 export function WorkspaceTimelineOperation(props: Props) {
   const t = useTranslations("presentationTimelineOperation");
-  const locale = useLocale();
+  const locale = useLocale().startsWith("ko") ? "ko" : "en";
   const pptxUnavailable = useWorkspaceExportDownloadView()?.unavailable.pptx;
   const { operation } = props;
   const [exportPending, setExportPending] = useState(false);
@@ -58,7 +58,9 @@ export function WorkspaceTimelineOperation(props: Props) {
   if (operation.operationType !== "presentation.generate" || operation.status !== "succeeded")
     return card;
 
-  const summary = completion
+  const summary = completion?.incomplete ? t("incomplete")
+    : completion?.reviewRequired ? t("needsReview", { count: completion.reviewRequired })
+    : completion
     ? `${completion.total}장 제작 완료 · 정상 ${completion.normal} · 자동 수정 ${completion.autoRepaired}`
     : (translateBackendMessage(pickBackendMessage(result, "summary"), locale) ??
       stringValue(result.summary, result.message) ??
