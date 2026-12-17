@@ -377,7 +377,8 @@ color and value-axis intent; do not change data to make the geometry fit. Origin
 charts retain their automatic value-axis setting.
 For a clustered bar or column chart with two or more series, include
 "grouping":"clustered" in that chart's data-native-chart JSON declaration. Use
-"geometryContract":"native-chart-coherent-grid/v1" for an automatic value axis. For an
+"geometryContract":"native-chart-coherent-grid/v1" for an automatic value axis only
+with multiple series. Omit geometryContract for every single-series chart. For an
 explicitly fixed value axis on a generated chart with no original source-native chart
 requirement, use "geometryContract":"native-chart-coherent-grid/v2" together with
 "axisContract":"native-chart-fixed-value-axis/v1" and the complete valueAxis trio

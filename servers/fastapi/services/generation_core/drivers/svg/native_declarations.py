@@ -239,6 +239,17 @@ def extract_native_declarations(root: ET.Element, *, chart_literals: dict | None
             try:
                 if chart_literals is not None and REF_ATTRIBUTE in node.attrib:
                     raw, data_ref = resolve_reference(node, raw, chart_literals)
+                # The v1 coherent grid describes spacing BETWEEN series. There
+                # is no such spacing in a single-series automatic-axis plot.
+                # Only normalize a server placeholder before drawing it. Never
+                # relax proof of authored geometry, data references or fixed axes.
+                if (data_ref is None and isinstance(raw, dict)
+                        and raw.get("geometryContract") == "native-chart-coherent-grid/v1"
+                        and raw.get("chartType") in ("bar", "column")
+                        and raw.get("grouping", "clustered") == "clustered"
+                        and not {"axisContract", "valueAxis"}.intersection(raw)
+                        and isinstance(raw.get("series"), list) and len(raw["series"]) == 1):
+                    raw = {key: value for key, value in raw.items() if key != "geometryContract"}
                 revision, box, extras = render_server_chart(root, node, raw,
                     source_labels=(source_chart_labels or {}).get(node.get("id")))
             except ServerChartUnsupported as error:
