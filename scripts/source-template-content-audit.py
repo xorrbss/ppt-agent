@@ -41,6 +41,66 @@ def paragraph_text(node: ET.Element) -> list[str]:
     ]
 
 
+def table_cell_text(cell: ET.Element) -> str:
+    # A soft break and a paragraph boundary both separate rendered lines.
+    return "\n".join(
+        "".join("\n" if child.tag == f"{{{NS['a']}}}br" else child.text or ""
+                for child in paragraph.iter()
+                if child.tag in (f"{{{NS['a']}}}t", f"{{{NS['a']}}}br"))
+        for paragraph in cell.findall(".//a:p", NS)
+    )
+
+
+def table_structure(table: ET.Element) -> dict:
+    cells = [[(
+        cell.get("gridSpan", "1"), cell.get("rowSpan", "1"),
+        cell.get("hMerge", "0"), cell.get("vMerge", "0"),
+        explicit_bullets(cell),
+        [(i, marker.attrib) for i, p in enumerate(cell.findall(".//a:p", NS))
+         for marker in p.findall("a:pPr/a:buAutoNum", NS)],
+    ) for cell in row.findall("a:tc", NS)] for row in table.findall("a:tr", NS)]
+    return {"columns": len(table.findall("a:tblGrid/a:gridCol", NS)), "cells": cells}
+
+
+def cell_preserved(before: str, after: str) -> bool:
+    # Only permit wrapping at an isolated ordinary space. Never collapse
+    # whitespace, remove an existing break, or join/split a word.
+    return len(before) == len(after) and all(
+        left == right or (
+            left == " " and right == "\n" and 0 < i < len(before) - 1
+            and not before[i - 1].isspace() and not before[i + 1].isspace()
+        )
+        for i, (left, right) in enumerate(zip(before, after))
+    )
+
+
+def missing_tables(source: dict, output: dict) -> int:
+    def records(page):
+        structures = page.get("table_structures", [None] * len(page["tables"]))
+        return list(zip(structures, page["tables"], strict=True))
+
+    remaining = records(output)
+    unmatched = []
+    for record in records(source):
+        if record in remaining:
+            remaining.remove(record)
+        else:
+            unmatched.append(record)
+    missing = 0
+    for structure, rows in unmatched:
+        for index, (other_structure, other_rows) in enumerate(remaining):
+            if (structure is not None and structure == other_structure
+                    and len(rows) == len(other_rows)
+                    and all(len(row) == len(other) and all(
+                        cell_preserved(x, y) for x, y in zip(row, other)
+                    ) for row, other in zip(rows, other_rows))):
+                remaining.pop(index)
+                break
+        else:
+            missing += 1
+    return missing
+
+
 def explicit_bullets(node: ET.Element) -> list[dict]:
     """Record native markers separately. They are not literal source text."""
     result = []
@@ -197,9 +257,11 @@ def inspect(path: Path) -> dict:
             slide_rels = relationships(package, part)
             paragraphs = paragraph_text(slide)
             tables = []
+            table_structures = []
             for table in slide.findall(".//a:tbl", NS):
+                table_structures.append(table_structure(table))
                 tables.append([
-                    ["\n".join(paragraph_text(cell)) for cell in row.findall("a:tc", NS)]
+                    [table_cell_text(cell) for cell in row.findall("a:tc", NS)]
                     for row in table.findall("a:tr", NS)
                 ])
             images, image_issues, image_references = image_inventory(package, part, slide)
@@ -241,6 +303,7 @@ def inspect(path: Path) -> dict:
                 "explicit_bullets": explicit_bullets(slide),
                 "images": images, "image_issues": image_issues, "image_references": image_references,
                 "tables": tables,
+                "table_structures": table_structures,
                 "charts": charts, "shapes": shapes,
             })
     return {
@@ -480,7 +543,7 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
         expected_images = normalized_images[index] if normalized_images is not None else Counter(i["sha256"] for i in src["images"])
         output_images = Counter(i["sha256"] for i in out["images"])
         image_deficits = (delivered_images[index] if delivered_images is not None else expected_images) - output_images
-        table_deficits = Counter(signature(t) for t in src["tables"]) - Counter(signature(t) for t in out["tables"])
+        table_deficits = missing_tables(src, out)
         source_charts = [c.get("series") for c in src["charts"]]
         output_charts = [c.get("series") for c in out["charts"]]
         chart_deficits = (Counter(chart_signature(c) for c in source_charts if c is not None)
@@ -500,7 +563,7 @@ def compare(source: dict, output: dict, manifest: dict | None = None,
             "missing_image_instances": dict(image_deficits),
             "normalized_image_byte_deficits": dict(expected_images - output_images),
             "original_embedded_image_byte_deficits": dict(embedded_image_deficits),
-            "missing_tables": sum(table_deficits.values()),
+            "missing_tables": table_deficits,
             "missing_charts": sum(chart_deficits.values()),
             "unresolved_content": unresolved,
             "content_pass": not any((paragraph_deficits, missing_chars, image_deficits,
