@@ -270,12 +270,24 @@ def source_chart_record(svg, block, element_id, declaration, contract):
         labels.update(_verify_indexed_labels(group, expected, label_policy, style.get("sourcePointChildren")))
     elif label_policy is not None:
         labels.update(_verify_source_labels(group, expected, label_policy))
+    binding_digest = native_binding_digest(svg)
+    if binding_digest is None:
+        raise ValueError("svg_source_native_chart_unprojectable")
+    from services.generation_core.drivers.svg.server_chart import _label_unit, trusted_server_chart_ids
+    # Trust only the exact replayed drawing, never the marker alone.
+    trusted = element_id in trusted_server_chart_ids(
+        {"svgDigest": binding_digest, "objects": [declaration]}, svg)
+    if indexed and not trusted:
+        raise ValueError("svg_source_chart_label_mismatch")
+    percent_axis = trusted and _label_unit(expected.get("title"), expected["series"]) == "%"
     # Arbitrary unit/furniture wording must not bypass original source facts.
     for node in group.iter():
         if node.tag.endswith("}text"):
             text = normalize_text("".join(node.itertext()))
             if text not in {normalize_text(label) for label in labels}:
-                # Original supported axes use General numeric formatting.
+                # A replayed axis may repeat the unit already in the source.
+                if percent_axis and re.fullmatch(r"[+\-]?\d+(?:\.\d+)?%", text):
+                    continue
                 if not re.fullmatch(r"[+\-]?[\d,.]+", text):
                     raise ValueError("svg_source_chart_label_mismatch")
     width, height = _canvas_size(root)
@@ -287,16 +299,6 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     if contract == SOURCE_CHART_CONTRACT:
         record.update(source_chart_contract=deepcopy(contract), data_labels=label_policy,
                       label_digest=digest_json(label_policy) if label_policy is not None else None)
-    binding_digest = native_binding_digest(svg)
-    if binding_digest is None:
-        raise ValueError("svg_source_native_chart_unprojectable")
-    from services.generation_core.drivers.svg.server_chart import trusted_server_chart_ids
-    # As at publication, trust a server declaration only after replaying it
-    # against this exact drawing. A render marker alone never establishes trust.
-    trusted = element_id in trusted_server_chart_ids(
-        {"svgDigest": binding_digest, "objects": [declaration]}, svg)
-    if indexed and not trusted:
-        raise ValueError("svg_source_chart_label_mismatch")
     try:
         # Same native projector used at publication/export; exact drawing proof.
         # This proof owns this source chart, not all sibling native groups. Carry
