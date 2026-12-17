@@ -3,6 +3,7 @@ import base64
 import io
 import math
 import re
+from collections import Counter
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageChops, ImageDraw
@@ -66,24 +67,135 @@ def _triangle(element, color):
     return None
 
 
-def _style_rules(package):
+def _type_sample(run):
+    if not run:
+        return ""
+    size, weight = run.get("size_px"), run.get("weight")
+    if not isinstance(size, (int, float)) or not 0 < size < math.inf:
+        return ""
+    value = f"{size:g}px"
+    if isinstance(weight, (int, float)) and 1 <= weight <= 1000:
+        value += f"/{weight:g}"
+    return value
+
+
+def _band_signals(exemplars, grammar):
+    observations = {"top": Counter(), "bottom": Counter()}
+    labels = {"top": "상단 핵심 주장", "bottom": "하단 결론"}
+    for example in exemplars:
+        height, width = example.get("region_height"), example.get("region_width")
+        if not height or not width:
+            continue
+        items = example.get("items") or []
+        # Repeated rows can reach either edge without being a message band.
+        repeated = sum(i.get("kind") == "bar" for i in items) > 1
+        candidates = {}
+        for item in items:
+            kind, run = item.get("kind"), item.get("text")
+            if kind not in ("bar", "text") or not run or (kind == "bar" and repeated):
+                continue
+            if item.get("w", 0) < width * .6 or not item.get("h") or item.get("y") is None:
+                continue
+            top, bottom = item["y"] / height, (item["y"] + item["h"]) / height
+            if not 0 <= top < bottom <= 1:
+                continue
+            if top <= .15 and bottom < .5:
+                role, distance = "top", top
+            elif bottom >= .85 and top > .5:
+                role, distance = "bottom", 1 - bottom
+            else:
+                continue
+            details = ["띠" if kind == "bar" else "문구", _type_sample(run)]
+            if _hex(run.get("color")):
+                details.append(run["color"])
+            if kind == "bar" and _hex(item.get("fill")):
+                details.append("배경 " + item["fill"])
+            if role not in candidates or distance < candidates[role][0]:
+                candidates[role] = distance, (kind, " ".join(filter(None, details)))
+        for role, (_, sample) in candidates.items():
+            observations[role][sample] += 1
+
+    signals = []
+    for role, counts in observations.items():
+        # Plain text has no semantic label. Only suggest a repeated edge style.
+        for (kind, sample), count in counts.most_common():
+            if count > 1 or kind == "bar":
+                signals.append(f"{labels[role]} 참고 형식은 {sample}")
+                break
+        else:
+            if role == "top" and (grammar.get("key_message_bar") or 0) > 0:
+                signals.append("상단 핵심 주장 띠")
+    return ", ".join(signals)
+
+
+def _design_summary(package):
     style = package.get("component_style") or {}
-    lines = [
-        "## 본문 디자인",
-        "제목과 구별되는 핵심 주장은 헤더 아래에, 별도 결론은 하단에 한 번만 둔다. 근거가 없는 띠는 만들지 않는다.",
-        "원문 로고의 비율과 여백을 지키고 고정 영역과 겹치지 않게 한다. 예시의 고유 문구와 로고를 복제하지 않는다.",
-        "표 머리글은 같은 위계에서 통일하고 숫자는 단위와 자릿수를 맞춘다. 차트는 값과 범례를 보존하고 핵심 차이만 강조한다.",
-    ]
-    tables = style.get("tables") or []
+    composition = package.get("body_composition") or {}
+    grammar = composition.get("grammar") or {}
+    examples = composition.get("exemplars") or []
+    items = [item for example in examples for item in example.get("items") or []]
+    components = style.get("components") or []
+    summary = {}
+    ladder = style.get("type_ladder") or []
+    runs = ladder or [item["text"] for item in items + components if item.get("text")]
+    samples = Counter(filter(None, map(_type_sample, runs)))
+    if samples:
+        summary["typography"] = "본문 크기/굵기 " + ", ".join(k for k, _ in samples.most_common(5))
+
+    inks = [color for run in runs for color in run.get("colors") or [run.get("color")]]
+    palette = []
+    for role, values in (("글자", inks), ("면", [i.get("fill") for i in components + items]),
+                         ("선", [i.get("stroke") for i in components + items])):
+        colors = Counter(v.upper() for v in values if _hex(v))
+        if colors:
+            palette.append(role + " " + "·".join(k for k, _ in colors.most_common(2)))
+    if palette:
+        summary["palette"] = ", ".join(palette)
+
+    kinds = {kind for kind, share in grammar.get("kind_shares") or [] if share > 0}
+    kinds.update(i.get("kind") for i in items)
+    tables = style.get("tables") or [i for i in items if i.get("kind") == "table"]
     if tables:
         table = max(tables, key=lambda t: t.get("count", 0))
-        for key, role in (("header_fill", "표 머리글"), ("body_fill", "표 본문"), ("rule_color", "표 구분선")):
+        parts = []
+        for key, role in (("header_fill", "머리글"), ("body_fill", "본문"), ("rule_color", "구분선")):
             if _hex(table.get(key)):
-                lines.append(f"- {role} 기준색 {table[key]}")
-    return lines
+                parts.append(f"{role} {table[key]}")
+        for key, role in (("header_text", "머리글"), ("body_text", "본문")):
+            run = table.get(key) or (table.get("text") if key == "body_text" else None)
+            if sample := _type_sample(run):
+                parts.append(f"{role} {sample}")
+        if parts:
+            summary["table"] = "표 " + ", ".join(parts)
+    if "table" in kinds and "table" not in summary:
+        summary["table"] = "표의 머리글 위계와 숫자 단위를 유지한다."
+
+    if "chart" in kinds:
+        names = {"bar": "막대", "line": "꺾은선", "pie": "원형", "doughnut": "도넛",
+                 "area": "영역", "scatter": "산점", "radar": "방사형"}
+        charts = Counter(i["chart"] for i in items if i.get("kind") == "chart" and i.get("chart") in names)
+        types = "·".join(names[k] for k, _ in charts.most_common(3))
+        summary["chart"] = (types + " 차트의 값과 범례를 보존한다.").strip()
+    patterns = [label for kind, label in (("flow", "흐름"), ("hierarchy", "계층"), ("cards", "카드"),
+                                         ("step", "단계"), ("arrow", "화살표")) if kind in kinds]
+    if patterns:
+        summary["diagram"] = "도식은 내용 관계에 맞춰 " + "·".join(patterns) + " 구성을 참고한다."
+    if bands := _band_signals(examples, grammar):
+        summary["bands"] = bands
+    return summary
 
 
-def _measured_md(package, width, height):
+def _style_rules(summary):
+    return [
+        "## 본문 디자인",
+        "원문과 실측 근거가 모두 있을 때만 핵심 주장은 헤더 아래에, 별도 결론은 하단에 한 번씩 둔다. 없는 띠나 구성은 추가하지 않는다.",
+        "원문 로고의 비율과 여백을 지키고 고정 영역과 겹치지 않게 한다. 예시의 고유 문구와 로고를 복제하지 않는다.",
+        "표 머리글은 같은 위계에서 통일하고 숫자는 단위와 자릿수를 맞춘다. 차트는 값과 범례를 보존하고 핵심 차이만 강조한다.",
+        *(f"- {value}" for value in summary.values()),
+    ]
+
+
+def _measured_md(package, width, height, summary):
     shared = package.get("shared_body_frame_id")
     # Before review there may be exactly one body layout and no shared choice.
     # Ambiguous layouts must wait for the reviewer's explicit selection.
@@ -143,14 +255,19 @@ def _measured_md(package, width, height):
     lines.extend(["", "|role|x|y|w|h|style|", "|---|---|---|---|---|---|"])
     for role, box, fill in rows:
         lines.append("|" + "|".join(map(str, (role, *box, fill))) + "|")
-    return "\n".join([*lines, "", note, "", *_style_rules(package)])
+    return "\n".join([*lines, "", note, "", *_style_rules(summary)])
 
 
 def skill_review(package, instructions):
     """Offer only a reversible candidate. Never edit authored instructions or invent missing slots."""
-    result = {"fixedHeaderStatus": "unsupported", "candidate": None}
+    result = {"fixedHeaderStatus": "unsupported", "candidate": None, "designSummary": {}}
     if not package:
         return result
+    try:
+        result["designSummary"] = _design_summary(package)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        # Incomplete legacy body evidence must not disable fixed-frame review.
+        pass
     try:
         canvas = package["source_canvas"]["logicalSize"]
         w, h = canvas["width"], canvas["height"]
@@ -164,9 +281,9 @@ def skill_review(package, instructions):
 
         result["fixedHeaderStatus"] = status(text)
         if result["fixedHeaderStatus"] in ("ready", "overlap") or (
-                text.strip() and instructions["source"] != "extracted"):
+                text.strip() and (instructions or {}).get("source") != "extracted"):
             return result
-        supplement = _measured_md(package, w, h)
+        supplement = _measured_md(package, w, h, result["designSummary"])
         if supplement:
             candidate = text + ("\n\n" if text else "") + supplement
             if status(candidate) == "ready":
