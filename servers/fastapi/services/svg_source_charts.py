@@ -2,6 +2,7 @@
 from copy import deepcopy
 from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP, localcontext
+import math
 import re
 from xml.etree import ElementTree as ET
 
@@ -403,20 +404,58 @@ def validate_source_chart_export_policy(policy, sidecar, svg=None):
     return ids
 
 
-def _contrast_ring_labels(projected, labels):
-    """Office centers doughnut values on slices even when the SVG puts them in a legend."""
+def _fit_ring_labels(projected, labels, policy):
+    """Office centers values on the ring even when the SVG uses a separate legend."""
+    from services.generation_core.drivers.svg.server_chart_v4 import _inside_slice, _sizes
+
+    plot = projected.get("plot_layout")
+    size = labels.get("font_size")
+    if (not plot or not size or not labels.get("show_value") or not labels.get("bold")
+            or not projected.get("hole_size") or len(projected["series"]) != 1
+            or any("font_size" in point for point in labels["points"])):
+        return
+    radius = min(projected["width"] * plot["w"], projected["height"] * plot["h"]) / 2
+    hole = projected["hole_size"] / 100
+    reach = radius * (1 + hole) / 2
+    values = projected["series"][0]["values"]
+    texts = source_label_texts(projected, policy, display=True)[0]
+    total = sum(values)
+    angle = -math.pi / 2
+    slices = []
+    for value, text in zip(values, texts, strict=True):
+        sweep = math.tau * value / total
+        slices.append((angle + sweep / 2, sweep, text))
+        angle += sweep
+    # Preserve the drawing's size unless a smaller size within the renderer's
+    # existing range proves clearance for every label, including the inner rim.
+    for candidate in _sizes(size):
+        if candidate <= size and all(
+            _inside_slice(reach, middle, sweep, radius, hole, text, candidate)
+            for middle, sweep, text in slices
+        ):
+            labels["font_size"] = candidate
+            return
+
+
+def _contrast_inside_labels(projected, labels, series_index):
+    """Point overrides in the converter need explicit ink for each inside value."""
     from services.generation_core.drivers.svg.fallback import _contrast as contrast_ratio
     from services.generation_core.drivers.svg.server_chart import _contrast as text_on_fill
 
     style = projected.get("style", {})
-    series = projected.get("series", [])
-    if len(series) != 1:
-        return
-    fills = series[0].get("point_colors") or style.get("colors")
+    ring = projected["type"] == "doughnut"
+    fills = projected["series"][series_index].get("point_colors")
+    palette = style.get("colors")
+    if not fills and palette:
+        fills = palette if ring else [palette[series_index % len(palette)]]
     if not fills:
         return
     inks = labels.get("colors") or []
     for point in labels["points"]:
+        if not ring and point.get("position", labels.get("position")) not in {
+            "center", "insideEnd", "insideBase"
+        }:
+            continue
         idx = point["idx"]
         fill = fills[idx % len(fills)]
         ink = point.get("color") or (inks[idx] if idx < len(inks) else None)
@@ -446,11 +485,13 @@ def apply_original_chart_labels(projected, label_policy):
                              **settings(point)} for point in series["points"]]
         return result
     projected["data_labels"] = apply(projected.get("data_labels"), label_policy["series"][0])
-    if projected["type"] == "doughnut":
-        _contrast_ring_labels(projected, projected["data_labels"])
+    if projected["type"] == "doughnut" and len(projected["series"]) == 1:
+        _contrast_inside_labels(projected, projected["data_labels"], 0)
+        _fit_ring_labels(projected, projected["data_labels"], label_policy)
     if projected["type"] in {"bar", "column"}:
-        for series, labels in zip(projected["series"], label_policy["series"], strict=True):
+        for index, (series, labels) in enumerate(zip(projected["series"], label_policy["series"], strict=True)):
             series["data_labels"] = apply(series.get("data_labels", projected["data_labels"]), labels)
+            _contrast_inside_labels(projected, series["data_labels"], index)
 
 
 def apply_original_chart_axes(projected):
