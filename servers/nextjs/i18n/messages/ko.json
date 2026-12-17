@@ -1894,6 +1894,7 @@
     "signInFailed": "로그인 실패",
     "authIncomplete": "인증이 완료되지 않았습니다. 다시 로그인해 주세요.",
     "cannotStartSignIn": "로그인 과정을 시작할 수 없습니다. 다시 시도해 주세요.",
+    "switchAccount": "계정 변경",
     "signOutComplete": "로그아웃 완료",
     "disconnected": "ChatGPT 연결이 해제되었습니다.",
     "signOutFailed": "로그아웃 실패",

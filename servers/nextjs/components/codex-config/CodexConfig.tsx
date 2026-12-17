@@ -173,10 +173,20 @@ export default function CodexConfig({
             </div>
           </div>
           <div className="flex shrink-0 gap-1.5">
+            {dense && (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                disabled={isRefreshing || isLoggingOut}
+                className="rounded-full border border-surface px-3 text-xs font-medium hover:bg-surface disabled:opacity-40"
+              >
+                {t("switchAccount")}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleRefreshToken}
-              disabled={isRefreshing}
+              disabled={isRefreshing || isLoggingOut}
               title={t("refreshToken")}
               className={iconButtonClass}
             >
@@ -189,7 +199,7 @@ export default function CodexConfig({
             <button
               type="button"
               onClick={handleSignOut}
-              disabled={isLoggingOut}
+              disabled={isLoggingOut || isRefreshing}
               title={t("signOut")}
               className={iconButtonClass}
             >

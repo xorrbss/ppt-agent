@@ -125,6 +125,7 @@ export const useCodexAuth = ({
   );
 
   const handleSignIn = useCallback(async () => {
+    setAuthStatus("checking");
     try {
       onInputChangeRef.current("codex", "LLM");
 
@@ -138,19 +139,20 @@ export const useCodexAuth = ({
       setAuthStatus("polling");
       window.open(url, "_blank", "noopener,noreferrer");
 
-      pollIntervalRef.current = setInterval(async () => {
+      const timer = setInterval(async () => {
         try {
           const pollRes = await fetch(
             getApiUrl(`/api/v1/ppt/codex/auth/status/${startedSessionId}`)
           );
           if (!pollRes.ok) return;
           const pollData: StatusResponse = await pollRes.json();
+          if (pollIntervalRef.current !== timer) return;
 
           if (pollData.status === "success") {
             completeSignIn(pollData);
           } else if (pollData.status === "failed") {
             stopPolling();
-            markSignedOut();
+            await checkCurrentAuthStatus();
             notify.error(
               t("signInFailed"),
               t("authIncomplete")
@@ -160,14 +162,15 @@ export const useCodexAuth = ({
           // keep polling on transient errors
         }
       }, POLL_INTERVAL_MS);
+      pollIntervalRef.current = timer;
     } catch {
       notify.error(
         t("signInFailed"),
         t("cannotStartSignIn")
       );
-      markSignedOut();
+      await checkCurrentAuthStatus();
     }
-  }, [completeSignIn, markSignedOut, stopPolling, t]);
+  }, [checkCurrentAuthStatus, completeSignIn, stopPolling, t]);
 
   const handleManualExchange = useCallback(async () => {
     if (!sessionId || !manualCode.trim()) return;
@@ -198,20 +201,23 @@ export const useCodexAuth = ({
     stopPolling();
     setSessionId(null);
     setManualCode("");
-    setAuthStatus("unauthenticated");
-  }, [stopPolling]);
+    setAuthStatus("checking");
+    void checkCurrentAuthStatus();
+  }, [checkCurrentAuthStatus, stopPolling]);
 
   const handleSignOut = useCallback(async () => {
     setIsLoggingOut(true);
     try {
-      await fetch(getApiUrl("/api/v1/ppt/codex/auth/logout"), {
+      const response = await fetch(getApiUrl("/api/v1/ppt/codex/auth/logout"), {
         method: "POST",
       });
+      if (!response.ok) throw new Error("Codex logout failed");
       markSignedOut();
-      // ChatGPT is unusable without a session, so the config falls back to the
-      // documented default provider instead of keeping an unauthenticated one.
-      onInputChangeRef.current("openai", "LLM");
-      onInputChangeRef.current("", "codex_model");
+      // Only onboarding owns provider selection. Settings keeps the chosen model.
+      if (adoptProviderOnSignedIn) {
+        onInputChangeRef.current("openai", "LLM");
+        onInputChangeRef.current("", "codex_model");
+      }
       notify.success(t("signOutComplete"), t("disconnected"));
     } catch {
       notify.error(
@@ -221,7 +227,7 @@ export const useCodexAuth = ({
     } finally {
       setIsLoggingOut(false);
     }
-  }, [markSignedOut, t]);
+  }, [adoptProviderOnSignedIn, markSignedOut, t]);
 
   const handleRefreshToken = useCallback(async () => {
     setIsRefreshing(true);

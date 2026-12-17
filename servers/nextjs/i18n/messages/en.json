@@ -1894,6 +1894,7 @@
     "signInFailed": "Sign-in failed",
     "authIncomplete": "Authentication was not completed. Please sign in again.",
     "cannotStartSignIn": "Could not start sign-in. Please try again.",
+    "switchAccount": "Switch account",
     "signOutComplete": "Sign-out complete",
     "disconnected": "ChatGPT connection was removed.",
     "signOutFailed": "Sign-out failed",
