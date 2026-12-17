@@ -394,6 +394,13 @@ run_10e8cdc6be74에서 gpt-6.3-astra Medium 독립 채팅을 두 개씩 사용�
 - 구버전 내보내기 작업자에서 최초 실패 후 로컬 QA API와 생성·내보내기 작업자 갱신. 저장된 두 문서 재수출 및 다운로드 크기·해시 확인. 각 PPTX 5장 모두 원문 문자 누락 0, 편집형 차트 2계열 12개 값 일치. PowerPoint 열기와 PDF, 블라인드 및 37장·3개 이상 템플릿 검증은 별도.
 - 6bad45fe2 거버닝과 결론 기본 규칙 복원 후 프롬프트만 확인. 후속 생성은 public_provider_overload로 0장, 사용량 미반환, 재요청 중지. 위 비교는 해당 변경 전이며 실패분 비용 제외. 원격 반영 없음.
 
+## 12월 17일 원본 재추출과 7장 비교 준비
+
+- run_10e8cdc6be74, xorrbss/ppt-refactor-1217, 기준 389fe046f. Astra 6.3 독립 채팅 extract13 Medium 304c3812-023c-4bfd-92f0-a12b36abbd1f (1ca460084, skill_extraction/request.py), review13 Low 48ab67b3-0897-4a8d-b9c0-00d86144a503 (읽기 전용). 로컬 QA API와 생성 워커만 갱신.
+- 동일 원본의 MD 48,949자와 이전 자동 추출 초안 4,312자 비교. 이전 MD 예시 9건의 실제 요청 전달 여부는 영수증만으로 확정 불가. 추출 요청은 페이지당 8개 이내로 서로 다른 글자 스타일 우선, 강조 범위·그룹 안팎 간격·읽기 순서의 관찰 근거 강화. SVG 10장 오프라인 표집에서 페이지별 고유 스타일 수 합계 54→80. 디자인 품질 판정 보류.
+- artifacts/quality-review-1217/v13의 proposal-source.pptx와 water-source.pptx는 입력 원본. 업로드 해시 대조, 각 7장, 표 각 2개, 차트 각각 1개와 2개, 미분류와 래스터 대체 각 0. 이전 자료 참조 불가로 동일 파일 새 스냅샷 생성.
+- 원본 직접 재추출 3b5aaf81 실패(svg_template_design_extraction_failed). 원인 미확정, 새 버전 발행 없음. MD Fast OpenAI API gpt-6.3-astra Low 85.9초 0/7 public_provider_overload, 내부 재시도 1회, 토큰·비용 미반환. 수동 재시도 및 대체 모델 호출 없음. 재개 시 추출 실패 분류를 먼저 확인하고 신규 등록본 검토 후 같은 입력의 쌍대 비교와 미사용 물 관리 자료 7장 검증 필요. 배포·푸시·머지 없음.
+
 ## 체크리스트
 
 | 번호 | Wave | 담당 | 항목 | 상태 |
