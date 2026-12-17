@@ -24,6 +24,25 @@ def _box(bounds):
 def _triangle(element, color):
     """Require an actual single-colour triangular mask, not just a picture at a seam."""
     node = ET.fromstring(element["svg"])
+    if element["kind"] == "path":
+        # Only absolute, closed triangles whose vertices are three box corners.
+        if (node.get("fill", "").upper() != color.upper()
+                or node.get("stroke", "none") != "none"
+                or set(node.attrib) - {"d", "fill", "stroke", "stroke-width", "id"}):
+            return None
+        pair = r"([0-9]+(?:\.\d+)?)[ ,]+([0-9]+(?:\.\d+)?)"
+        match = re.fullmatch(r"M\s*" + pair + (r"\s*L\s*" + pair)*2 + r"\s*[zZ]", node.get("d", "").strip())
+        if not match:
+            return None
+        x, y, width, height = _box(element["bounds"])
+        points = []
+        values = iter(map(float, match.groups()))
+        for a, b in zip(values, values):
+            vertex = (int(a > x+width/2), int(b > y+height/2))
+            if abs(x+vertex[0]*width-a) > .01 or abs(y+vertex[1]*height-b) > .01:
+                return None
+            points.append(vertex)
+        return points if len(set(points)) == 3 else None
     url = node.get("href", "")
     if (not url.startswith("data:image/png;base64,") or len(url) > 2_000_000
             or node.get("transform") or node.get("opacity")):
@@ -66,12 +85,13 @@ def _style_rules(package):
 
 def _measured_md(package, width, height):
     shared = package.get("shared_body_frame_id")
-    if not shared:
-        return None
-    frame, = [f for f in package["frames"] if f["frame_id"] == shared and f["role"] == "body"]
+    # Before review there may be exactly one body layout and no shared choice.
+    # Ambiguous layouts must wait for the reviewer's explicit selection.
+    frame, = [f for f in package["frames"] if f["role"] == "body"
+              and (not shared or f["frame_id"] == shared)]
     fields, styles, panels, images = {}, {}, [], []
     for element in frame["elements"]:
-        field = (element.get("header_field") or {}).get("key")
+        field = (element.get("header_field") or {}).get("key") or element.get("dynamic_key")
         if field in ("breadcrumb", "title", "page_number"):
             if field in fields:
                 return None
@@ -89,7 +109,7 @@ def _measured_md(package, width, height):
                 if not _hex(node.get("fill")) or any(k in node.attrib for k in ("transform", "opacity", "fill-opacity", "rx", "ry")):
                     return None
                 panels.append((x, y, w, h, node.get("fill")))
-        elif element["kind"] == "image":
+        elif element["kind"] in ("image", "path"):
             images.append(element)
     # Sub-pixel OOXML rounding can extend a full-width strip beyond the canvas.
     strip, = [box for box in panels if box[0] == 0 and abs(box[2]-width) < 1]

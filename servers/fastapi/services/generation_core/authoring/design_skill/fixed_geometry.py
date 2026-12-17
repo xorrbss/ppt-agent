@@ -178,6 +178,12 @@ def extract_fixed_geometry(text: str, width: int, height: int, *, typography=Fal
                     px = round(_number(pts[0]) * width * inches / (72 * cw), 2)
                     if 0 < px <= result[role]["h"]:
                         result["title_px"] = px
+                elif role == "title" and unit == "px" and not pts:
+                    sizes_px = re.findall(r"(?<![.\d])([0-9]+(?:\.[0-9]+)?)\s*px\b", style, re.I)
+                    if len(sizes_px) == 1:
+                        px = round(_number(sizes_px[0]) * width / cw, 2)
+                        if 0 < px <= result[role]["h"]:
+                            result["title_px"] = px
         return result
     except (IndexError, ValueError, OverflowError):
         return None
