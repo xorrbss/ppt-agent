@@ -1,5 +1,6 @@
 "use client";
 import { useId, useState } from "react";
+import { BarChart3, Columns2, Network, Palette, Table2, Type } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { resolveBackendAssetUrl } from "@/utils/api";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,44 @@ import SvgTemplateDesignInstructions from "./SvgTemplateDesignInstructions";
 import SvgTemplateHeaderField from "./SvgTemplateHeaderField";
 import SvgTemplateCleanupReview from "./SvgTemplateCleanupReview";
 import SvgTemplateRegistrationAnalysis from "./SvgTemplateRegistrationAnalysis";
+
+const ruleLabels = [
+  ["typography", "글꼴과 글자 크기", "Typography", Type],
+  ["palette", "색상", "Colors", Palette],
+  ["table", "표", "Tables", Table2],
+  ["chart", "차트", "Charts", BarChart3],
+  ["diagram", "다이어그램", "Diagrams", Network],
+  ["bands", "영역 구분", "Bands", Columns2],
+] as const;
+
+function DesignRulePreview({ review, english }: { review: SvgTemplateDraft["skillReview"]; english: boolean }) {
+  const rules = ruleLabels.flatMap(([key, ko, en, Icon]) => {
+    const value = review?.designSummary?.[key];
+    if (typeof value !== "string" || !value.trim()) return [];
+    return <div key={key} className="min-w-0 rounded border border-slate-200 bg-white p-2">
+      <dt className="flex items-center gap-1.5 font-medium text-slate-600">
+        <Icon aria-hidden="true" className="h-3.5 w-3.5" />{english ? en : ko}
+      </dt>
+      <dd lang="ko" className="mt-1 whitespace-pre-wrap break-words text-slate-900">{value}</dd>
+    </div>;
+  });
+  const checks = review?.checks?.filter(check => check.message?.trim()) ?? [];
+  if (!rules.length && !checks.length) return null;
+  return <section className="space-y-2 rounded-md bg-slate-50 p-3 text-xs">
+    <h3 className="text-sm font-medium text-slate-900">
+      {english ? "Design rules before registration" : "등록 전 디자인 규칙 검토"}
+    </h3>
+    {rules.length > 0 && <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{rules}</dl>}
+    {checks.length > 0 && <ul className="space-y-1">
+      {checks.map(({ code, level, message }, index) => {
+        const warning = level === "warning";
+        return <li key={`${code}-${index}`} className={warning ? "break-words text-amber-800" : "break-words text-sky-800"}>
+          <strong>{warning ? (english ? "Warning" : "주의") : (english ? "Info" : "안내")}</strong>{" "}{message}
+        </li>;
+      })}
+    </ul>}
+  </section>;
+}
 
 export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }: {
   draft: SvgTemplateDraft; busy: boolean;
@@ -76,6 +115,7 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
         {status && Object.hasOwn(headerMessage, status) ? headerMessage[status]
           : english ? "Fixed header compatibility is unknown for this version." : "이 버전의 고정 헤더 호환 여부는 확인되지 않았습니다."}
       </p>}
+      <DesignRulePreview review={draft.skillReview} english={english} />
       {candidateText.trim() && candidateText !== savedInstructions && draft.designInstructions?.source !== "user" && (
         <Button type="button" variant="outline" size="sm"
           disabled={editingDisabled || changed || instructions !== savedInstructions}

@@ -202,6 +202,8 @@ export interface SvgTemplateRegistrationAnalysis {
 
 export interface SvgTemplateDraft {
   skillReview?: {
+    designSummary?: Partial<Record<"typography" | "palette" | "table" | "chart" | "diagram" | "bands", string>>;
+    checks?: { code: string; level: "warning" | "info"; message: string }[];
     fixedHeaderStatus: "ready" | "missing_skill" | "missing_geometry" | "overlap" | "unsupported";
     candidate: { source: "extracted"; text: string } | null;
   } | null;
