@@ -467,14 +467,15 @@ class _Plan:
             raise ServerChartUnsupported("server_chart_value_invalid")
         self.labels = [[value_label(value) + self.unit for value in item["values"]] for item in self.series]
         source_labels = self.decisions.get("sourceLabels")
+        self.point_nodes = {}
         if source_labels is not None:
-            from services.svg_source_charts import _validate_label_policy, _formatted_source_value
+            from services.svg_source_charts import _validate_label_policy, source_label_texts
             _validate_label_policy(source_labels, raw)
-            self.labels = [[_formatted_source_value(value, point["numberFormat"])
-                for value, point in zip(series["values"], labels["points"], strict=True)]
-                for series, labels in zip(self.series, source_labels["series"], strict=True)]
+            self.labels = source_label_texts(raw, source_labels, display="sourcePointChildren" in self.decisions)
         declared_labels = raw.get("valueLabels") if isinstance(raw.get("valueLabels"), dict) else {}
         self.wants_labels = declared_labels.get("shown", True) is not False
+        if "sourcePointChildren" in self.decisions:
+            self.wants_labels = source_labels["series"][0]["points"][0]["showValue"]
         self.position_preference = declared_labels.get("position")
         self.colors = self._colors(raw)
         self.percent = self.grouping == "percentStacked"
@@ -513,6 +514,11 @@ class _Plan:
     def text(self, g, lines, x, y, size, *, fill=None, anchor="start", weight=None):
         return _text(g, lines, x, y, size=size, font=self.font, fill=fill or self.ink, anchor=anchor,
                      weight=weight)
+
+    def point_text(self, g, series, point, x, y, size, **kwargs):
+        node = self.text(g, self.labels[series][point], x, y, size, weight="bold", **kwargs)
+        if "sourcePointChildren" in self.decisions:
+            self.point_nodes[node] = (series, point)
 
     def title_block(self, g, size: float) -> float:
         """Draw the title (at most two lines) and return the next free y."""
@@ -659,7 +665,7 @@ def _bars(plan: _Plan, size: float, g, *, axis: bool, labels: bool) -> dict:
             return length >= lw + 12 and thickness >= size + 4
         return length >= size + 8 and thickness >= lw + 6
 
-    pending = []  # (text, color, a0, a1, across center, slot center)
+    pending = []  # (series, category, color, a0, a1, across center)
     for c_index, name_lines in enumerate(wrapped):
         center = (top if horizontal else left) + band * (c_index + 0.5)
         if horizontal:
@@ -690,16 +696,17 @@ def _bars(plan: _Plan, size: float, g, *, axis: bool, labels: bool) -> dict:
                     _element(g, "rect", x=_fmt(across), y=_fmt(zero - a1), width=_fmt(thickness),
                              height=_fmt(a1 - a0), fill=color)
                     ink.add((across, zero - a1, across + thickness, zero - a0))
-            pending.append((plan.labels[s_index][c_index], color, a0, a1, across + thickness / 2, thickness))
+            pending.append((s_index, c_index, color, a0, a1, across + thickness / 2))
 
     if labels:
         if position != "outsideEnd" and not all(
-                inside_fits(a1 - a0, _bold_width(text, size)) for text, _, a0, a1, _, _ in pending):
+                inside_fits(a1 - a0, _bold_width(plan.labels[s][c], size)) for s, c, _, a0, a1, _ in pending):
             # An inside label wider than its bar would be unreadable: every label moves outside.
             if stacked:
                 raise _Retry("server_chart_labels_collide")
             position = "outsideEnd"
-        for text, color, a0, a1, across, _ in pending:
+        for series, category, color, a0, a1, across in pending:
+            text = plan.labels[series][category]
             if horizontal:
                 y = across + size * 0.35
                 x, fill, anchor = {
@@ -720,7 +727,7 @@ def _bars(plan: _Plan, size: float, g, *, axis: bool, labels: bool) -> dict:
                 raise _Retry("server_chart_labels_collide")
             if position == "outsideEnd":
                 ink.add(box)
-            plan.text(g, text, x, y, size, fill=fill, anchor=anchor, weight="bold")
+            plan.point_text(g, series, category, x, y, size, fill=fill, anchor=anchor)
     if horizontal:
         plot = (zero, top, zero + extent, bottom)
     else:
@@ -733,7 +740,7 @@ def _bars(plan: _Plan, size: float, g, *, axis: bool, labels: bool) -> dict:
 def _draw_bars(plan: _Plan, node, size: float) -> dict:
     """Configurations in order: the default axis rule with labels, then an axis without labels."""
     configs = [(_default_axis(plan), plan.wants_labels)]
-    if plan.wants_labels:
+    if plan.wants_labels and "sourcePointChildren" not in plan.decisions:
         configs.append((True, False))
     failure: ServerChartUnsupported | None = None
     for axis, labels in configs:
@@ -934,7 +941,7 @@ def _polar_direct(plan: _Plan, size: float, g, inside: bool) -> bool:
     plan.drawn["pie"] = (cx, cy, radius)
     middles = _slices(plan, g, cx, cy, radius, colors)
     boxes = []
-    for (middle, _sweep), name, text, width in zip(middles, plan.categories, plan.labels[0], widths, strict=True):
+    for index, ((middle, _sweep), name, width) in enumerate(zip(middles, plan.categories, widths, strict=True)):
         cos, sin = math.cos(middle), math.sin(middle)
         x, y = cx + (radius + gap) * cos, cy + (radius + gap) * sin
         anchor = "start" if cos > 0.25 else "end" if cos < -0.25 else "middle"
@@ -944,7 +951,7 @@ def _polar_direct(plan: _Plan, size: float, g, inside: bool) -> bool:
         boxes.append((left, center_y - block / 2, left + width, center_y + block / 2))
         plan.text(g, name, x, baseline, size, anchor=anchor)
         if outside:
-            plan.text(g, text, x, baseline + line_height, size, anchor=anchor, weight="bold")
+            plan.point_text(g, 0, index, x, baseline + line_height, size, anchor=anchor)
     for index, first in enumerate(boxes):
         for second in boxes[index + 1:]:
             if first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]:
@@ -954,14 +961,14 @@ def _polar_direct(plan: _Plan, size: float, g, inside: bool) -> bool:
     hole = _DONUT_HOLE if plan.chart_type == "donut" else 0.0
     fits = True
     reach = radius * ((1 + hole) / 2 if hole else 0.62)
-    for (middle, sweep), text, color in zip(middles, plan.labels[0], colors, strict=True):
+    for index, ((middle, sweep), text, color) in enumerate(zip(middles, plan.labels[0], colors, strict=True)):
         chord = 2 * reach * math.sin(min(sweep, math.pi) / 2)
         ring = radius * (1 - hole) if hole else reach
         fits = fits and chord >= _bold_width(text, size) + 8 and ring >= size + 6
         if plan.decisions.get("fitPolarLabels"):
             fits = fits and _inside_slice(reach, middle, sweep, radius, hole, text, size)
-        plan.text(g, text, cx + reach * math.cos(middle), cy + reach * math.sin(middle) + size * 0.35, size,
-                  fill=_contrast(color), anchor="middle", weight="bold")
+        plan.point_text(g, 0, index, cx + reach * math.cos(middle), cy + reach * math.sin(middle) + size * 0.35,
+                        size, fill=_contrast(color), anchor="middle")
     return fits
 
 
@@ -993,13 +1000,13 @@ def _polar_legend(plan: _Plan, size: float, g) -> None:
     legend_x = start + 2 * radius + 40
     y = cy - total / 2
     plan.drawn.update(pie=(cx, cy, radius), legend=(legend_x, y, legend_w, total))
-    for item, row, color, text in zip(names, rows, colors, plan.labels[0], strict=True):
+    for index, (item, row, color) in enumerate(zip(names, rows, colors, strict=True)):
         middle = y + row / 2
         _element(g, "rect", x=_fmt(legend_x), y=_fmt(middle - 7), width="14", height="14", fill=color)
         first = middle - (len(item) - 1) * line_height / 2 + size * 0.35
         _text(g, item, legend_x + 22, first, size=size, font=plan.font, fill=plan.ink, line_height=line_height)
         if show:
-            plan.text(g, text, legend_x + legend_w, first, size, anchor="end", weight="bold")
+            plan.point_text(g, 0, index, legend_x + legend_w, first, size, anchor="end")
         y += row
 
 
@@ -1080,6 +1087,13 @@ def _render(root, node, raw, style) -> tuple[list[float], _Plan, dict]:
     if info is None:
         _clear(node)
         raise failure or ServerChartUnsupported("server_chart_box_too_small")
+    if "sourcePointChildren" in plan.decisions:
+        # Only the winning layout's nodes count. Scratch layouts can reuse
+        # a point, and several points can have identical rounded labels.
+        children = [[*plan.point_nodes[child], i] for i, child in enumerate(node) if child in plan.point_nodes]
+        if len(children) != (len(plan.series) * len(plan.categories) if plan.wants_labels else 0):
+            raise ServerChartUnsupported("server_chart_source_labels_invalid")
+        plan.decisions["sourcePointChildren"][:] = children
     raw["valueLabels"] = {"shown": info["shown"], "position": info["position"]}
     raw["categoryOrder"] = ("clockwise" if plan.chart_type in _POLAR
                             else "topToBottom" if plan.chart_type == "bar" else "leftToRight")

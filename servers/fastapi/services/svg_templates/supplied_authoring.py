@@ -129,7 +129,21 @@ def freeze_policy(snapshot, request):
     read_policy(snapshot)
 
 
-def compact_fact(fact, block):
+def _server_chart_supported(declaration):
+    from services.generation_core.drivers.svg.server_chart import ServerChartUnsupported
+    from services.generation_core.drivers.svg.server_chart_v4 import _validated
+    # The renderer has no original axis-title layout. Those charts keep the
+    # author-drawn protocol and its exact numeric label proof.
+    if "categoryAxis" in declaration or "valueAxis" in declaration:
+        return False
+    try:
+        _validated(declaration)
+    except ServerChartUnsupported:
+        return False
+    return True
+
+
+def compact_fact(fact, block, *, chart_render=None):
     """One content authority per fact; source appearance stays server-side."""
     result = {key: deepcopy(fact[key]) for key in ("source_id", "element_id", "kind")}
     result.update(order=block.order, semantic_role=block.semantic_role)
@@ -148,7 +162,7 @@ def compact_fact(fact, block):
     if native_version in {"pptx-native-chart-facts/v1", "pptx-native-chart-facts/v2"}:
         from services.svg_source_charts import (
             SOURCE_CHART_CONTRACT, LEGACY_SOURCE_CHART_CONTRACT, source_chart_payload,
-            source_chart_label_policy, _formatted_source_value,
+            source_chart_label_policy, source_label_texts,
         )
         chart_contract = (SOURCE_CHART_CONTRACT if native_version == "pptx-native-chart-facts/v2"
                           else LEGACY_SOURCE_CHART_CONTRACT)
@@ -165,9 +179,11 @@ def compact_fact(fact, block):
             "markers": False,
         }
         if labels is not None:
-            result["data"]["dataLabelTexts"] = [[_formatted_source_value(value, point["numberFormat"])
-                if point["showValue"] else None for value, point in zip(series["values"], label_series["points"], strict=True)]
-                for series, label_series in zip(chart["series"], labels["series"], strict=True)]
+            from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V10
+            display = chart_render == SERVER_CHART_REVISION_V10 and _server_chart_supported(
+                result["data"]["nativeChartDeclaration"])
+            result["data"]["dataLabelTexts"] = (source_label_texts(chart, labels, display=display) if shown
+                                                else [[None] * len(item["values"]) for item in chart["series"]])
     for key in ("slot_id", "connections"):
         if key in fact:
             result[key] = deepcopy(fact[key])
@@ -229,7 +245,8 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
     # Retain exact text/IDs/cells/native values in source order, projecting away
     # only extraction appearance and repeated run/style evidence.
     blocks = {block.source_block_id: block for block in source_manifest.units[index].blocks}
-    facts = [compact_fact(fact, blocks[fact["source_id"]]) for fact in source["source_facts"]]
+    facts = [compact_fact(fact, blocks[fact["source_id"]], chart_render=snapshot.get("server_chart_render"))
+             for fact in source["source_facts"]]
     if any(fact["source_id"] in frame_sources for fact in facts):
         raise ValueError("svg_supplied_template_duplicate_frame_source")
     # Project once, before building image references and chart placeholders.
@@ -325,7 +342,9 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
             "null means no value label. Keep numeric series values unchanged. Quoted units are literal suffixes, "
             "not a request to rescale values. Set valueLabels.shown accordingly. These labels are permitted source "
             "content. Keep source provenance, dataLabelTexts and numberFormat out of data-native-chart JSON.")
-        from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS, server_chart_rule
+        from services.generation_core.drivers.svg.server_chart import (
+            SOURCE_LABEL_RENDERERS, SERVER_CHART_REVISION_V10, server_chart_rule,
+        )
         if snapshot.get("server_chart_render") in SOURCE_LABEL_RENDERERS:
             direct_protocol = payload["source_chart_label_protocol"]
             payload["server_chart_protocol"] = server_chart_rule(snapshot)
@@ -349,18 +368,14 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
                 "Keep source provenance, numberFormat and dataLabelTexts out of data-native-chart JSON. "
                 "For source charts WITHOUT serverChartPlaceholder, retain the existing author-drawn protocol: "
                 + direct_protocol)
-            from services.generation_core.drivers.svg.server_chart import ServerChartUnsupported
-            from services.generation_core.drivers.svg.server_chart_v4 import _validated
+            if snapshot["server_chart_render"] == SERVER_CHART_REVISION_V10:
+                payload["source_chart_label_protocol"] = payload["source_chart_label_protocol"].replace(
+                    "draws exact source values with their literal units",
+                    "rounds display text only to the original point precision with literal units")
             for fact in facts:
                 if "nativeChartDeclaration" in fact.get("data", {}):
                     declaration = fact["data"]["nativeChartDeclaration"]
-                    # Keep author-drawn support outside the existing renderer's range;
-                    # the renderer currently has no original axis-title layout.
-                    if "categoryAxis" in declaration or "valueAxis" in declaration:
-                        continue
-                    try:
-                        _validated(declaration)
-                    except ServerChartUnsupported:
+                    if not _server_chart_supported(declaration):
                         continue
                     fact["data"]["serverChartPlaceholder"] = {
                         "id": fact["element_id"], "data-chart-render": snapshot["server_chart_render"],

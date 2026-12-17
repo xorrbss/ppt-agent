@@ -64,7 +64,9 @@ SERVER_CHART_REVISION_V6 = "svg-server-chart/v6"
 SERVER_CHART_REVISION_V7 = "svg-server-chart/v7"
 SERVER_CHART_REVISION_V8 = "svg-server-chart/v8"
 SERVER_CHART_REVISION_V9 = "svg-server-chart/v9"
-SOURCE_LABEL_RENDERERS = frozenset({SERVER_CHART_REVISION_V8, SERVER_CHART_REVISION_V9})
+SERVER_CHART_REVISION_V10 = "svg-server-chart/v10"
+_FIT_POLAR_RENDERERS = frozenset({SERVER_CHART_REVISION_V9, SERVER_CHART_REVISION_V10})
+SOURCE_LABEL_RENDERERS = _FIT_POLAR_RENDERERS | {SERVER_CHART_REVISION_V8}
 SNAPSHOT_KEY = "server_chart_render"
 RENDER_ATTRIBUTE = "data-chart-render"
 BOX_ATTRIBUTE = "data-chart-box"
@@ -140,13 +142,16 @@ SERVER_CHART_RULE_V5 = SERVER_CHART_RULE_V4.replace(f'"{SERVER_CHART_REVISION_V4
 SERVER_CHART_RULE_V7 = SERVER_CHART_RULE_V4.replace(f'"{SERVER_CHART_REVISION_V4}"', f'"{SERVER_CHART_REVISION_V7}"')
 SERVER_CHART_RULE_V8 = SERVER_CHART_RULE_V7.replace(SERVER_CHART_REVISION_V7, SERVER_CHART_REVISION_V8)
 SERVER_CHART_RULE_V9 = SERVER_CHART_RULE_V8.replace(SERVER_CHART_REVISION_V8, SERVER_CHART_REVISION_V9)
+SERVER_CHART_RULE_V10 = SERVER_CHART_RULE_V9.replace(SERVER_CHART_REVISION_V9, SERVER_CHART_REVISION_V10).replace(
+    "Put the unit in the title", "For supplied native charts keep original titles and exact series values. "
+    "The server applies original point formats to display labels only. For other charts put the unit in the title")
 #: Revision six draws revision five inside side margins; only the marker differs.
 SERVER_CHART_RULE_V6 = SERVER_CHART_RULE_V4.replace(f'"{SERVER_CHART_REVISION_V4}"', f'"{SERVER_CHART_REVISION_V6}"')
 _RULES = {SERVER_CHART_REVISION: SERVER_CHART_RULE, SERVER_CHART_REVISION_V2: SERVER_CHART_RULE_V2,
           SERVER_CHART_REVISION_V3: SERVER_CHART_RULE_V3, SERVER_CHART_REVISION_V4: SERVER_CHART_RULE_V4,
           SERVER_CHART_REVISION_V5: SERVER_CHART_RULE_V5, SERVER_CHART_REVISION_V6: SERVER_CHART_RULE_V6,
           SERVER_CHART_REVISION_V7: SERVER_CHART_RULE_V7, SERVER_CHART_REVISION_V8: SERVER_CHART_RULE_V8,
-          SERVER_CHART_REVISION_V9: SERVER_CHART_RULE_V9}
+          SERVER_CHART_REVISION_V9: SERVER_CHART_RULE_V9, SERVER_CHART_REVISION_V10: SERVER_CHART_RULE_V10}
 
 
 def server_chart_rule(style_snapshot: dict | None) -> str:
@@ -972,12 +977,19 @@ def render_server_chart_v9(root: ET.Element | None, node: ET.Element, raw: dict,
     return render_server_chart_v8(root, node, raw, style=style)
 
 
+def render_server_chart_v10(root: ET.Element | None, node: ET.Element, raw: dict, *, style=None) -> list[float]:
+    """Fit the source's displayed point text, keeping exact numbers for geometry and export."""
+    if style is not None and style[4].get("sourceLabels") is not None:
+        style[4].setdefault("sourcePointChildren", [])
+    return render_server_chart_v9(root, node, raw, style=style)
+
+
 #: Published renderer revisions. A revision's output never changes once published.
 RENDERERS = {SERVER_CHART_REVISION: render_server_chart_v1, SERVER_CHART_REVISION_V2: render_server_chart_v2,
              SERVER_CHART_REVISION_V3: render_server_chart_v3, SERVER_CHART_REVISION_V4: render_server_chart_v4,
              SERVER_CHART_REVISION_V5: render_server_chart_v5, SERVER_CHART_REVISION_V6: render_server_chart_v6,
              SERVER_CHART_REVISION_V7: render_server_chart_v7, SERVER_CHART_REVISION_V8: render_server_chart_v8,
-             SERVER_CHART_REVISION_V9: render_server_chart_v9}
+             SERVER_CHART_REVISION_V9: render_server_chart_v9, SERVER_CHART_REVISION_V10: render_server_chart_v10}
 #: Revisions that draw with revision four's planner (palette in the replay style, native style spec).
 V4_FAMILY = frozenset({SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5, SERVER_CHART_REVISION_V6,
                        SERVER_CHART_REVISION_V7, *SOURCE_LABEL_RENDERERS})
@@ -988,7 +1000,7 @@ V4_FAMILY = frozenset({SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5, SERVE
 TRUSTED_RENDERERS = frozenset({SERVER_CHART_REVISION_V3, SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5,
                                SERVER_CHART_REVISION_V6, SERVER_CHART_REVISION_V7, *SOURCE_LABEL_RENDERERS})
 #: The revision a fresh admission freezes.
-SERVER_CHART_CURRENT = SERVER_CHART_REVISION_V9
+SERVER_CHART_CURRENT = SERVER_CHART_REVISION_V10
 
 
 def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source_labels=None) -> tuple[str, list[float], dict]:
@@ -1011,7 +1023,7 @@ def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source
         from services.generation_core.drivers.svg.server_chart_v4 import page_style, style_record
 
         styled = page_style(root, node)
-        if revision == SERVER_CHART_REVISION_V9 and raw.get("chartType") in ("donut", "pie"):
+        if revision in _FIT_POLAR_RENDERERS and raw.get("chartType") in ("donut", "pie"):
             from services.generation_core.drivers.svg.server_chart_v4 import match_category_strip
             if palette := match_category_strip(root, raw):
                 styled = (*styled[:3], palette, styled[4])
@@ -1023,6 +1035,8 @@ def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source
             record = style_record(styled)
             record.update(sourceLabels=deepcopy(source_labels),
                           sourceLabelDigest=digest_json(source_labels) if source_labels is not None else None)
+            if revision == SERVER_CHART_REVISION_V10 and source_labels is not None:
+                record["sourcePointChildren"] = styled[4]["sourcePointChildren"]
             return revision, box, {"style": record}
         return revision, renderer(root, node, raw, style=styled), {"style": style_record(styled)}
     font, ink, size = _page_style(root, node)
@@ -1041,8 +1055,16 @@ def _replay_style(item: dict) -> tuple | None:
         policy = style["sourceLabels"]
         if style["sourceLabelDigest"] != (digest_json(policy) if policy is not None else None):
             return None
-        base = replay_style({key: value for key, value in style.items()
-                             if key not in {"sourceLabels", "sourceLabelDigest"}})
+        indexed = item["render"] == SERVER_CHART_REVISION_V10 and policy is not None
+        extra_keys = {"sourceLabels", "sourceLabelDigest"}
+        if indexed:
+            children = style.get("sourcePointChildren")
+            if not isinstance(children, list) or any(
+                    not isinstance(row, list) or len(row) != 3 or any(type(i) is not int for i in row)
+                    for row in children):
+                return None
+            extra_keys.add("sourcePointChildren")
+        base = replay_style({key: value for key, value in style.items() if key not in extra_keys})
         if base is None:
             return None
         if policy is not None:
@@ -1051,7 +1073,9 @@ def _replay_style(item: dict) -> tuple | None:
             except (ValueError, TypeError, KeyError):
                 return None
         base[4]["sourceLabels"] = deepcopy(policy)
-        if item["render"] == SERVER_CHART_REVISION_V9:
+        if indexed:
+            base[4]["sourcePointChildren"] = []
+        if item["render"] in _FIT_POLAR_RENDERERS:
             base[4]["fitPolarLabels"] = True
         return base
     if item.get("render") in V4_FAMILY:
@@ -1125,6 +1149,9 @@ def trusted_server_chart_ids(record: dict | None, svg: str | None) -> frozenset[
             RENDERERS[item["render"]](None, probe, raw, style=style)
         except (ServerChartUnsupported, TypeError, ValueError, KeyError, IndexError, ArithmeticError):
             continue
+        if item["render"] == SERVER_CHART_REVISION_V10 and style[4]["sourceLabels"] is not None:
+            if style[4]["sourcePointChildren"] != item["style"]["sourcePointChildren"]:
+                continue
         if raw == item["raw"] and _same_children(probe, found[0]):
             trusted.add(item["id"])
     return frozenset(trusted)
@@ -1550,6 +1577,7 @@ __all__ = ["BOX_ATTRIBUTE", "RENDERERS", "RENDER_ATTRIBUTE", "SERVER_CHART_CURRE
            "SERVER_CHART_REVISION_V7", "SERVER_CHART_RULE_V7", "AS_WRITTEN_RENDERERS", "render_server_chart_v7",
            "SERVER_CHART_REVISION_V8", "SERVER_CHART_RULE_V8", "render_server_chart_v8",
            "SERVER_CHART_REVISION_V9", "SERVER_CHART_RULE_V9", "render_server_chart_v9", "SOURCE_LABEL_RENDERERS",
+            "SERVER_CHART_REVISION_V10", "SERVER_CHART_RULE_V10", "render_server_chart_v10",
            "server_chart_group_ids", "SERVER_CHART_RULE",
            "SERVER_CHART_RULE_V2", "SERVER_CHART_RULE_V3", "SERVER_CHART_RULE_V4", "render_server_chart_v4", "SNAPSHOT_KEY", "TRUSTED_RENDERERS", "trusted_server_chart_ids",
            "OCCLUDED_KIND", "apply_server_chart_admission", "server_chart_occlusions",

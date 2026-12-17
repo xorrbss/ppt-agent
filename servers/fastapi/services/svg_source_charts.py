@@ -1,7 +1,7 @@
 """Immutable source-chart admission and exact source-to-native projection proof."""
 from copy import deepcopy
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import re
 from xml.etree import ElementTree as ET
 
@@ -86,12 +86,12 @@ def chart_semantics(payload):
         "series": [{"name": item["name"], "values": item["values"]} for item in payload["series"]]}
 
 
-def _formatted_source_value(value, number_format):
-    """Exact-value SVG text for bounded Office formats with quoted units.
+def _formatted_source_value(value, number_format, *, display=False):
+    """Keep exact-value labels for old proofs, apply fixed precision only for indexed display.
 
     Unquoted percent, scaling, sections, dates, conditions and linked formats
-    are not interpreted. SVG may show more precision to keep the native value
-    proof exact; the original Office format remains sealed for editable export.
+    are not interpreted. Always validate the exact form before formatting a
+    display value. The original Office format stays sealed for editable export.
     """
     if number_format == "General":
         return f"{value:g}"
@@ -102,13 +102,27 @@ def _formatted_source_value(value, number_format):
                          r'(?P<suffix>"[^"\\;\n\r\t\[\]*_@]{1,8}")?', number_format)
     if match is None:
         raise ValueError("svg_source_chart_label_format_unsupported")
-    digits = max(len(match["decimals"] or ""), max(0, -Decimal(str(value)).as_tuple().exponent))
-    numeric = format(value, ("," if match["body"].startswith("#") else "") + f".{digits}f")
-    result = (match["prefix"] or "").strip('"') + numeric + (match["suffix"] or "").strip('"')
+    number = Decimal(str(value))
+    precision = len(match["decimals"] or "")
+    digits = max(precision, max(0, -number.as_tuple().exponent))
+    grouping = "," if match["body"].startswith("#") else ""
+    prefix, suffix = (match["prefix"] or "").strip('"'), (match["suffix"] or "").strip('"')
+    result = prefix + format(value, grouping + f".{digits}f") + suffix
     from services.generation_core.drivers.svg.native_geometry import parse_label_number
     if parse_label_number(result) != value:
         raise ValueError("svg_source_chart_label_format_unsupported")
+    if display:
+        # A quoted percent is literal. Never scale or round the underlying value.
+        with localcontext() as context:
+            context.rounding = ROUND_HALF_UP
+            return prefix + format(number, grouping + f".{precision}f") + suffix
     return result
+
+
+def source_label_texts(payload, policy, *, display):
+    return [[_formatted_source_value(value, point["numberFormat"], display=display)
+             for value, point in zip(series["values"], labels["points"], strict=True)]
+            for series, labels in zip(payload["series"], policy["series"], strict=True)]
 
 
 def _validate_label_policy(policy, payload):
@@ -181,6 +195,26 @@ def source_chart_label_policy(block, contract, payload):
     return _validate_label_policy(policy, payload)
 
 
+def _verify_indexed_labels(group, payload, policy, children):
+    """Bind each shown series/category pair to its own replayed text child."""
+    texts = source_label_texts(payload, policy, display=True)
+    expected = {(s, p): texts[s][p] for s, labels in enumerate(policy["series"])
+                for p, point in enumerate(labels["points"]) if point["showValue"]}
+    if not isinstance(children, list) or len(children) != len(expected):
+        raise ValueError("svg_source_chart_label_mismatch")
+    used = set()
+    for row in children:
+        if not isinstance(row, list) or len(row) != 3 or any(type(i) is not int for i in row):
+            raise ValueError("svg_source_chart_label_mismatch")
+        series, point, index = row
+        text = expected.pop((series, point), None)
+        if (text is None or index in used or not 0 <= index < len(group)
+                or not group[index].tag.endswith("}text") or len(group[index]) or group[index].text != text):
+            raise ValueError("svg_source_chart_label_mismatch")
+        used.add(index)
+    return {group[i].text for i in used}
+
+
 def _verify_source_labels(group, payload, policy):
     from services.generation_core.drivers.svg.native_geometry import normalize_text
     expected = Counter(_formatted_source_value(value, point["numberFormat"])
@@ -219,7 +253,8 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     if group is None:
         raise ValueError("svg_source_chart_group_missing")
     label_policy = source_chart_label_policy(block, contract, expected)
-    from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS
+    from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS, SERVER_CHART_REVISION_V10
+    indexed = label_policy is not None and declaration.get("render") == SERVER_CHART_REVISION_V10
     if declaration.get("render") in SOURCE_LABEL_RENDERERS:
         style = declaration.get("style") or {}
         if ("sourceLabels" not in style or style["sourceLabels"] != label_policy
@@ -230,7 +265,9 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     labels.update(expected[key]["title"] for key in ("categoryAxis", "valueAxis") if key in expected)
     if expected.get("title"):
         labels.add(expected["title"])
-    if label_policy is not None:
+    if indexed:
+        labels.update(_verify_indexed_labels(group, expected, label_policy, style.get("sourcePointChildren")))
+    elif label_policy is not None:
         labels.update(_verify_source_labels(group, expected, label_policy))
     # Arbitrary unit/furniture wording must not bypass original source facts.
     for node in group.iter():
@@ -257,6 +294,8 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     # against this exact drawing. A render marker alone never establishes trust.
     trusted = element_id in trusted_server_chart_ids(
         {"svgDigest": binding_digest, "objects": [declaration]}, svg)
+    if indexed and not trusted:
+        raise ValueError("svg_source_chart_label_mismatch")
     try:
         # Same native projector used at publication/export; exact drawing proof.
         # This proof owns this source chart, not all sibling native groups. Carry
