@@ -165,12 +165,14 @@ def _band_signals(exemplars, grammar):
         paints = _majority((_paint(item["text"].get("color")), _paint(item.get("fill")))
                            for item, _ in selected)
         typography = _majority(_type_sample(item["text"]) for item, _ in selected)
-        if kind == "text" and not (typography or (paints and any(paints))):
+        # Text on a separate backing shape has no independently reusable ink.
+        # Its original background may be absent on the destination page.
+        if kind == "text" and not (typography or (paints and all(paints))):
             continue
         details = ["띠" if kind == "bar" else "문구", typography]
         if paints:
             ink, fill = paints
-            if ink:
+            if ink and fill and ink != fill:
                 details.append("글자 " + ink)
             if fill:
                 details.append("배경 " + fill)
@@ -245,7 +247,7 @@ def _design_summary(package):
 def _style_rules(summary):
     return [
         "## 본문 디자인",
-        "원문과 실측에 모두 있는 역할만 쓴다. 핵심 주장과 별도 결론은 각각 한 번만 두고 같은 역할의 위치·색을 통일한다. 없는 띠는 만들지 않는다.",
+        "원문의 핵심 주장은 헤더 아래, 별도 결론은 본문 아래에 각각 한 번만 둔다. 같은 역할의 위치·색을 통일하고 실측에 없는 띠는 만들지 않는다. 배경이 다르면 글자 대비를 우선한다.",
         "원문 로고의 비율과 여백을 지키고 고정 영역과 겹치지 않게 한다. 예시의 고유 문구와 로고를 복제하지 않는다.",
         "표 머리글은 같은 위계에서 통일하고 숫자는 단위와 자릿수를 맞춘다. 차트는 값과 범례를 보존하고 핵심 차이만 강조한다.",
         *(f"- {value}" for value in summary.values()),
