@@ -117,7 +117,8 @@ def snapshot_output_view(snapshot) -> dict | None:
     result = _view(value["stages"])
     if "skill_fixed_header" in snapshot:
         from services.generation_core.authoring.design_skill.shared_header import resolve_header
-        if resolve_header(snapshot) != snapshot["skill_fixed_header"]:
+        pin = snapshot["skill_fixed_header"]
+        if not isinstance(pin, dict) or resolve_header(snapshot, version=pin.get("version")) != pin:
             raise ValueError("svg_skill_header_mismatch")
         result["skill_fixed_header"] = snapshot["skill_fixed_header"]
     return result

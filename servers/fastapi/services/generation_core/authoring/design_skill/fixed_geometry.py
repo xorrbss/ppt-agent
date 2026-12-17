@@ -113,15 +113,23 @@ def _geometry(rows, sizes, colors, note, width, height):
     return result
 
 
-def extract_fixed_geometry(text: str, width: int, height: int) -> dict | None:
+def extract_fixed_geometry(text: str, width: int, height: int, *, typography=False) -> dict | None:
     """Scale one explicit full-width header table to the requested pixel canvas."""
     if not isinstance(text, str) or any(type(n) is not int or n <= 0 for n in (width, height)):
         return None
     colors = {}
     sizes = {}
     candidates = []
+    page_boxes = []
     try:
         for columns, rows, note in _tables(text):
+            if typography:
+                for row in rows:
+                    if len(row) == 2 and re.fullmatch(r"페이지\s*번호|page\s*number", row[0], re.I):
+                        match = re.fullmatch(r"\s*,\s*".join(
+                            rf"{key}\s*=\s*([0-9]+(?:\.[0-9]+)?)" for key in _AXES), row[1], re.I)
+                        if match:
+                            page_boxes.append(tuple(map(_number, match.groups())))
             if "hex" in columns and ("token" in columns or "토큰" in columns):
                 token = columns.index("token" if "token" in columns else "토큰")
                 for row in rows:
@@ -155,6 +163,21 @@ def extract_fixed_geometry(text: str, width: int, height: int) -> dict | None:
                         if min(size) <= 0 or sizes.setdefault(unit, size) != size:
                             return None
         (selected, note), = candidates
-        return _geometry(selected, sizes.values(), colors, note, width, height)
+        result = _geometry(selected, sizes.values(), colors, note, width, height)
+        if typography:
+            header_width = next(_number(coords[2]) for role, coords, _ in selected if role == "header")
+            (unit, (cw, ch)), = [(k, s) for k, s in sizes.items() if s[0] == header_width]
+            if len(page_boxes) == 1:
+                x, y, w, h = page_boxes[0]
+                if w > 0 and h > 0 and x+w <= cw and y+h <= ch and y >= .8 * ch:
+                    result["number"] = dict(x=x*width/cw, y=y*height/ch, w=w*width/cw, h=h*height/ch)
+            inches = {"in": 1, "mm": 25.4, "emu": 914400}.get(unit)
+            for role, _, style in selected:
+                pts = re.findall(r"(?<![.\d])([0-9]+(?:\.[0-9]+)?)\s*pt\b", style, re.I)
+                if role == "title" and inches and len(pts) == 1:
+                    px = round(_number(pts[0]) * width * inches / (72 * cw), 2)
+                    if 0 < px <= result[role]["h"]:
+                        result["title_px"] = px
+        return result
     except (IndexError, ValueError, OverflowError):
         return None

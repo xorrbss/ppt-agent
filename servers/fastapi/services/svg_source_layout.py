@@ -972,8 +972,11 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
         if ((parent is None or parent.tag not in {f"{{{SVG_NS}}}text", f"{{{SVG_NS}}}tspan"})
                 and node.tail and not node.tail.strip()):
             node.tail = None
-    svg = ET.tostring(root, encoding="unicode")
     template = style_snapshot.get("source_template") or {}
+    if (style_snapshot.get("skill_fixed_header") or {}).get("version") == "skill-header/v2":
+        from services.generation_core.authoring.design_skill.shared_header import finish_body_header
+        template = finish_body_header(root, style_snapshot, page, template)
+    svg = ET.tostring(root, encoding="unicode")
     furniture_receipt = None
     if template.get("system_furniture"):
         from services.svg_master_furniture import stamp_master_furniture, furniture_image_manifest
