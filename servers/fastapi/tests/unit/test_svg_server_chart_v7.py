@@ -66,8 +66,9 @@ def test_revision_seven_draws_six_when_no_value_has_trailing_zeros(name):
     assert six["svg_content"] == seven["svg_content"]
 
 
-def test_revision_seven_is_current_and_has_its_own_rule():
-    assert server_chart.SERVER_CHART_CURRENT == R7 and R7 in server_chart.TRUSTED_RENDERERS
+def test_revision_seven_remains_trusted_and_has_its_own_rule():
+    assert server_chart.SERVER_CHART_CURRENT == server_chart.SERVER_CHART_REVISION_V12
+    assert R7 in server_chart.TRUSTED_RENDERERS
     assert server_chart.server_chart_rule({"server_chart_render": R7}) == server_chart.SERVER_CHART_RULE_V4.replace(
         f'"{server_chart.SERVER_CHART_REVISION_V4}"', f'"{R7}"')
 

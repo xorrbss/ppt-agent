@@ -491,7 +491,9 @@ def test_each_deck_gets_the_rule_of_the_revision_it_was_admitted_with():
     assert server_chart.server_chart_policy({"server_chart_render": V2})
     v3 = server_chart.server_chart_rule({"server_chart_render": server_chart.SERVER_CHART_REVISION_V3})
     assert v3 == rule.replace(V2, server_chart.SERVER_CHART_REVISION_V3)
-    assert server_chart.SERVER_CHART_CURRENT == server_chart.SERVER_CHART_REVISION_V7
+    assert server_chart.SERVER_CHART_CURRENT == server_chart.SERVER_CHART_REVISION_V12
+    current = server_chart.server_chart_rule({"server_chart_render": server_chart.SERVER_CHART_CURRENT})
+    assert 'data-chart-render="svg-server-chart/v12"' in current
 
 
 #: Published output of revision two for the families it adds (bar and column are
