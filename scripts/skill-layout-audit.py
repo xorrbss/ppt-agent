@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import quantiles
 
 
 def number(value):
@@ -97,15 +98,15 @@ def advance(text):
 
 def lines(node, attrs, matrix):
     # Collect inline spans before anchoring each separately positioned chunk.
-    x = y = width = size = letters = 0
+    x = y = width = size = letters = characters = 0
     anchor = "start"
 
     def chunk():
         left = x - width * {"middle": .5, "end": 1}.get(anchor, 0)
-        return Box(left, y-.76*size, width, .92*size).mapped(matrix), letters
+        return Box(left, y-.76*size, width, .92*size).mapped(matrix), letters, characters
 
     def walk(element, a):
-        nonlocal x, y, width, size, letters, anchor
+        nonlocal x, y, width, size, letters, characters, anchor
         if not visible(a):
             return
         if "x" in a or "y" in a or "dy" in a or "dx" in a:
@@ -113,17 +114,18 @@ def lines(node, attrs, matrix):
                 yield chunk()
             x = number(a.get("x", x+width)) + number(a.get("dx", 0))
             y = number(a.get("y", y)) + number(a.get("dy", 0))
-            width = size = letters = 0
+            width = size = letters = characters = 0
         if not width:
             anchor = a.get("text-anchor", "start")
         font = number(a.get("font-size", 16))
 
         def append(value):
-            nonlocal width, size, letters
+            nonlocal width, size, letters, characters
             if value and value.strip() and font > 0:
                 width += advance(re.sub(r"\s+", " ", value)) * font
                 size = max(size, font)
                 letters += sum(c.isalpha() for c in value)
+                characters += sum(not c.isspace() for c in value)
 
         append(element.text)
         for child in element:
@@ -204,7 +206,7 @@ def audit(root):
             elif kind == "text" and a.get("fill") in ("none", "transparent") and a.get("stroke", "none") == "none":
                 return
             elif kind == "text":
-                runs.extend((box, count, chart) for box, count in lines(node, a, matrix))
+                runs.extend((box, count, chart, chars) for box, count, chars in lines(node, a, matrix))
             elif kind in ("rect", "image", "line", "circle", "ellipse", "polygon", "polyline"):
                 if kind != "image" and all(
                     a.get(key, default) in ("none", "transparent") or number(a.get(key+"-opacity", 1)) <= 0
@@ -232,7 +234,7 @@ def audit(root):
                 or not .04 <= panel.w*panel.h/(canvas.w*canvas.h) <= .85):
             continue
         contents = [(k, b, c) for k, b, c in shapes if b != panel and b.inside(panel)]
-        labels = [(b, c) for b, _, c in runs if b.inside(panel)]
+        labels = [(b, c) for b, _, c, _ in runs if b.inside(panel)]
         if (marked or any(c for _, _, c in contents) or any(c for _, c in labels)
                 or bars([b for k, b, _ in contents if k == "rect"], 2*unit)):
             counts["chart_panels"] += 1
@@ -253,7 +255,9 @@ def audit(root):
         if kind == "image" or not canvas.inside(box):
             overflow(box, 3*unit)
     active = []
-    for box, count, chart in sorted(runs, key=lambda run: run[0].y):
+    for box, count, chart, chars in sorted(runs, key=lambda run: run[0].y):
+        if not chart and .1 < (box.y-canvas.y)/canvas.h < .91:
+            counts["body_characters"] = counts.get("body_characters", 0) + chars
         overflow(box, max(2*unit, .35*box.h))
         if (not chart and count >= 6 and box.h/.92 < 14*unit
                 and .1 < (box.y-canvas.y)/canvas.h < .91):
@@ -264,6 +268,7 @@ def audit(root):
             if h > .35*min(box.h, other.h) and w > .55*min(box.h, other.h):
                 flag("text_overlaps", box)
         active.append(box)
+    counts.setdefault("body_characters", 0)
     return dict(lines=len(runs), **counts, first_xywh=examples, skipped=warnings)
 
 
@@ -281,6 +286,13 @@ def main():
         except (OSError, ET.ParseError, ValueError, TypeError, OverflowError, RecursionError, LookupError):
             result = {"error": "unreadable_or_invalid_svg"}
         results.append({"page": index, **result})
+    # Review unusually dense pages within one deck without rejecting valid tables.
+    sizes = [r["body_characters"] for r in results if r.get("body_characters")]
+    if len(sizes) >= 4:
+        q1, _, q3 = quantiles(sizes, n=4, method="inclusive")
+        for result in results:
+            if "body_characters" in result:
+                result["dense_body_review"] = result["body_characters"] > q3 + 1.5 * (q3 - q1)
     print(json.dumps({
         "pages": results,
         "limitations": [
@@ -288,6 +300,7 @@ def main():
             "Unitless coordinates or px; positive axis-aligned transforms only. Unsupported geometry suppresses empty-panel calls.",
             "Canvas overflow only. Empty rectangles and chart markers or aligned bars are heuristics.",
             "Body proxy: six letters in central band below 1.4% of canvas height. Review visually.",
+            "Run one deck per batch. Density flags non-chart body character counts above Q3 + 1.5 IQR with at least four nonempty pages. Includes digits and punctuation.",
         ],
     }, separators=(",", ":"), allow_nan=False))
     return int(any("error" in result for result in results))
