@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import subprocess
 import sys
 import os
@@ -13,6 +14,7 @@ import re
 import tempfile
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from io import BytesIO
 
 from PIL import Image, ImageChops, ImageStat
@@ -348,6 +350,25 @@ def _render_source_libreoffice(path: Path, package, source_pdf: tuple[str, bytes
     return version, images
 
 
+def _axis_line_half_stroke(element) -> float:
+    """A horizontal or vertical line's frame bounds describe its centreline."""
+    rect = element.bounds
+    try:
+        line = ET.fromstring(element.svg)
+        width = float(line.attrib["stroke-width"])
+        xs = sorted(float(line.attrib[key]) for key in ("x1", "x2"))
+        ys = sorted(float(line.attrib[key]) for key in ("y1", "y2"))
+    except (ET.ParseError, KeyError, TypeError, ValueError) as error:
+        raise ValueError("svg_template_review_region_invalid") from error
+    if (line.tag not in {"line", "{http://www.w3.org/2000/svg}line"}
+            or not re.fullmatch(r"#[0-9a-fA-F]{6}", line.get("stroke", ""))
+            or len(line) or set(line.attrib) - {"id", "x1", "x2", "y1", "y2", "stroke", "stroke-width"}
+            or not math.isfinite(width) or width <= 0
+            or xs != [rect.x, rect.x + rect.width] or ys != [rect.y, rect.y + rect.height]):
+        raise ValueError("svg_template_review_region_invalid")
+    return width / 2
+
+
 def _compare_fixed_regions(source: bytes, rendered: bytes, frame):
     with Image.open(BytesIO(source)) as a, Image.open(BytesIO(rendered)) as b:
         source_image = a.convert("RGB")
@@ -364,10 +385,20 @@ def _compare_fixed_regions(source: bytes, rendered: bytes, frame):
         regions = [element for element in frame.elements if element.kind == "image"]
     for element in regions:
         rect = element.bounds
-        left = max(0, int(rect.x))
-        top = max(0, int(rect.y))
-        right = min(width, int(rect.x + rect.width + 0.999999))
-        bottom = min(height, int(rect.y + rect.height + 0.999999))
+        if rect.width == 0 or rect.height == 0:
+            if element.kind != "line" or rect.width == rect.height:
+                raise ValueError("svg_template_review_region_invalid")
+            half = _axis_line_half_stroke(element)
+            dx, dy = (half, 0) if rect.width == 0 else (0, half)
+            left = max(0, math.floor(rect.x - dx))
+            top = max(0, math.floor(rect.y - dy))
+            right = min(width, math.ceil(rect.x + rect.width + dx))
+            bottom = min(height, math.ceil(rect.y + rect.height + dy))
+        else:
+            left = max(0, int(rect.x))
+            top = max(0, int(rect.y))
+            right = min(width, int(rect.x + rect.width + 0.999999))
+            bottom = min(height, int(rect.y + rect.height + 0.999999))
         if right <= left or bottom <= top:
             raise ValueError("svg_template_review_region_invalid")
         diff = ImageChops.difference(source_image.crop((left, top, right, bottom)),
