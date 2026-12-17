@@ -479,12 +479,14 @@ def bind_source_text_fragments(path, *, canonical_svg, receipt, page_index, sour
         marked.append({"sourceId": source_id, "fragments": fragments})
     from services.svg_source_bullets import export_markers
     by_owner = {record["sourceId"]: record["fragments"] for record in marked}
-    for identity, (owner, index, char, gap, fill) in export_markers(source, receipt, source_manifest).items():
+    for identity, (owner, index, char, gap, fill, family) in export_markers(source, receipt, source_manifest).items():
         marker = projected_nodes.get(identity)
         if (owner not in by_owner or marker is None or parents[marker] is not parents[projected_nodes[owner]]
                 or ET.tostring(marker) != ET.tostring(source_nodes[identity])):
             raise ValueError("svg_source_bullet_projection_mismatch")
         by_owner[owner][index]["bullet"] = {"char": char, "margin_px": gap, "fill_raw": fill}
+        if family is not None:
+            by_owner[owner][index]["bullet"]["font_family"] = family
         parents[marker].remove(marker)
     path.write_text(ET.tostring(projected, encoding="unicode"), encoding="utf-8")
     return marked

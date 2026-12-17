@@ -766,8 +766,8 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
         claimed[key] = claim
     if set(source) != set(claimed):
         raise ValueError("svg_source_pptx_fragment_claim_incomplete")
-    from services.svg_source_bullets import export_markers
-    bullets = {(owner, index): char for owner, index, char, _, _ in
+    from services.svg_source_bullets import export_markers, verify_bullet_font
+    bullets = {(owner, index): (char, family) for owner, index, char, _, _, family in
                export_markers(root, receipt, source_manifest).values()}
     shape_names = [shape.name for shape in shapes if shape.has_text_frame]
     expected_names = {fragment_shape_name(page_index, *key) for key in source}
@@ -778,8 +778,10 @@ def _source_fragment_readback(shapes, receipt, source_svg, claims, page_index, s
         claim = claimed[key]
         name = fragment_shape_name(page_index, *key)
         shape = by_name[name]
-        if shape._element.xpath(".//a:pPr/a:buChar/@char") != ([bullets[key]] if key in bullets else []):
+        if shape._element.xpath(".//a:pPr/a:buChar/@char") != ([bullets[key][0]] if key in bullets else []):
             raise ValueError("svg_source_bullet_readback_mismatch")
+        if key in bullets:
+            verify_bullet_font(shape._element, bullets[key][1])
         bounds = [shape.left, shape.top, shape.left + shape.width,
                   shape.top + shape.height]
         runs = shape._element.xpath(".//a:r")

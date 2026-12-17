@@ -761,10 +761,12 @@ def convert_whole_page_pptx(paths, target, notes, canvas, *, receipts,
                 if count != 1:
                     raise ValueError("svg_source_export_fragment_identity_lost")
                 if bullet := source.get("bullet"):
+                    from services.svg_source_bullets import project_bullet_font
                     # The authored x already locates the body. Hang the native
                     # marker to its left without moving the verified text box.
                     properties = _paragraph_pr_xml(algn="l", font_size=float(element.get("font-size")),
                                                    bullet=bullet, ctx=context)
+                    properties = project_bullet_font(properties, bullet)
                     properties = re.sub(r' marL="\d+"', ' marL="0"', properties)
                     plain = '<a:pPr algn="l"></a:pPr>'
                     if replaced.count(plain) != 1:

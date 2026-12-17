@@ -5,11 +5,42 @@ import re
 from services.svg_contract import SVG_NS
 
 
+# Only Unicode bullet/family pairs with a known ordinary text cmap. Symbol
+# encodings, theme references and font substitution are not equivalent.
+_UNICODE_BULLET_FONTS = ("Arial", "Calibri", "Times New Roman", "Segoe UI")
+
+
+def _supported_font(family, char):
+    return char == "•" and family in _UNICODE_BULLET_FONTS
+
+
+def project_bullet_font(properties, bullet):
+    """Replace the converter's inherited font only for a proven explicit marker."""
+    family = bullet.get("font_family")
+    if family is None:
+        return properties
+    inherited = "<a:buFontTx/>"
+    if (not _supported_font(family, bullet.get("char"))
+            or properties.count(inherited) != 1 or "<a:buFont " in properties):
+        raise ValueError("svg_source_bullet_font_conflict")
+    return properties.replace(inherited, f'<a:buFont typeface="{family}"/>')
+
+
+def verify_bullet_font(shape_element, family):
+    if family is None:
+        return
+    fonts = shape_element.xpath(".//a:pPr[a:buChar]/a:buFont")
+    if (len(fonts) != 1 or fonts[0].get("typeface") != family
+            or shape_element.xpath(".//a:pPr/a:buFontTx")):
+        raise ValueError("svg_source_bullet_font_readback_mismatch")
+
+
 def paragraph_markers(payload, element_id):
     paragraphs = payload.get("paragraphs")
     if not isinstance(paragraphs, (list, tuple)) or len(paragraphs) < 2:
         return []
     result = []
+    explicit_font = False
     for index, paragraph in enumerate(paragraphs):
         if not isinstance(paragraph, dict):
             return []
@@ -17,12 +48,22 @@ def paragraph_markers(payload, element_id):
         text = paragraph.get("text")
         if (paragraph.get("bulletKind") != "character" or paragraph.get("bullet") is not True
                 or char not in ("■", "▪", "●", "•")
-                or (paragraph.get("bulletFontFamily") and not paragraph.get("bulletFontFollowsText"))
                 or not isinstance(text, str) or not text.strip() or "\n" in text
                 or text.lstrip()[0] in "·•●▪■◆◇◦‣"):
             return []
+        family = paragraph.get("bulletFontFamily")
+        if family is not None and not paragraph.get("bulletFontFollowsText"):
+            if (paragraph.get("bulletFontFollowsText") is not False
+                    or not _supported_font(family, char)):
+                return []
+            explicit_font = True
         result.append({"id": f"{element_id}-bullet-{index}", "char": char,
                        "shape": "rect" if char in "■▪" else "circle"})
+    # Version the entire set, including inherited lines in mixed lists. Old
+    # snapshots may contain ordinary decorations with the original IDs.
+    if explicit_font:
+        for index, marker in enumerate(result):
+            marker["id"] = f"{element_id}-bullet-font-v1-{index}"
     return result if "\n".join(p["text"] for p in paragraphs) == payload.get("text") else []
 
 
@@ -46,6 +87,9 @@ def bound_markers(root, bindings, page):
             continue
         block = blocks[binding["source_id"]]
         markers = paragraph_markers(block.payload, owner)
+        versioned = {key for key in nodes if key.startswith(owner + "-bullet-font-v1-")}
+        if versioned and versioned != {marker["id"] for marker in markers}:
+            raise ValueError("svg_source_bullet_font_binding_invalid")
         if not any(marker["id"] in nodes for marker in markers):
             continue
         text = nodes[owner]
@@ -82,7 +126,9 @@ def bound_markers(root, bindings, page):
                     or not 0 < width < gap <= 2 * pitch or not 0 < height < pitch
                     or not line_y[index] - pitch < middle <= line_y[index]):
                 raise ValueError("svg_source_bullet_offset_invalid")
-            result[marker["id"]] = (owner, index, marker["char"], gap, node.get("fill"))
+            paragraph = block.payload["paragraphs"][index]
+            family = None if paragraph.get("bulletFontFollowsText") else paragraph.get("bulletFontFamily")
+            result[marker["id"]] = (owner, index, marker["char"], gap, node.get("fill"), family)
     return result
 
 
