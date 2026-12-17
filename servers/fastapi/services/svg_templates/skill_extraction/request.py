@@ -216,7 +216,7 @@ def _page_context(context: dict, fonts: list[str], originals: dict[str, set[str]
     if "type_runs" not in context:
         return context
     samples = []
-    for x, y, size, weight, paint, face in context["type_runs"][:8]:
+    for x, y, size, weight, paint, face in context["type_runs"]:
         sources = originals.get(face.casefold(), {face})
         if len(sources) != 1:
             continue
@@ -224,6 +224,17 @@ def _page_context(context: dict, fonts: list[str], originals: dict[str, set[str]
         matches = [font for font in fonts if font.casefold() == source]
         if len(matches) == 1:
             samples.append([x, y, size, weight, paint, matches[0]])
+    if len(samples) > 8:
+        # Keep distinct observed styles first, then spatial repeats in source order.
+        first = {}
+        for index, sample in enumerate(samples):
+            first.setdefault(tuple(sample[2:]), index)
+        selected = set(list(first.values())[:8])
+        for index in range(8):
+            if len(selected) == 8:
+                break
+            selected.add(index)
+        samples = [samples[i] for i in sorted(selected)]
     return {**context, "type_runs": samples}
 
 
@@ -370,8 +381,8 @@ def build_design_extraction_request(*, package: dict, review_evidence: dict, sty
         prompt += (
             "\n각 페이지의 design_context는 원본 구조와 자동 추정 후보의 요약이다. "
             "type_runs는 [글상자 왼쪽 x, 위쪽 y(각각 화면 비율), 글자 크기(px), 굵기, 글자색, 원본 서체] 표본이다. "
-            "이미지의 위치·크기·색과 대조해 각 층의 서체를 판별한다. "
-            "반복 위치와 반복 내용은 구분하고, 아이콘·라벨 묶음과 시선 흐름을 실제 그림과 대조한다. "
+            "표본 수는 빈도가 아니다. 그림과 대조해 각 층의 서체와 본문 대비 크기·굵기·색 차이로 강조한 범위를 treatment에 적는다. "
+            "반복 위치와 반복 내용은 구분한다. 아이콘·라벨 등 묶음은 정렬·배경·간격을 대조해 확인된 안팎 간격 차이와 읽는 순서만 layout에 적는다. "
             "동일 그림의 위치가 달라지면 브랜드 고정 자산으로 추정하지 않는다. "
             "관찰된 관계와 가변 항목 수, 문장 길이, 표 구조에 따라 바꿀 배치를 분리해 판단한다. "
             "추정 후보는 근거로 단정하지 않는다.\n"
