@@ -52,6 +52,7 @@ from utils.llm_content_extraction import extract_structured_content
 from utils.llm_provider import generation_provider_admission, resolve_generation_provider
 from utils.llm_utils import _await_provider_call
 from utils.provider_idempotency import PROVIDER_CALL_TIMEOUT_SECONDS, provider_generate_call
+from utils.provider_overload import ProviderOutcomeError
 from utils.runtime_settings import (
     RuntimeSettings, get_published_process_runtime_settings, resolve_runtime_settings, runtime_settings_context,
 )
@@ -452,6 +453,11 @@ async def extract_design_instructions(*, session, operation_id: UUID, package: d
             return result
     except Exception as error:
         # Registration exposes the reason code. Never expose SDK text, paths, or inputs.
+        if isinstance(error, ProviderOutcomeError):
+            if error.code == "public_provider_overload":
+                raise ValueError("svg_template_design_extraction_provider_overload") from None
+            if error.code == "public_provider_call_timeout":
+                raise ValueError("svg_template_design_extraction_provider_timeout") from None
         if isinstance(error, ValueError) and re.fullmatch("svg_template_design_[a-z0-9_]{1,80}", str(error)):
             raise ValueError(str(error)) from None
         if isinstance(error, ValueError) and str(error) == "provider_reservation_duplicate":
