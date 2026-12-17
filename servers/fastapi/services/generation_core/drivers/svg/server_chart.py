@@ -65,7 +65,9 @@ SERVER_CHART_REVISION_V7 = "svg-server-chart/v7"
 SERVER_CHART_REVISION_V8 = "svg-server-chart/v8"
 SERVER_CHART_REVISION_V9 = "svg-server-chart/v9"
 SERVER_CHART_REVISION_V10 = "svg-server-chart/v10"
-_FIT_POLAR_RENDERERS = frozenset({SERVER_CHART_REVISION_V9, SERVER_CHART_REVISION_V10})
+SERVER_CHART_REVISION_V11 = "svg-server-chart/v11"
+INDEXED_RENDERERS = frozenset({SERVER_CHART_REVISION_V10, SERVER_CHART_REVISION_V11})
+_FIT_POLAR_RENDERERS = INDEXED_RENDERERS | {SERVER_CHART_REVISION_V9}
 SOURCE_LABEL_RENDERERS = _FIT_POLAR_RENDERERS | {SERVER_CHART_REVISION_V8}
 SNAPSHOT_KEY = "server_chart_render"
 RENDER_ATTRIBUTE = "data-chart-render"
@@ -151,7 +153,8 @@ _RULES = {SERVER_CHART_REVISION: SERVER_CHART_RULE, SERVER_CHART_REVISION_V2: SE
           SERVER_CHART_REVISION_V3: SERVER_CHART_RULE_V3, SERVER_CHART_REVISION_V4: SERVER_CHART_RULE_V4,
           SERVER_CHART_REVISION_V5: SERVER_CHART_RULE_V5, SERVER_CHART_REVISION_V6: SERVER_CHART_RULE_V6,
           SERVER_CHART_REVISION_V7: SERVER_CHART_RULE_V7, SERVER_CHART_REVISION_V8: SERVER_CHART_RULE_V8,
-          SERVER_CHART_REVISION_V9: SERVER_CHART_RULE_V9, SERVER_CHART_REVISION_V10: SERVER_CHART_RULE_V10}
+          SERVER_CHART_REVISION_V9: SERVER_CHART_RULE_V9, SERVER_CHART_REVISION_V10: SERVER_CHART_RULE_V10,
+          SERVER_CHART_REVISION_V11: SERVER_CHART_RULE_V10.replace(SERVER_CHART_REVISION_V10, SERVER_CHART_REVISION_V11)}
 
 
 def server_chart_rule(style_snapshot: dict | None) -> str:
@@ -215,19 +218,47 @@ def _page_style(root: ET.Element, chart: ET.Element) -> tuple[str, str, float]:
     return font, fill, min(max(size, _LABEL_PX_RANGE[0]), _LABEL_PX_RANGE[1])
 
 
+def _luminance(value: str) -> float:
+    r, g, b = (int(value[index:index + 2], 16) / 255 for index in (1, 3, 5))
+    def channel(part):
+        return part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
 def _contrast(color: str) -> str:
     """The higher-contrast value text colour (white or near-black) on a bar of ``color`` (WCAG)."""
-    def luminance(value: str) -> float:
-        r, g, b = (int(value[index:index + 2], 16) / 255 for index in (1, 3, 5))
-        def channel(part):
-            return part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4
-        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
     try:
-        bar = luminance(color)
+        bar = _luminance(color)
     except (ValueError, IndexError):
         return "#FFFFFF"
-    dark = luminance(_DARK)
+    dark = _luminance(_DARK)
     return "#FFFFFF" if 1.05 / (bar + 0.05) >= (bar + 0.05) / (dark + 0.05) else _DARK
+
+
+def _chart_ink(root, node, ink):
+    """Choose readable outside labels on a known opaque panel, in root coordinates."""
+    if root is None or node not in root or node.get("transform") or len(ink) != 7:
+        return ink
+    x, y, w, h = _box(node)
+    for panel in reversed(list(root)[:list(root).index(node)]):
+        if panel.tag in (_SVG + "defs", _SVG + "metadata"):
+            continue
+        if panel.tag != _SVG + "rect" or any(k in panel.attrib for k in (
+                "style", "transform", "opacity", "fill-opacity", "clip-path", "mask", "filter")):
+            return ink
+        try:
+            left, top, width, height = (float(panel.get(k, "0")) for k in ("x", "y", "width", "height"))
+            if left >= x+w or top >= y+h or left+width <= x or top+height <= y:
+                continue
+            bg = panel.get("fill", "")
+            if (not bg.startswith("#") or len(bg) != 7 or left > x or top > y
+                    or left+width < x+w or top+height < y+h):
+                return ink
+            a, b = sorted((_luminance(bg), _luminance(ink)))
+            return ink if (b + .05) / (a + .05) >= 4.5 else _contrast(bg)
+        except ValueError:
+            return ink
+    return ink
 
 
 def _box(node: ET.Element) -> tuple[float, float, float, float]:
@@ -989,7 +1020,8 @@ RENDERERS = {SERVER_CHART_REVISION: render_server_chart_v1, SERVER_CHART_REVISIO
              SERVER_CHART_REVISION_V3: render_server_chart_v3, SERVER_CHART_REVISION_V4: render_server_chart_v4,
              SERVER_CHART_REVISION_V5: render_server_chart_v5, SERVER_CHART_REVISION_V6: render_server_chart_v6,
              SERVER_CHART_REVISION_V7: render_server_chart_v7, SERVER_CHART_REVISION_V8: render_server_chart_v8,
-             SERVER_CHART_REVISION_V9: render_server_chart_v9, SERVER_CHART_REVISION_V10: render_server_chart_v10}
+             SERVER_CHART_REVISION_V9: render_server_chart_v9, SERVER_CHART_REVISION_V10: render_server_chart_v10,
+             SERVER_CHART_REVISION_V11: render_server_chart_v10}
 #: Revisions that draw with revision four's planner (palette in the replay style, native style spec).
 V4_FAMILY = frozenset({SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5, SERVER_CHART_REVISION_V6,
                        SERVER_CHART_REVISION_V7, *SOURCE_LABEL_RENDERERS})
@@ -1000,7 +1032,7 @@ V4_FAMILY = frozenset({SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5, SERVE
 TRUSTED_RENDERERS = frozenset({SERVER_CHART_REVISION_V3, SERVER_CHART_REVISION_V4, SERVER_CHART_REVISION_V5,
                                SERVER_CHART_REVISION_V6, SERVER_CHART_REVISION_V7, *SOURCE_LABEL_RENDERERS})
 #: The revision a fresh admission freezes.
-SERVER_CHART_CURRENT = SERVER_CHART_REVISION_V10
+SERVER_CHART_CURRENT = SERVER_CHART_REVISION_V11
 
 
 def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source_labels=None) -> tuple[str, list[float], dict]:
@@ -1023,6 +1055,8 @@ def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source
         from services.generation_core.drivers.svg.server_chart_v4 import page_style, style_record
 
         styled = page_style(root, node)
+        if revision == SERVER_CHART_REVISION_V11:
+            styled = (styled[0], _chart_ink(root, node, styled[1]), *styled[2:])
         if revision in _FIT_POLAR_RENDERERS and raw.get("chartType") in ("donut", "pie"):
             from services.generation_core.drivers.svg.server_chart_v4 import match_category_strip
             if palette := match_category_strip(root, raw):
@@ -1035,7 +1069,7 @@ def render_server_chart(root: ET.Element, node: ET.Element, raw: dict, *, source
             record = style_record(styled)
             record.update(sourceLabels=deepcopy(source_labels),
                           sourceLabelDigest=digest_json(source_labels) if source_labels is not None else None)
-            if revision == SERVER_CHART_REVISION_V10 and source_labels is not None:
+            if revision in INDEXED_RENDERERS and source_labels is not None:
                 record["sourcePointChildren"] = styled[4]["sourcePointChildren"]
             return revision, box, {"style": record}
         return revision, renderer(root, node, raw, style=styled), {"style": style_record(styled)}
@@ -1055,7 +1089,7 @@ def _replay_style(item: dict) -> tuple | None:
         policy = style["sourceLabels"]
         if style["sourceLabelDigest"] != (digest_json(policy) if policy is not None else None):
             return None
-        indexed = item["render"] == SERVER_CHART_REVISION_V10 and policy is not None
+        indexed = item["render"] in INDEXED_RENDERERS and policy is not None
         extra_keys = {"sourceLabels", "sourceLabelDigest"}
         if indexed:
             children = style.get("sourcePointChildren")
@@ -1149,7 +1183,7 @@ def trusted_server_chart_ids(record: dict | None, svg: str | None) -> frozenset[
             RENDERERS[item["render"]](None, probe, raw, style=style)
         except (ServerChartUnsupported, TypeError, ValueError, KeyError, IndexError, ArithmeticError):
             continue
-        if item["render"] == SERVER_CHART_REVISION_V10 and style[4]["sourceLabels"] is not None:
+        if item["render"] in INDEXED_RENDERERS and style[4]["sourceLabels"] is not None:
             if style[4]["sourcePointChildren"] != item["style"]["sourcePointChildren"]:
                 continue
         if raw == item["raw"] and _same_children(probe, found[0]):
@@ -1578,6 +1612,7 @@ __all__ = ["BOX_ATTRIBUTE", "RENDERERS", "RENDER_ATTRIBUTE", "SERVER_CHART_CURRE
            "SERVER_CHART_REVISION_V8", "SERVER_CHART_RULE_V8", "render_server_chart_v8",
            "SERVER_CHART_REVISION_V9", "SERVER_CHART_RULE_V9", "render_server_chart_v9", "SOURCE_LABEL_RENDERERS",
             "SERVER_CHART_REVISION_V10", "SERVER_CHART_RULE_V10", "render_server_chart_v10",
+            "SERVER_CHART_REVISION_V11", "INDEXED_RENDERERS",
            "server_chart_group_ids", "SERVER_CHART_RULE",
            "SERVER_CHART_RULE_V2", "SERVER_CHART_RULE_V3", "SERVER_CHART_RULE_V4", "render_server_chart_v4", "SNAPSHOT_KEY", "TRUSTED_RENDERERS", "trusted_server_chart_ids",
            "OCCLUDED_KIND", "apply_server_chart_admission", "server_chart_occlusions",

@@ -179,8 +179,8 @@ def compact_fact(fact, block, *, chart_render=None):
             "markers": False,
         }
         if labels is not None:
-            from services.generation_core.drivers.svg.server_chart import SERVER_CHART_REVISION_V10
-            display = chart_render == SERVER_CHART_REVISION_V10 and _server_chart_supported(
+            from services.generation_core.drivers.svg.server_chart import INDEXED_RENDERERS
+            display = chart_render in INDEXED_RENDERERS and _server_chart_supported(
                 result["data"]["nativeChartDeclaration"])
             result["data"]["dataLabelTexts"] = (source_label_texts(chart, labels, display=display) if shown
                                                 else [[None] * len(item["values"]) for item in chart["series"]])
@@ -343,7 +343,7 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
             "not a request to rescale values. Set valueLabels.shown accordingly. These labels are permitted source "
             "content. Keep source provenance, dataLabelTexts and numberFormat out of data-native-chart JSON.")
         from services.generation_core.drivers.svg.server_chart import (
-            SOURCE_LABEL_RENDERERS, SERVER_CHART_REVISION_V10, server_chart_rule,
+            SOURCE_LABEL_RENDERERS, INDEXED_RENDERERS, server_chart_rule,
         )
         if snapshot.get("server_chart_render") in SOURCE_LABEL_RENDERERS:
             direct_protocol = payload["source_chart_label_protocol"]
@@ -368,7 +368,7 @@ def assemble_request(snapshot, *, content, index, count, role, template_content,
                 "Keep source provenance, numberFormat and dataLabelTexts out of data-native-chart JSON. "
                 "For source charts WITHOUT serverChartPlaceholder, retain the existing author-drawn protocol: "
                 + direct_protocol)
-            if snapshot["server_chart_render"] == SERVER_CHART_REVISION_V10:
+            if snapshot["server_chart_render"] in INDEXED_RENDERERS:
                 payload["source_chart_label_protocol"] = payload["source_chart_label_protocol"].replace(
                     "draws exact source values with their literal units",
                     "rounds display text only to the original point precision with literal units")

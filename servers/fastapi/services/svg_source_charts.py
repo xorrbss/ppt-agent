@@ -253,8 +253,8 @@ def source_chart_record(svg, block, element_id, declaration, contract):
     if group is None:
         raise ValueError("svg_source_chart_group_missing")
     label_policy = source_chart_label_policy(block, contract, expected)
-    from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS, SERVER_CHART_REVISION_V10
-    indexed = label_policy is not None and declaration.get("render") == SERVER_CHART_REVISION_V10
+    from services.generation_core.drivers.svg.server_chart import SOURCE_LABEL_RENDERERS, INDEXED_RENDERERS
+    indexed = label_policy is not None and declaration.get("render") in INDEXED_RENDERERS
     if declaration.get("render") in SOURCE_LABEL_RENDERERS:
         style = declaration.get("style") or {}
         if ("sourceLabels" not in style or style["sourceLabels"] != label_policy
