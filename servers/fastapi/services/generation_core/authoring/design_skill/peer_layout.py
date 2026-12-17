@@ -9,8 +9,24 @@ from utils.svg_template_fonts import measure_font
 
 SVG = "{http://www.w3.org/2000/svg}"
 LEGACY_POLICY = "source-peer-layout/v1"
-POLICY = "source-peer-layout/v2"
-SUPPORTED = (LEGACY_POLICY, POLICY)
+POLICY = "source-peer-layout/v3"
+COMPONENT_POLICIES = ("source-peer-layout/v2", POLICY)
+SUPPORTED = (LEGACY_POLICY, *COMPONENT_POLICIES)
+
+
+def density_guidance(page):
+    intent = page.get("visual_intent")
+    density = intent.get("density") if isinstance(intent, dict) else None
+    if not isinstance(density, dict) or density.get("level") != "dense":
+        return ""
+    return (
+        " For dense grids reserve row height for the measured line count before allocating "
+        "summary panels. Keep row labels and figures readable. Align repeated headers by role "
+        "and use a consistent fill. Keep numeric columns neutral, with accent only on "
+        "evidence-backed exceptions or totals. Preserve explicit source emphasis."
+    )
+
+
 COMPONENT_GUIDANCE = (
     " Allocate space by measured content: reduce unused decoration before tightening gutters. "
     "Keep shared edges and label clearance in rows of cards. Size icons by role, without distortion. "
@@ -38,13 +54,85 @@ def _plain(element):
     ))
 
 
-def observe_peers(svg):
+def _line_crossings(root, bound_ids):
+    """Review simple source-bound strokes through sibling label interiors, never reroute."""
+    hits = 0
+    for group in [root, *root.findall(SVG+"g")]:
+        if not _plain(group) or len(group) > 512:
+            continue
+        order = {elem: i for i, elem in enumerate(group)}
+        segments = []
+        for line in group.findall(SVG+"line"):
+            if (line.get("id") not in bound_ids or not _plain(line)
+                    or line.get("stroke") in (None, "none", "transparent")
+                    or line.get("opacity") == "0" or line.get("stroke-opacity") == "0"):
+                continue
+            try:
+                x, y, u, v = (_num(line, k) for k in ("x1", "y1", "x2", "y2"))
+                if float(line.get("stroke-width", "1")) > 0 and ((x == u) != (y == v)):
+                    segments.append((min(x, u), min(y, v), max(x, u), max(y, v), order[line]))
+            except (TypeError, ValueError):
+                continue
+        if not segments or len(segments) > 128:
+            continue
+        covers = []
+        for rect in group.findall(SVG+"rect"):
+            if not _plain(rect) or not re.fullmatch(r"#(?:[0-9a-fA-F]{3}){1,2}", rect.get("fill", "")):
+                continue
+            try:
+                if any(float(rect.get(k, "1")) != 1 for k in ("opacity", "fill-opacity")):
+                    continue
+                x, y, w, h = (_num(rect, k) for k in ("x", "y", "width", "height"))
+                inset = max(float(rect.get("rx", "0")), float(rect.get("ry", "0")))
+                covers.append((x+inset, y, x+w-inset, y+h, order[rect]))
+            except (ValueError, TypeError):
+                continue
+        for node in group.findall(SVG+"text"):
+            if not _plain(node) or node.get("id") not in bound_ids:
+                continue
+            anchor = node.get("text-anchor", "start")
+            if anchor not in ("start", "middle", "end"):
+                continue
+            try:
+                size = _num(node, "font-size")
+                if size <= 0:
+                    continue
+                for span in list(node) or [node]:
+                    if (span is not node and (span.tag != SVG+"tspan" or set(span.attrib) != {"x", "y"})):
+                        continue
+                    if not span.text or len(span.text) > 256 or len(span):
+                        continue
+                    x, y = _num(span, "x"), _num(span, "y")
+                    if not any(t < y+size and b > y-size for _, t, _, b, _ in segments):
+                        continue
+                    half, top, bottom = _bounds(node, span.text, size)
+                    center = x + {"start": half, "middle": 0, "end": -half}[anchor]
+                    margin = min(size*.15, half*.5, (bottom-top)*.25)
+                    shield = max((z for l, t, r, b, z in covers if z < order[node]
+                                  and l <= center-half and r >= center+half
+                                  and t <= y+top and b >= y+bottom), default=-1)
+                    if any(z > shield and l < center+half-margin and r > center-half+margin
+                           and t < y+bottom-margin and b > y+top+margin
+                           for l, t, r, b, z in segments):
+                        hits += 1
+                        break
+            except (ValueError, OSError, TypeError):
+                continue
+    return hits
+
+
+def observe_peers(svg, *, bindings=()):
     """Advisory only. Compare aligned sibling groups at homologous positions."""
     issues = Counter()
     try:
         root = ET.fromstring(svg)
     except (ET.ParseError, ValueError, TypeError):
         return {}
+    if bindings:
+        bound_ids = {b["element_id"] for b in bindings if isinstance(b, dict) and b.get("element_id")}
+        crossings = _line_crossings(root, bound_ids)
+        if crossings:
+            issues["lineThroughText"] = crossings
     families = defaultdict(list)
     anchors = defaultdict(set)
     for group in root.findall(SVG + "g"):
