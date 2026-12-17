@@ -47,10 +47,20 @@ def _document_policy(manifest):
                     size=[size.cx, size.cy], pages=pages)
 
 
+def _bound_digest(snapshot):
+    binding = snapshot.get("source_template_binding")
+    if binding is not None:
+        return binding.get("manifestDigest")
+    if (snapshot.get("skill_fixed_header") and snapshot.get("source_design_base")
+            and not snapshot.get("svg_template")):
+        return snapshot.get("skill_footer_manifest_digest")
+    return None
+
+
 def freeze_footer_policy(snapshot, manifest):
     policy = _document_policy(manifest)
     if policy:
-        if (snapshot.get("source_template_binding") or {}).get("manifestDigest") != manifest.manifest_digest:
+        if _bound_digest(snapshot) != manifest.manifest_digest:
             raise ValueError("svg_source_footer_manifest_mismatch")
         snapshot[POLICY] = policy
     else:
@@ -134,7 +144,7 @@ def pin_footer_images(root, snapshot, manifest, page_index, bindings, width, hei
         return None
     policy = snapshot[POLICY]
     if (not policy or policy != _document_policy(manifest)
-            or (snapshot.get("source_template_binding") or {}).get("manifestDigest") != manifest.manifest_digest):
+            or _bound_digest(snapshot) != manifest.manifest_digest):
         raise ValueError("svg_source_footer_policy_invalid")
     placements = _placements(policy, page_index, width, height)
     if not placements:

@@ -642,6 +642,12 @@ def pin_svg_style(request: object) -> dict:
             from services.generation_core.authoring.design_skill.shared_header import resolve_header
             try:
                 frozen["skill_fixed_header"] = resolve_header(frozen)
+                from services.svg_templates.source_brand import freeze_footer_policy
+                manifest = getattr(request, "_source_content_manifest", None)
+                if manifest is None:
+                    raise ValueError("svg_skill_header_source_required")
+                frozen["skill_footer_manifest_digest"] = manifest.manifest_digest
+                freeze_footer_policy(frozen, manifest)
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         if getattr(request, "codex_generation_preset", None) == "astra63-premium":
