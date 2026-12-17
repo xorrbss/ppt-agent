@@ -436,7 +436,11 @@ def verified_server_font_assets(required_faces: set[tuple[str, int]], *,
     from fontTools.ttLib import TTLibError
     if not required_faces:
         return ()
-    wanted = {(family.casefold(), weight): (family, weight) for family, weight in required_faces}
+    wanted = {}
+    for face in required_faces:
+        wanted.setdefault(face[0].casefold(), set()).add(face)
+    recognized = set()
+    admitted = set()
     diagnostics = diagnostics if diagnostics is not None else {}
     result = {}
     for path in _installed_font_paths():
@@ -457,8 +461,10 @@ def verified_server_font_assets(required_faces: set[tuple[str, int]], *,
                     names = {record.toUnicode().casefold() for record in font["name"].names if record.nameID in {1, 16}}
                     named_families = _named_family_names(font)
                     weight = int(font["OS/2"].usWeightClass)
-                    matches = [original for key, original in wanted.items() if key[0] in names
-                               and (key[1] == weight or key[1] == 400 and key[0] in named_families)]
+                    families = names.intersection(wanted)
+                    recognized.update(families)
+                    matches = [face for name in families for face in wanted[name]
+                               if face[1] == weight or face[1] == 400 and name in named_families]
                     if not matches:
                         continue
                     italic = bool(int(font["OS/2"].fsSelection) & (1 | 512)) or bool(getattr(font.get("post"), "italicAngle", 0))
@@ -480,6 +486,13 @@ def verified_server_font_assets(required_faces: set[tuple[str, int]], *,
             # Stable installed-path order resolves duplicate eligible faces;
             # source review separately proves the actual Office-loaded bytes.
             result.setdefault((asset.family.casefold(), asset.weight), asset)
-            for match in matches:
-                diagnostics.pop(match, None)
+            admitted.update(matches)
+    # Preserve exact-face failures (including embedding policy). Another
+    # weight proves family presence only and never authorizes a replacement.
+    for name in recognized:
+        for face in wanted[name]:
+            if face in admitted:
+                diagnostics.pop(face, None)
+            else:
+                diagnostics.setdefault(face, "svg_template_font_weight_mismatch")
     return tuple(result.values())
