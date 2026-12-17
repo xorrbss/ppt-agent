@@ -156,8 +156,8 @@ export const useUploadPageState = ({
     orientation: "landscape",
     aspectRatio: "16:9",
     generationQuality: "premium",
-    codexGenerationPreset: samplePreset ? "astra63-low" : ["codex", "chatgpt"].includes(llmConfig.LLM || "")
-      ? "sol6-medium"
+    codexGenerationPreset: samplePreset || ["codex", "chatgpt"].includes(llmConfig.LLM || "")
+      ? "astra63-low"
       : null,
   });
   useEffect(() => {
