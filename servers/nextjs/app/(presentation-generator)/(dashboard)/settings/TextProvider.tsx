@@ -7,6 +7,7 @@ import ProviderSelectField from "./text-provider/ProviderSelectField";
 import ReasoningEffortField from "./text-provider/ReasoningEffortField";
 import type { OpenAIConfigProps } from "./text-provider/types";
 import { useTextProviderForm } from "./text-provider/useTextProviderForm";
+import { CODEX_GENERATION_PRESETS } from "@/components/codex-config/constants";
 
 const TextProvider = ({ onInputChange, llmConfig }: OpenAIConfigProps) => {
   const t = useTranslations("providerSettings");
@@ -30,6 +31,9 @@ const TextProvider = ({ onInputChange, llmConfig }: OpenAIConfigProps) => {
     credentialFields,
     fetchAvailableModels,
   } = useTextProviderForm({ onInputChange, llmConfig });
+  const subscriptionPreset = CODEX_GENERATION_PRESETS.find(
+    (preset) => preset.modelId === currentModel && preset.effort === "low"
+  );
 
   return (
     <div className="space-y-5 pb-6">
@@ -76,6 +80,24 @@ const TextProvider = ({ onInputChange, llmConfig }: OpenAIConfigProps) => {
           <p className="text-sm leading-relaxed text-zinc-500">
             텍스트 콘텐츠를 어디서 생성할지 선택하세요
           </p>
+          {selectedProvider === "openai" && (
+            <div className="mt-3 text-sm">
+              <p className="text-zinc-600">현재 텍스트 생성은 OpenAI API를 사용합니다.</p>
+              <button
+                type="button"
+                className="mt-1 font-medium text-blue-700 underline underline-offset-4"
+                onClick={() => {
+                  onInputChange("codex", "LLM");
+                  if (subscriptionPreset) {
+                    onInputChange(subscriptionPreset.modelId, "CODEX_MODEL");
+                    onInputChange(subscriptionPreset.effort, "CODEX_REASONING_EFFORT");
+                  }
+                }}
+              >
+                ChatGPT 구독으로 전환{subscriptionPreset && ` · ${subscriptionPreset.name}`}
+              </button>
+            </div>
+          )}
         </div>
         <div className="flex min-w-0 flex-1 flex-col items-stretch justify-end gap-4 sm:items-end">
           <div

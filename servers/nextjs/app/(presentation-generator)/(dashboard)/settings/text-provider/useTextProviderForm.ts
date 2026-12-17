@@ -58,7 +58,10 @@ export const useTextProviderForm = ({ onInputChange, llmConfig }: OpenAIConfigPr
     setAvailableModels((models) => (models.length ? [] : models));
     setModelsLoading(false);
     setModelsChecked((checked) => (checked ? false : checked));
-    if (currentModelField) onInputChange("", currentModelField);
+    // OAuth models are selected explicitly and do not depend on API key discovery.
+    if (currentModelField && selectedProvider !== "codex") {
+      onInputChange("", currentModelField);
+    }
   }, [credentialSignature, currentModelField, onInputChange, selectedProvider]);
 
   const onApiKeyChange = (_provider: keyof typeof LLM_PROVIDER_OPTIONS, value: string) => {

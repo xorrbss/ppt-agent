@@ -178,7 +178,15 @@ export const useSettingsPageState = () => {
         error instanceof Error
           ? error.message
           : "저장하는 중 문제가 발생했습니다.";
-      notify.error("설정을 저장하지 못했습니다", message);
+      if (llmConfig.LLM === "openai" && message.includes("provider pricing does not cover the selected deck model: openai/")) {
+        setSelectedProvider("text-provider");
+        notify.error(
+          "선택한 모델의 OpenAI API 요금이 등록되지 않았습니다",
+          "구독 계정을 쓰려면 ‘ChatGPT 구독으로 전환’을 누르세요. API를 계속 쓰려면 요금이 등록된 모델을 선택하세요."
+        );
+      } else {
+        notify.error("설정을 저장하지 못했습니다", message);
+      }
       setButtonState((prev) => ({
         ...prev,
         isLoading: false,
