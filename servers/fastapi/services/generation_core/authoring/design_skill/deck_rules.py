@@ -9,7 +9,12 @@ from .peer_layout import SVG, _num, _plain
 def layout_guidance(header):
     rules = (
         " Keep the same roles consistent across slides. Use one header fill per table level. "
-        "Give numeric columns a common right edge; emphasize exceptions, not the entire column. "
+        "Within MD rules, size dense columns to measured content. Keep each quantity "
+        "intact with its sign, precision and unit. Wrap prose and grow rows with "
+        "consistent padding before shrinking type. Preserve every cell and value. "
+        "Right-align comparable quantities per column at one inset, excluding IDs. "
+        "Use regular weight for detail and reserve bold for source-defined totals "
+        "or explicit highlights, never a whole column by default. "
         "Measure wrapped rows before allocating space to summaries. Align corresponding nodes "
         "in parallel stages on shared centerlines and leave connectors clear of glyphs. "
         "Keep repeated badge geometry identical, wrapping text inside the circle."
