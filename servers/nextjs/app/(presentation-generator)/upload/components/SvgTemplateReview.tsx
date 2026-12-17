@@ -43,6 +43,16 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   const [importingInstructions, setImportingInstructions] = useState(false);
   const instructionsChanged = instructions !== savedInstructions && Boolean(instructions.trim() || savedInstructions);
   const editingDisabled = busy || importingInstructions;
+  const status = draft.skillReview?.fixedHeaderStatus;
+  const headerMessage = {
+    ready: english ? "Fixed header supported." : "고정 헤더를 사용할 수 있습니다.",
+    missing_skill: english ? "Fixed header requires design instructions." : "고정 헤더를 사용하려면 디자인 지침이 필요합니다.",
+    missing_geometry: english ? "Fixed header layout data is missing." : "고정 헤더에 필요한 배치 정보가 없습니다.",
+    overlap: english ? "A layout overlap prevents use of the fixed header." : "배치가 겹쳐 고정 헤더를 사용할 수 없습니다.",
+    unsupported: english ? "Fixed header is unsupported." : "고정 헤더를 지원하지 않습니다.",
+  };
+  const candidate = draft.skillReview?.candidate;
+  const candidateText = candidate?.source === "extracted" && typeof candidate.text === "string" ? candidate.text : "";
   const improved = draft.designInstructions?.source === "improved";
   const updateInstructions = (text: string) => {
     setInstructions(text);
@@ -59,9 +69,20 @@ export default function SvgTemplateReview({ draft, busy, onSave, onDirtyChange }
   });
   const controls = <details
     className="rounded border border-slate-200 p-3"
-    open={draft.skillReviewRequired || styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
+    open={!!draft.skillReview || draft.skillReviewRequired || styleInstructions || (draft.designInstructions && draft.designInstructions.source !== "user") || undefined}
   ><summary className="cursor-pointer text-sm font-medium">{t(reviews.length ? "reviewSummary" : "designInstructionsReview")}</summary>
     <div className="mt-2 space-y-2">
+      {(draft.template.kind === "framed" || draft.skillReview) && <p className="text-xs text-slate-700">
+        {status && Object.hasOwn(headerMessage, status) ? headerMessage[status]
+          : english ? "Fixed header compatibility is unknown for this version." : "이 버전의 고정 헤더 호환 여부는 확인되지 않았습니다."}
+      </p>}
+      {candidateText.trim() && candidateText !== savedInstructions && draft.designInstructions?.source !== "user" && (
+        <Button type="button" variant="outline" size="sm"
+          disabled={editingDisabled || changed || instructions !== savedInstructions}
+          onClick={() => updateInstructions(candidateText)}>
+          {english ? "Apply extracted candidate to editor" : "추출한 지침 후보를 편집란에 적용"}
+        </Button>
+      )}
       {improved && <p className="text-xs text-slate-700">
         {english
           ? "Review the AI suggestions for the slide body. The original or corrected layout shown in the analysis is separate from these instructions."

@@ -72,6 +72,20 @@ export default function SvgTemplateRegistrationDesignInstructions({
       <p role="status" className="text-xs text-slate-600">
       {!referenceOnly && value.extract ? t("extractRequested") : value.text.trim() ? t("instructionsProvided") : t("instructionsOptional")}
       </p>
+    {!referenceOnly && !value.extract && !value.text.trim() && (
+      <p className="text-xs text-slate-600">
+        {english
+          ? "This registers the layout without separate design instructions. To include them, enter text, import a Markdown file or select AI extraction above."
+          : "이대로 진행하면 별도 디자인 지침 없이 양식만 등록됩니다. 지침을 추가하려면 직접 입력하거나 Markdown 파일을 가져오거나 위의 AI 추출을 선택하세요."}
+      </p>
+    )}
+    {!referenceOnly && value.extract && value.text.trim() && (
+      <p className="text-xs text-amber-800">
+        {english
+          ? "Your manual instructions are excluded from this request. Turn off AI extraction to use them."
+          : "이번 요청에는 직접 입력하거나 가져온 지침이 포함되지 않습니다. 해당 지침을 사용하려면 AI 추출을 해제하세요."}
+      </p>
+    )}
     {(referenceOnly || !value.extract) ? <SvgTemplateDesignInstructions
       text={value.text}
       disabled={disabled}

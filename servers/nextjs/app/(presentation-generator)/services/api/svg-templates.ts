@@ -201,6 +201,10 @@ export interface SvgTemplateRegistrationAnalysis {
 }
 
 export interface SvgTemplateDraft {
+  skillReview?: {
+    fixedHeaderStatus: "ready" | "missing_skill" | "missing_geometry" | "overlap" | "unsupported";
+    candidate: { source: "extracted"; text: string } | null;
+  } | null;
   canResumeWithCodex?: boolean;
   skillReviewRequired?: boolean;
   template: SvgTemplateCard; operationId: string;

@@ -575,6 +575,18 @@ export default function SvgTemplatePicker({ config, onConfigChange, sourceConten
         <p className="text-sm font-medium">{card.name}</p><p className="mt-1 text-xs text-slate-500">{t("cardMeta", { kind: card.kind === "framed" ? t("kindFramed") : t("kindStyle"), state: stateLabels[card.registrationState] })}</p>
         <p className="mt-1 text-xs text-slate-500">{t("fontState", { state: templateFontText(card.fontState) })}</p>
         {card.registrationState === "ready" && <p className="text-xs text-slate-600">{card.hasDesignSkill ? t("instructionsAvailable") : t("instructionsNone")}</p>}
+        {card.registrationState === "ready" && card.provider === "user" && card.kind === "framed" && (
+          <div className="mt-1 space-y-1 text-xs text-slate-600">
+            {card.hasDesignSkill === false && <p>
+              {locale.startsWith("en")
+                ? "Review extraction results in template management to check for a candidate or add text or Markdown. To extract again, register the original PPTX as a new layout with AI extraction."
+                : "템플릿 관리에서 추출 결과를 열어 후보를 확인하거나 지침을 직접 입력·가져오세요. 다시 추출하려면 원본 PPTX를 새 양식으로 등록할 때 AI 추출을 선택하세요."}
+            </p>}
+            <p>{locale.startsWith("en")
+              ? "Check fixed header compatibility in the extraction review."
+              : "고정 헤더 호환 여부는 추출 결과 검토 화면에서 확인하세요."}</p>
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap gap-2">
           {card.registrationState === "ready" ? <Button type="button" variant="outline" size="sm" disabled={busy} aria-pressed={catalogSelection === card} onClick={() => choose(card)}>{t("choose")}</Button> : <Button type="button" variant="outline" size="sm" disabled={busy || reviewDirty} onClick={() => void openDraft(card.templateId)}>{t("openAnalysis")}</Button>}
           {available === true && <SvgTemplateDesignPreview card={card} disabled={busy || loading || reviewDirty} />}
