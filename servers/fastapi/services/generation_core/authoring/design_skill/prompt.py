@@ -124,7 +124,7 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
         from .shared_header import header_rules
         geometry = style_snapshot["skill_fixed_header"]
         request["skill_header"] = geometry
-        if geometry["version"] == "skill-header/v2":
+        if geometry["version"] in ("skill-header/v2", "skill-header/v3"):
             # Decoration coordinates are already pinned and painted on the server.
             request["skill_header"] = {key: geometry[key] for key in ("header", "route", "title", "number")
                                        if key in geometry}

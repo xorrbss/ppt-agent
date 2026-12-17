@@ -3,13 +3,14 @@
 Only decorative geometry belongs to this layer. All source text and assets
 stay in the existing whole-page receipt and retain their source identities.
 """
+import math
 from xml.etree import ElementTree as ET
 
 from .fixed_geometry import extract_fixed_geometry
 
 
-def resolve_header(snapshot: dict, *, version="skill-header/v2") -> dict:
-    if version not in {"skill-header/v1", "skill-header/v2"}:
+def resolve_header(snapshot: dict, *, version="skill-header/v3") -> dict:
+    if version not in {"skill-header/v1", "skill-header/v2", "skill-header/v3"}:
         raise ValueError("svg_skill_header_version_invalid")
     if (not snapshot.get("source_design_base") or not snapshot.get("design_skill_policy")
             or snapshot.get("svg_template") or snapshot.get("common_header")
@@ -18,7 +19,7 @@ def resolve_header(snapshot: dict, *, version="skill-header/v2") -> dict:
         raise ValueError("svg_skill_header_scope_invalid")
     canvas = snapshot["canvas"]
     geometry = extract_fixed_geometry(snapshot["template_design_instructions"]["text"],
-                                      canvas["width"], canvas["height"], typography=version == "skill-header/v2")
+                                      canvas["width"], canvas["height"], typography=version != "skill-header/v1")
     if not geometry or not {"title", "route"} <= geometry.keys():
         raise ValueError("svg_skill_header_geometry_required")
     title, route = geometry["title"], geometry["route"]
@@ -130,8 +131,17 @@ def finish_body_header(root, snapshot, page, template):
     except (TypeError, ValueError, OSError):
         # Unmeasurable title or non-scalar coordinates: leave source layout intact.
         return template
+    size = min(12, number["h"] * .8)
+    if geometry["version"] == "skill-header/v3" and snapshot.get("readability_policy"):
+        from services.document_canvas_generation import svg_quality_font_floor
+
+        floor = svg_quality_font_floor(snapshot["readability_policy"])
+        size = max(size, math.ceil(floor * 2) / 2)
+        if size > number["h"] * .8 or size * 2 > number["w"]:
+            # Never shrink below the print floor or enlarge a reserved footer.
+            return template
     item = dict(id="svg-system-master-page-number", kind="pageNumber",
                 x=number["x"], y=number["y"], width=number["w"], height=number["h"],
-                font_family=snapshot["tokens"]["body_font"], font_size=min(12, number["h"] * .8),
+                font_family=snapshot["tokens"]["body_font"], font_size=size,
                 font_weight=400, fill=geometry["header"]["fill"])
     return {**template, "system_furniture": {"elements": [item], "digest": digest_json([item])}}

@@ -973,7 +973,7 @@ def bind_whole_page_source_svg(svg, manifest, page_index, *, facts, width, heigh
                 and node.tail and not node.tail.strip()):
             node.tail = None
     template = style_snapshot.get("source_template") or {}
-    if (style_snapshot.get("skill_fixed_header") or {}).get("version") == "skill-header/v2":
+    if (style_snapshot.get("skill_fixed_header") or {}).get("version") in ("skill-header/v2", "skill-header/v3"):
         from services.generation_core.authoring.design_skill.shared_header import finish_body_header
         template = finish_body_header(root, style_snapshot, page, template)
     svg = ET.tostring(root, encoding="unicode")
