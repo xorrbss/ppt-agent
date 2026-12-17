@@ -42,7 +42,7 @@ WHOLE_PAGE_CONTRACT = {"version": "svg-source-whole-page/v1"}
 #: ink and white cells). The label is only recorded in the attempt receipt.
 #: v3 measures and places whole blocks with the same role-aware geometry.
 #: v4 reserves text and table space before sizing images in compact columns.
-SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v4"
+SOURCE_FALLBACK_VERSION = "svg-source-verbatim-fallback/v5"
 
 #: Body sizes tried in order. The readable ones (at or above the deck's floor)
 #: come first; the smaller tail keeps every word on a page the flag already
@@ -379,6 +379,35 @@ def _layout(items, box, font_px, columns, *, compact=False):
     return placements
 
 
+def _wide_lead_layout(items, box, font_px, *, compact):
+    """Keep a leading title or table full width and flow the remaining whole blocks below."""
+    if len(items) < 3:
+        return None
+    kind, block, _ = items[0]
+    lead_count = 0
+    if kind == "text" and block.semantic_role in _TITLE_ROLES:
+        lead_count = 1
+    if items[lead_count][0] == "table":
+        lead_count += 1
+    if not lead_count or len(items) - lead_count < 2:
+        return None
+    lead = _layout(items[:lead_count], box, font_px, 1, compact=compact)
+    if lead is None:
+        return None
+    gap = _ITEM_GAP_EM * font_px * (0.5 if compact else 1)
+    top = lead[-1][3] + lead[-1][5] + gap
+    if top >= box.bottom:
+        return None
+    body = _Box(box.left, top, box.right, box.bottom)
+    for columns in _COLUMNS:
+        if columns <= 1 or columns > len(items) - lead_count:
+            continue
+        rest = _layout(items[lead_count:], body, font_px, columns, compact=compact)
+        if rest is not None:
+            return lead + rest
+    return None
+
+
 def _choose(items, box, minimum_font_px):
     readable = [size for size in _FONT_STEPS_PX if size >= minimum_font_px]
     small = [size for size in _FONT_STEPS_PX if size < minimum_font_px]
@@ -390,6 +419,9 @@ def _choose(items, box, minimum_font_px):
                     placements = _layout(items, box, font_px, columns, compact=compact)
                     if placements is not None:
                         return placements
+                placements = _wide_lead_layout(items, box, font_px, compact=compact)
+                if placements is not None:
+                    return placements
     raise ValueError("svg_source_fallback_no_body_space")
 
 
