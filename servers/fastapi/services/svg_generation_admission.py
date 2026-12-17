@@ -618,6 +618,7 @@ def pin_svg_style(request: object) -> dict:
                 freeze_skill_policy(
                     frozen, SKILL_MODE, pin=skill_pin.model_dump(mode="json", by_alias=True),
                     raw=getattr(request, "_svg_design_skill_instructions", None),
+                    examples=getattr(request, "_svg_skill_examples", None),
                 )
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error

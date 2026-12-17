@@ -159,6 +159,15 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
             request["visual_intent"], _ = dedup_visual_intent(request["visual_intent"], source)
         rules += SKILL_INPUT_RULES
         separators = (",", ":")
+    evidence = {}
+    if style_snapshot.get("skill_examples"):
+        reference = request["design_guidance"].get("visual_reference")
+        evidence = {
+            "examples_digest": policy["examples_digest"],
+            "visual_reference_digest": sha256_prefixed(
+                json.dumps(reference, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ) if reference else None,
+        }
     return DesignSkillPrompt(
         rules=rules,
         request_text=json.dumps(request, ensure_ascii=False, allow_nan=False, separators=separators),
@@ -168,5 +177,6 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
             "input_digest": selection.input_digest,
             "selected_digest": sha256_prefixed(selection.instructions.encode("utf-8")),
             "reasons": list(selection.reasons),
+            **evidence,
         },
     )

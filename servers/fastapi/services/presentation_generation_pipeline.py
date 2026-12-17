@@ -608,7 +608,8 @@ async def _admit_automatic_source_design(request: GeneratePresentationRequest, s
     require_new_template_admission()
     pin = request.svg_design_skill_pin.model_dump(mode="json", by_alias=True)
     version = await admitted_template_version(session, pin)
-    profile = (await load_material(session, version))["style_projection"]
+    material = await load_material(session, version)
+    profile = material["style_projection"]
     provenance = profile.get("provenance")
     if (not isinstance(provenance, dict) or provenance.get("source_format") != "pptx"
             or provenance.get("snapshot_id") != str(version.source_snapshot_id)):
@@ -617,6 +618,8 @@ async def _admit_automatic_source_design(request: GeneratePresentationRequest, s
     if not instructions:
         raise HTTPException(422, "svg_design_skill_instructions_required")
     request._svg_design_skill_instructions = instructions
+    from services.generation_core.authoring.design_skill.adaptive import skill_examples
+    request._svg_skill_examples = skill_examples(material.get("package") or {})
     request._svg_source_skill_admission = source_design_base(pin, canonical_json_digest(instructions))
 
 

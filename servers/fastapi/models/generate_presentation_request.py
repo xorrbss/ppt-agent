@@ -203,6 +203,7 @@ class GeneratePresentationRequest(BaseModel):
     _document_canvas: Any = PrivateAttr(default=None)
     _svg_template_selection: Any = PrivateAttr(default=None)
     _svg_design_skill_instructions: Any = PrivateAttr(default=None)
+    _svg_skill_examples: Any = PrivateAttr(default=None)
     _svg_style_snapshot: Any = PrivateAttr(default=None)
     _svg_header_title_plan: Any = PrivateAttr(default=None)
     _svg_header_design_plan: Any = PrivateAttr(default=None)

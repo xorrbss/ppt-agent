@@ -44,20 +44,27 @@ def _policy(snapshot: dict, mode: str, *, pin: dict | None = None, raw: dict | N
         raise ValueError("svg_design_skill_instructions_required")
     if snapshot.get("template_design_instructions", brief) != brief:
         raise ValueError("svg_design_skill_instructions_conflict")
+    examples = snapshot.get("skill_examples")
+    if examples is not None and (selection is not None or not isinstance(examples, list) or not examples):
+        raise ValueError("svg_design_skill_snapshot_conflict")
     return {
         **({"version": version} if version == POLICY_VERSION else {}),
         "mode": mode,
         **({"template_digest": selection["digest"]} if selection is not None else {"skill_pin": pin}),
         "instructions_digest": canonical_json_digest(raw),
+        **({"examples_digest": canonical_json_digest(examples)} if examples else {}),
         "model": model,
         "effort": effort,
     }
 
 
-def freeze_skill_policy(snapshot: dict, mode: str, *, pin: dict | None = None, raw: dict | None = None) -> None:
+def freeze_skill_policy(snapshot: dict, mode: str, *, pin: dict | None = None, raw: dict | None = None,
+                        examples: list | None = None) -> None:
     from services.generation_core.authoring.design_skill.selection import SELECTION_REVISION
 
     existing = read_skill_policy(snapshot)
+    if not existing and examples and not snapshot.get("svg_template"):
+        snapshot["skill_examples"] = examples
     version = existing.get("version", 1) if existing is not None else POLICY_VERSION
     policy = _policy(snapshot, mode, pin=pin, raw=raw, version=version)
     if existing is not None and existing != policy:
@@ -102,9 +109,13 @@ def validate_skill_selection(snapshot: dict, request: object) -> None:
     admitted = getattr(request, "_svg_design_skill_instructions", None)
     if admitted is not None and canonical_json_digest(admitted) != policy["instructions_digest"]:
         raise ValueError("svg_design_skill_instructions_conflict")
+    if admitted is not None and "examples_digest" in policy and (
+        getattr(request, "_svg_skill_examples", None) != snapshot.get("skill_examples")
+    ):
+        raise ValueError("svg_design_skill_snapshot_conflict")
 
 
-async def load_skill_instructions(session, selected, *, allow_archived=False):
+async def load_skill_instructions(session, selected, *, allow_archived=False, request=None):
     from fastapi import HTTPException
     from services.svg_templates.catalog import admitted_template_version
     from services.svg_templates.storage import load_material
@@ -115,6 +126,9 @@ async def load_skill_instructions(session, selected, *, allow_archived=False):
     pin = selected.model_dump(mode="json", by_alias=True)
     version = await admitted_template_version(session, pin, allow_archived=allow_archived)
     material = await load_material(session, version)
+    if request is not None:
+        from services.generation_core.authoring.design_skill.adaptive import skill_examples
+        request._svg_skill_examples = skill_examples(material.get("package") or {})
     raw = material["style_projection"].get("design_instructions")
     if not raw:
         raise HTTPException(422, "svg_design_skill_instructions_required")
@@ -125,7 +139,7 @@ async def prepare_skill_request(request, session) -> None:
     from fastapi import HTTPException
     frozen = getattr(request, "_svg_style_snapshot", None)
     request._svg_design_skill_instructions = await load_skill_instructions(
-        session, request.svg_design_skill_pin, allow_archived=frozen is not None
+        session, request.svg_design_skill_pin, allow_archived=frozen is not None, request=request
     )
     if frozen is not None:
         try:

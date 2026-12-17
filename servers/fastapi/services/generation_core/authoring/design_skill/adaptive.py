@@ -106,7 +106,7 @@ def _hierarchy(text, facts):
     return ("nested" if nested else "grouped" if groups else "flat"), max(1, groups)
 
 
-def _profile(page: dict) -> _Page:
+def _profile(page: dict, *, infer_patterns: bool = False) -> _Page:
     intent = _mapping(page.get("visual_intent"))
     source, text = _source(page.get("source_content"))
     facts = [f for f in source.get("source_facts") or () if isinstance(f, Mapping)]
@@ -121,6 +121,9 @@ def _profile(page: dict) -> _Page:
     if not facts:
         inferred, _ = content_kinds(text)
         kinds.update(inferred)
+    elif infer_patterns:
+        inferred, _ = content_kinds(text)
+        kinds.update(set(inferred) - _MEDIA)
     if flow == "ordered_sequence":
         kinds.add("flow")
     if hierarchy == "nested":
@@ -142,13 +145,34 @@ def _distance(a, b):
     return abs(a - b) / max(a, b, 1)
 
 
-def _fit(page: _Page, example: dict, role: str) -> tuple:
+def _measure(example: dict) -> dict:
     items = example["items"]
     kinds = set(example["kinds"])
     pictures = [item for item in items if item["kind"] == "picture"]
     aspect = _aspect(pictures, "w", "h")
     amount = sum((item.get("text") or {}).get("chars", 0) for item in items)
     share = _share(len(pictures), example["text_items"] + len(kinds & {"table", "chart"}))
+    return {"aspect": aspect, "amount": amount, "share": share}
+
+
+def skill_examples(package: dict) -> list[dict]:
+    """Freeze matching metrics and style vocabulary only, never slide copy or coordinates."""
+    from services.svg_templates.registration_analysis import _page_role
+
+    roles = {f["source_page"]: adaptive_role(_page_role(f)[0]) for f in package.get("frames") or ()}
+    result = []
+    for item in (package.get("body_composition") or {}).get("exemplars") or ():
+        styles = page_style_exemplars({"exemplars": [item]}, "", content_typography=True)
+        if styles:
+            result.append({"role": roles.get(item["source_page"], "content"), "kinds": item["kinds"],
+                           "sections": item["sections"], "metrics": _measure(item), "styles": styles})
+    return result
+
+
+def _fit(page: _Page, example: dict, role: str) -> tuple:
+    kinds = set(example["kinds"])
+    metrics = example["metrics"] if "metrics" in example else _measure(example)
+    aspect, amount, share = metrics["aspect"], metrics["amount"], metrics["share"]
     # Native media compatibility precedes softer hierarchy and reading-load cues.
     # Compare relative distances so long documents do not overwhelm all other cues.
     return (len((kinds ^ page.kinds) & _MEDIA),
@@ -157,7 +181,7 @@ def _fit(page: _Page, example: dict, role: str) -> tuple:
             + _distance(example["sections"], page.groups) + _distance(amount, page.characters)
             + abs(share - page.image_share)
             + (_distance(aspect, page.image_aspect) if aspect and page.image_aspect else 0),
-            example["source_page"])
+            example["source_page"] if "source_page" in example else tuple(example["styles"]))
 
 
 def _frame_pattern(frame: dict, role: str) -> dict:
@@ -172,19 +196,26 @@ def _frame_pattern(frame: dict, role: str) -> dict:
                                              if largest > 0 and round(value, 3) == largest]}
 
 
+def _match(page: _Page, examples, roles: dict):
+    def role(item):
+        return item["role"] if "metrics" in item else roles.get(item["source_page"], "content")
+
+    body_role = "content" if page.role in {"data", "timeline", "architecture"} else page.role
+    eligible = {body_role}
+    if body_role in _BODY_ROLES:
+        eligible.add("content")
+    choices = [item for item in examples if role(item) in eligible
+               and set(item["kinds"]) & page.kinds and not (set(item["kinds"]) & _MEDIA) - page.kinds]
+    return min(choices, key=lambda item: _fit(page, item, role(item)), default=None), body_role, eligible
+
+
 def _references(package: dict, context: Mapping, page: _Page, floor: float) -> dict:
     from services.svg_templates.registration_analysis import _page_role
 
     frames = package.get("frames") or ()
     examples = (package.get("body_composition") or {}).get("exemplars") or ()
     roles = {frame["source_page"]: adaptive_role(_page_role(frame)[0]) for frame in frames}
-    body_role = "content" if page.role in {"data", "timeline", "architecture"} else page.role
-    eligible = {body_role}
-    if body_role in _BODY_ROLES:
-        eligible.add("content")
-    choices = [item for item in examples if roles.get(item["source_page"], "content") in eligible
-               and set(item["kinds"]) & page.kinds and not (set(item["kinds"]) & _MEDIA) - page.kinds]
-    best = min(choices, key=lambda item: _fit(page, item, roles.get(item["source_page"], "content")), default=None)
+    best, body_role, eligible = _match(page, examples, roles)
     if context:
         frame = next((f for f in frames if f["frame_id"] == context["frame_id"]), None)
         if frame is None:
@@ -210,7 +241,7 @@ def _references(package: dict, context: Mapping, page: _Page, floor: float) -> d
 
 
 def page_guidance(snapshot: dict, page: dict, *, floor: float) -> tuple[dict, dict]:
-    profile = _profile(page)
+    profile = _profile(page, infer_patterns=bool(snapshot.get("skill_examples")))
     context = _mapping(page.get("template_page"))
     signals = profile.signals(bool(context))
     guidance = {key: next(iter(signals[key])) for key in ("role", "frame", "flow", "hierarchy", "density", "image_share")}
@@ -220,4 +251,9 @@ def page_guidance(snapshot: dict, page: dict, *, floor: float) -> tuple[dict, di
         if (selection["mode"] == "template-redesign") != bool(context):
             raise ValueError("svg_design_skill_frame_unbound")
         guidance.update(_references(template_package(selection), context, profile, floor))
+    elif not selection and snapshot.get("skill_examples"):
+        best, _, _ = _match(profile, snapshot["skill_examples"], {})
+        if best:
+            guidance["body_patterns"] = sorted(profile.kinds.intersection(best["kinds"]))
+            guidance["visual_reference"] = best["styles"]
     return signals, guidance
