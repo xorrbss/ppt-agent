@@ -80,14 +80,22 @@ async def classify_pages(pages, *, job, checkpoint, snapshot=None) -> dict[str, 
     composition = observe_svg_deck_composition(
         pages, **({"quality_policy": True} if snapshot and _quality_policy(snapshot) else {}))
     if snapshot and snapshot.get("peer_layout_policy"):
-        from services.generation_core.authoring.design_skill.peer_layout import COMPONENT_POLICIES, POLICY, SUPPORTED, observe_peers
+        from services.generation_core.authoring.design_skill.peer_layout import (
+            COMPONENT_POLICIES, DENSITY_POLICIES, POLICY, SUPPORTED, observe_peers,
+        )
+        from services.generation_core.authoring.design_skill.deck_rules import strip_outliers
         from services.generation_core.authoring.design_skill.peer_components import dense_pages
         if snapshot["peer_layout_policy"] in SUPPORTED:
             dense = dense_pages(pages) if snapshot["peer_layout_policy"] in COMPONENT_POLICIES else set()
+            current = snapshot["peer_layout_policy"] == POLICY
+            strips = strip_outliers(pages, snapshot.get("skill_fixed_header")) if current else set()
             for index, (payload, _) in enumerate(pages):
                 receipt = payload.get("source_preservation") or {}
-                bindings = receipt.get("bindings") if snapshot["peer_layout_policy"] == POLICY else ()
-                issues = observe_peers(payload.get("svg_content") or "", bindings=bindings)
+                bindings = receipt.get("bindings") if snapshot["peer_layout_policy"] in DENSITY_POLICIES else ()
+                issues = observe_peers(payload.get("svg_content") or "", bindings=bindings,
+                                       flat=current, receipt=receipt)
+                if index in strips:
+                    issues["closingStrip"] = 1
                 if index in dense:
                     issues["density"] = 1
                 if issues:

@@ -229,10 +229,11 @@ async def draft_detail(session, template_id):
             await verify_generated_draft(session, template=template, payload=payload, result=result)
             frozen = result["style_projection"].get("design_instructions", {})
             instructions = {key: value for key, value in frozen.items() if key != "version"} or None
-    from .skill_extraction.frame_rules import skill_review
-    review = await asyncio.to_thread(skill_review, result.get("package"), instructions)
-    if result.get("skill_review_required") or operation is None or operation.state != "succeeded":
-        review["candidate"] = None
+    from .skill_extraction.preflight import registration_review
+    review = await asyncio.to_thread(
+        registration_review, result.get("package"), instructions,
+        allow_candidate=bool(operation and operation.state == "succeeded" and not result.get("skill_review_required")),
+    )
     return {"template": card, "operationId": str(operation.id) if operation else None,
             "skillReview": review,
             "state": operation.state if operation else None, "package": result.get("package"),

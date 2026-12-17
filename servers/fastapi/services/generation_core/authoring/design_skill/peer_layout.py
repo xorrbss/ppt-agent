@@ -9,8 +9,9 @@ from utils.svg_template_fonts import measure_font
 
 SVG = "{http://www.w3.org/2000/svg}"
 LEGACY_POLICY = "source-peer-layout/v1"
-POLICY = "source-peer-layout/v3"
-COMPONENT_POLICIES = ("source-peer-layout/v2", POLICY)
+POLICY = "source-peer-layout/v4"
+DENSITY_POLICIES = ("source-peer-layout/v3", POLICY)
+COMPONENT_POLICIES = ("source-peer-layout/v2", *DENSITY_POLICIES)
 SUPPORTED = (LEGACY_POLICY, *COMPONENT_POLICIES)
 
 
@@ -121,13 +122,16 @@ def _line_crossings(root, bound_ids):
     return hits
 
 
-def observe_peers(svg, *, bindings=(), flat=False):
+def observe_peers(svg, *, bindings=(), flat=False, receipt=None):
     """Advisory only. Compare aligned sibling groups at homologous positions."""
     issues = Counter()
     try:
         root = ET.fromstring(svg)
     except (ET.ParseError, ValueError, TypeError):
         return {}
+    if flat and receipt:
+        from .deck_rules import table_review
+        issues.update(table_review(root, receipt))
     if bindings:
         if flat:
             from .peer_components import badge_peers
