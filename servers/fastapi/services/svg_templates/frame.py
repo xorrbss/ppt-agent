@@ -581,6 +581,20 @@ RASTERIZABLE = frozenset({
 })
 
 
+def _cover_subtitle(context, part):
+    """Only an instantiated, unambiguous slide placeholder proves this role."""
+    candidates = []
+    for shape in _children(context.root(part)):
+        ph = placeholder_of(shape)
+        marker = shape.find("p:nvSpPr/p:cNvPr", NS)
+        if (ph is not None and ph.type == "subTitle" and marker is not None
+                and marker.get("hidden") not in {"1", "true"} and _shape_text(shape)):
+            candidates.append(shape)
+    if len(candidates) == 1 and _simple_text(candidates[0]):
+        return shape_id(candidates[0])
+    return None
+
+
 def _cover_heading(context, part, backdrop, cleanup):
     """Propose only a clearly dominant heading on a split cover for draft review."""
     candidates = []
@@ -1124,6 +1138,14 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                     header_roles.get(shape_id(s)) == "title" and is_contents_heading(_shape_text(s))
                     for s in _children(context.root(slide_part))):
                 automatic_role = "contents"
+            subtitle = (_cover_subtitle(context, slide_part)
+                        if native_fixed_text_layout and frame_id not in (frame_reviews or {})
+                        and automatic_role == "cover" else None)
+            if subtitle is not None:
+                ref = slide_part + "#" + subtitle
+                header_holders.add(subtitle)
+                header_fields[ref] = SvgTemplateHeaderField(key="subtitle", fit_policy="shrink-wrap/v1")
+                runs.dynamic_shape_refs.add(ref)
             from services.svg_templates.frame_normalization import template_cleanup_receipts
             cleanup_candidates = []
             cleanup = template_cleanup_receipts(context, ancestry, source_digest=source_digest,
@@ -1212,6 +1234,9 @@ def extract_template_package(pptx_path: str | Path, *, font_assets=None,
                         # A single split page gives no repeat evidence for its headings.
                         fixed = page_background or (edge and not variable and (
                             repeats[_repeat_key(shape, package, part)] >= 2 or (len(all_slides) == 1 and not edge_paint)))
+                        # A subtitle proves nothing about neighboring edge labels.
+                        if subtitle is not None and len(all_slides) == 1 and shape.find(".//a:t", NS) is not None:
+                            fixed = False
                         if (fixed and selected is None and len(all_slides) > 1
                                 and bounds.y >= canvas.height_px * .78 and preset is not None
                                 and preset.get("prst") in {"rect", "roundRect"}

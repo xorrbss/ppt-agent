@@ -330,6 +330,19 @@ def source_template_page_evidence(units, *, page_height, page_width=None):
                 and len({normalize(text(block)) for block in entries} & divider_titles) >= 2
                 and not structured_content(unit)):
             item["role"] = "contents"
+        # A slot consumes one explicit source fact. Never infer it from position,
+        # neighboring lines, or a label already serving another header.
+        subtitles = [block for block in blocks if block["payload"].get("visible") is not False
+                     and (block["payload"].get("placeholderType") == "subTitle"
+                          or block.get("semanticRole") == "subtitle")]
+        if len(subtitles) == 1:
+            block = subtitles[0]
+            key = block["sourceBlockId"]
+            value = block["payload"].get("text")
+            if (isinstance(key, str) and key.strip() and isinstance(value, str)
+                    and not any(char in value for char in "\n\r\t")
+                    and not any(key in field["source_block_ids"] for field in item["source_fields"].values())):
+                item["source_fields"]["subtitle"] = {"source_block_ids": [key], "text": value}
         # Classification may inspect stripped labels; source witnesses may not.
         # Resolve each selected ID against this exact page and freeze the complete
         # canonical fact, including whitespace. Never reconstruct source text from

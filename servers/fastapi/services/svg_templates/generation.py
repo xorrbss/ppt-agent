@@ -480,6 +480,21 @@ def _source_template_page(snapshot: dict, index: int, count: int, content: str) 
     return page
 
 
+def _source_subtitle(page: dict | None) -> str:
+    if page is None:
+        return ""
+    fields = page["source_fields"]
+    if "subtitle" not in fields:
+        return ""
+    source = fields["subtitle"]
+    ids, value = source.get("source_block_ids"), source.get("text")
+    if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str) or not ids[0].strip()
+            or not isinstance(value, str) or not value.strip() or any(char in value for char in "\n\r\t")
+            or any(ids[0] in field["source_block_ids"] for key, field in fields.items() if key != "subtitle")):
+        raise ValueError("svg_source_template_page_evidence_mismatch")
+    return value
+
+
 def _source_header_bindings(frame, values, page, rendered_svg) -> list[dict]:
     """Only complete, visible dynamic fields can convey an exact source block.
 
@@ -497,10 +512,16 @@ def _source_header_bindings(frame, values, page, rendered_svg) -> list[dict]:
             if not dependencies or any(not str(values.get(key, "")).strip() for key in dependencies):
                 continue
             keys = dependencies & ({"chapter_title", "breadcrumb"} if source_key == "section_label" else {source_key})
+            if not keys:
+                continue
             node_id = ET.fromstring(element.svg).get("id")
             nodes = [node for node in rendered.iter() if node_id and node.get("id") == node_id]
-            if (any(values.get(key) == source["text"] for key in keys) and len(nodes) == 1
-                    and source["text"] in "".join(nodes[0].itertext())):
+            if len(nodes) != 1 or not any(values.get(key) == source["text"] for key in keys):
+                continue
+            painted = "".join(nodes[0].itertext())
+            if source_key == "subtitle" and painted != _source_subtitle(page):
+                raise ValueError("svg_source_frame_text_mismatch")
+            if source["text"] in painted:
                 result.append({**deepcopy(source), "field_key": element.dynamic_key,
                                "element_id": element.element_id})
                 break
@@ -681,6 +702,10 @@ def template_page_context(snapshot: dict, index: int, count: int, content: str,
         frame, content=content, title=title or "", chapter=chapter,
         explicit_requirements=snapshot.get("template_header_binding_revision") == TEMPLATE_HEADER_BINDING_REVISION,
         governing=governing))
+    if "subtitle" in frame.dynamic_fields:
+        # No Markdown or template copy fallback. Only the frozen source page
+        # can supply a canonical, ID-bound subtitle for this cover.
+        values["subtitle"] = _source_subtitle(source_page)
     if source_page is not None:
         values["section_number"] = source_page["section_number"]
         # Source hierarchy does not authorize repeating the page title in the

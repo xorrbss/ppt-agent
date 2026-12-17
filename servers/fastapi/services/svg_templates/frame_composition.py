@@ -394,6 +394,8 @@ def _element_node(element, frame, values, *, require_dynamic):
             if key in values and len(str(values[key])) > 500:
                 raise ValueError("svg_template_governing_overflow")
         if key not in values:
+            if key == "subtitle":
+                return svg_node("g", id=node.get("id"))
             if require_dynamic:
                 raise ValueError("svg_template_dynamic_value_missing:" + key)
             return node
