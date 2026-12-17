@@ -73,6 +73,36 @@ def _record_classification(pages, outcomes, composition=None):
             payload["flag"] = dict(outcome.flag)
 
 
+def _render_review(payload):
+    """Report only the selected render, never failed attempts or sparse-page heuristics."""
+    from services.svg_contract import source_digest
+
+    if _failure_placeholder(payload):
+        return {"failurePlaceholder": 1}
+    svg = payload.get("svg_content")
+    quality = payload.get("quality") or {}
+    if not svg or quality.get("source_digest") != source_digest(svg):
+        return {}
+    issues = {}
+    for failure in quality.get("failures") or ():
+        if not isinstance(failure, Mapping):
+            continue
+        kind = failure.get("kind")
+        if kind in ("text_clipped", "text_off_canvas"):
+            issues["textClipping"] = issues.get("textClipping", 0) + 1
+        elif kind == "text_overlap":
+            issues["textOverlap"] = len(failure.get("pairs") or ()) or 1
+        elif kind == "text_hidden":
+            issues["hiddenText"] = issues.get("hiddenText", 0) + 1
+    paint = quality.get("source_paint_occlusion") or {}
+    if paint.get("status") == "occluded" and paint.get("collisions"):
+        issues["paintOcclusion"] = len(paint["collisions"])
+    collapsed = (quality.get("body_contrast") or {}).get("collapsed")
+    if collapsed:
+        issues["collapsedContrast"] = len(collapsed)
+    return issues
+
+
 async def classify_pages(pages, *, job, checkpoint, snapshot=None) -> dict[str, object]:
     """Classify every page in place and persist it; return the deck summary."""
 
@@ -94,6 +124,8 @@ async def classify_pages(pages, *, job, checkpoint, snapshot=None) -> dict[str, 
                 bindings = receipt.get("bindings") if snapshot["peer_layout_policy"] in DENSITY_POLICIES else ()
                 issues = observe_peers(payload.get("svg_content") or "", bindings=bindings,
                                        flat=current, receipt=receipt)
+                if current:
+                    issues.update(_render_review(payload))
                 if index in strips:
                     issues["closingStrip"] = 1
                 if index in dense:

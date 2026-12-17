@@ -122,6 +122,60 @@ def _line_crossings(root, bound_ids):
     return hits
 
 
+def _empty_canvas(node):
+    """Unknown paint, including a single image, path or use, prevents a blank verdict."""
+    pending = list(node)
+    while pending:
+        child = pending.pop()
+        if child.tag in (SVG+"defs", SVG+"title", SVG+"desc", SVG+"metadata"):
+            continue
+        if child.tag == SVG+"g":
+            pending.extend(child)
+            continue
+        if child.tag == SVG+"text" and not "".join(child.itertext()).strip():
+            continue
+        return False
+    return True
+
+
+def _low_contrast_labels(root, bound_ids):
+    """Only compare plain labels fully inside their immediately preceding opaque panel."""
+    from utils.color_contrast import contrast_ratio
+
+    if not _plain(root) or root.find(".//"+SVG+"style") is not None:
+        return 0
+    hits = 0
+    for group in [root, *root.findall(SVG+"g")]:
+        if not _plain(group) or any(k in group.attrib or k in root.attrib
+                                    for k in ("stroke", "fill-opacity", "opacity", "text-anchor")):
+            continue
+        for panel, label in zip(group, list(group)[1:]):
+            if (panel.tag != SVG+"rect" or label.tag != SVG+"text"
+                    or label.get("id") not in bound_ids or len(label)
+                    or not label.text or not label.text.strip() or len(label.text) > 256):
+                continue
+            if any(not _plain(e) or not re.fullmatch(r"#[0-9a-fA-F]{6}", e.get("fill", ""))
+                   or any(k in e.attrib for k in ("stroke", "opacity", "fill-opacity", "rx", "ry",
+                                                  "dominant-baseline", "alignment-baseline"))
+                   for e in (panel, label)):
+                continue
+            if contrast_ratio(panel.get("fill"), label.get("fill")) >= 2:
+                continue
+            try:
+                x, y, w, h = (_num(panel, k) for k in ("x", "y", "width", "height"))
+                cx, cy, size = (_num(label, k) for k in ("x", "y", "font-size"))
+                anchor = label.get("text-anchor", "start")
+                if size <= 0 or anchor not in ("start", "middle", "end"):
+                    continue
+                half, top, bottom = _bounds(label, label.text, size)
+                cx += {"start": half, "middle": 0, "end": -half}[anchor]
+                if x <= cx-half < cx+half <= x+w and y <= cy+top < cy+bottom <= y+h:
+                    hits += 1
+            except (ValueError, OSError, TypeError):
+                continue
+    return hits
+
+
 def observe_peers(svg, *, bindings=(), flat=False, receipt=None):
     """Advisory only. Compare aligned sibling groups at homologous positions."""
     issues = Counter()
@@ -129,6 +183,8 @@ def observe_peers(svg, *, bindings=(), flat=False, receipt=None):
         root = ET.fromstring(svg)
     except (ET.ParseError, ValueError, TypeError):
         return {}
+    if flat and root.tag == SVG+"svg" and _empty_canvas(root):
+        issues["blankCanvas"] = 1
     if flat and receipt:
         from .deck_rules import table_review
         issues.update(table_review(root, receipt))
@@ -140,6 +196,10 @@ def observe_peers(svg, *, bindings=(), flat=False, receipt=None):
                 issues["uncorrected"] = remaining
         bound_ids = {b["element_id"] for b in bindings if isinstance(b, dict) and b.get("element_id")}
         crossings = _line_crossings(root, bound_ids)
+        if flat:
+            low_contrast = _low_contrast_labels(root, bound_ids)
+            if low_contrast:
+                issues["lowContrast"] = low_contrast
         if crossings:
             issues["lineThroughText"] = crossings
     families = defaultdict(list)
