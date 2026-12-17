@@ -538,15 +538,18 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
         cell = projected["rows"][row][column]
         column_span = blocks.get((row, column), (1, spans.get((row, column), 1)))[1]
         right = xs[min(column + column_span, len(xs) - 1)]
-        # The collected anchors and grid edges already share final canvas units,
-        # including an export-stage scale/translation. Preserve their difference
-        # before Office substitutes its default horizontal cell margin.
+        # Source sidecars can carry default left alignment even for centered
+        # or end-anchored text. Recover alignment and insets together from
+        # the same placed lines, leaving explicitly padded cells in control.
+        explicit_horizontal = any(edge in cell.get("padding", {}) for edge in ("left", "right"))
         if text.anchor in {"start", "end"} and all(
                 abs(point[0] - text.points[0][0]) <= 1e-6 for point in text.points):
             side = "left" if text.anchor == "start" else "right"
             inset = (text.points[0][0] - xs[column] if side == "left"
                      else right - text.points[0][0])
             if math.isfinite(inset) and 0 <= inset < right - xs[column]:
+                if not explicit_horizontal:
+                    cell["align"] = "l" if side == "left" else "r"
                 padding = cell.setdefault("padding", {})
                 padding.setdefault(side, inset)
                 # The SVG origin already incorporates the inset on every line.
@@ -555,6 +558,8 @@ def apply_drawn_table_style(projected: dict, item, root) -> None:
         elif (text.anchor == "middle" and all(
                 abs(x - (xs[column] + right) / 2) <= 0.1 for x, _ in text.points)):
             # Centered SVG lines already fit the full cell.
+            if not explicit_horizontal:
+                cell["align"] = "ctr"
             padding = cell.setdefault("padding", {})
             padding.setdefault("left", 0.0)
             padding.setdefault("right", 0.0)
