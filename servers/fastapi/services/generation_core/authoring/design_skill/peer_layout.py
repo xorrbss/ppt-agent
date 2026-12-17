@@ -121,7 +121,7 @@ def _line_crossings(root, bound_ids):
     return hits
 
 
-def observe_peers(svg, *, bindings=()):
+def observe_peers(svg, *, bindings=(), flat=False):
     """Advisory only. Compare aligned sibling groups at homologous positions."""
     issues = Counter()
     try:
@@ -129,6 +129,11 @@ def observe_peers(svg, *, bindings=()):
     except (ET.ParseError, ValueError, TypeError):
         return {}
     if bindings:
+        if flat:
+            from .peer_components import badge_peers
+            remaining = badge_peers(root, bindings).get("uncorrected")
+            if remaining:
+                issues["uncorrected"] = remaining
         bound_ids = {b["element_id"] for b in bindings if isinstance(b, dict) and b.get("element_id")}
         crossings = _line_crossings(root, bound_ids)
         if crossings:
@@ -308,7 +313,22 @@ def _fit(heading, label, radius, title_size, size):
     return lines, [v-center for v in offsets]
 
 
-def normalize_peers(root, bindings, blocks):
+def _apply_badge(shape, heading, label, cx, cy, radius, title_size, fit):
+    lines, offsets = fit
+    shape.tag = SVG+"circle"
+    del shape.attrib["rx"], shape.attrib["ry"]
+    shape.set("r", str(radius))
+    shape.set("cx", str(cx))
+    heading.set("font-size", str(title_size))
+    label[:] = lines
+    for node, offset in zip([heading, *lines], offsets):
+        node.set("x", str(cx))
+        node.set("y", str(cy+offset))
+    label.set("x", heading.get("x"))
+    label.set("y", lines[0].get("y"))
+
+
+def normalize_peers(root, bindings, blocks, *, flat=False):
     """Return text-free diagnostics. Require a strict majority and a unique outlier."""
     shapes = {b.source_block_id: b.payload for b in blocks if b.kind == "shape"}
     sources = {b["element_id"]: shapes[b["source_id"]] for b in bindings if b["source_id"] in shapes}
@@ -347,17 +367,15 @@ def normalize_peers(root, bindings, blocks):
             continue
         if fit is None:
             continue
-        lines, offsets = fit
-        shape.tag = SVG+"circle"
-        del shape.attrib["rx"], shape.attrib["ry"]
-        shape.set("r", str(r))
-        shape.set("cx", str(x+dx))
-        heading.set("font-size", str(title_size))
-        label[:] = lines
-        for node, offset in zip([heading, *lines], offsets):
-            node.set("x", str(x+dx))
-            node.set("y", str(y+dy+offset))
-        label.set("x", heading.get("x"))
-        label.set("y", lines[0].get("y"))
+        _apply_badge(shape, heading, label, x+dx, y+dy, r, title_size, fit)
         counts["corrected"] += 1
+    if flat:
+        # Keep the proven grouped fit (including heading-size consensus) first.
+        # Rescan only remaining elongated badges so overlapping lanes count once.
+        from .peer_components import badge_peers
+        remaining = Counter(badge_peers(root, bindings, shapes))
+        if counts["corrected"]:
+            remaining["detected"] += counts["corrected"]
+            remaining["corrected"] += counts["corrected"]
+        return dict(remaining)
     return dict(counts)
