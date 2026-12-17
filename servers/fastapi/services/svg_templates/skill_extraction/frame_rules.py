@@ -4,6 +4,7 @@ import io
 import math
 import re
 from collections import Counter
+from statistics import median
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageChops, ImageDraw
@@ -79,20 +80,57 @@ def _type_sample(run):
     return value
 
 
+def _majority(values):
+    counts = Counter(values)
+    if counts:
+        value, count = counts.most_common(1)[0]
+        if count * 2 > counts.total():
+            return value
+    return None
+
+
+def _paint(value):
+    return value.upper() if _hex(value) else ""
+
+
+def _accent_signals(examples, components):
+    signals = []
+    for kind, component, label in (("mark", "accent_bar", "강조선"), ("chip", "number_chip", "번호 배경")):
+        # One vote per page, so a dense list cannot dictate the deck's accent.
+        votes = []
+        for example in examples:
+            color = _majority(_paint(i.get("fill")) for i in example.get("items") or []
+                              if i.get("kind") == kind and _hex(i.get("fill")))
+            if color:
+                votes.append(color)
+        measured = Counter()
+        for item in components:
+            if item.get("kind") == component and (color := _paint(item.get("fill"))):
+                measured[color] += item.get("pages") or 0
+        color = _majority(votes)
+        recurring = _majority(measured)
+        if len(votes) < 2:
+            color = recurring if recurring and measured[recurring] >= 2 and (not votes or recurring in votes) else None
+        if color and (not measured or recurring == color):
+            signals.append(f"{label} {color}")
+    return ", ".join(signals)
+
+
 def _band_signals(exemplars, grammar):
-    observations = {"top": Counter(), "bottom": Counter()}
+    observations = {"top": [], "bottom": []}
     labels = {"top": "상단 핵심 주장", "bottom": "하단 결론"}
     for example in exemplars:
         height, width = example.get("region_height"), example.get("region_width")
         if not height or not width:
             continue
         items = example.get("items") or []
-        # Repeated rows can reach either edge without being a message band.
-        repeated = sum(i.get("kind") == "bar" for i in items) > 1
+        bars = sum(i.get("kind") == "bar" for i in items)
         candidates = {}
         for item in items:
             kind, run = item.get("kind"), item.get("text")
-            if kind not in ("bar", "text") or not run or (kind == "bar" and repeated):
+            if kind not in ("bar", "text") or not run:
+                continue
+            if kind == "text" and (run.get("numbered") or (run.get("paragraphs") or 1) > 1):
                 continue
             if item.get("w", 0) < width * .6 or not item.get("h") or item.get("y") is None:
                 continue
@@ -105,26 +143,42 @@ def _band_signals(exemplars, grammar):
                 role, distance = "bottom", 1 - bottom
             else:
                 continue
-            details = ["띠" if kind == "bar" else "문구", _type_sample(run)]
-            if _hex(run.get("color")):
-                details.append(run["color"])
-            if kind == "bar" and _hex(item.get("fill")):
-                details.append("배경 " + item["fill"])
             if role not in candidates or distance < candidates[role][0]:
-                candidates[role] = distance, (kind, " ".join(filter(None, details)))
-        for role, (_, sample) in candidates.items():
-            observations[role][sample] += 1
+                candidates[role] = distance, item
+        # Allow distinct opening and closing bands, but exclude repeated rows.
+        paired = bars == 2 and len(candidates) == 2 and all(
+            item["kind"] == "bar" for _, item in candidates.values())
+        for role, (distance, item) in candidates.items():
+            if item["kind"] == "bar" and bars > 1 and not paired:
+                continue
+            observations[role].append((item, distance))
 
     signals = []
-    for role, counts in observations.items():
-        # Plain text has no semantic label. Only suggest a repeated edge style.
-        for (kind, sample), count in counts.most_common():
-            if count > 1 or kind == "bar":
-                signals.append(f"{labels[role]} 참고 형식은 {sample}")
-                break
-        else:
-            if role == "top" and (grammar.get("key_message_bar") or 0) > 0:
-                signals.append("상단 핵심 주장 띠")
+    for role, samples in observations.items():
+        kind = _majority(item["kind"] for item, _ in samples)
+        selected = [(item, gap) for item, gap in samples if item["kind"] == kind]
+        if role == "top" and not exemplars and (grammar.get("key_message_bar") or 0) > 0:
+            signals.append("상단 핵심 주장 띠 참고")
+        if not selected or (kind == "text" and len(selected) < 2):
+            continue
+        # Keep foreground and background together even when the type size varies.
+        paints = _majority((_paint(item["text"].get("color")), _paint(item.get("fill")))
+                           for item, _ in selected)
+        typography = _majority(_type_sample(item["text"]) for item, _ in selected)
+        if kind == "text" and not (typography or (paints and any(paints))):
+            continue
+        details = ["띠" if kind == "bar" else "문구", typography]
+        if paints:
+            ink, fill = paints
+            if ink:
+                details.append("글자 " + ink)
+            if fill:
+                details.append("배경 " + fill)
+        gaps = [gap for _, gap in selected]
+        if len(gaps) >= 2 and max(gaps) - min(gaps) <= .03:
+            edge = "위" if role == "top" else "아래"
+            details.append(f"본문 {edge} 여백 약 {median(gaps):.1%}")
+        signals.append(f"{labels[role]} 참고 형식은 " + " ".join(filter(None, details)))
     return ", ".join(signals)
 
 
@@ -151,6 +205,9 @@ def _design_summary(package):
             palette.append(role + " " + "·".join(k for k, _ in colors.most_common(2)))
     if palette:
         summary["palette"] = ", ".join(palette)
+
+    if accents := _accent_signals(examples, components):
+        summary["accent"] = accents
 
     kinds = {kind for kind, share in grammar.get("kind_shares") or [] if share > 0}
     kinds.update(i.get("kind") for i in items)
@@ -188,7 +245,7 @@ def _design_summary(package):
 def _style_rules(summary):
     return [
         "## 본문 디자인",
-        "원문과 실측 근거가 모두 있을 때만 핵심 주장은 헤더 아래에, 별도 결론은 하단에 한 번씩 둔다. 없는 띠나 구성은 추가하지 않는다.",
+        "원문과 실측에 모두 있는 역할만 쓴다. 핵심 주장과 별도 결론은 각각 한 번만 두고 같은 역할의 위치·색을 통일한다. 없는 띠는 만들지 않는다.",
         "원문 로고의 비율과 여백을 지키고 고정 영역과 겹치지 않게 한다. 예시의 고유 문구와 로고를 복제하지 않는다.",
         "표 머리글은 같은 위계에서 통일하고 숫자는 단위와 자릿수를 맞춘다. 차트는 값과 범례를 보존하고 핵심 차이만 강조한다.",
         *(f"- {value}" for value in summary.values()),
