@@ -229,7 +229,12 @@ async def draft_detail(session, template_id):
             await verify_generated_draft(session, template=template, payload=payload, result=result)
             frozen = result["style_projection"].get("design_instructions", {})
             instructions = {key: value for key, value in frozen.items() if key != "version"} or None
+    from .skill_extraction.frame_rules import skill_review
+    review = await asyncio.to_thread(skill_review, result.get("package"), instructions)
+    if result.get("skill_review_required") or operation is None or operation.state != "succeeded":
+        review["candidate"] = None
     return {"template": card, "operationId": str(operation.id) if operation else None,
+            "skillReview": review,
             "state": operation.state if operation else None, "package": result.get("package"),
             "analysis": await asyncio.to_thread(registration_analysis, result) if result.get("package") else None,
             "source_previews": result.get("source_previews", {}), "reviewEvidence": result.get("review_evidence", {}),
@@ -700,6 +705,10 @@ class SvgTemplateOperationHandler:
                 if improving and (not generated or generated.get("source") != "improved"
                                   or not generated.get("text", "").strip()):
                     raise ValueError("svg_template_design_improvement_missing")
+                if not improving and generated and generated.get("source") == "extracted":
+                    from .skill_extraction.frame_rules import skill_review
+                    review = await asyncio.to_thread(skill_review, package, generated)
+                    generated = review["candidate"] or generated
                 profile = freeze_design_instructions(profile, generated)
             after = await gateway.bind(session, asset_id=binding.asset_id, kind=binding.kind)
             if before != after:

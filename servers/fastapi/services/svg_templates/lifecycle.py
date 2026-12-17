@@ -79,7 +79,10 @@ async def published_detail(session, template_id) -> dict:
         "package": package, "style_projection": material["style_projection"],
         "review_evidence": version.review_evidence, "source_previews": selected_previews,
     })
+    from .skill_extraction.frame_rules import skill_review
+    review = await asyncio.to_thread(skill_review, package, material["style_projection"].get("design_instructions"))
     return {"template": template_card(template, version), "package": deepcopy(package),
+            "skillReview": review,
             "analysis": analysis,
             "reviewEvidence": deepcopy(version.review_evidence),
             "source_previews": selected_previews,
