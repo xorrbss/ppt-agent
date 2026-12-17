@@ -114,7 +114,13 @@ def snapshot_output_view(snapshot) -> dict | None:
         raise ValueError("svg_output_view_unsupported")
     if snapshot.get("source_authoring_contract") != WHOLE_PAGE_CONTRACT:
         raise ValueError("svg_output_view_scope_invalid")
-    return _view(value["stages"])
+    result = _view(value["stages"])
+    if "skill_fixed_header" in snapshot:
+        from services.generation_core.authoring.design_skill.shared_header import resolve_header
+        if resolve_header(snapshot) != snapshot["skill_fixed_header"]:
+            raise ValueError("svg_skill_header_mismatch")
+        result["skill_fixed_header"] = snapshot["skill_fixed_header"]
+    return result
 
 
 @dataclass(frozen=True)
@@ -191,6 +197,9 @@ def apply_plan(root, plan: OutputViewPlan) -> dict:
         from services.svg_text_defaults import expand_text_defaults
 
         inbound["text_defaults"] = expand_text_defaults(root)
+    if "skill_fixed_header" in plan.view:
+        from services.generation_core.authoring.design_skill.shared_header import paint_header
+        inbound["skill_fixed_header"] = paint_header(root, plan.view["skill_fixed_header"])
     return inbound
 
 

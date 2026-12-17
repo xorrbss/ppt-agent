@@ -351,6 +351,7 @@ class GeneratePresentationRequest(BaseModel):
         default=None, exclude_if=lambda value: value is None,
     )
     common_header_cover_exception: bool = False
+    skill_fixed_header: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     common_header_design: CommonHeaderDesignInput | None = Field(
         default=None, alias="commonHeaderDesign", exclude_if=lambda value: value is None,
     )

@@ -120,6 +120,10 @@ def build_design_skill_prompt(*, style_snapshot: dict, page: dict, body_floor: f
     if not selection.instructions.strip():
         raise ValueError("svg_design_skill_instructions_required")
     request["design_instructions"] = selection.instructions
+    if "skill_fixed_header" in style_snapshot:
+        from .shared_header import header_rules
+        request["skill_header"] = style_snapshot["skill_fixed_header"]
+        rules += header_rules(request["skill_header"])
     separators = None
     if "skill_input_projection" in style_snapshot:
         from ..author_input_dedup import (

@@ -638,6 +638,12 @@ def pin_svg_style(request: object) -> dict:
             from utils.get_env_concurrency import get_svg_author_input_dedup_version_env
             if parse_input_dedup_knob(get_svg_author_input_dedup_version_env()):
                 frozen["skill_input_projection"] = SKILL_INPUT_PROJECTION
+        if getattr(request, "skill_fixed_header", False):
+            from services.generation_core.authoring.design_skill.shared_header import resolve_header
+            try:
+                frozen["skill_fixed_header"] = resolve_header(frozen)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
         if getattr(request, "codex_generation_preset", None) == "astra63-premium":
             from services.svg_templates.premium_body import admit_premium
             admit_premium(frozen)
@@ -649,6 +655,8 @@ def pin_svg_style(request: object) -> dict:
     try:
         from services.svg_design_skill_policy import validate_skill_selection
         validate_skill_selection(frozen, request)
+        if bool(getattr(request, "skill_fixed_header", False)) != ("skill_fixed_header" in frozen):
+            raise ValueError("svg_skill_header_selection_conflict")
         if getattr(request, "svg_template_pin", None) is not None:
             from services.svg_templates.generation import template_selection
             selected = template_selection(frozen)
